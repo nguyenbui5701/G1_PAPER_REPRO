@@ -705,6 +705,202 @@ def directional_action(xp,actor,template,t,arm):
     return xp.concatenate((legs,actor[...,15:]),axis=-1)
 
 
+R4_ARMS=('stochastic','attenuated','sagittal','sagittal_reverse','lateral','lateral_reverse','coupled','coupled_reverse')
+R4_PRIOR='b3_directional_r3_a61d35cf16fc2db5b56e5d758008c4b41b39c3da7f5bf4a07b578d7083b098e9'
+R4_PRIOR_PINS={
+    'plan.json':dict(bytes=2237,sha256=R4_PRIOR.rsplit('_',1)[1]),
+    'directional_trace.npz':dict(bytes=8333676,sha256='c746cd2d5f81874cdb50372df78d2daa04b771c74ae1af8533108d0e8b08b80c'),
+    'directional_reset.npz':dict(bytes=59195,sha256='8fe92e979457c77d5680ef3d3b11d7107dffac4f9085bf7d5a409ed4986ff857'),
+    'fork.json':dict(bytes=48167,sha256='498258fa729db3ef66e41b24b51f22e93db6c2ba3416ef8185a473ebc5d75ba6'),
+    'console.log':dict(bytes=4359,sha256='216b0de0c4347407abcc748ae2d31ced5e6cc0c317c954299f8d90d86d366e81')}
+
+
+def steering_templates(jac,relative,plant,*,enabled=None):
+    """Bounded initial-pose directions; two constrained local DLS solves.
+
+    jac: horizontal displacement in initial stance frame per joint radian,
+    with foot frame fixed. Pure kinematic hypothesis, not dynamic authority.
+    Sagittal and lateral use disjoint stance/waist masks, not free-leg or arm
+    commands. Same attenuation mask and unit L2 perturbation for comparisons.
+    """
+    jac=np.asarray(jac,np.float64);relative=np.asarray(relative,np.float64);plant=np.asarray(plant)
+    n=len(plant)
+    need(jac.shape==(n,2,15) and relative.shape==(n,2) and np.isfinite(jac).all()
+         and np.isfinite(relative).all() and np.isin(plant,[0,1]).all(),'R4_JACOBIAN')
+    enabled=np.ones(n,bool) if enabled is None else np.asarray(enabled,bool)
+    need(enabled.shape==(n,),'R4_ENABLED')
+    bank=np.zeros((len(R4_ARMS),n,15),np.float32);mask=np.zeros((n,15),bool)
+    for i,p in enumerate(plant):
+        if not enabled[i]:continue
+        # G1 order: hip pitch/roll/yaw, knee, ankle pitch/roll; waist yaw/roll/pitch.
+        sag=np.array([6*p,6*p+3,6*p+4,14]);lat=np.array([6*p+1,6*p+5,13])
+        mask[i,np.r_[sag,lat]]=True
+        for axis,idx,pos in ((0,sag,2),(1,lat,4)):
+            j=jac[i][:,idx];goal=np.zeros(2);goal[axis]=-np.sign(relative[i,axis])
+            # Regularize in metres/radian. Suppress cross-axis motion, but
+            # require native response rather than labeling the FK prediction causal.
+            d=j.T@np.linalg.solve(j@j.T+.03**2*np.eye(2),goal)
+            norm=np.linalg.norm(d)
+            if norm>1e-10:bank[pos,i,idx]=(d/norm).astype(np.float32)
+            bank[pos+1,i]=-bank[pos,i]
+        d=bank[2,i]+bank[4,i];norm=np.linalg.norm(d)
+        if norm>1e-10:bank[6,i]=d/norm
+        bank[7,i]=-bank[6,i]
+    return bank,mask
+
+
+def steering_action(xp,actor,template,mask,t,arm):
+    """Identical pulse envelope; reverse sign about common attenuation."""
+    weight=.5*xp.clip(xp.minimum(t/4.,(24.-t)/6.),0.,1.)
+    w=weight*mask*(arm!=0)
+    legs=(1.-w)*actor[...,:15]+w*template
+    return xp.concatenate((legs,actor[...,15:]),axis=-1)
+
+
+def steering_report(arrays, out, mask, technical_faults, horizon, spec):
+    """R4 readback only. A witness supports review, never optimizer authority."""
+    poses=arrays['initial_seed_index']-15;plant=arrays['initial_plant'];n=len(poses)
+    jac=arrays['initial_steering_jac'];relative=arrays['initial_steering_relative']
+    templates,selected=steering_templates(jac,relative,plant,enabled=poses!=1)
+    need(np.array_equal(templates,arrays['initial_steering_templates'])
+         and np.array_equal(selected,arrays['initial_steering_mask']),'R4_TEMPLATE_BINDING')
+    basis=arrays['initial_steering_basis'];origin=arrays['initial_steering_origin']
+    need(basis.shape==(n,2,2) and origin.shape==(n,2)
+         and np.allclose(basis@basis.transpose(0,2,1),np.eye(2),atol=2e-6,rtol=0),'R4_FRAME')
+    field=lambda k,key:arrays[k+'_'+key]
+    need(np.allclose(relative,np.einsum('ni,nij->nj',arrays['initial_steering_com']-origin,basis),atol=1e-7,rtol=0),'R4_RELATIVE_BINDING')
+    gains={};loads={};rates={};null_errors={};gae_errors={}
+    cfg=spec['gae_config'];discount=np.float32(cfg['discounting']);lam=np.float32(cfg['gae_lambda']);scale=np.float32(cfg['reward_scaling'])
+    for ai,k in enumerate(R4_ARMS):
+        live=field(k,'live');actor=field(k,'actor_action');action=field(k,'action')
+        exp=np.stack([steering_action(np,actor[t],templates[ai],selected,t,ai) for t in range(horizon)])
+        need(np.allclose(action[live],exp[live],atol=3e-7,rtol=0) and np.max(np.abs(action[live]))<=1.000001
+             and np.array_equal(action[24:][live[24:]],actor[24:][live[24:]]),'R4_ACTION_BINDING')
+        need(np.allclose(field(k,'target')[0],arrays['initial_anchor'],atol=1e-6,rtol=0)
+             and np.allclose(actor[0],field('stochastic','actor_action')[0],atol=1e-6,rtol=0)
+             and np.allclose(field(k,'actor_raw_action')[0],field('stochastic','actor_raw_action')[0],atol=1e-6,rtol=0),'R4_COMMON_DRAW')
+        # Same-frame distances to fixed and live stance: slip cannot alone earn progress.
+        com=field(k,'com');stance=field(k,'foot_xyz')[:,np.arange(n),plant,:2]
+        fixed=np.einsum('tni,nij->tnj',com-origin,basis)
+        moving=np.einsum('tni,nij->tnj',com-stance,basis)
+        g=np.abs(relative)-np.maximum(np.abs(fixed),np.abs(moving))
+        gains[k]=g
+        # Independent readback of the pinned Brax vs/advantage recurrence.
+        # Truncation is already verified absent, true terminal masks bootstrap.
+        adv=field(k,'advantage');recalc=np.zeros_like(adv)
+        for i in range(n):
+            end=int(live[:,i].sum())
+            for start in range(0,end,32):
+                stop=min(start+32,end);sl=slice(start,stop)
+                v=field(k,'value')[sl,i];boot=field(k,'next_value')[stop-1,i]
+                r=scale*field(k,'reward')[sl,i];not_done=1.-field(k,'done')[sl,i]
+                delta=r+discount*not_done*np.concatenate((v[1:],np.asarray([boot],dtype=v.dtype)))-v
+                vs=np.zeros_like(v);carry=np.float32(0.)
+                for t in range(len(v)-1,-1,-1):
+                    carry=delta[t]+discount*lam*not_done[t]*carry
+                    vs[t]=v[t]+carry
+                recalc[sl,i]=r+discount*not_done*np.concatenate((vs[1:],np.asarray([boot],dtype=v.dtype)))-v
+        gae_errors[k]=float(np.max(np.abs(recalc[live]-adv[live])))
+        need(gae_errors[k]<=2e-6,'R4_GAE_READBACK')
+        rate=np.zeros_like(g);rate[1:]=(g[1:]-g[:-1])/.02;rates[k]=rate
+        loads[k]=(field(k,'feet')[:,np.arange(n),plant]/field(k,'bw'),
+                  field(k,'shins')[:,np.arange(n),1-plant]/field(k,'bw'))
+    # Pose1 is intentionally unchanged in every arm; the replicated lanes
+    # serve as a within-executable numerical null, not extra treatment.
+    p1=poses==1
+    for k in R4_ARMS[1:]:
+        data={}
+        for key in ('action','com','qpos','qvel'):
+            data[key]=float(np.max(np.abs(field(k,key)[:,p1]-field('stochastic',key)[:,p1])))
+        null_errors[k]=data
+    null_ok=all(e['action']<=.01 and e['com']<=.001 for e in null_errors.values())
+    def streak(x):return np.concatenate((np.zeros((2,n),bool),x[2:]&x[1:-1]&x[:-2]),axis=0)
+    base='stochastic';control='attenuated';rows=[];timing={};directional={}
+    for pos,neg,axes in (('sagittal','sagittal_reverse',(0,)),('lateral','lateral_reverse',(1,)),('coupled','coupled_reverse',(0,1))):
+        pref=np.logical_and.accumulate(mask[pos]&mask[neg]&mask[base]&mask[control],axis=0)
+        early=pref.copy()
+        for axis in axes:
+            early&=(gains[pos][:,:,axis]>=.001)
+            for k in (neg,control,base):
+                early&=gains[pos][:,:,axis]>=gains[k][:,:,axis]+.001
+        # Do not let better sagittal/lateral motion conceal worsening transfer.
+        two_feet=(np.min(field(pos,'feet'),axis=-1)>.01*field(pos,'bw'))&(np.sum(field(pos,'shins'),axis=-1)<=.01*field(pos,'bw'))
+        for k in (base,control):
+            early&=two_feet|((loads[pos][0]>=loads[k][0]-.02)&(loads[pos][1]<=loads[k][1]+.02))
+        early&=two_feet|((loads[pos][0]>=loads[base][0][0]-.02)&(loads[pos][1]<=loads[base][1][0]+.02))
+        early[:7]=False;early[24:]=False;ee=streak(early)
+        cont=np.logical_and.accumulate(mask[pos]&mask[base],axis=0)
+        later=cont&(field(pos,'com_gain')>=.001)&(field(pos,'foot_gain')>=.001)&(field(pos,'com_gain')>=field(base,'com_gain')+.001)
+        for axis in axes:later&=gains[pos][:,:,axis]>=.001
+        later&=two_feet|((loads[pos][0]>=loads[base][0]-.02)&(loads[pos][1]<=loads[base][1]+.02))
+        later[:24]=False;later[48:]=False;ll=streak(later)
+        for i in range(n):
+            common=cont[:,i]
+            # Actual dispatched target response along prescribed joint direction;
+            # clipping/PD lag may erase the intended intervention.
+            delta=field(pos,'target')[7:24,i,:15]-field(neg,'target')[7:24,i,:15]
+            projection=delta@templates[R4_ARMS.index(pos),i]
+            paired=pref[7:24,i]
+            realized=float(np.mean(projection[paired])) if paired.any() else 0.
+            margin=float(np.sum((field(pos,'reward')-field(base,'reward'))[common,i]))
+            bad=bool(out[pos][i]['fatal']>out[base][i]['fatal'] or
+                     out[pos][i]['terminal']>out[base][i]['terminal'] or
+                     np.max(field(pos,'joint_excess')[field(pos,'live')[:,i],i])>np.max(field(base,'joint_excess')[field(base,'live')[:,i],i])+.005 or
+                     out[pos][i]['supported_clean']+5<out[base][i]['supported_clean'])
+            row=dict(arm=pos,lane=i,pose=int(poses[i]),early_rows=int(ee[:,i].sum()),
+                continuation_rows=int(ll[:,i].sum()),matched_clean_prefix=int(common.sum()),
+                signed_target_response_rad=realized,reward_margin=margin,
+                positive_adv_rows=int(np.sum(ll[:,i]&(field(pos,'advantage')[:,i]>0))),regression=bad)
+            rows.append(row)
+    # All arms and poses reported without best-arm/time selection.
+    for k in R4_ARMS:
+        timing[k]={}
+        for p in range(1,5):
+            m=poses==p;timing[k][str(p)]=[]
+            for tick in (8,15,24,32,45,64,96):
+                if tick>horizon:continue
+                t=tick-1;a=m&field(k,'live')[t];entry=dict(control=tick,live=int(a.sum()),clean=int((mask[k][t]&m).sum()))
+                if a.any():entry.update(axis_gain_m=np.median(gains[k][t,a],axis=0).tolist(),
+                    axis_closing_mps=np.median(rates[k][t,a],axis=0).tolist(),
+                    com_gain_m=float(np.median(field(k,'com_gain')[t,a])),foot_gain_m=float(np.median(field(k,'foot_gain')[t,a])),
+                    stance_bw=float(np.median(loads[k][0][t,a])),free_shin_bw=float(np.median(loads[k][1][t,a])),
+                    height_m=float(np.median(field(k,'height')[t,a])),slip=float(np.median(field(k,'slip')[t,a])))
+                timing[k][str(p)].append(entry)
+    for k in ('sagittal','lateral','coupled'):
+        directional[k]={str(p):dict(early_lanes=sum(r['early_rows']>0 for r in rows if r['arm']==k and r['pose']==p),
+            continuation_lanes=sum(bool(r['early_rows'] and r['continuation_rows']) for r in rows if r['arm']==k and r['pose']==p),
+            regressions=sum(r['regression'] for r in rows if r['arm']==k and r['pose']==p)) for p in range(1,5)}
+    # Pose1 remains a separate dynamic-start attribution, never a hidden exclusion.
+    limits=arrays['initial_joint_limits'];joint_names=arrays['initial_joint_names'];joint_rows=[]
+    limited=arrays['initial_joint_limited']
+    need(limits.shape==(29,2) and joint_names.shape==(29,) and limited.shape==(29,),'R4_JOINT_METADATA')
+    for i in np.flatnonzero(poses==1):
+        q=field(base,'qpos')[:,i,7:];ex=np.where(limited,np.maximum(np.maximum(limits[:,0]-q,q-limits[:,1]),0.),0.)
+        need(np.allclose(ex.max(axis=-1)[field(base,'live')[:,i]],field(base,'joint_excess')[field(base,'live')[:,i],i],atol=2e-6,rtol=0),'R4_JOINT_RECONCILIATION')
+        ticks=np.flatnonzero(field(base,'live')[:,i]&(field(base,'joint_excess')[:,i]>1e-6))
+        if len(ticks):
+            t=int(ticks[0]);j=int(np.argmax(ex[t]))
+            joint_rows.append(dict(lane=int(i),first_control=t+1,joint=str(joint_names[j]),excess_rad=float(ex[t,j]),
+                qpos_rad=float(q[t,j]),qvel_rad_s=float(field(base,'qvel')[t,i,6+j]),
+                target_rad=float(field(base,'target')[t,i,j]),actuator_force=float(field(base,'actuator_force')[t,i,j])))
+        else:joint_rows.append(dict(lane=int(i),first_control=None))
+    # Prespecified coupled candidate only (avoid post-hoc best arm promotion).
+    useful=[r for r in rows if r['arm']=='coupled' and r['pose'] in (2,4) and r['early_rows'] and
+            r['continuation_rows'] and r['signed_target_response_rad']>1e-4 and not r['regression']]
+    candidate=[r for r in rows if r['arm']=='coupled']
+    # At least two witnesses on the targeted poses and no new fatal/terminal,
+    # material state excess or meaningful support loss on any lane.
+    stable=not any(r['regression'] for r in candidate if r['pose']!=1)
+    recommended='HOLD_ROOTCAUSE_REVIEW' if null_ok else 'HOLD_NULL_REPLAY'
+    if null_ok and not technical_faults and stable and len(useful)>=2:
+        recommended='REVIEW_PPO_ADMISSION' if sum(r['reward_margin']>0 and r['positive_adv_rows']>0 for r in useful)>=2 else 'HOLD_OBJECTIVE_ALIGNMENT'
+    return dict(arms=out,matched=rows,per_direction=directional,timing=timing,pose1_joint_attribution=joint_rows,
+        recommended=recommended,technical_fault_arm_lanes=technical_faults,useful_coupled_lanes=len(useful),
+        unchanged_pose1_null_max_abs=null_errors,unchanged_pose1_null_valid=null_ok,gae_max_abs=gae_errors,
+        shadow_scope='none: production reward only; no reward variant is admissible on separately integrated physics',
+        scientific_acceptance=False,optimizer_updates=0,training_authorized=False)
+
+
 def directional_report(arrays, *, horizon=96, spec=None, retain_shadow_stop=False):
     """Cold readback; optional forensic output after shadow failure, never admission.
 
@@ -717,7 +913,8 @@ def directional_report(arrays, *, horizon=96, spec=None, retain_shadow_stop=Fals
     need(n==16 and np.array_equal(np.bincount(poses,minlength=5),[0,4,4,4,4]),'DIRECTION_POSES')
     from .terrain_recovery import B3_CREDIT_CAPS, B3_RETREAT_CAP
     out={};mask={};direction={};advantages={};technical_faults=0
-    arms=R3_ARMS if spec is not None else ('deterministic','stochastic','hold')
+    r4=spec is not None and spec.get('schema')=='B3_DIRECTIONAL_R4_NATIVE_CHECK_1'
+    arms=R4_ARMS if r4 else R3_ARMS if spec is not None else ('deterministic','stochastic','hold')
     for arm in arms:
         z={k[len(arm)+1:]:np.asarray(v) for k,v in arrays.items() if k.startswith(arm+'_')
            and not any(k.startswith(other+'_') for other in arms if other.startswith(arm+'_'))}
@@ -769,6 +966,7 @@ def directional_report(arrays, *, horizon=96, spec=None, retain_shadow_stop=Fals
                              directional_positive_adv_rows=int(np.sum(d&(adv>0))))
             rows.append(entry)
         out[arm]=rows
+    if r4:return steering_report(arrays,out,mask,technical_faults,horizon,spec)
     if spec is not None:
         # Reconcile raw action vs actually dispatched action, including
         # one-control anchor and complete removal of the probe after t=24.
@@ -931,10 +1129,11 @@ def directional_report(arrays, *, horizon=96, spec=None, retain_shadow_stop=Fals
         optimizer_updates=0,training_authorized=False)
 
 
-def cp3_directional_check(digest_arg=None, *, r3=False):
+def cp3_directional_check(digest_arg=None, *, r3=False, r4=False):
     """Single frozen native check; separate digest from the historical PPO route."""
     from . import terrain_runtime as rt
-    if r3:
+    need(not (r3 and r4),'DIRECTION_REVISION')
+    if r3 or r4:
         # Reuse the established terrain bootstrap identity. Check the
         # exact interpreter, overlays, pinned Playground/Brax and env
         # before constructing the plan or reserving a one-use slot.
@@ -981,13 +1180,39 @@ def cp3_directional_check(digest_arg=None, *, r3=False):
             probe_peak_weight=.5,probe_last_control=24,mirror_sign=list(R3_MIRROR),mirror_permute=list(R3_PERMUTE),
             shadow_cost='max legacy retreat, COM retreat times stance-to-free-shin loss; same record cap',
             production_reward_unchanged=True,training_authorized=False)
+    if r4:
+        prior=rt.STORAGE/R4_PRIOR
+        if prior.is_dir():
+            retained={k:rt.read_pinned(prior/k,v) for k,v in R4_PRIOR_PINS.items()}
+        else:
+            retained=archive_members(rt.STORAGE/(R4_PRIOR+'.tar.gz'),
+                '8e6c6581be784d09de60befee654d85853a42e468053c734424f7901090cd421',R4_PRIOR,R4_PRIOR_PINS)
+        need(all(len(retained[k])==v['bytes'] and digest(retained[k])==v['sha256']
+                 for k,v in R4_PRIOR_PINS.items()),'R4_RETAINED_PIN')
+        old=json.loads(retained['plan.json'])
+        need(old['parent']==spec['parent'] and old['model']==spec['model'] and old['seed']==spec['seed']
+             and old['optimizer_updates']==0 and b'B_CONSOLIDATED_R3_SHADOW_PHYSICS_action' in retained['console.log'],'R4_RETAINED_SCOPE')
+        with np.load(io.BytesIO(retained['directional_trace.npz']),allow_pickle=False) as z:
+            receipt=directional_report(dict(z),spec=old,retain_shadow_stop=True)
+            need(receipt['recommended']=='HOLD_SHADOW_PARITY' and len(receipt['shadow_failures'])==38
+                 and all(receipt['per_pose'][p]['early_witness_lanes']==0 for p in ('2','4')),'R4_RETAINED_REVIEW')
+        spec.update(schema='B3_DIRECTIONAL_R4_NATIVE_CHECK_1',retry_of=None,bootstrap=bootstrap,
+            prior_stop=R4_PRIOR.rsplit('_',1)[1],retained=R4_PRIOR_PINS,arms=list(R4_ARMS),
+            directional_controls_cap=len(R4_ARMS)*spec['controls']*spec['lanes'],
+            dispatched_controls_cap=len(R4_ARMS)*spec['controls']*spec['lanes']+spec['conditional_mixed_smoke_controls'],
+            probe_peak_weight=.5,probe_last_control=24,physical_batch_lanes=len(R4_ARMS)*spec['lanes'],
+            steering='local fixed-stance CPU FK +/-1e-4 rad; sagittal/lateral masked regularized DLS .03 m/rad; unit L2; native signed counterfactual; pose1 untreated numerical null',
+            admission='coupled only: >=2 clean early+continuation witnesses pose2/4, signed target response, no material regression, aligned delivered reward and diagnostic GAE',
+            gae_config=dict(discounting=plan['parent_config']['discounting'],gae_lambda=plan['parent_config'].get('gae_lambda',.95),
+                reward_scaling=plan['parent_config']['reward_scaling']),
+            shadow_reward=False,production_reward_unchanged=True,training_authorized=False)
     raw=rt.canonical(spec);key=digest(raw)
     if digest_arg is None:
         print('B3_DIRECTIONAL_CHECK_PLAN='+raw.decode().strip(),flush=True)
         print('B3_DIRECTIONAL_CHECK_SHA256='+key,flush=True);return
     need(digest_arg==key,'DIRECTION_PLAN_DRIFT')
     need(os.environ.get('JAX_PLATFORMS')=='cuda','DIRECTION_CUDA_AUTHORITY')
-    slot=rt.STORAGE/(('b3_directional_r3_' if r3 else 'b3_directional_r2_')+key)
+    slot=rt.STORAGE/(('b3_directional_r4_' if r4 else 'b3_directional_r3_' if r3 else 'b3_directional_r2_')+key)
     slot.mkdir(mode=0o700)
     rt.write(slot/'plan.json',raw)
     print('B3_DIRECTIONAL_SLOT='+str(slot),flush=True)
@@ -1020,15 +1245,15 @@ def cp3_directional_check(digest_arg=None, *, r3=False):
                 proposed_training=spec['proposed_training'],optimizer_updates=0,training_authorized=False))
             bank=rt.b_mixed_bank(plan,slot=slot)
             directional_native(rt,api,slot,plan,spec,bank,parent)
-            if r3:
+            if r3 or r4:
                 with np.load(io.BytesIO(retained['directional_trace.npz']),allow_pickle=False) as old_trace, np.load(slot/'directional_trace.npz',allow_pickle=False) as new_trace:
                     keys=('initial_seed_index','initial_qpos','initial_qvel','initial_ctrl','initial_anchor','initial_rng')
                     reset={k:float(np.max(np.abs(old_trace[k].astype(np.float64)-new_trace[k].astype(np.float64)))) for k in keys}
                     need(all(v<=(0 if k in ('initial_seed_index','initial_rng') else 1e-6) for k,v in reset.items()),'R3_RETAINED_RESET')
                     replay={k:float(np.max(np.abs(old_trace['stochastic_'+k]-new_trace['stochastic_'+k])))
                             for k in ('action','target','qpos','qvel','com','feet','shins','reward')}
-                    rt.record(slot/'r2_baseline_replay.json',dict(reset_max_abs=reset,stochastic_max_abs=replay,
-                        matched_current_arms_authoritative=True,prior_trace=R3_PRIOR_PINS['directional_trace.npz']))
+                    rt.record(slot/('r3_baseline_replay.json' if r4 else 'r2_baseline_replay.json'),dict(reset_max_abs=reset,stochastic_max_abs=replay,
+                        matched_current_arms_authoritative=True,prior_trace=(R4_PRIOR_PINS if r4 else R3_PRIOR_PINS)['directional_trace.npz']))
             report=json.loads((slot/'directional_report.json').read_bytes())
             if report['recommended']=='REVIEW_PPO_ADMISSION':
                 make=rt.environment_factory(api,plan,slot,'worker.json',fallen_bank=bank)
@@ -1042,8 +1267,9 @@ def cp3_directional_check(digest_arg=None, *, r3=False):
         trace=rt.receipt(slot/'directional_trace.npz'),gpu=rt.receipt(slot/'gpu.json'),
         conditional_mixed_smoke=rt.receipt(slot/'b_smoke.json') if (slot/'b_smoke.json').is_file() else None,
         optimizer_updates=0,new_training_steps=0,training_authorized=False,
-        **(dict(r2_baseline_replay=rt.receipt(slot/'r2_baseline_replay.json')) if r3 else {})))
-    print(('B3_DIRECTIONAL_R3_' if r3 else 'B3_DIRECTIONAL_R2_')+result['recommended']+' ZERO_SGD',flush=True)
+        **(dict(r3_baseline_replay=rt.receipt(slot/'r3_baseline_replay.json')) if r4 else
+           dict(r2_baseline_replay=rt.receipt(slot/'r2_baseline_replay.json')) if r3 else {})))
+    print(('B3_DIRECTIONAL_R4_' if r4 else 'B3_DIRECTIONAL_R3_' if r3 else 'B3_DIRECTIONAL_R2_')+result['recommended']+' ZERO_SGD',flush=True)
 
 
 def directional_native(rt,api,slot,plan,spec,bank,parent):
@@ -1052,6 +1278,8 @@ def directional_native(rt,api,slot,plan,spec,bank,parent):
     from m462_ppo_warmstart_run import sample_gpu
     jax,jp=api['jax'],api['jp'];n=spec['lanes'];h=spec['controls']
     r3=spec.get('schema')=='B3_DIRECTIONAL_R3_NATIVE_CHECK_1'
+    r4=spec.get('schema')=='B3_DIRECTIONAL_R4_NATIVE_CHECK_1'
+    if r4:need(tuple(spec['arms'])==R4_ARMS,'R4_ARM_SCOPE')
     # Keep HARD30_CP3_TRANSFER_TRAIN_ONLY intact. A 'kneel' constructor
     # filters out the 16 reference rows required by the transfer reward.
     # Use the actual mixed training environment, no domain randomization,
@@ -1074,7 +1302,7 @@ def directional_native(rt,api,slot,plan,spec,bank,parent):
         selector='actual _terrain_seed_pose; four native pre-sampler RNG splits; no physical reset or pose injection in selection'))
     init=jax.jit(task.reset)(keys);jax.block_until_ready(init)
     arrays={k:np.asarray(v) for k,v in rt.b2_probe_initial_arrays(init).items()}
-    if r3:arrays['initial_plant']=np.asarray(bank['bridge_side'])[expected]
+    if r3 or r4:arrays['initial_plant']=np.asarray(bank['bridge_side'])[expected]
     # Persist measured reset even if subsequent binding fails, without
     # relabeling indices or retrying individual physical lanes.
     stream=io.BytesIO();np.savez_compressed(stream,**arrays)
@@ -1100,7 +1328,8 @@ def directional_native(rt,api,slot,plan,spec,bank,parent):
     need(all(np.isfinite(np.asarray(x)).all() for x in leaves),'DIRECTION_FULLSTATE_FINITE')
     rt.record(slot/'fork.json',dict(full_state_leaf_sha256=hashes,leaf_count=len(leaves),seed_indices=expected.tolist(),
         policy_seed=spec['seed']+1,shared_materialized_state=True,randomized_physics=False,
-        selection=rt.receipt(slot/'reset_selection.json'),reset=rt.receipt(slot/'directional_reset.npz')))
+        selection=rt.receipt(slot/'reset_selection.json'),reset=rt.receipt(slot/'directional_reset.npz'),
+        **(dict(scheduled_grouped_vmapped_executable=True,physical_batch_lanes=len(R4_ARMS)*n) if r4 else {})))
     ids=jp.asarray(env._feet_geom_id);plant=jp.asarray(np.asarray(bank['bridge_side'])[expected])
     if r3:
         # The sign/permutation is based on axial reflection across y;
@@ -1115,6 +1344,55 @@ def directional_native(rt,api,slot,plan,spec,bank,parent):
 
     free=1-plant;lane=jp.arange(n)
     start_xy,start_dist,_,targets,start_error,_,_,_=init.info['terrain_transfer_credit'][5]
+    if r4:
+        # Read-only CPU FK on the exact native reset qpos. Fix the stance
+        # geom transform and differentiate COM in its initial horizontal
+        # frame. No integration, reset injection or actuator change.
+        import mujoco
+        model=env.mj_model;data=mujoco.MjData(model)
+        names=np.asarray([model.joint(i).name for i in range(1,30)])
+        expected_names=[side+'_'+joint+'_joint' for side in ('left','right') for joint in
+                        ('hip_pitch','hip_roll','hip_yaw','knee','ankle_pitch','ankle_roll')]+[
+                        'waist_yaw_joint','waist_roll_joint','waist_pitch_joint']
+        need(names[:15].tolist()==expected_names and np.array_equal(model.jnt_qposadr[1:],np.arange(7,36))
+             and np.array_equal(model.jnt_dofadr[1:],np.arange(6,35))
+             and np.array_equal(model.actuator_trnid[:,0],np.arange(1,30)),'R4_JOINT_ABI')
+        limits=np.asarray(model.jnt_range[1:],np.float64)
+        native_com=np.asarray(init.data.subtree_com[:,0,:2],np.float64)
+        side=np.asarray(plant);geom=np.asarray(ids)[side];origin=np.asarray(start_xy,np.float64)
+        lateral=np.asarray(init.info['terrain_transfer_credit'][5][5],np.float64)
+        basis=np.stack((np.stack((lateral[:,1],-lateral[:,0]),axis=-1),lateral),axis=-1)
+        relative=np.einsum('ni,nij->nj',native_com-origin,basis)
+        jac=np.zeros((n,2,15),np.float64);eps=1e-4
+        for i,q in enumerate(np.asarray(init.data.qpos,np.float64)):
+            def fk(x):
+                data.qpos[:]=x
+                mujoco.mj_kinematics(model,data);mujoco.mj_comPos(model,data)
+                return data.subtree_com[0].copy(),data.geom_xpos[geom[i]].copy(),data.geom_xmat[geom[i]].reshape(3,3).copy()
+            c,f,R=fk(q)
+            need(np.max(np.abs(c[:2]-native_com[i]))<=1e-5 and np.max(np.abs(f[:2]-origin[i]))<=1e-5,'R4_FK_NATIVE')
+            def coord(x):
+                c1,f1,R1=fk(x)
+                return (R@R1.T@(c1-f1))[:2]@basis[i]
+            if expected[i]==16:continue
+            active_joints=[6*side[i]+j for j in (0,1,3,4,5)]+[13,14]
+            for j in active_joints:
+                plus=q.copy();minus=q.copy()
+                plus[7+j]=np.clip(q[7+j]+eps,*limits[j]);minus[7+j]=np.clip(q[7+j]-eps,*limits[j])
+                width=plus[7+j]-minus[7+j]
+                need(width>1e-8,'R4_FK_RANGE')
+                jac[i,:,j]=(coord(plus)-coord(minus))/width
+        templates,selected=steering_templates(jac,relative,side,enabled=expected!=16)
+        arrays.update(initial_steering_jac=jac,initial_steering_relative=relative,initial_steering_basis=basis,
+            initial_steering_origin=origin,initial_steering_com=native_com,initial_steering_templates=templates,initial_steering_mask=selected,
+            initial_joint_names=names,initial_joint_limits=limits,initial_joint_limited=np.asarray(model.jnt_limited[1:],bool))
+        # Small geometry receipt survives a native compilation/validation STOP.
+        stream=io.BytesIO();np.savez_compressed(stream,**{k:v for k,v in arrays.items() if k.startswith(('initial_steering_','initial_joint_'))})
+        rt.write(slot/'steering_geometry.npz',stream.getvalue())
+        # One grouped executable, one arm index leaf, common deterministic
+        # sampled noise across the arms. Retain actual actions for cold audit.
+        templates_j=jp.asarray(templates);selected_j=jp.asarray(selected)
+        grouped=None
     net=api['nets'];make=api['networks'].make_inference_fn(net)
     params=(parent[0],parent[1].policy)
     value=lambda obs:net.value_network.apply(parent[0],parent[1].value,obs)
@@ -1123,18 +1401,19 @@ def directional_native(rt,api,slot,plan,spec,bank,parent):
     original=env._progressive_target
     original_credit=rt.tr.b3_transfer_credit
     for arm in spec['arms']:
-        policy=make(params,deterministic=not r3 and arm!='stochastic')
+        policy=make(params,deterministic=not (r3 or r4) and arm!='stochastic')
         if r3 and arm.endswith('_shadow'):
             from functools import partial
             rt.tr.b3_transfer_credit=partial(original_credit,com_first=True)
         # Explicit diagnostic PD target override only, not an on-policy arm.
         # The Actor action still enters the legacy action-related reward terms.
         if arm=='hold':env._progressive_target=lambda state,action:state.info['terrain_b2_anchor']
-        def scan(s):
+        def scan(s,arm_id=None):
             def body(c,t):
                 state,live=c;safe=choose(live,state,s)
                 actor_action,extra=policy(safe.obs,jax.random.fold_in(jax.random.PRNGKey(spec['seed']+1),t))
-                action=directional_action(jp,actor_action,template,t,arm) if r3 else actor_action
+                action=(steering_action(jp,actor_action,templates_j[arm_id],selected_j,t,arm_id) if r4 else
+                        directional_action(jp,actor_action,template,t,arm) if r3 else actor_action)
                 after=task.step(safe,action);m=after.metrics;bw=m['terrain_bodyweight_n']
                 feet=jp.stack((m['terrain_left_normal_n'],m['terrain_right_normal_n']),-1)
                 shins=jp.stack((m['terrain_left_shin_n'],m['terrain_right_shin_n']),-1)
@@ -1157,17 +1436,28 @@ def directional_native(rt,api,slot,plan,spec,bank,parent):
                     parts=jp.stack(tuple(m['getup_b3_'+k+'_bonus'] for k in rt.tr.B3_CREDIT_CAPS),axis=-1),
                     action=action,target=after.data.ctrl,qpos=after.data.qpos,qvel=after.data.qvel,
                     actuator_force=after.data.actuator_force,value=value(safe.obs),next_value=value(after.obs))
-                if r3:row.update(actor_action=actor_action,actor_log_prob=extra['log_prob'],actor_raw_action=extra['raw_action'])
+                if r3 or r4:row.update(actor_action=actor_action,actor_log_prob=extra['log_prob'],actor_raw_action=extra['raw_action'])
                 elif arm=='stochastic':row.update(log_prob=extra['log_prob'],raw_action=extra['raw_action'])
                 return (choose(live&valid,after,state),live&valid&(after.done==0)),row
             return jax.lax.scan(body,(s,jp.ones(n,jp.bool_)),jp.arange(h))[1]
         try:
-            z={k:np.asarray(v) for k,v in jax.device_get(jax.jit(scan)(init)).items()}
+            if r4:
+                if grouped is None:
+                    # vmap all treatments together. Same materialized init and
+                    # stochastic key inside scan, never one executable per arm.
+                    grouped=jax.device_get(jax.jit(jax.vmap(lambda ai:scan(init,ai)))(jp.arange(len(R4_ARMS))))
+                    for idx,label in enumerate(R4_ARMS):
+                        stream=io.BytesIO();np.savez_compressed(stream,**{k:np.asarray(v[idx]) for k,v in grouped.items()})
+                        rt.write(slot/(label+'_native.npz'),stream.getvalue())
+                    need(sample_gpu()['used_mib']<plan['sampled_gpu_mib_cap'],'R4_GROUPED_GPU')
+                ai=R4_ARMS.index(arm);z={k:np.asarray(v[ai]) for k,v in grouped.items()}
+            else:z={k:np.asarray(v) for k,v in jax.device_get(jax.jit(scan)(init)).items()}
         finally:
             if arm=='hold':env._progressive_target=original
             if r3:rt.tr.b3_transfer_credit=original_credit
-        stream=io.BytesIO();np.savez_compressed(stream,**z)
-        rt.write(slot/(arm+'_native.npz'),stream.getvalue())
+        if not r4:
+            stream=io.BytesIO();np.savez_compressed(stream,**z)
+            rt.write(slot/(arm+'_native.npz'),stream.getvalue())
         rt.b2_verify_probe_clock(np,z['live'],z['clock'],z['truncation'],h,n)
         if arm=='hold':
             need(np.allclose(z['target'][z['live']],np.broadcast_to(arrays['initial_anchor'],z['target'].shape)[z['live']],atol=1e-6,rtol=0),'DIRECTION_HOLD_TARGET')
@@ -1188,25 +1478,33 @@ def directional_native(rt,api,slot,plan,spec,bank,parent):
                         lambda_=cfg.get('gae_lambda',.95),discount=cfg['discounting'])
                     adv[sl,i]=np.asarray(a)[:,0]
             z['advantage']=adv
-        if arm=='stochastic' and not r3:
+        if arm=='stochastic' and not (r3 or r4):
             need(not np.array_equal(z['action'][0],arrays['deterministic_action'][0]),'DIRECTION_STOCHASTIC_ACTION')
         arrays.update({arm+'_'+k:v for k,v in z.items()})
         need(hashes==[digest(np.asarray(x).tobytes()) for x in jax.tree_util.tree_leaves(init)],'DIRECTION_FORK_MUTATION')
         print('B3_DIRECTION_ARM',arm,'active',int(z['live'].sum()),flush=True)
         need(sample_gpu()['used_mib']<plan['sampled_gpu_mib_cap'],'DIRECTION_ARM_GPU')
-        jax.clear_caches()
+        if not r4:jax.clear_caches()
+    if r4:jax.clear_caches()
     stream=io.BytesIO();np.savez_compressed(stream,**arrays)
     rt.write(slot/'directional_trace.npz',stream.getvalue())
     with np.load(slot/'directional_trace.npz',allow_pickle=False) as check:
-        result=directional_report(dict(check),horizon=h,spec=spec if r3 else None)
+        result=directional_report(dict(check),horizon=h,spec=spec if (r3 or r4) else None)
     result.update(trace=rt.receipt(slot/'directional_trace.npz'),fork=rt.receipt(slot/'fork.json'),
-        dispatched_controls=len(spec['arms'])*h*n,gae_scope=('frozen critic/normalizer; intervention GAE diagnostic off-policy; shadow reward; no optimizer' if r3 else 'frozen critic/normalizer, current reward, 32-control chunks; no optimizer'),
-        hold_scope=('no PD hold rerun; same sampled CP3, attenuated and signed action probes' if r3 else 'fixed PD target diagnostic; actor action reward terms retained; off-policy, no GAE'),
+        dispatched_controls=len(spec['arms'])*h*n,gae_scope=('frozen critic/normalizer; same production reward; intervention GAE diagnostic off-policy; no optimizer' if r4 else 'frozen critic/normalizer; intervention GAE diagnostic off-policy; shadow reward; no optimizer' if r3 else 'frozen critic/normalizer, current reward, 32-control chunks; no optimizer'),
+        hold_scope=('same executable, state-conditioned FK steering; unchanged Actor after pulse; no hold or shadow' if r4 else 'no PD hold rerun; same sampled CP3, attenuated and signed action probes' if r3 else 'fixed PD target diagnostic; actor action reward terms retained; off-policy, no GAE'),
         historical_coordinated_scope='retained direction signal only; not matched native full-state or dynamic recovery')
+    if r4:result.update(steering_geometry=rt.receipt(slot/'steering_geometry.npz'),grouped_executions=1,
+        active_controls=sum(int(arrays[k+'_live'].sum()) for k in R4_ARMS),
+        raw_arms={k:rt.receipt(slot/(k+'_native.npz')) for k in R4_ARMS})
     rt.record(slot/'directional_report.json',result)
 
 
 if __name__=='__main__':
+    if sys.argv[1:]==['--cp3-directional-r4-plan']:
+        cp3_directional_check(r4=True);sys.exit(0)
+    if len(sys.argv)==3 and sys.argv[1]=='--cp3-directional-r4-check':
+        cp3_directional_check(sys.argv[2],r4=True);sys.exit(0)
     if sys.argv[1:]==['--cp3-directional-r3-plan']:
         cp3_directional_check(r3=True);sys.exit(0)
     if len(sys.argv)==3 and sys.argv[1]=='--cp3-directional-r3-check':
