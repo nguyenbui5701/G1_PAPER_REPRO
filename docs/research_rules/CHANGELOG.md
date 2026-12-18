@@ -1719,3 +1719,8 @@ Existing stage_b_consolidated.py runner extended opt-in R3, new shared bounded d
 ### B3 Directional-R3 bootstrap repair — 2026-12-18
 
 R3-only bootstrap preflight and plan identity reuse; no new launcher, no model/reward/physics/optimizer changes. Corrected SA-provided shell invocation by reusing exact existing B2 bootstrap. 72/72 local tests. No retry on consumed digest.
+
+
+### B3 Directional-R3 native STOP and retained forensic review — 2026-12-18
+
+R3 retained forensic review and opt-in readback in existing stage_b_consolidated.directional_report; strict native default unchanged. Existing regression test extended. No reward/physics/PD/action/trainer/checkpoint change, no new runtime authority or governance version change. Revert 0b194ffe then e51c8913 for rollback. PPO HOLD.
