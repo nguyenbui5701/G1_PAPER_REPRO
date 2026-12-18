@@ -1834,3 +1834,7 @@ Source 48465ab2. Recomputed bridge bonus on 2 × 16 × 80 retained controls. Rea
 ### B3 directional feedback and pose accounting — 2026-12-18
 
 Matched retained CP3 and B3_R2_R5 at 80 controls. Pose 2 share of positive bridge credit 98.93/98.25% to 94.64/92.35%. All 16 lanes got some signed signal by control 15, pose 4 only cost. Meanings differ from advantage and learning. Historical CPU training-bank move pose 4 scored +0.005252 gross vs zero hold. Diagnostic commands and unequal supported prefixes are not policy comparisons.
+
+### B3 Directional-R2 — 2026-12-18
+
+Owner design GO: source preparation for matched frozen native learning admission. CP3, current directional reward, absolute budget 0.50, PD10, physics, banks and handoff unchanged. 16 training-bank resets (four per pose), 96 controls per arm, deterministic CP3, sampled CP3 and diagnostic anchor PD hold. Local 66 focused terrain tests and Python compile PASS; no native JAX/MJX/Brax, GPU or SGD. Historical coordinated PD trajectories do not establish dynamic reachability and are not a matched native policy arm. PPO HOLD pending owner-run check and separate authority.
