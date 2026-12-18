@@ -1028,9 +1028,13 @@ def b3_bridge_side(xp,feet,shins,bw):
     return xp.where(left,0,xp.where(right,1,-1))
 
 
-def b3_kneel_potential(xp,height,up,feet,shins,bw,*,kneel=True):
+def b3_kneel_potential(xp,height,up,feet,shins,bw,*,kneel=True,foot_up=None):
     """Support-conditioned progress; preserve exact B2 outside kneel."""
     f=xp.maximum(feet,0.)/xp.maximum(bw,1e-6)
+    if foot_up is not None:
+        # Only the bridge training call supplies orientation. Contact on a
+        # reversed foot must not raise either the load or support potential.
+        f=f*xp.clip(foot_up,0.,1.)
     sh=xp.maximum(shins,0.)/xp.maximum(bw,1e-6)
     first=xp.clip(xp.max(f)/.25,0.,1.)
     both=xp.clip(xp.min(f)/.25,0.,1.)
@@ -1043,26 +1047,35 @@ def b3_kneel_potential(xp,height,up,feet,shins,bw,*,kneel=True):
     return xp.where(kneel,changed,b2_kneel_potential(xp,height,up,feet,shins,bw,kneel=False))
 
 
-def b3_state_potential(xp,w,loads,*,kneel=True):
+def b3_state_potential(xp,w,loads,*,kneel=True,foot_up=None):
     return b3_kneel_potential(xp,w['height'],w['up'],
         xp.stack((loads['terrain_left_normal_n'],loads['terrain_right_normal_n'])),
         xp.stack((loads['terrain_left_shin_n'],loads['terrain_right_shin_n'])),
-        loads['terrain_bodyweight_n'],kneel=kneel)
+        loads['terrain_bodyweight_n'],kneel=kneel,foot_up=foot_up)
 
 
-def b3_transfer_credit(xp,history,*,active,height,up,feet,shins,foot_up,plant,support):
-    """Pay only new three-control minima. Loads are fractions of bodyweight."""
-    initial,previous,peak=history
+B3_CREDIT_CAPS=dict(rise=.15,turn=.15,placement=.20)
+
+
+def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,foot_up,plant,support):
+    """Return separate increments of sustained records, in bodyweight units for loads."""
+    initial,start_up,previous,peak=history
+    free=1-plant
     valid=active&support&(feet[plant]>.01)&(foot_up[plant]>0)&(up>=.70)&(height>=initial)
     oriented=xp.all((feet<=.01)|(foot_up>0))
-    rise=xp.clip((height-initial)/xp.maximum(.65-initial,.01),0.,1.)
-    # Local +Z is an orientation witness, not a contact-area estimate.
+    # Reuse the existing 0.25 BW load scale. The planted foot must carry
+    # the rise and swing, but need not carry a fixed fraction at landing.
+    stance=xp.clip(feet[plant]/.25,0.,1.)
+    rise=stance*xp.clip((height-initial)/xp.maximum(.65-initial,.01),0.,1.)
+    turn=xp.where(feet[free]<=.01,stance*xp.clip(
+        (foot_up[free]-start_up)/xp.maximum(1.-start_up,.01),0.,1.),0.)
     placement=xp.where((xp.min(feet)>.01)&(xp.sum(shins)<=.01),
         xp.clip(xp.min(feet)/.25,0.,1.)*xp.clip(xp.min(foot_up),0.,1.),0.)
-    score=xp.where(valid&oriented,xp.stack((rise,placement)),0.).astype(xp.float32)
+    score=xp.where(valid&oriented&(height>=previous_height),
+                   xp.stack((rise,turn,placement)),0.).astype(xp.float32)
     best=xp.maximum(peak,xp.minimum(score,xp.min(previous,axis=0)))
-    reward=xp.sum((best-peak)*xp.asarray([.20,.30],xp.float32))
-    return (initial,xp.stack((previous[1],score)),best),reward
+    increments=(best-peak)*xp.asarray(tuple(B3_CREDIT_CAPS.values()),xp.float32)
+    return (initial,start_up,xp.stack((previous[1],score)),best),increments
 
 
 def b3_sample_bank_index(jax,xp,k3,k4,*,transfer=False):
@@ -1474,7 +1487,10 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                         s=s.replace(info={**s.info,'terrain_a5_fixed_shadow':a5_window_initial(jp),'terrain_a5_retry_shadow':a5_window_initial(jp),'terrain_a5_retry_mode':jp.asarray(False)})
                     events.update({k:jp.asarray(0.,jp.float32) for k in A5_EVENTS})
                 if kneel_learning:
-                    phi=(b3_state_potential(jp,w,loads,kneel=kneeling) if b2_reward and b3_support else
+                    foot_up=None
+                    if transfer_reward:
+                        foot_up=s.data.geom_xmat[jp.asarray(self._feet_geom_id)].reshape(2,3,3)[:,2,2]
+                    phi=(b3_state_potential(jp,w,loads,kneel=kneeling,foot_up=foot_up) if b2_reward and b3_support else
                          b2_state_potential(jp,w,loads,kneel=kneeling) if b2_reward else b_state_potential(jp,w,loads))
                     metrics['terrain_valid']*=jp.isfinite(phi).astype(jp.float32)
                     s=s.replace(info={**s.info,'terrain_b_kneel':kneeling,'terrain_b_potential':phi})
@@ -1486,7 +1502,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                         s=s.replace(info={**s.info,'terrain_b3_bridge':bridge})
                         events.update({k:jp.asarray(0.,jp.float32) for k in B3_EVENTS})
                         if transfer_reward:
-                            credit=(w['height'],jp.zeros((2,2),jp.float32),jp.zeros(2,jp.float32))
+                            free=1-jp.maximum(expected_side,0)
+                            credit=(w['height'],foot_up[free],jp.zeros((2,3),jp.float32),jp.zeros(3,jp.float32))
+                            events.update({'b3_'+k+'_bonus':jp.asarray(0.,jp.float32) for k in B3_CREDIT_CAPS})
                             s=s.replace(info={**s.info,'terrain_transfer_credit':credit})
                             events['b3_transfer_bonus']=jp.asarray(0.,jp.float32)
                         if b_consolidated:
@@ -1675,7 +1693,10 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     # the pinned AutoReset restores it with the reset state.
                     # Avoid a second contact-force reduction every control.
                     pp=state.info['terrain_b_potential']
-                    pn=(b3_state_potential(jp,post,metrics,kneel=kneel) if b2_reward and b3_support else
+                    foot_up=None
+                    if transfer_reward:
+                        foot_up=s.data.geom_xmat[jp.asarray(self._feet_geom_id)].reshape(2,3,3)[:,2,2]
+                    pn=(b3_state_potential(jp,post,metrics,kneel=kneel,foot_up=foot_up) if b2_reward and b3_support else
                         b2_state_potential(jp,post,metrics,kneel=kneel) if b2_reward else b_state_potential(jp,post,metrics))
                     s=s.replace(info={**s.info,'terrain_b_potential':pn})
                     delta,penalty=b_reward_terms(jp,active=stand,terminal=terminal,
@@ -1722,12 +1743,15 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                                 plant=jp.asarray(bridge_sides)[jp.maximum(state.info['terrain_seed_index'],0)]
                                 clean=stand&bridge&~terminal&(metrics['terrain_valid']==1)&(
                                     metrics['terrain_joint_excess']<=1e-6)&(metrics['terrain_ctrl_excess']<=1e-6)
-                                credit,bonus=b3_transfer_credit(jp,state.info['terrain_transfer_credit'],
-                                    active=clean,height=post['height'],up=post['up'],support=support,
+                                credit,parts=b3_transfer_credit(jp,state.info['terrain_transfer_credit'],
+                                    active=clean,height=post['height'],previous_height=pre['height'],
+                                    up=post['up'],support=support,
                                     plant=jp.maximum(plant,0),
                                     feet=jp.stack((metrics['terrain_left_normal_n'],metrics['terrain_right_normal_n']))/bw,
                                     shins=jp.stack((metrics['terrain_left_shin_n'],metrics['terrain_right_shin_n']))/bw,
-                                    foot_up=s.data.geom_xmat[jp.asarray(self._feet_geom_id)].reshape(2,3,3)[:,2,2])
+                                    foot_up=foot_up)
+                                bonus=jp.sum(parts)
+                                events.update({'b3_'+k+'_bonus':parts[i] for i,k in enumerate(B3_CREDIT_CAPS)})
                                 s=s.replace(info={**s.info,'terrain_transfer_credit':credit})
                                 events['b3_transfer_bonus']=bonus
                                 reward=(reward+bonus).astype(s.reward.dtype)

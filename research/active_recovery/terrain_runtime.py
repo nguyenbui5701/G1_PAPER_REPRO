@@ -1695,7 +1695,7 @@ def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learnin
         if kneel_learning:keys+=tuple('getup_'+k for k in tr.A5_EVENTS+tr.B_EVENTS+tr.B_VALUES)
         if b3_support:keys+=tuple('getup_'+k for k in tr.B3_EVENTS)
         if consolidated:keys+=tuple('getup_'+k for k in tr.BCL_EVENTS)
-        if transfer:keys+=('getup_b3_transfer_bonus',)
+        if transfer:keys+=('getup_b3_transfer_bonus',)+tuple('getup_b3_'+k+'_bonus' for k in tr.B3_CREDIT_CAPS)
         fields=('truncation','terrain_valid')+keys
         generated=h.once(generated,"extra_fields=('truncation','terrain_valid'),",
                          "extra_fields="+repr(fields)+",")
@@ -2708,7 +2708,9 @@ def train_recovery(api,slot,plan):
                     bonus=float(last_metrics['training/getup_b3_transfer_bonus_per_rollout'])*5
                     need(min(strata.values())>0 and sum(strata.values())==rows['deep_crouch'] and
                          rows['original_crouch']>0 and math.isfinite(bonus) and bonus>=0,'TRANSFER_EXPOSURE')
-                    details=dict(strata=strata,bridge_bonus_total=bonus)
+                    parts={k:float(last_metrics['training/getup_b3_'+k+'_bonus_per_rollout'])*5
+                           for k in tr.B3_CREDIT_CAPS}
+                    details=dict(strata=strata,bridge_bonus_total=bonus,bridge_bonus_parts=parts)
                 else:need(rows['nominal']+rows['bridge']==PILOT,'CP3_ORIGINAL_ROWS')
                 need(sum(rows.values())==PILOT==step==total_steps and rows['bridge']>0 and
                      rows['nominal']>0 and rows['kneel']==0,'CP3_EXPOSURE')
@@ -3547,6 +3549,14 @@ def supervise(digest):
                      sum(counts.values())==cp['steps'],'CP3_PILOT_ROWS')
                 if plan.get('cp3_transfer'):
                     for filename,pin in plan['redesign_banks'].items():read_pinned(slot/filename,pin)
+                    parts=decision['bridge_bonus_parts']
+                    starts=round(5*train['metrics']['training/getup_bcl_bridge_first_control_per_rollout'])
+                    need(plan['cp3_transfer']['caps']==tr.B3_CREDIT_CAPS and set(parts)==set(tr.B3_CREDIT_CAPS)
+                         and all(0<=parts[k]<=starts*cap+1e-4 and
+                                 parts[k]==5*train['metrics']['training/getup_b3_'+k+'_bonus_per_rollout']
+                                 for k,cap in tr.B3_CREDIT_CAPS.items())
+                         and math.isclose(sum(parts.values()),decision['bridge_bonus_total'],rel_tol=1e-5,abs_tol=1e-6),
+                         'TRANSFER_BONUS_ACCOUNTING')
                     strata=decision['strata']
                     need(set(strata)=={'near','left','right'} and min(strata.values())>0 and
                          sum(strata.values())==counts['deep_crouch'] and counts['original_crouch']>0 and

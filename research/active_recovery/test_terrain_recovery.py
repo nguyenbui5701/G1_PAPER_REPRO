@@ -719,11 +719,14 @@ class TerrainRecoveryTest(unittest.TestCase):
         support=b3_kneel_potential(np,.50,.9,np.array([100.,0.]),np.array([0.,90.]),300.)
         unsupported=b3_kneel_potential(np,.50,.9,zero,zero,300.)
         self.assertGreater(float(support),float(unsupported))
+        wrong=np.array([1.,-.4])
+        self.assertEqual(b3_kneel_potential(np,.50,.9,np.array([100.,90.]),zero,300.,foot_up=wrong),
+                         b3_kneel_potential(np,.50,.9,np.array([100.,0.]),zero,300.))
         rng=np.random.default_rng(19)
         for _ in range(32):
             h,up=rng.uniform(.20,.75),rng.uniform(-1.,1.)
             feet,shins=rng.uniform(0.,300.,2),rng.uniform(0.,300.,2)
-            self.assertEqual(b3_kneel_potential(np,h,up,feet,shins,300.,kneel=False),
+            self.assertEqual(b3_kneel_potential(np,h,up,feet,shins,300.,kneel=False,foot_up=wrong),
                              b2_kneel_potential(np,h,up,feet,shins,300.,kneel=False))
 
     def test_b3_sampling_fixed_cached_strata(self):
@@ -980,28 +983,45 @@ class TerrainRecoveryTest(unittest.TestCase):
 
     def test_transfer_credit_sustained_and_nonrepeatable(self):
         from .terrain_recovery import b3_transfer_credit
-        initial=(.50,np.zeros((2,2),np.float32),np.zeros(2,np.float32))
+        initial=(.50,-.8,np.zeros((2,3),np.float32),np.zeros(3,np.float32))
         def step(history,**changes):
-            args=dict(active=True,height=.65,up=.95,feet=np.array([.6,.4]),
+            args=dict(active=True,height=.65,previous_height=.50,up=.95,feet=np.array([.6,.4]),
                       shins=np.zeros(2),foot_up=np.ones(2),plant=0,support=True)
             return b3_transfer_credit(np,history,**dict(args,**changes))
         history=initial
         for i in range(3):
             history,r=step(history,feet=np.array([.7,0.]),shins=np.array([0.,.3]))
-            self.assertAlmostEqual(float(r),.2 if i==2 else 0.)
+            np.testing.assert_allclose(r,[.15,.15,0.] if i==2 else np.zeros(3))
         for i in range(3):
             history,r=step(history)
-            self.assertAlmostEqual(float(r),.3 if i==2 else 0.)
+            np.testing.assert_allclose(r,[0.,0.,.20] if i==2 else np.zeros(3))
         for ok in (False,True,True,True):
             history,r=step(history,support=ok)
-            self.assertEqual(r,0.)
+            np.testing.assert_array_equal(r,0.)
         for changes in [dict(active=False),dict(support=False),dict(up=.45),dict(height=.49),
                         dict(foot_up=np.array([1.,-.1])),dict(feet=np.array([0.,1.])),
-                        dict(feet=np.array([1.,0.]),height=.50)]:
+                        dict(previous_height=.61,height=.60),
+                        dict(feet=np.array([1.,0.]),height=.50,foot_up=np.array([1.,-.8]))]:
             history=initial
             for _ in range(4):
                 history,r=step(history,**changes)
-                self.assertEqual(r,0.)
+                np.testing.assert_array_equal(r,0.)
+        for plant in (0,1):
+            history=initial
+            for angle,expected in ((-.6,.2),(-.3,.3),(-.6,0.),(-.3,0.)):
+                for _ in range(3):
+                    history,r=step(history,plant=plant,height=.50,
+                        feet=np.roll([.7,0.],plant),shins=np.roll([0.,.3],plant),
+                        foot_up=np.roll([1.,angle],plant))
+                self.assertEqual(r[0]+r[2],0.)
+                self.assertAlmostEqual(float(r[1]),.15*expected/1.8)
+            self.assertEqual(r[1],0.)
+            self.assertAlmostEqual(float(history[3][1]),.5/1.8)
+        for load in (.05,.25):
+            history=initial
+            for _ in range(3):
+                history,r=step(history,feet=np.array([load,0.]),shins=np.array([0.,1-load]))
+            np.testing.assert_allclose(r,[.15*load/.25,.15*load/.25,0.])
 
     def test_transfer_bank_draws(self):
         from .terrain_recovery import b3_sample_bank_index
