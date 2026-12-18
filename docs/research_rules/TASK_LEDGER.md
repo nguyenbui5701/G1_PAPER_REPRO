@@ -1778,3 +1778,7 @@ Reused B1/CP3 skill extraction, B3 B4 traces and matched q/v. New offline work o
 ### B3 directional feedback and pose accounting — 2026-12-18
 
 8006648c and e5a202eb on base 093cd02c. Tested whether credit stacking and zero response to simultaneous retreat masked direction. Retained training hold/move diagnostics and two frozen actors only. 102 tests passed, generated PPO compiled, abstract mixed and kneel bindings passed, synthetic pose sums 4/4 and reader rejected four mutations. Initial isolated reduction fixture lacked bcl_audit, supplied empty audit for isolated check. JAX CPU cost and bonus max absolute error <6.3e-8 vs NumPy. Zero new physics or SGD.
+
+### B3 Directional-R2 — 2026-12-18
+
+Source 8236ba988ff2ad2bfb1ff92e22840f0bd391bb50 and test b805c0c35dabcb690ce6cd899e66ba610bcd1d1e, base 8488616a15ce6f0d5b9028ecdf6a9a4e088fd735. Edit existing stage_b_consolidated.py (balanced_keys optional repeats, directional_report, cp3_directional_check, directional_native, check-only CLI), test_terrain_recovery.py (matched-prefix/pose reader and mutation test). 65 prior focused and one new test passed, 66/66, compile PASS. Reuse cp3_host_check, b_mixed_bank, environment_factory, b_native_smoke, generated_ppo_source, actual pinned Brax critic/GAE. No JAX/GPU/physical execution or SGD in local preparation. Candidate classification is not acceptance. Revert test and source commits for rollback; default balanced_keys and old routes preserved.
