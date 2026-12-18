@@ -1734,3 +1734,7 @@ Existing stage_b_consolidated opt-in R4 plan/native/report and tests only. Uses 
 ### B3 Directional-R4 native receipt and loaded joint-response attribution — 2026-12-18
 
 Documents-only R4 complete native review: technical execution complete, scientific HOLD_NULL_REPLAY and independently no useful physical witness. No executable, gate, reward, bank or PD change; no new runtime/SGD authority.
+
+
+### 2026-12-18 — Loaded B2-DYNAMIC held source/evidence
+Task-specific evidence and prospective short dynamic protocol only. No governance rule/version change, no historical marker/launcher change, no native authority.

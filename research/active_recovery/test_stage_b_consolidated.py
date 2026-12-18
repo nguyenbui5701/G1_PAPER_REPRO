@@ -558,4 +558,117 @@ class LoadedB2Test(unittest.TestCase):
         self.assertNotIn('pitch_positive_1',spec['arms'])
 
 
+class LoadedDynamicTest(unittest.TestCase):
+    def test_real_b2_receipt(self):
+        import json
+        location=os.environ.get('IARL_B2_RESULT_DIR')
+        if not location:self.skipTest('B2 archive location not supplied')
+        folder=Path(location)
+        if (folder/b.DYN_PRIOR).is_dir():
+            old=json.loads((folder/b.DYN_PRIOR/'plan.json').read_text())
+        else:
+            old=dict(parent=dict(bytes=1836606,name='policy_003932160.msgpack',sha256='e5aa45d274b5b4b0bfd187287613d5bcfba37d86f73f9ff2c9a2dc8efbc2940f'),
+                model='740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643')
+        result=b.loaded_dynamic_prior(folder,old['parent'],old['model'])
+        self.assertEqual(result['held'],{'3':[],'7':[2]})
+        self.assertEqual(len(result['raw_pins']),62)
+        with self.assertRaisesRegex(RuntimeError,'DYN_PRIOR_SCOPE'):
+            b.loaded_dynamic_prior(folder,old['parent'],'wrong-model')
+
+    def test_dynamic_plan_only_and_fresh_digest(self):
+        import contextlib,io,json,sys,types
+        from unittest.mock import patch
+        from . import terrain_runtime as rt
+        fake=dict(source='dynamic_source',recovery_parent=dict(policy='parent'),cp3_pd=dict(model_sha256='model'),b_smoke=dict(lanes=128))
+        prior=dict(held={'3':[],'7':[2]},noise={},raw_pins={})
+        reference=(dict(parent='parent',model='model',seed=26031841),{}, {})
+        boot=types.SimpleNamespace(ssrpc_bootstrap_identity=lambda _: 'test_bootstrap')
+        stream=io.StringIO()
+        with (patch.object(b,'cp3_host_check',return_value=fake),patch.object(b,'loaded_retained',return_value=reference),
+              patch.object(b,'loaded_dynamic_prior',return_value=prior),patch.object(rt,'prepare_native',side_effect=AssertionError),
+              patch.dict(sys.modules,{'m463_push_ppo_train':boot}),patch.dict(os.environ,{'IARL_DYNAMIC_LAUNCHER_SHA256':'a'*64}),
+              contextlib.redirect_stdout(stream)):
+            b.cp3_directional_check(loaded_dynamic=True)
+            with self.assertRaisesRegex(RuntimeError,'DIRECTION_PLAN_DRIFT'):
+                b.cp3_directional_check('0'*64,loaded_dynamic=True)
+        lines=stream.getvalue().splitlines();plan=json.loads(lines[0].split('=',1)[1])
+        self.assertEqual(lines[1].split('=',1)[1],b.digest(rt.canonical(plan)))
+        self.assertEqual(plan['schema'],'B3_LOADED_B2_DYNAMIC_1')
+        self.assertEqual(plan['dispatched_controls_cap'],4448)
+        self.assertEqual(plan['launcher_sha256'],'a'*64)
+        self.assertFalse(plan['training_authorized']);self.assertNotIn('proposed_training',plan)
+        self.assertNotIn('probe_axes',plan);self.assertEqual(plan['conditional_mixed_smoke_controls'],0)
+
+    def test_budget_and_pulse(self):
+        self.assertEqual(b.DYN_CAP,4448)
+        self.assertEqual(b.DYN_PULSE[-4:],(0.,)*4)
+        self.assertTrue(all(abs(sum(abs(x) for x in v)-1)<1e-8 for v in b.DYN_ALLOC.values()))
+
+    def test_symmetric_target_and_mask(self):
+        import numpy as np
+        n=16;h=len(b.DYN_PULSE)
+        plant=np.repeat([0,1,0,1],4);kp=np.full(29,75.);kp[[4,10]]=20
+        base=np.zeros((h,n,29),np.float32);base[:,3,4]=.999
+        eligible=np.ones(n,bool);eligible[2]=False
+        targets,scale=b.loaded_dynamic_targets(base,base[0],-np.ones(29),np.ones(29),plant,kp,eligible)
+        self.assertEqual(scale[2],0);self.assertEqual(scale[3],0)
+        for arm in b.DYN_ALLOC:
+            p,m=targets[arm,1],targets[arm,-1]
+            np.testing.assert_allclose((p+m)/2,base,atol=1e-7)
+            np.testing.assert_array_equal(p[-4:],base[-4:])
+            np.testing.assert_allclose(np.sum(np.abs((p-base)*kp),axis=-1),
+                b.DYN_NM*np.asarray(b.DYN_PULSE)[:,None]*scale,atol=1e-5)
+            self.assertTrue(np.all(p[:,0,4]<=0));self.assertTrue(np.all(p[:,4,10]<=0))
+        self.assertAlmostEqual(scale[0],1.)
+
+    def fixture(self):
+        import numpy as np
+        h,n,ns=len(b.DYN_PULSE),16,10
+        z={k:np.zeros((h,ns,n,d)) for k,d in [('pre_qpos',36),('qpos',36),('qvel',35),
+            ('pre_com',2),('com',2),('loads_bw',6),('shin_gap_m',2),('qfrc_actuator',35)]}
+        z['foot_xy']=np.zeros((h,ns,n,2,2));z['foot_xy'][...,0]=1.
+        z['pre_com_z']=z['com_z']=np.zeros((h,ns,n))
+        z['contact_valid']=np.ones((h,ns,n));z['other_active']=np.zeros((h,ns,n))
+        plant=np.repeat([0,1,0,1],4);lane=np.arange(n)
+        z['loads_bw'][:,:,lane,plant]=.5;z['loads_bw'][:,:,lane,3-plant]=.2
+        z['loads_bw'][...,4]=.7
+        origin=np.ones((n,2));origin[:,1]=0
+        return z,plant,origin
+
+    def test_replicated_absolute_release_gate(self):
+        import numpy as np
+        a,plant,origin=self.fixture();p=copy.deepcopy(a);m=copy.deepcopy(a)
+        lane=np.arange(16)
+        p['com'][...,0]=np.arange(1,13)[:,None,None]*.001
+        p['qpos'][...,2]=.01
+        p['loads_bw'][:,:,lane,plant]=.7;p['loads_bw'][:,:,lane,3-plant]=0
+        p['shin_gap_m'][:,:,lane,1-plant]=.002
+        ix=np.stack((6*plant+4,6*plant,np.full(16,14)),axis=-1)
+        p['qfrc_actuator'][0,0,lane[:,None],ix+6]=b.DYN_NM*b.DYN_PULSE[0]*np.asarray(b.DYN_ALLOC['steer'])
+        m['qfrc_actuator'][0,0,lane[:,None],ix+6]=-b.DYN_NM*b.DYN_PULSE[0]*np.asarray(b.DYN_ALLOC['steer'])
+        scale=np.ones(16);eligible=np.ones(16,bool)
+        def score(null=(a,a,a),pairs=None):
+            return b.loaded_dynamic_score(null,{'steer':[(p,m),(p,m)] if pairs is None else pairs},
+                scale,plant,origin,-np.ones(29),np.ones(29),-50*np.ones(29),50*np.ones(29),eligible)['steer']
+        rows=score()
+        self.assertTrue(all(r['witness'] and r['clearance'] for r in rows))
+        # Relative mitigation of outward drift is not absolute approach.
+        p['com'][...,0]=-np.arange(1,13)[:,None,None]*.001
+        self.assertFalse(any(r['witness'] for r in score()))
+        p['com'][...,0]=np.arange(1,13)[:,None,None]*.001
+        # A transient forbidden contact cannot be erased by later recovery.
+        p['other_active'][2,:,0]=1
+        self.assertFalse(score()[0]['witness'])
+        p['other_active'][2,:,0]=0
+        # Held lane and dynamic null drift block even a favorable arm.
+        eligible[1]=False
+        null=copy.deepcopy(a);null['qvel'][3,:,2,0]=.02
+        rows=score((a,a,null))
+        self.assertFalse(rows[1]['witness']);self.assertFalse(rows[2]['witness'])
+        self.assertTrue(rows[3]['witness'])
+        # A single unreplicated or mismatched torque cannot pass.
+        q=copy.deepcopy(p);q['qfrc_actuator'][0,0,3,ix[3,0]+6]=0
+        self.assertFalse(score(pairs=[(p,m),(q,m)])[3]['witness'])
+
+
 if __name__=='__main__':unittest.main(verbosity=2)

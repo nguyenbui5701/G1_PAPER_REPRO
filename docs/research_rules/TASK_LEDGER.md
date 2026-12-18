@@ -1813,3 +1813,7 @@ Owner R4 design GO. Existing runner stage_b_consolidated.py extended with masked
 ### B3 Directional-R4 native receipt and loaded joint-response attribution — 2026-12-18
 
 R4 native archive reviewed without rerun. Rehashed exact plan/trace/report/parent and raw/reset/geometry, independent readback reproduces all decisions and 12288 GAE; six projected target means differ only <=7.451e-9 rad (float32 reduction). Producer/tee rc0. Reconstructed first divergence in pose1 null and per-pose physical timing, projected signed per-joint target/q/force response, ankle-template concentration, pose1 first excess. Scientific no witness and numeric null failure remain binding, no new source/runner/reward/PD or runtime change. Next mechanistic probe is proposal only, requires Owner GO.
+
+
+### Loaded B2 review / DYNAMIC held implementation (2026-12-18)
+Verified B2 archive and source blob 903dfc75eff94ee03832e24059cfe33d07e071f5 against launcher. 16/16 mix witnesses, 0/16 absolute approach. Held source and test changes only; CPU/offline unittest 46 PASS / 16 SKIP of 62 discovered (missing historical archive paths), B2 tar and retained-slot verification PASS; no CUDA, PPO, push or lab run by assistant. Owner must apply source patch to exact base, commit/push, verify launcher plan digest; run check only on distinct Owner GO. No legacy marker edits.
