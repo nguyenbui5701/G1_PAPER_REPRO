@@ -1178,6 +1178,147 @@ def loaded_retained(storage):
     return plan,reset,raw
 
 
+# R2 is a NEW one-use diagnostic, not a revision of any consumed receipt.
+LOADED_R2_PRIOR='b3_loaded_b0b1_11abfb644eeed6a48140303e1cf0fbb6939a61c51310a16a1ad532996a62a601'
+LOADED_R2_ARCHIVE='iarl_v1_b0b1_loaded_check_iEpaT9GN.tar.gz'
+LOADED_R2_ARCHIVE_SHA='79dc1fadb29c6e790c841340ca67a29e25bd76d70b5360aef48e9f73803050d4'
+LOADED_R2_PINS={
+    'plan.json':dict(bytes=1997,sha256=LOADED_R2_PRIOR.rsplit('_',1)[1]),
+    'complete.json':dict(bytes=531,sha256='6735b4163e315876549cc71e473dd9a9450e3d40b875f667af4794bac663e166'),
+    'b0_null.json':dict(bytes=803,sha256='c62d3383c2aa4f8c568c6c485aa5beca7ee06a55983632ab7b181407112d59f7'),
+    'directional_report.json':dict(bytes=2564,sha256='886db5c28febebed3f2ad658718f385a57aaf28bc55fb48c067f9d9486778d23')}
+LOADED_R2_NULL_ARMS=('baseline','null_same','null_same_2','null_rotated','null_rotated_2')
+LOADED_R2_SIGNS=tuple(x+'_'+str(i) for i in (1,2) for x in ('pitch_positive','pitch_negative','roll_positive','roll_negative'))
+# New engineering bounds for ONE 20 ms diagnostic only. Calibrated against
+# consumed R1 (largest qpos 1.46e-4, qvel .00787, load .00263 BW, pair force .887 N).
+# Keep original R1 null, historical R4, joint/target and production gates unchanged.
+LOADED_R2_NULL=dict(qpos=2.5e-4,qvel=.015,com=1e-5,loads_bw=.005)
+LOADED_R2_WRENCH=dict(pair_force_n=2.,pair_moment_nm=.8)
+LOADED_R2_SIGNAL_FLOOR=dict(actuator_nm=.01,contact_nm=.01,accel_rad_s2=.1,
+    qvel_rad_s=1e-4,qpos_rad=1e-5,com_toward_m=1e-6,stance_bw=1e-4,shin_bw=1e-4)
+
+
+def loaded_r2_prior(storage,parent,model):
+    """Authenticate consumed R1; the new route does not overwrite or pass it."""
+    base=Path(storage)/LOADED_R2_PRIOR
+    if base.is_dir():
+        need(not base.is_symlink(),'LOADED_R2_PRIOR_PATH')
+        a={}
+        for k in LOADED_R2_PINS:
+            p=base/k
+            need(p.is_file() and not p.is_symlink(),'LOADED_R2_PRIOR_MEMBER')
+            a[k]=p.read_bytes()
+    else:
+        p=Path(storage)/LOADED_R2_ARCHIVE
+        need(p.is_file() and not p.is_symlink(),'LOADED_R2_ARCHIVE_PATH')
+        raw=p.read_bytes()
+        need(digest(raw)==LOADED_R2_ARCHIVE_SHA,'LOADED_R2_ARCHIVE_PIN')
+        a={}
+        with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tar:
+            for m in tar:
+                if m.isdir():continue
+                need(m.isfile() and m.name.split('/')[0] in
+                     (LOADED_R2_PRIOR,LOADED_R2_ARCHIVE[:-7]),'LOADED_R2_ARCHIVE_MEMBER')
+                prefix=LOADED_R2_PRIOR+'/'
+                if m.name.startswith(prefix) and m.name[len(prefix):] in LOADED_R2_PINS:
+                    k=m.name[len(prefix):]
+                    need(k not in a and m.size==LOADED_R2_PINS[k]['bytes'],'LOADED_R2_MEMBER_SIZE')
+                    a[k]=tar.extractfile(m).read()
+    need(set(a)==set(LOADED_R2_PINS) and
+         all(dict(bytes=len(a[k]),sha256=digest(a[k]))==v for k,v in LOADED_R2_PINS.items()),'LOADED_R2_PRIOR_PIN')
+    plan,end,report,null=(json.loads(a[k]) for k in ('plan.json','complete.json','directional_report.json','b0_null.json'))
+    need(plan['schema']=='B3_LOADED_B0_B1_1' and plan['source']=='b2217c7b36ab42ec196c9050c084e9b99949720b'
+         and plan['parent']==parent and plan['model']==model and plan['prior_stop']==LOADED_PRIOR.rsplit('_',1)[1]
+         and end['status']==report['recommended']=='HOLD_B0_NULL' and not null['passed']
+         and end['counts']==report['counts']==dict(prefix=128,b0=96,b1=0) and report['b1']=={}
+         and end['report']==LOADED_R2_PINS['directional_report.json'] and end['null']==LOADED_R2_PINS['b0_null.json']
+         and end['optimizer_updates']==end['new_training_steps']==0 and not end['training_authorized'],'LOADED_R2_PRIOR_SCOPE')
+    return plan
+
+
+def loaded_pair_wrench(z):
+    """Ordered geom pair, sum force and moment about common world origin.
+    Do not compare contact slot IDs; raw contact ordering remains evidence.
+    """
+    geom=z['contact_geom'];active=z['contact_dim3_active'];pos=z['contact_pos'].astype(np.float64)
+    force=z['contact_force_world'].astype(np.float64)
+    need(geom.shape==active.shape+(2,) and pos.shape==force.shape==active.shape+(3,)
+         and active.ndim==3 and np.isfinite(pos).all() and np.isfinite(force).all(),'LOADED_R2_WRENCH_ABI')
+    out={}
+    for t,l in np.ndindex(active.shape[:2]):
+        pairs=geom[t,l][active[t,l]]
+        for pair in np.unique(pairs,axis=0):
+            ix=active[t,l]&np.all(geom[t,l]==pair,axis=-1)
+            f=force[t,l,ix]
+            out[(t,l,*map(int,pair))]=np.concatenate((f.sum(0),np.cross(pos[t,l,ix],f).sum(0)))
+    return out
+
+
+def loaded_r2_observables(z,plant,j,origin):
+    """Signed metrics in original logical lane order."""
+    n=np.arange(len(plant));idx=6*np.asarray(plant)+j;v=idx+6
+    direction=origin-z['pre_com'][0]
+    direction=direction/np.maximum(np.linalg.norm(direction,axis=1,keepdims=True),1e-8)
+    return dict(actuator_nm=z['qfrc_actuator'][0,n,v],contact_nm=z['qfrc_contact'][0,n,v],
+        accel_rad_s2=z['integrated_accel'][0,n,v],qvel_rad_s=z['qvel'][-1,n,v],
+        qpos_rad=z['qpos'][-1,n,idx+7],com_toward_m=np.sum((z['com'][-1]-z['pre_com'][0])*direction,axis=1),
+        stance_bw=z['loads_bw'][-1,n,plant],shin_bw=z['loads_bw'][-1,n,3-np.asarray(plant)])
+
+
+def loaded_r2_null(reps,production,plant,origin):
+    """All ten pairwise null contrasts plus all five production endpoints.
+    Calibration limits are fixed before any R2 observation; no dropping lanes.
+    """
+    need(len(reps)==len(LOADED_R2_NULL_ARMS),'LOADED_R2_NULL_COUNT')
+    a=reps[0];n=len(plant)
+    need(all(np.array_equal(a[k][0],b[k][0]) for b in reps for k in ('pre_qpos','pre_qvel','ctrl'))
+         and all(np.array_equal(a['ctrl'],b['ctrl']) for b in reps)
+         and np.array_equal(a['ctrl'][-1],production['target']),'LOADED_R2_INPUT_IDENTITY')
+    w=[loaded_pair_wrench(z) for z in reps];zero=np.zeros(6)
+    noise={};rows=[];passed=True
+    for i in range(len(reps)):
+        e=loaded_residual({k:reps[i][k][-1] for k in LOADED_R2_NULL},production)
+        ok=all(e[k]<=v for k,v in LOADED_R2_NULL.items())
+        rows.append(dict(a=LOADED_R2_NULL_ARMS[i],b='production_end',max_abs=e,passed=ok));passed &= ok
+        for h in range(i):
+            e=loaded_residual(reps[i],reps[h])
+            # Treat missing contact pair as zero, not as an identity mismatch.
+            err=[w[i].get(k,zero)-w[h].get(k,zero) for k in w[i].keys()|w[h].keys()]
+            ee=np.asarray(err).reshape(-1,6)
+            wr=dict(pair_force_n=float(np.max(np.linalg.norm(ee[:,:3],axis=1),initial=0)),
+                    pair_moment_nm=float(np.max(np.linalg.norm(ee[:,3:],axis=1),initial=0)))
+            ok=all(e[k]<=v for k,v in LOADED_R2_NULL.items()) and all(wr[k]<=v for k,v in LOADED_R2_WRENCH.items())
+            rows.append(dict(a=LOADED_R2_NULL_ARMS[i],b=LOADED_R2_NULL_ARMS[h],max_abs=e,wrench=wr,
+                pair_presence_changes=len(w[i].keys()^w[h].keys()),passed=ok));passed &= ok
+    for name,j in (('pitch',4),('roll',5)):
+        obs=[loaded_r2_observables(z,plant,j,origin) for z in reps]
+        noise[name]={k:np.ptp(np.stack([o[k] for o in obs]).astype(np.float64),axis=0).tolist() for k in obs[0]}
+    return dict(passed=bool(passed),comparisons=rows,per_lane_noise=noise,absolute_input_identity=True,
+                raw_bitwise_not_required=True)
+
+
+def loaded_r2_signal(pairs,null_noise,plant,j,origin,delta,physical_rows):
+    """Two independent signed contrasts, signal > both a floor and 2x null range.
+    Explicitly retain unsafe and low-SNR lanes, without a scientific admission.
+    """
+    need(len(pairs)==len(physical_rows)==2,'LOADED_R2_SIGNED_COUNT')
+    obs=[(loaded_r2_observables(p,plant,j,origin),loaded_r2_observables(m,plant,j,origin)) for p,m in pairs]
+    contrasts=[{k:p[k].astype(np.float64)-m[k].astype(np.float64) for k in p} for p,m in obs]
+    rows=[]
+    for i,h in enumerate(delta):
+        fields={}
+        valid=bool(h>=.001 and all(r[i]['local_valid'] for r in physical_rows))
+        clean=all(r[i]['clean_pair'] for r in physical_rows)
+        for k,floor in LOADED_R2_SIGNAL_FLOOR.items():
+            x,y=(float(o[k][i]) for o in contrasts)
+            noise=float(null_noise[k][i]);threshold=max(floor,2*noise)
+            coherent=bool(x*y>0 and min(abs(x),abs(y))>threshold and abs(x-y)<=max(threshold,.25*max(abs(x),abs(y))))
+            fields[k]=dict(contrast=[x,y],null_range=noise,threshold=threshold,
+                resolved=bool(valid and coherent),clean_resolved=bool(valid and clean and coherent))
+        rows.append(dict(lane=i,pose=i//4+1,local_valid=valid,clean_pair=bool(clean),signals=fields))
+    return rows
+
+
 def loaded_targets(base,previous,lo,hi,plant):
     """Diagnostic target-space symmetric pair, never a production mapping edit."""
     base=np.asarray(base);previous=np.asarray(previous);lo=np.asarray(lo);hi=np.asarray(hi)
@@ -1260,9 +1401,10 @@ def loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,reference):
     from m462_ppo_warmstart_run import sample_gpu
     jax,jp=api['jax'],api['jp'];model=env.mjx_model
     _,old,raw=reference;n=16
+    r2=spec['schema']=='B3_LOADED_B0_B1_R2_1'
     need(spec['controls']==96 and spec['episode_wrapper_horizon']==97 and spec['prefix_controls']==8 and
          spec['snapshot_ticks']==list(LOADED_TICKS) and spec['probe_controls']==1 and
-         spec['dispatched_controls_cap']==352,'LOADED_HORIZON')
+         spec['dispatched_controls_cap']==(544 if r2 else 352),'LOADED_HORIZON')
     need(int(env.n_substeps)==10 and abs(float(model.opt.timestep)-.002)<1e-8 and
          int(model.opt.integrator)==int(mujoco.mjtIntegrator.mjINT_EULER) and
          int(model.opt.cone)==int(mujoco.mjtCone.mjCONE_PYRAMIDAL),'LOADED_PHYSICS_ABI')
@@ -1386,6 +1528,49 @@ def loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,reference):
              'LOADED_SUBSTEP_ABI')
         return z
     nulls={};baselines={};response={};counts=dict(prefix=128,b0=0,b1=0)
+    if r2:
+        perm2=np.roll(lane,7)
+        # Two same-order repetitions and two different rotations; all arms
+        # use the exact same saved input state and compiled kernel.
+        orders=(lane,lane,lane,perm,perm2)
+        for t,(s,h,r) in snap.items():
+            production=read('prefix_%02d.npz'%(t+1));base=production['target']
+            names=['t%d_%s.npz'%(t,k) for k in LOADED_R2_NULL_ARMS]
+            for name,order in zip(names,orders):save(name,evaluate(s,base,order))
+            reps=[read(name) for name in names];counts['b0']+=len(reps)*n
+            origin=np.asarray(s.data.geom_xpos)[lane,np.asarray(env._feet_geom_id)[plant],:2]
+            nulls[str(t)]=loaded_r2_null(reps,production,plant,origin)
+            baselines[t]=reps[0]
+            need(h==state_hash(s),'LOADED_FORK_MUTATION')
+        rt.record(slot/'b0_null.json',dict(tolerances=LOADED_R2_NULL,wrench_tolerances=LOADED_R2_WRENCH,
+            checks=nulls,permutations=[x.tolist() for x in orders],passed=all(x['passed'] for x in nulls.values())))
+        if all(x['passed'] for x in nulls.values()):
+            for t,(s,h,r) in snap.items():
+                a=baselines[t];base=a['ctrl'][0]
+                targets,deltas=loaded_targets(base,r['target'],lo,hi,plant)
+                origin=np.asarray(s.data.geom_xpos)[lane,np.asarray(env._feet_geom_id)[plant],:2]
+                rows={}
+                for name,j in (('pitch',4),('roll',5)):
+                    pairs=[];physical=[]
+                    for rep,order in enumerate((lane,perm),1):
+                        k=name+'_positive';l=name+'_negative'
+                        pf='t%d_%s_%d.npz'%(t,k,rep);mf='t%d_%s_%d.npz'%(t,l,rep)
+                        # Reverse sign execution order on the second repetition.
+                        if rep==1:save(pf,evaluate(s,targets[k],order));save(mf,evaluate(s,targets[l],order))
+                        else:save(mf,evaluate(s,targets[l],order));save(pf,evaluate(s,targets[k],order))
+                        p,m1=read(pf),read(mf);counts['b1']+=2*n;pairs.append((p,m1))
+                        physical.append(loaded_response(a,p,m1,deltas[name],plant,j,m.jnt_range[1:,0],
+                            m.jnt_range[1:,1],origin,dict(com=LOADED_R2_NULL['com'])))
+                    rows[name]=dict(repetitions=physical,paired=loaded_r2_signal(pairs,
+                        nulls[str(t)]['per_lane_noise'][name],plant,j,origin,deltas[name],physical))
+                response[str(t)]=rows
+                need(h==state_hash(s),'LOADED_FORK_MUTATION')
+        need(sum(counts.values())==(544 if response else 288),'LOADED_R2_BUDGET')
+        rt.record(slot/'directional_report.json',dict(recommended='REVIEW_LOADED_RESPONSE' if response else 'HOLD_B0_NULL',
+            b0=nulls,b1=response,counts=counts,raw=files,trace=rt.receipt(slot/'loaded_fork.json'),
+            scientific_acceptance=False,training_authorized=False,optimizer_updates=0,
+            scope='R2 replicated signed physics-only diagnostic; no production changes, no training admission'))
+        return
     for t,(s,h,r) in snap.items():
         # Target is taken from a regular task.step of this very same state,
         # already captured as prefix t+1. No second production rollout.
@@ -1424,10 +1609,11 @@ def loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,reference):
         scope='physics-only fixed-target local fork, not policy outperformance; no reward, PD, or solver change'))
 
 
-def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False):
+def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False, loaded_r2=False):
     """Single frozen native check; separate digest from the historical PPO route."""
     from . import terrain_runtime as rt
-    need(sum((r3,r4,loaded))<=1,'DIRECTION_REVISION')
+    need(sum((r3,r4,loaded,loaded_r2))<=1,'DIRECTION_REVISION')
+    loaded=loaded or loaded_r2
     if r3 or r4 or loaded:
         # Reuse the established terrain bootstrap identity. Check the
         # exact interpreter, overlays, pinned Playground/Brax and env
@@ -1516,13 +1702,24 @@ def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False):
             target_half_delta_rad=.01,minimum_reportable_half_delta_rad=.001,
             lab_timeout_seconds=900,
             physics_only=True,production_reward_unchanged=True,training_authorized=False)
+        if loaded_r2:
+            loaded_r2_prior(rt.STORAGE,spec['parent'],spec['model'])
+            spec.update(schema='B3_LOADED_B0_B1_R2_1',prior_loaded_stop=LOADED_R2_PRIOR.rsplit('_',1)[1],
+                prior_loaded_pins=LOADED_R2_PINS,prior_loaded_archive_sha256=LOADED_R2_ARCHIVE_SHA,
+                arms=list(LOADED_R2_NULL_ARMS+LOADED_R2_SIGNS),
+                directional_controls_cap=544,dispatched_controls_cap=544,
+                b0_tolerances=LOADED_R2_NULL,wrench_tolerances=LOADED_R2_WRENCH,
+                null_permutation_shifts=[0,0,0,1,7],signed_permutation_shifts=[0,1],
+                signed_signal_floors=LOADED_R2_SIGNAL_FLOOR,signal_null_multiplier=2,
+                signed_repeat_relative_tolerance=.25,
+                numerical_scope='all pairwise nulls and production endpoints; aggregate ordered geom-pair force/moment; exact input only')
     raw=rt.canonical(spec);key=digest(raw)
     if digest_arg is None:
         print('B3_DIRECTIONAL_CHECK_PLAN='+raw.decode().strip(),flush=True)
         print('B3_DIRECTIONAL_CHECK_SHA256='+key,flush=True);return
     need(digest_arg==key,'DIRECTION_PLAN_DRIFT')
     need(os.environ.get('JAX_PLATFORMS')=='cuda','DIRECTION_CUDA_AUTHORITY')
-    slot=rt.STORAGE/(('b3_loaded_b0b1_' if loaded else 'b3_directional_r4_' if r4 else 'b3_directional_r3_' if r3 else 'b3_directional_r2_')+key)
+    slot=rt.STORAGE/(('b3_loaded_b0b1_r2_' if loaded_r2 else 'b3_loaded_b0b1_' if loaded else 'b3_directional_r4_' if r4 else 'b3_directional_r3_' if r3 else 'b3_directional_r2_')+key)
     slot.mkdir(mode=0o700)
     rt.write(slot/'plan.json',raw)
     print('B3_DIRECTIONAL_SLOT='+str(slot),flush=True)
@@ -1583,7 +1780,7 @@ def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False):
         rt.record(slot/'complete.json',dict(status=result['recommended'],report=rt.receipt(slot/'directional_report.json'),
             fork=rt.receipt(slot/'loaded_fork.json'),null=rt.receipt(slot/'b0_null.json'),gpu=rt.receipt(slot/'gpu.json'),
             counts=result['counts'],optimizer_updates=0,new_training_steps=0,training_authorized=False))
-        print('B3_LOADED_B0_B1_'+result['recommended']+' ZERO_SGD',flush=True)
+        print(('B3_LOADED_B0_B1_R2_' if loaded_r2 else 'B3_LOADED_B0_B1_')+result['recommended']+' ZERO_SGD',flush=True)
         return
     rt.record(slot/'complete.json',dict(status=result['recommended'],report=rt.receipt(slot/'directional_report.json'),
         trace=rt.receipt(slot/'directional_trace.npz'),gpu=rt.receipt(slot/'gpu.json'),
@@ -1825,6 +2022,10 @@ def directional_native(rt,api,slot,plan,spec,bank,parent,*,loaded_reference=None
 
 
 if __name__=='__main__':
+    if sys.argv[1:]==['--cp3-loaded-b0b1-r2-plan']:
+        cp3_directional_check(loaded_r2=True);sys.exit(0)
+    if len(sys.argv)==3 and sys.argv[1]=='--cp3-loaded-b0b1-r2-check':
+        cp3_directional_check(sys.argv[2],loaded_r2=True);sys.exit(0)
     if sys.argv[1:]==['--cp3-loaded-b0b1-plan']:
         cp3_directional_check(loaded=True);sys.exit(0)
     if len(sys.argv)==3 and sys.argv[1]=='--cp3-loaded-b0b1-check':

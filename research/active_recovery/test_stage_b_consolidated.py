@@ -282,4 +282,85 @@ class LoadedB0B1Test(unittest.TestCase):
         self.assertNotIn('rt.train_recovery',calls)
         self.assertNotIn('task.reset',calls)
 
+class LoadedR2Test(unittest.TestCase):
+    def actual(self):
+        import tarfile,io,json,numpy as np
+        location=os.environ.get('B3_R4_ARCHIVE_DIR')
+        if not location:self.skipTest('retained B0 archive not supplied')
+        with tarfile.open(Path(location)/b.LOADED_R2_ARCHIVE) as t:
+            raw={m.name.rsplit('/',1)[-1]:t.extractfile(m).read() for m in t if m.isfile() and m.name.startswith(b.LOADED_R2_PRIOR+'/')}
+        return json.loads(raw['loaded_fork.json']),{k:dict(np.load(io.BytesIO(v),allow_pickle=False)) for k,v in raw.items() if k.endswith('.npz')},json.loads(raw['plan.json'])
+
+    def test_r2_actual_retained_receipt_and_null(self):
+        import numpy as np
+        f,z,old=self.actual()
+        self.assertEqual(b.loaded_r2_prior(os.environ['B3_R4_ARCHIVE_DIR'],old['parent'],old['model']),old)
+        plane=np.array(f['plant'])
+        for t in (3,7):
+            a,s,r=[z[f't{t}_{k}.npz'] for k in ('baseline','null_same','null_rotated')]
+            prod=z[f'prefix_{t+1:02d}.npz']
+            self.assertFalse(b.loaded_null(a,s,r,prod)['passed'])
+            # Retained run has only 3 arms. Duplicates here are offline
+            # regression of new observable, not fabricated native repeats.
+            receipt=b.loaded_r2_null([a,s,s,r,r],prod,plane,np.tile([1.,0.],(16,1)))
+            self.assertTrue(receipt['passed'],receipt)
+            self.assertEqual(len(receipt['comparisons']),15)
+            self.assertEqual(len(receipt['per_lane_noise']['roll']['qpos_rad']),16)
+            self.assertTrue(receipt['raw_bitwise_not_required'])
+            # Actual 136 N contact-slot reversal must not drive pair-force failure.
+            self.assertLess(max(x['wrench']['pair_force_n'] for x in receipt['comparisons'] if 'wrench' in x),1.)
+
+    def test_r2_reject_large_physical_or_changed_input(self):
+        import numpy as np
+        f,z,_=self.actual();a=z['t3_baseline.npz'];plant=np.array(f['plant']);origin=np.tile([1.,0.],(16,1))
+        prod=z['prefix_04.npz'];changed=copy.deepcopy(a);changed['qvel'][2,1,9]+=.020
+        self.assertFalse(b.loaded_r2_null([a,a,a,a,changed],prod,plant,origin)['passed'])
+        changed=copy.deepcopy(a);changed['ctrl'][0,1,9]+=.001
+        with self.assertRaisesRegex(RuntimeError,'INPUT_IDENTITY'):
+            b.loaded_r2_null([a,a,a,a,changed],prod,plant,origin)
+        changed=copy.deepcopy(a);ix=np.flatnonzero(changed['contact_dim3_active'][0,0])[0]
+        changed['contact_force_world'][0,0,ix,2]+=10.
+        self.assertFalse(b.loaded_r2_null([a,a,a,a,changed],prod,plant,origin)['passed'])
+
+    def test_r2_signal_noise_and_sign_and_safety(self):
+        import numpy as np
+        f,z,_=self.actual();a=z['t3_baseline.npz'];plant=np.array(f['plant']);origin=np.tile([1.,0.],(16,1))
+        lanes=np.arange(16);ix=plant*6+4
+        p=copy.deepcopy(a);m=copy.deepcopy(a)
+        p['qfrc_actuator'][0,lanes,ix+6]+=.2;m['qfrc_actuator'][0,lanes,ix+6]-=.2
+        noise={k:[0.]*16 for k in b.LOADED_R2_SIGNAL_FLOOR}
+        rows=[dict(local_valid=True,clean_pair=True) for _ in lanes]
+        rows[3]['clean_pair']=False
+        noise['actuator_nm'][1]=.3
+        p2=copy.deepcopy(p);m2=copy.deepcopy(m);p2['qfrc_actuator'][0,2,ix[2]+6],m2['qfrc_actuator'][0,2,ix[2]+6]=m['qfrc_actuator'][0,2,ix[2]+6],p['qfrc_actuator'][0,2,ix[2]+6]
+        result=b.loaded_r2_signal([(p,m),(p2,m2)],noise,plant,4,origin,np.full(16,.01),[rows,rows])
+        self.assertTrue(result[0]['signals']['actuator_nm']['clean_resolved'])
+        self.assertFalse(result[1]['signals']['actuator_nm']['resolved'])
+        self.assertFalse(result[2]['signals']['actuator_nm']['resolved'])
+        self.assertTrue(result[3]['signals']['actuator_nm']['resolved'])
+        self.assertFalse(result[3]['signals']['actuator_nm']['clean_resolved'])
+
+    def test_r2_plan_new_digest_no_native(self):
+        import contextlib,io,json,sys,types
+        from unittest.mock import patch
+        from . import terrain_runtime as rt
+        _,_,old=self.actual();location=os.environ['B3_R4_ARCHIVE_DIR']
+        fake=dict(source='new_source',recovery_parent=dict(policy=old['parent']),
+                  cp3_pd=dict(model_sha256=old['model']),b_smoke=dict(lanes=128))
+        boot=types.SimpleNamespace(ssrpc_bootstrap_identity=lambda _: 'test_bootstrap')
+        stream=io.StringIO()
+        with (patch.object(rt,'STORAGE',Path(location)),patch.object(rt,'prepare_native',side_effect=AssertionError),
+              patch.object(b,'cp3_host_check',return_value=fake),
+              patch.dict(sys.modules,{'m463_push_ppo_train':boot}),contextlib.redirect_stdout(stream)):
+            b.cp3_directional_check(loaded_r2=True)
+        lines=stream.getvalue().splitlines();spec=json.loads(lines[0].split('=',1)[1])
+        self.assertEqual(lines[1].split('=',1)[1],b.digest(rt.canonical(spec)))
+        self.assertEqual(spec['schema'],'B3_LOADED_B0_B1_R2_1')
+        self.assertEqual(spec['dispatched_controls_cap'],544)
+        self.assertEqual(128+32*len(spec['arms']),544)
+        self.assertEqual(spec['prior_loaded_stop'],b.LOADED_R2_PRIOR.rsplit('_',1)[1])
+        self.assertFalse(spec['training_authorized'])
+        self.assertEqual(spec['conditional_mixed_smoke_controls'],0)
+
+
 if __name__=='__main__':unittest.main(verbosity=2)
