@@ -1781,3 +1781,7 @@ Continuous MuJoCo CPU test on CP3/PD10. All eight scheduled inverse PD trajector
 ## 2026-12-18 ICT — B1, CP3 and B3 skill comparison
 
 CP3 stabilized on 32/32 asymmetric resets. A5 strict_durable 25/32 versus B1 20/32. Neither recorded original success on those resets. The CP3 durable subset started at 0.588 to 0.600 m with both feet loaded and no shin load. B3_R5 reached at most 0.5612 m on the 16 bridge episodes. This observed separation does not define a required height threshold or prove a basin of attraction.
+
+## 2026-12-18 ICT — B3-R2 CP3 learning preparation
+
+CP3 B3-R2 source prepared. 101 focused CPU tests passed. Eight-lane abstract reset and step trees match in training, mixed evaluation, crouch evaluation and kneel evaluation. No GPU execution, physical rollout or SGD in preparation. Runtime and learning remain unverified.

@@ -1958,3 +1958,7 @@ Source 32dae04253990a689e816cf68e89a601185908a6. Model 740b857f83d386bb3333d0300
 ## 2026-12-18 ICT — B1, CP3 and B3 skill comparison
 
 Source e9269faff395eb8cabceea756a9301dcfe55da53. Inputs B2 confirmation fc607ccc65e5f2af928e5652612e239adbe7689f63d7475d9256a11f962a76c1, diagnostic replay 96b89e11f24aabcce8c3f4945342337fd505c8fb44b363dd514c615e2aa40255, B3 pilot b8d93ed4c318a06bec9610cf68ad60f56620a8764fa8a6d01b776377c70df962. /data/nguyenbui/iarl/b3_skill_egjoU97x.tar.gz SHA256 02557944ceb8b2a2cecf8d22abbd308972300a83d711fcf6e0a0dcb702c730a4. See inventory.txt, check.log, distance.log, episodes.json and method.txt for checkpoint pins and input distinctions.
+
+## 2026-12-18 ICT — B3-R2 CP3 learning preparation
+
+B3-R2 CPU preparation /data/nguyenbui/iarl/b3_r2_prepare_KPV28Jnz, tests3.log and wrapped.log. Generated PPO SHA256 6a93d01a3320adc747058e6905768d79796aee6d7295e6c29bd3fa16f3bd4ca3. CP3 Actor/Critic and normalizer policy e5aa45d274b5b4b0bfd187287613d5bcfba37d86f73f9ff2c9a2dc8efbc2940f from B2 confirmation fc607ccc65e5f2af928e5652612e239adbe7689f63d7475d9256a11f962a76c1. Final launcher digest and plan-only receipt stored with preparation evidence.

@@ -1725,3 +1725,7 @@ CPU dynamics check. Eight matched CP3 bank starts, 147 controls each arm, 23520 
 ## 2026-12-18 ICT — B1, CP3 and B3 skill comparison
 
 Verified original archives and read 160 matched episode rows with reset and measurement traces. Full joint replays diverge from original confirmation trajectories and remain separate. CPU frozen comparisons on 48 retained and 80 reconstructed inputs per Actor. Corrected diagnostic normalizer binding to include privileged_state. Max retained first action difference about 1.17e-6. Initial Actor differences do not establish movement or effective mapped authority. No simulation stepping, GPU, backward or SGD.
+
+## 2026-12-18 ICT — B3-R2 CP3 learning preparation
+
+Extended existing bank reader, sampling, bridge reward, cached history, PPO telemetry and independent side/retention review. Existing R4 factory assertion caught a changed caller shape, corrected by routing transfer through the training branch. Initial direct abstract step omitted wrapper clock. Corrected the fixture to use the actual wrappers. Original lifecycle and frozen physics unchanged. The one-use supervisor runs mixed native smoke before PPO.

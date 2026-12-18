@@ -1646,3 +1646,7 @@ Recorded paired CP3 CPU continuous dynamics failure. No production edits or scie
 ## 2026-12-18 ICT — B1, CP3 and B3 skill comparison
 
 Added held B3-R2 skill-transfer design and indexed historical comparison. Documentation only, reversible by reverting the record commit. No runtime change.
+
+## 2026-12-18 ICT — B3-R2 CP3 learning preparation
+
+B3-R2 source 5834cb574229ae8578c966c6140da2da44b182bf. Reuse CP3 launcher and trainer. Owner-approved experiment change only. No change to the master rules or earlier experiment authority.
