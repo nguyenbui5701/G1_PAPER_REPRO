@@ -978,6 +978,27 @@ class TerrainRecoveryTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'B4_PHYSICAL_MASK'):
             b4_episode_physical(np,a,p,c)
 
+    def test_cp3_transfer_requires_clean_bilateral_support(self):
+        from .terrain_runtime import b4_episode_physical
+        c=dict(scientific_height_window_controls=8,support_minimum_bw=.5,other_ground_cap_bw=.01,
+               physical_excess_tolerance_rad=1e-6)
+        a=np.zeros((8,len(A4_TRACE_FIELDS)),np.float32)
+        p=np.zeros((8,14),np.float32)
+        a[:7,A4_TRACE_FIELDS.index('valid')]=1
+        a[:7,A4_TRACE_FIELDS.index('left_load_bw')]=.5
+        a[1:7,A4_TRACE_FIELDS.index('right_load_bw')]=.5
+        p[:7,1]=1
+        p[0,-1]=.5
+        p[1,-1]=.02
+        p[1,1]=1.02
+        p[4,3]=1
+        a[5,A4_TRACE_FIELDS.index('joint_excess')]=.02
+        report=b4_episode_physical(np,a,p,c,transfer=True)
+        self.assertEqual((report['transfer_controls'],report['longest_transfer'],report['first_transfer']),(3,2,2))
+        p[2,-1]=.2
+        with self.assertRaisesRegex(RuntimeError,'CP3_LOAD_ACCOUNTING'):
+            b4_episode_physical(np,a,p,c,transfer=True)
+
     def test_b4_science_separate_no_automatic_promotion(self):
         from .terrain_runtime import b4_scientific_report
         plan=dict(recovery_eval_repeats=1,eval_horizon=4,eval_episodes=2,
@@ -1001,6 +1022,19 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertTrue(report['all_review_gates_met'])
         self.assertFalse(report['scientific_acceptance'])
         self.assertFalse(report['stage_c_authorized'])
+        for i,r in enumerate(rows):
+            r['mean_slip_mps']=.01
+            r['b4_physical'].update(bilateral_controls=3,transfer_controls=i,longest_transfer=i)
+        pilot=dict(plan,cp3_pd=True)
+        self.assertTrue(b4_scientific_report(rows,pilot)['all_review_gates_met'])
+        for label in ('uphill_retention','downhill_retention'):
+            slope=[dict(r,case=label) for r in rows]
+            slope[1]['tracking_rmse']=[.3,0.,0.]
+            review=b4_scientific_report(slope,dict(pilot,a5_cases=[dict(label=label)]))
+            self.assertFalse(review['cases'][label]['gates']['tracking_retention'])
+            self.assertFalse(review['all_review_gates_met'])
+        rows[1]['b4_physical']['transfer_controls']=0
+        self.assertFalse(b4_scientific_report(rows,pilot)['all_review_gates_met'])
         rows[1]['b4_physical']['fixed_window_height_m']=.4
         self.assertFalse(b4_scientific_report(rows,plan)['all_review_gates_met'])
         rows[1]['b4_physical']['fixed_window_height_m']=.7

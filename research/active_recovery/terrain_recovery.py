@@ -255,10 +255,16 @@ def slope_assignment(xp, n):
            xp.where(bucket<14,-5.,xp.where(bucket<17,10.,-10.)))).astype(xp.float32)
 
 
-def slope_randomizer(jax, xp, original, floor, *, angles=None,recovery=False):
+def slope_randomizer(jax, xp, original, floor, *, angles=None,recovery=False,cp3_pd=None):
     """Compose with the original domain randomizer, not replace it."""
     def randomize(model, rng):
         m,axes=original(model,rng)
+        if cp3_pd is not None:
+            if not recovery or cp3_pd['model_sha256']!=CP3_PD_SHA:raise ValueError('CP3_RANDOMIZER')
+            pd=cp3_pd['pd_correction']
+            ids=xp.asarray(pd['ankle_ids'])
+            m=m.tree_replace({'actuator_gainprm':m.actuator_gainprm.at[...,ids,0].set(pd['kp']),
+                'actuator_biasprm':m.actuator_biasprm.at[...,ids,1].set(-pd['kp']).at[...,ids,2].set(-pd['kd'])})
         n=rng.shape[0]
         # The pinned randomizer writes friction to pair indices 0:2. A
         # compiled whole-body model may sort pairs differently. Reuse its
@@ -1125,7 +1131,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
         crouch_bank=np.asarray([p=='crouch' for p in postures],dtype=bool)
         kneel_bank=np.asarray([p=='kneel' for p in postures],dtype=bool)
         if kneel_learning and recovery_mode=='mixed':
-            if redesign_b1:
+            if cp3_pd is not None:
+                h.require(postures==['kneel']*4 and np.array_equal(bridge_sides,[0,1,0,1]),'CP3_TRAIN_BANK')
+            elif redesign_b1:
                 h.require(postures==['crouch']*(16 if redesign_b2 else 8) and np.all(bridge_sides<0),'REDESIGN_B1_BANK')
             elif b3_support:
                 extra=4 if b_consolidated and len(postures)==16 else 0
@@ -1241,7 +1249,8 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 'TERRAIN_ORIGINAL_MODEL')
             if recovery:
                 if cp3_pd is not None:
-                    h.require(evaluation==(0.,.2) and recovery_mode=='kneel' and b3_support
+                    h.require(((evaluation==(0.,.2) and recovery_mode in ('kneel','upright')) or
+                               (evaluation is None and recovery_mode=='mixed')) and b3_support
                               and not redesign_legacy_bank and not b2_probe_mode,'CP3_BRIDGE_SCOPE')
                 model_receipt=configure_recovery_contact(self,redesign_gain=redesign_gain,cp3_pd=cp3_pd)
                 if cp3_pd is not None:
@@ -1339,7 +1348,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 # Expectations, not exact realized reset counts.
                 k3,k4=jax.random.split(k2)
                 seeded=jax.random.bernoulli(k1,2/3)&flat
-                if redesign_b2:
+                if cp3_pd is not None:
+                    ix=jax.random.randint(k3,(),0,4)
+                elif redesign_b2:
                     seeded=jax.random.bernoulli(k1,14/15)&flat  # keep 5% flat nominal, 25% slope nominal
                     u=jax.random.uniform(k4)
                     ix=jp.where(u<1/7,jax.random.randint(k3,(),0,4),jp.where(u<.5,4+jax.random.randint(k3,(),0,4),8+jax.random.randint(k3,(),0,8)))

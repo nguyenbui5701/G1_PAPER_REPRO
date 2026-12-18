@@ -470,7 +470,7 @@ def cp3_host_check(*,cpu_bridge=False,bridge_check=None):
             raw=a[folder+'/'+meta['name']]
             need(len(raw)==meta['bytes'] and digest(raw)==meta['sha256'],'CP3_CHECKPOINT')
     if bridge_check is not None:
-        need(not cpu_bridge and bridge_check in ('plan','check'),'CP3_MODE')
+        need(not cpu_bridge and bridge_check in ('plan','check','ppo'),'CP3_MODE')
         base=rt.STORAGE/'iarl_v1_cp3_bridge_cXucdTYX'
         receipt=dict(bytes=517,sha256='9cb3eaff4697cc3f44321fa6b785f92ed1871a88caac4b4be5d143e9b20c5c8e')
         result=json.loads(rt.read_pinned(base/'complete.json',receipt))
@@ -496,6 +496,52 @@ def cp3_host_check(*,cpu_bridge=False,bridge_check=None):
             archive_sha256=pin,model=rt.tr.CP3_PD_SHA,bank_receipt=receipt,policy=row['policy'],
             seed=active['eval_seed'],lanes=8,controls=16,episode_length=2,randomization=False,
             training_authorized=False,optimizer_updates=0,gpu_cap_mib=plan['sampled_gpu_mib_cap'])
+        if bridge_check=='ppo':
+            import importlib.util
+            from m463_instrument_brax import _add_m470_fullstate_hooks
+            head=rt.git('rev-parse','HEAD')
+            need(rt.git('branch','--show-current')==rt.BRANCH and
+                 not rt.git('status','--porcelain','--untracked-files=no'),'CP3_SOURCE')
+            native='iarl_v1_cp3_native_e5f10639ef22ef1a73df58a4e225a6ee13fec78b'
+            seal='76d4c31d725029fa948a979646a931ecfdd85efceecec3c409ef5200082b6220'
+            parts=archive_members(rt.STORAGE/(native+'.tar.gz'),seal,native,
+                ('complete.json','worker.json','b_smoke.json','gpu.json','reset.npz','controls.npz'))
+            done,worker,smoke=[json.loads(parts[k+'.json']) for k in ('complete','worker','b_smoke')]
+            need(worker==dict(spec,head=native.split('_')[-1]) and
+                 done['status']=='CP3_NATIVE_BRIDGE_LIFECYCLE_PASS' and smoke['verified_autoresets']==8 and
+                 smoke['controls']==16 and done['optimizer_updates']==0,'CP3_NATIVE_RECEIPT')
+            for obj,key,k in ((done,'worker','worker.json'),(done,'smoke','b_smoke.json'),(done,'gpu','gpu.json'),
+                              (smoke,'reset','reset.npz'),(smoke,'controls_trace','controls.npz')):
+                need(obj[key]==dict(bytes=len(parts[k]),sha256=digest(parts[k])),'CP3_NATIVE_PIN')
+            brax=Path(importlib.util.find_spec('brax').origin).parent/'training/agents/ppo/train.py'
+            raw=brax.read_bytes()
+            need(digest(raw)==plan['brax_train_sha256'],'CP3_BRAX')
+            generated=rt.generated_ppo_source(raw,_add_m470_fullstate_hooks,recovery=True,
+                resume_learning=True,kneel_learning=True,b3_support=True,consolidated=True)
+            cases=[dict(label='bridge_heldout',bounded=True,mode='kneel',bank='bridge_eval.json',seed_group=53)]
+            cases.extend(c for c in plan['a5_cases'] if c['mode']=='upright')
+            need([(c['label'],c['angle']) for c in cases[1:]]==[('flat_retention',0),('uphill_retention',5),
+                 ('downhill_retention',-5)],'CP3_GRADES')
+            history=row['historical_steps']+row['new_training_steps']
+            task=dict(plan['task'],schema='CP3_BRIDGE_PILOT',parent=row['policy']['name'],
+                      policy_sha256=row['policy']['sha256'],fullstate_sha256=row['fullstate']['sha256'],
+                      historical_steps=history,optimizer_policy='fresh Adam',proposed_rollouts_per_stage=5,
+                      proposed_steps_per_stage=PILOT,slope_eval_deg=[0,5,-5])
+            need([task[k] for k in ('envs','unroll','minibatch_lanes','minibatches','epochs',
+                 'steps_per_rollout','updates_per_rollout')]==[8192,32,1024,8,5,262144,40],'CP3_TASK')
+            active.update({k:plan[k] for k in ('b3_contract','b2_prior','b2_r3_evidence','gait_contract',
+                'gait_cycle','b_smoke','eval_horizon','entropy_cost','sampled_gpu_mib_cap','deadline_seconds',
+                'free_reserve_bytes','output_cap_bytes','log_cap_bytes','training_eval_envs')})
+            active.update(schema=rt.CP3_SCHEMA,source=head,cp3_pd=pd,native_archive_sha256=seal,
+                parent_archive_sha256=pin,recovery_parent=row,history_steps=history,task=task,
+                cp3_bank_dir=str(base),b_retained=dict(banks=result['banks'],cpu_receipt=receipt),
+                r4_generated_sha256=digest(generated.encode()),new_training_steps_cap=PILOT,expected_adam_updates=200,
+                checkpoint_rollouts=[5],training_eval_count=2,training_resets_per_eval=0,train_seed=2603181,
+                eval_seed=2603182,flat_seeded_probability=2/3,policies=['CP3','B3_R5'],a5_cases=cases,
+                recovery_modes=[c['mode'] for c in cases],balanced_bank_repeats=True,recovery_eval_repeats=16,
+                eval_episodes=128,eval_dispatched_controls_cap=76800,automatic_promotion=False,
+                b4_contract={k:v for k,v in plan['b4_contract'].items() if 'probe' not in k and k!='required_anchored_controls'})
+            return active
         print(rt.canonical(spec).decode(),flush=True)
         if bridge_check=='plan':return
         slot=Path(os.environ['CP3_CHECK_DIR']).resolve()
