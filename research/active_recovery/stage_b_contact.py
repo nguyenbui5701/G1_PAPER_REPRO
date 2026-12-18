@@ -883,7 +883,202 @@ def r2_merit(row,origin,p,phase):
     return float(score)
 
 
-def r2_run(cm,state,plant,*,reference_initial=None):
+# R3 diagnostic only. Native integration replaces the constant-acceleration
+# surrogate; retain R2's original implementation and physical gates.
+R3_SCHEMA='B3_CONTACT_CPU_R3'
+R3_OUTER='iarl_v1_b3_contact_r2_outer_check_qeAPaWtz.tar.gz'
+R3_R2_SOURCE='b209bb6a0bf48aecbd688abb665dbecc208ac523'
+R3_R2_BLOB='1ed9b724d41faabe4c3045af0feb28aa4a949a58'
+R3_BRAKE_SECONDS=.04
+R3_EPS_RETRY=.012
+R3_LEX_TOL=1e-7
+R3_RESPONSE_FLOOR=1e-8 # normalized feature change, not a physical gate
+R3_MAX_PREVIEW=3*R2_MAX_MAIN
+R3_MAX_LINEAR=60*R2_MAX_MAIN # baseline + identical null + 29 + optional 29
+R3_MAX_LINEAR_SUBSTEPS=R3_MAX_LINEAR*SUBSTEPS
+
+
+def r3_features(origin,current,plant,phase,rows,limits):
+    """Common actual substep prefix; all features are upper-bound residuals.
+    CoM direction is measured both in fixed and moving stance frames, in
+    world axes, not inferred from pelvis/root velocity. Speed is the final
+    actual 2ms finite difference of distance. The braking envelope is
+    deliberately anticipatory, a linear proposal, not a hard native gate."""
+    p=plant;f=1-p
+    a=np.asarray([r['qpos'][7:] for r in rows]);v=np.asarray(rows[-1]['qvel'][6:])
+    end=rows[-1];prev=rows[-2] if len(rows)>1 else current
+    lo,hi=limits
+    values=[];goals=[];scales=[];groups=[]
+    def add(val,goal,scale,group):
+        val=np.atleast_1d(val).ravel()
+        for dst,x in ((values,val),(goals,goal),(scales,scale),(groups,group)):
+            dst.extend(np.broadcast_to(x,val.shape).tolist())
+    # P0: actual range margin and anticipatory stopping margin. Infeasible
+    # linear constraints are prioritized via slack, never safety waivers.
+    add(a.max(0),hi-.0015,.002,0);add(-a.min(0),-lo-.0015,.002,0)
+    brake=a[-1]+R3_BRAKE_SECONDS*v
+    add(brake,hi-.0015,.004,0);add(-brake,-lo-.0015,.004,0)
+    add(-min(r['ground_gap'] for r in rows),GATES['contact_penetration_m'],.001,0)
+    add(-min(r['forbidden_gap'] for r in rows),0.,.001,0)
+    add(max(np.linalg.norm(r['foot'][p,:2]-origin['foot'][p,:2]) for r in rows),GATES['stance_slip_m'],.001,0)
+    add(-min(r['loads'][:4].sum() for r in rows),-GATES['support_bw'],.05,0)
+    # P1: first brake outward momentum, then seek inward velocity. Inward
+    # velocity is capped separately (avoid pursuing an unbounded speed).
+    def dist(r,live):
+        foot=r['foot'][p,:2] if live else origin['foot'][p,:2]
+        return float(np.linalg.norm(r['com'][:2]-foot))
+    dt=float(end['time']-prev['time'])
+    need(abs(dt-.002)<1e-9,'R3_FEATURE_CLOCK')
+    for live in (False,True):
+        d0=dist(current,live);de=dist(end,live)
+        speed=(de-dist(prev,live))/dt
+        desired=min(.12,3*d0)
+        add(speed,-desired,.05,1)
+        add(-speed,.18,.05,1)
+        add(de-d0,0.,.001,1)
+    # P2: only optimize load after locking each P0/P1 residual.
+    add(-end['loads'][p],-min(.90,origin['loads'][p]+.05),.05,2)
+    add(end['loads'][2+f],max(0.,origin['loads'][2+f]-.05),.05,2)
+    # P3: no shin lift objective until actual ordered transfer, still
+    # maintained at the current state (not a sticky historical flag).
+    maintained=all(dist(origin,live)-dist(current,live)>=GATES['transfer_m'] for live in (False,True))
+    maintained=maintained and current['loads'][p]-origin['loads'][p]>=GATES['transfer_bw']
+    lift=bool(phase and maintained)
+    add(-end['gap'][f],-.004,.002,3 if lift else -1)
+    add(end['loads'][2+f],GATES['shin_unload_bw'],.05,3 if lift else -1)
+    return tuple(np.asarray(x,float) for x in (values,goals,scales,groups))
+
+
+def r3_solve_linear(base,jac,lo,hi,goals,scales,groups):
+    """Lexicographic LP with per-row locks, not weighted goal swapping.
+    An achieved upper-bound violation is locked before a lower tier can
+    act; satisfied constraints remain satisfied. Last LP minimizes L1
+    target motion without worsening any previous tier."""
+    from scipy.optimize import linprog
+    J=jac/scales[:,None];b=(base-goals)/scales;n=len(lo)
+    z=np.clip(np.zeros(n),lo,hi);A=[];B=[];stages=[]
+    need(np.isfinite(J).all() and np.isfinite(b).all(),'R3_LP_FINITE')
+    bounds=list(zip(lo,hi))
+    for level in range(4):
+        ix=np.flatnonzero(groups==level)
+        if not len(ix):continue
+        mat=np.c_[J[ix],-np.ones(len(ix))]
+        if A:mat=np.vstack([np.c_[np.asarray(A),np.zeros(len(A))],mat])
+        rhs=np.r_[B,-b[ix]]
+        res=linprog(np.r_[np.zeros(n),1.],A_ub=mat,b_ub=rhs,bounds=bounds+[(0,None)],method='highs')
+        if not res.success:
+            return z,dict(solver_success=False,failed_level=level,stages=stages)
+        z=res.x[:n];r=b[ix]+J[ix]@z
+        # Keep each row's attained upper-bound, not only sum/max slack.
+        A.extend(J[ix]);B.extend(np.maximum(r,0.)-b[ix]+R3_LEX_TOL)
+        stages.append(dict(level=level,max_violation=float(np.maximum(r,0).max()),
+            sum_violation=float(np.maximum(r,0).sum())))
+    # Minimal target motion within all lexicographic locks.
+    eye=np.eye(n);mat=np.vstack([np.c_[np.asarray(A),np.zeros((len(A),n))],
+        np.c_[eye,-eye],np.c_[-eye,-eye]])
+    res=linprog(np.r_[np.zeros(n),np.ones(n)],A_ub=mat,b_ub=np.r_[B,np.zeros(2*n)],
+        bounds=bounds+[(0,None)]*n,method='highs')
+    if res.success:z=res.x[:n]
+    need(np.isfinite(z).all() and np.all(z>=lo-1e-8) and np.all(z<=hi+1e-8)
+         and np.all(np.asarray(A)@z<=np.asarray(B)+1e-7),'R3_LP_LOCK')
+    return z,dict(solver_success=bool(res.success),stages=stages)
+
+
+def r3_proposal(cm,d,scratch,snapshot,origin,plant,phase,anchor):
+    prev=d.ctrl.copy();lo,hi=r2_bounds(cm,prev,anchor);current=r2_readback(cm,d)
+    limits=cm.m.jnt_range[1:].T
+    controls=0;substeps=0
+    def evaluate(u):
+        nonlocal controls,substeps
+        r2_restore(cm,scratch,snapshot);rows=r2_interval(cm,scratch,u,origin,plant)
+        controls+=1;substeps+=len(rows)
+        return rows,r2_snapshot(cm,scratch)[1]
+    base,base_state=evaluate(prev);null,null_state=evaluate(prev)
+    exact=len(base)==len(null) and all(np.array_equal(a[k],b[k]) for a,b in zip(base,null) for k in a)
+    exact=exact and np.array_equal(base_state,null_state)
+    info=dict(phase=phase,linear_null_exact=bool(exact),response_trials=[])
+    def finish(target,raw,reason=None):
+        return target,dict(info,linear_controls=controls,linear_substeps=substeps,
+                           forward_calls=substeps,response_hold=reason),raw
+    if not exact:return finish(prev,None,'HOLD_LINEAR_NULL')
+    for eps in (R2_EPS,R3_EPS_RETRY):
+        probes=[];steps=np.zeros(29)
+        for j in range(29):
+            plus=min(eps,hi[j]-prev[j]);minus=min(eps,prev[j]-lo[j])
+            step=plus if plus>=minus else -minus
+            if abs(step)<1e-8:continue
+            u=prev.copy();u[j]+=step
+            samples,_=evaluate(u);probes.append((j,samples));steps[j]=step
+        # A probe that hits a physical gate early is NEVER integrated past
+        # its first failed substep. Compare a shared actual time prefix.
+        common=min([len(base)]+[len(x) for _,x in probes])
+        vals,goals,scales,groups=r3_features(origin,current,plant,phase,base[:common],limits)
+        J=np.zeros((len(vals),29));durations=np.zeros(29,dtype=int)
+        actuator_delta=np.zeros((29,29));velocity_delta=np.zeros((29,35));com_delta=np.zeros((29,3))
+        probe_clean=np.zeros(29,bool)
+        for j,samples in probes:
+            fv,fg,fs,gg=r3_features(origin,current,plant,phase,samples[:common],limits)
+            need(np.array_equal(fg,goals) and np.array_equal(fs,scales) and np.array_equal(gg,groups),'R3_FEATURE_ABI')
+            J[:,j]=(fv-vals)/steps[j];durations[j]=len(samples)
+            actuator_delta[j]=samples[common-1]['actuator']-base[common-1]['actuator']
+            velocity_delta[j]=samples[common-1]['qvel']-base[common-1]['qvel']
+            com_delta[j]=samples[common-1]['com']-base[common-1]['com']
+            probe_clean[j]=len(samples)==SUBSTEPS and all(r['clean'] for r in samples)
+        active=groups>=0
+        # Check actual perturbation signal in normalized units. An all-zero
+        # matrix is NOT evidence that the actuators have no authority.
+        responses=abs(J*steps/scales[:,None])
+        response=float(np.max(responses[active]))
+        com_response=float(np.max(responses[groups==1]))
+        info['response_trials'].append(dict(fd_rad=eps,common_substeps=common,
+            response_norm=response,com_response_norm=com_response,actuator_delta_nm=float(abs(actuator_delta).max())))
+        info.update(fd_rad=eps,common_substeps=common,linear_rank=int(np.linalg.matrix_rank(J[active]/scales[active,None])),
+                    response_norm=response,com_response_norm=com_response,baseline_substeps=len(base))
+        raw=dict(baseline=vals,jacobian=J,goals=goals,scales=scales,kinds=groups,
+                 probe_steps=steps,probe_substeps=durations,delta=np.zeros(29),common_substeps=common,
+                 probe_actuator_delta=actuator_delta,probe_qvel_delta=velocity_delta,probe_com_delta=com_delta,
+                 probe_clean=probe_clean)
+        if response>R3_RESPONSE_FLOOR and com_response>R3_RESPONSE_FLOOR:break
+    if response<=R3_RESPONSE_FLOOR:return finish(prev,raw,'HOLD_RESPONSE_UNOBSERVABLE')
+    # When CoM has no observable response even with the wider probe, do
+    # not let a lower-tier load objective stand in for controllability.
+    solve_groups=groups.copy()
+    if com_response<=R3_RESPONSE_FLOOR:solve_groups[solve_groups>1]=-1
+    info['lower_tiers_disabled']=bool(com_response<=R3_RESPONSE_FLOOR)
+    delta,solver=r3_solve_linear(vals,J,lo-prev,hi-prev,goals,scales,solve_groups)
+    info.update(solver,max_delta_rad=float(abs(delta).max()))
+    raw['delta']=delta
+    if not solver['solver_success']:return finish(prev,raw,'HOLD_HIERARCHICAL_SOLVER')
+    return finish(np.clip(prev+delta,lo,hi),raw)
+
+
+def r3_preview_key(origin,current,p,phase,rows,limits):
+    b,g,s,levels=r3_features(origin,current,p,phase,rows,limits)
+    e=np.maximum((b-g)/s,0.)
+    # Actual physics gates are evaluated separately. Use deterministic
+    # lexicographic max then sum per tier; no cross-tier trade.
+    key=[]
+    for k in range(4):
+        x=e[levels==k]
+        key.extend((float(x.max()),float(x.sum())) if len(x) else (0.,0.))
+    return tuple(key),e,levels
+
+
+def r3_better(candidate,incumbent):
+    # Lexicographic tiers, with per-row protections on all higher tiers.
+    # A real viability improvement may justify a temporary outward CoM;
+    # load improvement alone must never purchase a worse CoM metric.
+    key,e,levels=candidate;old,oe,_=incumbent
+    for level in range(4):
+        ix=levels==level
+        if not np.any(ix):continue
+        a=np.asarray(key[2*level:2*level+2]);b=np.asarray(old[2*level:2*level+2])
+        if np.any(e[ix]>oe[ix]+R3_LEX_TOL):return False
+        if np.any(a<b-R3_LEX_TOL):return True
+    return False
+
+
+def r2_run(cm,state,plant,*,reference_initial=None,r3=False):
     d,first=cm.initial(state);origin=r2_readback(cm,d)
     if reference_initial is not None:
         for k in ('qpos','qvel','ctrl','com','loads','gap','foot','foot_gap'):
@@ -893,18 +1088,34 @@ def r2_run(cm,state,plant,*,reference_initial=None):
     rows=[origin];subs=[];previews=[];decisions=[];linear=[]
     counts=dict(main_controls=0,main_substeps=0,preview_controls=0,preview_substeps=0,linear_forward=0)
     scratch=cm.mj.MjData(cm.m);fkdata=cm.mj.MjData(cm.m)
+    if r3:counts.update(linear_controls=0,linear_substeps=0)
     status='HOLD_START' if not admitted else 'HOLD_HORIZON';phase=0
     for t in range(R2_HORIZON if admitted else 0):
         snapshot=r2_snapshot(cm,d);prev=d.ctrl.copy()
         if t==0:target=state[2].copy();info=dict(phase=0,forward_calls=0,first_anchor=True)
         else:
-            target,info,raw=r2_proposal(cm,d,scratch,fkdata,snapshot,origin,p,phase,state[2])
-            linear.append(dict(raw,control=t+1));counts['linear_forward']+=info['forward_calls']
+            if r3:
+                target,info,raw=r3_proposal(cm,d,scratch,snapshot,origin,p,phase,state[2])
+                counts['linear_controls']+=info['linear_controls'];counts['linear_substeps']+=info['linear_substeps']
+            else:target,info,raw=r2_proposal(cm,d,scratch,fkdata,snapshot,origin,p,phase,state[2])
+            if raw is not None:linear.append(dict(raw,control=t+1))
+            counts['linear_forward']+=info['forward_calls']
+            if r3 and info['response_hold']:
+                need(np.array_equal(snapshot[1],r2_snapshot(cm,d)[1]),'R3_MAIN_STATE_CHANGED')
+                decisions.append(dict(info,control=t+1,previews=[]));status=info['response_hold'];break
         accepted=None;best=-np.inf;current_merit=r2_merit(rows[-1],origin,p,phase)
         decision=dict(info,control=t+1,previews=[],current_merit=current_merit)
         # Deterministic bounded backtracking, not another exploratory sweep.
         # First anchor is exact; no duplicate preview if targets identical.
-        for attempt,u in enumerate((target,prev+.5*(target-prev)) if t and not np.array_equal(target,prev) else (target,)):
+        if r3:
+            # Same-time anchor hold is always the first actual comparator
+            # (unless this is the mandated first anchor control).
+            candidates=[prev] if t else [target]
+            for u in (target,prev+.5*(target-prev)) if t else ():
+                if not any(np.array_equal(u,x) for x in candidates):candidates.append(u)
+            best_key=None
+        else:candidates=(target,prev+.5*(target-prev)) if t and not np.array_equal(target,prev) else (target,)
+        for attempt,u in enumerate(candidates):
             lo,hi=r2_bounds(cm,prev,state[2])
             need(np.all(u>=lo-1e-9) and np.all(u<=hi+1e-9),'R2_APPLIED_BOUNDS')
             r2_restore(cm,scratch,snapshot)
@@ -917,9 +1128,16 @@ def r2_run(cm,state,plant,*,reference_initial=None):
                 peak_joint_excess_rad=float(max(r['joint_excess'] for r in pred))))
             merit=r2_merit(pred[-1],origin,p,phase)
             decision['previews'][-1]['merit']=merit
-            if good and merit>best:
-                best=merit;accepted=(u,pred,r2_snapshot(cm,scratch));decision['selected_attempt']=attempt
-            if good and merit>=current_merit:break
+            if r3:
+                if good:
+                    score=r3_preview_key(origin,rows[-1],p,phase,pred,cm.m.jnt_range[1:].T)
+                    decision['previews'][-1].update(hierarchy=list(score[0]),residuals=score[1].tolist())
+                    if best_key is None or r3_better(score,best_key):
+                        best_key=score;accepted=(u,pred,r2_snapshot(cm,scratch));decision['selected_attempt']=attempt
+            else:
+                if good and merit>best:
+                    best=merit;accepted=(u,pred,r2_snapshot(cm,scratch));decision['selected_attempt']=attempt
+                if good and merit>=current_merit:break
         decisions.append(decision)
         need(np.array_equal(snapshot[1],r2_snapshot(cm,d)[1]),'R2_MAIN_STATE_CHANGED')
         if accepted is None:status='HOLD_NATIVE_PREVIEW';break
@@ -938,12 +1156,112 @@ def r2_run(cm,state,plant,*,reference_initial=None):
         trace=r2_trace(rows,subs);phase,gate=r2_phase(trace,p)
         if phase==2:status='REVIEW_TRANSFER_CLEARANCE';break
     trace=r2_trace(rows,subs);phase,gate=r2_phase(trace,p)
-    if status=='HOLD_MAIN_PREVIEW_PARITY':phase=0
+    if status=='HOLD_MAIN_PREVIEW_PARITY' or (r3 and status in ('HOLD_LINEAR_NULL','HOLD_RESPONSE_UNOBSERVABLE','HOLD_HIERARCHICAL_SOLVER')):phase=0
     if 'sub_foot' in trace and gate['max_slip_m']>GATES['stance_slip_m']:phase=0
     return trace,previews,linear,dict(status=status,phase=phase,gate=gate,counts=counts,decisions=decisions)
 
 
-def r2_plan(ctx,boot,launcher,r1):
+def r3_attribution(trace,p):
+    """Equal-time physical summaries, not matched post-intervention states."""
+    f=1-p
+    fixed=np.linalg.norm(trace['com'][:,:2]-trace['foot'][0,p,:2],axis=1)
+    live=np.linalg.norm(trace['com'][:,:2]-trace['foot'][:,p,:2],axis=1)
+    fixed=fixed-fixed[0];live=live-live[0]
+    approach=(np.diff(fixed)<0)&(np.diff(live)<0)
+    # Only observed intervals; zero controls cannot be a success.
+    return dict(fixed_recession_m=fixed.tolist(),live_recession_m=live.tolist(),
+        stance_bw=trace['loads'][:,p].tolist(),free_shin_bw=trace['loads'][:,2+f].tolist(),
+        free_shin_gap_m=trace['gap'][:,f].tolist(),approach_controls=int(approach.sum()),
+        first_approach_control=int(np.flatnonzero(approach)[0]+1) if approach.any() else None,
+        peak_recession_m=float(max(fixed.max(),live.max())))
+
+
+def r3_read_r2(storage,r1):
+    """Read the owner R2 outer archive in place, never run R2 again.
+
+    The original archive is not available to SA at source review. The exact
+    archive hash and independently reconstructed counts are bound into the
+    new Owner plan; the reader rejects false/partial/mismatched receipts.
+    """
+    path=Path(storage)/R3_OUTER
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size<128*1024**2,'R3_R2_OUTER')
+    outer=path.read_bytes()
+    def members(blob):
+        out={}
+        with tarfile.open(fileobj=io.BytesIO(blob),mode='r:gz') as t:
+            for m in t:
+                if m.isdir():continue
+                pp=Path(m.name)
+                need(m.isfile() and not pp.is_absolute() and '..' not in pp.parts and m.name not in out
+                     and m.size<64*1024**2 and sum(map(len,out.values()))+m.size<256*1024**2,'R3_R2_MEMBER')
+                out[m.name]=t.extractfile(m).read()
+        return out
+    first=members(outer);prefix=path.name[:-7]+'/'
+    need(first.get(prefix+'outer_status.txt')==b'worker_rc=0\ntee_rc=0\n'
+         and bool(first.get(prefix+'console.log')) and prefix+'outer_error.txt' not in first,'R3_R2_OUTER_STATUS')
+    inners=[n for n in first if n.startswith('iarl_v1_b3_contact_r2_cpu_check_') and n.endswith('.tar.gz') and '/' not in n]
+    need(len(inners)==1,'R3_R2_INNER')
+    inner=members(first[inners[0]])
+    plans=[n for n in inner if n.startswith('b3_contact_cpu_r2_') and n.endswith('/plan.json')]
+    need(len(plans)==1,'R3_R2_PLAN')
+    slot=plans[0].split('/')[0];files={n[len(slot)+1:]:v for n,v in inner.items() if n.startswith(slot+'/')}
+    plan,report,end=(json.loads(files[k]) for k in ('plan.json','contact_report.json','complete.json'))
+    need(slot=='b3_contact_cpu_r2_'+pin(files['plan.json'])['sha256'] and plan['schema']==R2_SCHEMA
+         and plan['prior_contact']==R1_DIGEST and plan['model']==tr.CP3_PD_SHA
+         and plan['parent']==r1[0]['parent'] and plan['bootstrap']==r1[0]['bootstrap']
+         and plan['source']==R3_R2_SOURCE
+         and rt.git('rev-parse',plan['source']+':research/active_recovery/stage_b_contact.py')==R3_R2_BLOB
+         and end['report']==pin(files['contact_report.json'])
+         and report['status']==end['status']=='HOLD_CPU_TRANSFER_CLEARANCE'
+         and end['optimizer_updates']==report['optimizer_updates']==report['native_mjx_controls']==report['new_training_steps']==0
+         and not report['training_authorized'] and not end['training_authorized']
+         and not report['full_recovery'] and not report['curriculum_installed'],'R3_R2_SCOPE')
+    expected=dict(main_controls=124,main_substeps=1240,preview_controls=238,preview_substeps=2336,linear_forward=3720)
+    need(report['counts']==end['counts']==expected,'R3_R2_COUNTS')
+    raw=report['raw']
+    expected_raw={'model.json','geometry_abi.json'}|{f'lane{i}_{tag}' for i in DISCOVERY for tag in (
+        'online.npz','online_preview.npz','online_linear.npz','online_decisions.json','decision.json')}
+    need(set(raw)==expected_raw and len(raw)==22 and all(Path(k).name==k and k in files and pin(files[k])==v for k,v in raw.items()),'R3_R2_RAW')
+    def npz(name):
+        with np.load(io.BytesIO(files[name]),allow_pickle=False) as z:out={k:z[k] for k in z.files}
+        need(all(np.isfinite(x).all() for x in out.values()),'R3_R2_FINITE')
+        return out
+    aggregate={k:0 for k in expected};zeros=[];parity=0;trajectories={}
+    need([row['lane'] for row in report['rows']]==list(DISCOVERY),'R3_R2_LANES')
+    for row in report['rows']:
+        i=row['lane'];base=f'lane{i}_online'
+        trace,preview,linear=(npz(base+x+'.npz') for x in ('','_preview','_linear'))
+        decisions=json.loads(files[base+'_decisions.json'])
+        c=row['online']['counts'];phase,gate=r2_phase(trace,row['plant'])
+        need(phase==row['online']['phase']==row['replicated_phase']==0 and gate==row['online']['gate']
+             and row['online']['status']=='HOLD_NATIVE_PREVIEW'
+             and row['online']['decision_pin']==pin(files[base+'_decisions.json'])
+             and c['main_controls']==len(trace['qpos'])-1
+             and c['main_substeps']==len(trace['sub_qpos'])==c['main_controls']*SUBSTEPS
+             and c['preview_substeps']==len(preview['qpos'])
+             and c['preview_controls']==sum(len(d['previews']) for d in decisions)
+             and c['linear_forward']==sum(d['forward_calls'] for d in decisions)
+             and np.all(trace['clean']) and np.all(trace['sub_clean']),'R3_R2_TRACE')
+        for k in ('qpos','qvel','ctrl','com','loads','foot','gap','foot_gap'):
+            h=r1[2][i][1];need(np.array_equal(trace[k][0],h[k][0]) and np.array_equal(trace[k][1],h[k][1]),'R3_R2_ANCHOR_'+k)
+        jac=linear['jacobian'];need(jac.ndim==3 and jac.shape[1:]==(230,29),'R3_R2_JAC_ABI')
+        zeros.extend([i//4+1,int(t)] for t in linear['control'][np.all(jac==0,axis=(1,2))])
+        for d in decisions:
+            if d.get('main_preview_exact') is not True:continue
+            t=d['control']
+            a=trace['sub_control']==t;b=(preview['control']==t)&(preview['attempt']==d['selected_attempt'])
+            need(int(a.sum())==int(b.sum())==SUBSTEPS and all(
+                 np.array_equal(trace['sub_'+k][a],preview[k][b]) for k in preview if k not in ('control','attempt')),'R3_R2_PARITY_READBACK')
+            parity+=1
+        trajectories[str(i)]=r3_attribution(trace,row['plant'])
+        for k,v in c.items():aggregate[k]+=v
+    need(aggregate==expected and parity==124 and zeros==[[3,20],[3,33],[4,11],[4,14],[4,24],[4,46]],'R3_R2_REVIEW_MISMATCH')
+    return dict(outer=pin(outer),inner=pin(first[inners[0]]),plan=pin(files['plan.json']),
+                report=pin(files['contact_report.json']),source=plan['source'],counts=aggregate,
+                zero_jacobian_controls=zeros,main_preview_exact=parity,raw_pins=22,trajectories=trajectories)
+
+
+def r2_plan(ctx,boot,launcher,r1,*,r3_receipt=None):
     prior,pd,data=r1
     spec=make_plan(ctx,boot,launcher)
     need(boot==prior['bootstrap'],'R2_BOOTSTRAP_DRIFT')
@@ -957,29 +1275,53 @@ def r2_plan(ctx,boot,launcher,r1):
         prediction_seconds=list(R2_PREDICT),max_solver_nfev=R2_SOLVER_NFEV,
         scope='CPU closed-loop native solver response, short-horizon transfer/clearance only; no policy, mapping change or standing claim')
     for k in ('knots','max_fk_calls_per_knot','max_nfev'):spec.pop(k)
+    if r3_receipt is not None:
+        spec.update(schema=R3_SCHEMA,prior_r2=r3_receipt,max_preview=R3_MAX_PREVIEW,
+            max_controls=R2_MAX_MAIN+R3_MAX_PREVIEW,max_substeps=(R2_MAX_MAIN+R3_MAX_PREVIEW)*SUBSTEPS,
+            max_linear_controls=R3_MAX_LINEAR,max_linear_substeps=R3_MAX_LINEAR_SUBSTEPS,
+            max_native_linear_forward=R3_MAX_LINEAR_SUBSTEPS,max_fk_forecasts=0,
+            prediction_seconds=[DT],brake_seconds=R3_BRAKE_SECONDS,fd_retry_rad=R3_EPS_RETRY,
+            lex_tol=R3_LEX_TOL,response_floor=R3_RESPONSE_FLOOR,
+            hierarchy=['joint_contact_viability','fixed_live_com_velocity_and_distance','stance_load','maintained_shin_release'],
+            scope='CPU-only same-full-state native substep response; no Actor, mapping, training or standing claim')
+        spec.pop('max_solver_nfev')
     return spec
 
 
-def r2_execute(ctx,r1,slot):
+def r2_execute(ctx,r1,slot,*,r3_receipt=None):
     plan,pd,_,z,_=ctx;_,oldpd,data=r1
     need(pd==oldpd,'R2_MODEL_ANCESTRY')
     r2_validate_starts(z,data)
     mj,m=load_model(plan,pd);cm=ContactModel(mj,m)
     rows=[];pins={};counts=dict(main_controls=0,main_substeps=0,preview_controls=0,preview_substeps=0,linear_forward=0)
+    r3=r3_receipt is not None
+    if r3:
+        counts.update(linear_controls=0,linear_substeps=0)
+        pins['prior_r2.json']=rt.record(slot/'prior_r2.json',r3_receipt)
     pins['model.json']=rt.record(slot/'model.json',pd)
     pins['geometry_abi.json']=rt.record(slot/'geometry_abi.json',dict(ground_ids=cm.ground.tolist(),
         ground_names=[mj.mj_id2name(m,mj.mjtObj.mjOBJ_GEOM,int(i)) for i in cm.ground],
         joint_names=[mj.mj_id2name(m,mj.mjtObj.mjOBJ_JOINT,i) for i in range(1,m.njnt)]))
     def run(i,label,ref=None):
-        trace,pre,linear,report=r2_run(cm,run_start(z,i),int(z['initial_plant'][i]),reference_initial=ref)
+        trace,pre,linear,report=r2_run(cm,run_start(z,i),int(z['initial_plant'][i]),reference_initial=ref,r3=r3)
         for key,val in report['counts'].items():counts[key]+=val
-        need(counts['main_controls']<=R2_MAX_MAIN and counts['preview_controls']<=R2_MAX_PREVIEW
-             and counts['main_substeps']<=R2_MAX_MAIN*SUBSTEPS and counts['preview_substeps']<=R2_MAX_PREVIEW*SUBSTEPS
-             and counts['linear_forward']<=R2_MAX_FORWARD,'R2_BUDGET')
+        pcap=R3_MAX_PREVIEW if r3 else R2_MAX_PREVIEW
+        need(counts['main_controls']<=R2_MAX_MAIN and counts['preview_controls']<=pcap
+             and counts['main_substeps']<=R2_MAX_MAIN*SUBSTEPS and counts['preview_substeps']<=pcap*SUBSTEPS
+             and counts['linear_forward']<=(R3_MAX_LINEAR_SUBSTEPS if r3 else R2_MAX_FORWARD),'R2_BUDGET')
+        if r3:need(counts['linear_controls']<=R3_MAX_LINEAR and counts['linear_substeps']==counts['linear_forward'],'R3_LINEAR_BUDGET')
         name=f'lane{i}_{label}'
         pins[name+'.npz']=save_npz(slot,name+'.npz',trace)
         if pre:pins[name+'_preview.npz']=save_npz(slot,name+'_preview.npz',r2_trace(pre,[]))
         if linear:pins[name+'_linear.npz']=save_npz(slot,name+'_linear.npz',{k:np.asarray([r[k] for r in linear]) for k in linear[0]})
+        if r3:
+            report['attribution']=r3_attribution(trace,int(z['initial_plant'][i]))
+            if label=='online':
+                previous=r3_receipt['trajectories'][str(i)]
+                n=min(len(previous['fixed_recession_m']),len(trace['qpos']))
+                report['r2_equal_time']=dict(control=n-1,
+                    fixed_recession_delta_m=report['attribution']['fixed_recession_m'][n-1]-previous['fixed_recession_m'][n-1],
+                    live_recession_delta_m=report['attribution']['live_recession_m'][n-1]-previous['live_recession_m'][n-1])
         report['decision_pin']=rt.record(slot/(name+'_decisions.json'),report.pop('decisions'))
         pins[name+'_decisions.json']=report['decision_pin']
         return trace,report
@@ -995,7 +1337,7 @@ def r2_execute(ctx,r1,slot):
                 _,c=run(j,'translated')
                 row['translated']=c;row['replicated_phase']=min(a['phase'],b['phase'],c['phase'])
         rows.append(row);pins[f'lane{i}_decision.json']=rt.record(slot/f'lane{i}_decision.json',row)
-        print('CONTACT_R2_LANE',i,a['status'],'phase',a['phase'],'replicated',row['replicated_phase'],flush=True)
+        print('CONTACT_R3_LANE' if r3 else 'CONTACT_R2_LANE',i,a['status'],'phase',a['phase'],'replicated',row['replicated_phase'],flush=True)
     replicated={r['pose'] for r in rows if r['replicated_phase']==2}
     status='REVIEW_CPU_TRANSFER_CLEARANCE' if {2,4}<=replicated and bool(replicated&{1,3}) else 'HOLD_CPU_TRANSFER_CLEARANCE'
     result=dict(status=status,rows=rows,raw=pins,counts=counts,training_authorized=False,
@@ -1003,28 +1345,31 @@ def r2_execute(ctx,r1,slot):
         curriculum_installed=False,scope='CPU contact transfer/clearance only, no policy or standing proof')
     receipt=rt.record(slot/'contact_report.json',result)
     rt.record(slot/'complete.json',dict(status=status,report=receipt,counts=counts,optimizer_updates=0,training_authorized=False))
-    print('B3_CONTACT_R2_STATUS='+status+' ZERO_SGD',flush=True)
+    print(('B3_CONTACT_R3_STATUS=' if r3 else 'B3_CONTACT_R2_STATUS=')+status+' ZERO_SGD',flush=True)
 
 
 def r2_main(argv):
-    need(argv==['--plan-r2'] or (len(argv)==2 and argv[0]=='--check-r2' and len(argv[1])==64),'R2_CLI')
+    r3=bool(argv and argv[0] in ('--plan-r3','--check-r3'))
+    rev='r3' if r3 else 'r2';tag=rev.upper()
+    need(argv==['--plan-'+rev] or (len(argv)==2 and argv[0]=='--check-'+rev and len(argv[1])==64),'R2_CLI')
     need(Path.cwd()==rt.ROOT and rt.git('branch','--show-current')==rt.BRANCH and
          rt.git('rev-parse','HEAD')==rt.git('rev-parse','refs/remotes/origin/'+rt.BRANCH) and
          not rt.git('status','--porcelain','--untracked-files=no'),'R2_SOURCE')
     boot=bootstrap();ctx=context(rt.STORAGE);r1=r2_read_r1(rt.STORAGE)
     need(ctx[1]==r1[1],'R2_MODEL_ANCESTRY');r2_validate_starts(ctx[3],r1[2])
-    spec=r2_plan(ctx,boot,os.environ.get('IARL_CONTACT_LAUNCHER_SHA256',''),r1)
+    receipt=r3_read_r2(rt.STORAGE,r1) if r3 else None
+    spec=r2_plan(ctx,boot,os.environ.get('IARL_CONTACT_LAUNCHER_SHA256',''),r1,r3_receipt=receipt)
     raw=rt.canonical(spec);key=hashlib.sha256(raw).hexdigest()
-    if argv==['--plan-r2']:
-        print('B3_CONTACT_R2_PLAN='+raw.decode().strip(),flush=True)
-        print('B3_CONTACT_R2_PLAN_SHA256='+key,flush=True);return
+    if argv==['--plan-'+rev]:
+        print('B3_CONTACT_'+tag+'_PLAN='+raw.decode().strip(),flush=True)
+        print('B3_CONTACT_'+tag+'_PLAN_SHA256='+key,flush=True);return
     need(argv[1]==key,'R2_PLAN_DRIFT')
     need(shutil.disk_usage(rt.STORAGE).free>=2*1024**3,'R2_DISK_RESERVE')
-    slot=rt.STORAGE/('b3_contact_cpu_r2_'+key);slot.mkdir(mode=0o700)
-    rt.write(slot/'plan.json',raw);print('B3_CONTACT_R2_SLOT='+str(slot),flush=True)
-    r2_execute(ctx,r1,slot)
+    slot=rt.STORAGE/('b3_contact_cpu_'+rev+'_'+key);slot.mkdir(mode=0o700)
+    rt.write(slot/'plan.json',raw);print('B3_CONTACT_'+tag+'_SLOT='+str(slot),flush=True)
+    r2_execute(ctx,r1,slot,r3_receipt=receipt)
 
 
 if __name__=='__main__':
-    if len(sys.argv)>1 and sys.argv[1] in ('--plan-r2','--check-r2'):r2_main(sys.argv[1:])
+    if len(sys.argv)>1 and sys.argv[1] in ('--plan-r2','--check-r2','--plan-r3','--check-r3'):r2_main(sys.argv[1:])
     else:main(sys.argv[1:])

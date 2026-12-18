@@ -227,6 +227,52 @@ class ContactOnlineTest(unittest.TestCase):
         self.assertTrue(np.array_equal(trace['ctrl'][1],state[2]))
         self.assertEqual(len(lin),3);self.assertEqual(len(preview),r['counts']['preview_substeps'])
         self.assertEqual(state[0][0],0.)
+        # R3 shares the same main/preview integration and exact start;
+        # model response is now measured through actual mock substeps.
+        with patch.object(b,'R2_HORIZON',4):
+            trace,preview,lin,r=b.r2_run(cm,state,0,r3=True)
+        self.assertEqual(r['counts']['main_controls'],4)
+        self.assertEqual(r['counts']['linear_controls'],3*31)
+        self.assertEqual(r['counts']['linear_forward'],r['counts']['linear_substeps'])
+        self.assertTrue(all(d['main_preview_exact'] for d in r['decisions']))
+        self.assertTrue(all(d['linear_null_exact'] for d in r['decisions'][1:]))
+        self.assertTrue(all(x['common_substeps']==10 for x in lin))
+        self.assertTrue(all(x['probe_com_delta'].shape==(29,3) for x in lin))
+        np.testing.assert_array_equal(trace['ctrl'][1],state[2])
+        # Zero physical response (despite target perturbations) retries
+        # once, then holds without a second main control.
+        old=cm.mj.mj_forward
+        cm.mj.mj_forward=lambda m,d:d.qacc.fill(0.)
+        with patch.object(cm,'forward',side_effect=lambda m,d:d.qacc.fill(0.)),patch.object(b,'R2_HORIZON',4):
+            trace,preview,lin,r=b.r2_run(cm,state,0,r3=True)
+        cm.mj.mj_forward=old
+        self.assertEqual(r['status'],'HOLD_RESPONSE_UNOBSERVABLE')
+        self.assertEqual(r['counts']['main_controls'],1)
+        self.assertEqual(r['counts']['linear_controls'],60)
+        self.assertEqual(len(r['decisions'][-1]['response_trials']),2)
+        # A failed perturbation has a shorter actual prefix: do not
+        # extrapolate its result or compare it against a later baseline.
+        d,_=cm.initial(state);snap=b.r2_snapshot(cm,d);origin=b.r2_readback(cm,d)
+        native_interval=b.r2_interval
+        def cut(cm,scratch,u,origin,p):
+            out=native_interval(cm,scratch,u,origin,p)
+            return out[:3] if u[1]!=0. else out
+        with patch.object(b,'r2_interval',side_effect=cut):
+            _,info,raw=b.r3_proposal(cm,d,cm.data(),snap,origin,0,0,state[2])
+        self.assertEqual(info['common_substeps'],3)
+        self.assertEqual(raw['probe_substeps'][1],3)
+        self.assertFalse(raw['probe_clean'][1])
+        counter=[0]
+        def divergent(*args):
+            out=native_interval(*args);counter[0]+=1
+            if counter[0]==2:out[-1]['com']=out[-1]['com']+1e-6
+            return out
+        with patch.object(b,'r2_interval',side_effect=divergent):
+            _,info,raw=b.r3_proposal(cm,d,cm.data(),snap,origin,0,0,state[2])
+        self.assertEqual(info['response_hold'],'HOLD_LINEAR_NULL')
+        self.assertEqual(info['linear_controls'],2)
+        self.assertIsNone(raw)
+        np.testing.assert_array_equal(b.r2_snapshot(cm,d)[1],snap[1])
         # Phase-dependent residual layout must remain stackable in telemetry.
         d,_=cm.initial(state);snap=b.r2_snapshot(cm,d)
         out=b.r2_feature_model(cm,d,cm.data(),cm.data(),snap,state[2])
@@ -240,6 +286,80 @@ class ContactOnlineTest(unittest.TestCase):
         self.assertEqual(r['counts']['main_controls'],0)
         self.assertEqual(r['counts']['preview_substeps'],1)
         self.assertEqual(len(trace['qpos']),1)
+
+
+class ContactHierarchyTest(unittest.TestCase):
+    def test_lower_tier_cannot_purchase_com(self):
+        # One variable: outward COM increases with x while stance improves.
+        vals=np.array([0.,0.,.10])
+        J=np.array([[0.],[1.],[-1.]])
+        x,info=b.r3_solve_linear(vals,J,np.array([0.]),np.array([.10]),
+            np.zeros(3),np.ones(3),np.arange(3))
+        self.assertTrue(info['solver_success'])
+        self.assertLessEqual(x[0],2e-7)
+
+    def test_joint_braking_has_priority_over_com(self):
+        # Viability requires x>=.08; COM would prefer x<=0.
+        x,info=b.r3_solve_linear(np.array([.08,0.,.10]),np.array([[-1.],[1.],[-1.]]),
+            np.zeros(1),np.array([.10]),np.zeros(3),np.ones(3),np.arange(3))
+        self.assertTrue(info['solver_success'])
+        self.assertAlmostEqual(x[0],.08,places=6)
+
+    def test_preview_no_weighted_trade(self):
+        groups=np.arange(4)
+        def score(e):return tuple(np.repeat(e,2)),np.asarray(e,float),groups
+        old=score([0,1,10,0])
+        self.assertFalse(b.r3_better(score([0,2,0,0]),old))
+        self.assertTrue(b.r3_better(score([0,.9,11,0]),old))
+        self.assertTrue(b.r3_better(score([0,1,9,0]),old))
+        self.assertFalse(b.r3_better(score([0,1,10,0]),old))
+        # Improving max/sum doesn't justify worsening another row in tier.
+        groups=np.array([0,1,1,2])
+        self.assertFalse(b.r3_better(((0,0,1.5,2.5,0,0,0,0),np.array([0,1.5,1,0]),groups),
+                                    ((0,0,2,2,10,10,0,0),np.array([0,2,0,10]),groups)))
+
+    def test_fixed_live_com_braking_and_phase(self):
+        def row(x, t, foot=0., load=.65):
+            return dict(qpos=np.zeros(36),qvel=np.zeros(35),foot=np.array([[foot,0.,0.],[0.,0.,0.]]),
+                com=np.array([x,0.,.4]),loads=np.array([load,0.,0.,1-load,0.]),
+                time=t,ground_gap=0.,forbidden_gap=.01,gap=np.zeros(2))
+        origin=row(.15,0.);current=row(.16,.02)
+        outward=row(.1602,.022,load=.9);inward=row(.1598,.022,load=.65)
+        limits=np.tile([-1.,1.],(29,1)).T
+        a=b.r3_preview_key(origin,current,0,0,[outward],limits)
+        c=b.r3_preview_key(origin,current,0,0,[inward],limits)
+        self.assertTrue(b.r3_better(c,a))
+        self.assertFalse(b.r3_better(a,c))
+        self.assertTrue(np.all(a[2][-2:]==-1))
+        current=row(.14,.02,load=.75);end=row(.1399,.022,load=.75)
+        self.assertTrue(np.all(b.r3_features(origin,current,0,1,[end],limits)[3][-2:]==3))
+        # Fixed and live frames differ when the stance foot slides.
+        _,_,_,g=b.r3_features(origin,current,0,1,[row(.1399,.022,foot=-.004)],limits)
+        self.assertEqual(sum(g==1),6)
+
+    def test_missing_r2_archive_stop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError,'R3_R2_OUTER'):
+                b.r3_read_r2(Path(tmp),None)
+
+    def test_r3_plan_preserves_frozen_source_and_budget(self):
+        from unittest.mock import patch
+        boot={'cpu_only':True}
+        prior={'bootstrap':boot,'source_pins':{'research/active_recovery/stage_b_contact.py':'old','fixed':'pin'}}
+        base={'source_pins':{'research/active_recovery/stage_b_contact.py':'new','fixed':'pin'},
+              'knots':[],'max_fk_calls_per_knot':1,'max_nfev':1}
+        with patch.object(b,'make_plan',return_value=base):
+            spec=b.r2_plan(None,boot,'0'*64,(prior,None,None),r3_receipt={'outer':'pin'})
+        self.assertEqual(spec['schema'],b.R3_SCHEMA)
+        self.assertEqual(spec['prior_r2'],{'outer':'pin'})
+        self.assertEqual(spec['max_linear_substeps'],432000)
+        self.assertEqual(spec['max_preview'],2160)
+        self.assertEqual(spec['source_pins']['fixed'],'pin')
+
+    def test_r3_budget(self):
+        self.assertEqual(b.R3_MAX_LINEAR,43200)
+        self.assertEqual(b.R3_MAX_LINEAR_SUBSTEPS,432000)
+        self.assertEqual(b.R3_MAX_PREVIEW,2160)
 
 
 if __name__=='__main__':unittest.main()

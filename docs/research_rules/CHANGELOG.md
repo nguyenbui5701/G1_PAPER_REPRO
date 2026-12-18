@@ -1754,3 +1754,7 @@ Owner source GO, new bounded contact-trajectory diagnostic and tests, no governa
 
 ### B3-CONTACT-R2 held implementation — 2026-12-18 ICT
 Append-only R1 consumed evidence and new optional online contact-response research CLI/test route, no governance threshold relaxation or legacy marker change. Source-only Owner GO. R1 geometry/ID and all previous native evidence unchanged. Native and PPO authority separate; rollback by reviewed revert.
+
+
+### B3-CONTACT-R3 — Hierarchical Contact-Constrained Dynamic Controller (2026-12-19 ICT)
+B3-CONTACT-R3 opt-in existing contact module and existing focused tests. Replace R3 local model/preview selection only. Preserve R1/R2 behavior, model/PD/reward, actor, reset, training and original physical gates. No governance version or marker edits. New one-use R3 plan/check; revert exact reviewed source commit for rollback.
