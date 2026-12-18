@@ -1793,3 +1793,7 @@ Owner pilot completed 1,310,720 steps and 200 Adam updates. 256 matched episodes
 ## 2026-12-18 ICT — B3-R2 failure attribution
 
 Of 2,054 bridge training starts, all reached the ten-control low unsupported condition and none recovered support after confirmation within the collected window. 175,784 of 328,640 bridge controls were at or after confirmation. No bridge stabilization.
+
+## 2026-12-18 ICT — CP3 bridge reward source and retained comparison
+
+Owner steps 1–2 only. Source ab57aaf85a758d6c91d353d468939ce550c9efb5. CPU regressions 101/101, generated PPO compile and abstract mixed train/eval state trees passed. No new simulation, native dispatch or SGD. CP3 remains parent. Retained conditional scoring showed an earlier signal on failed trajectories, with no evidence yet of improved learning.

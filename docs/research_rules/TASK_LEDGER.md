@@ -1737,3 +1737,7 @@ Reproduced supervisor digest shadowing offline using retained groups 04–07. Co
 ## 2026-12-18 ICT — B3-R2 failure attribution
 
 Compared exposure-normalized bridge reward. Previous −0.019451 per row, R2 −0.019264, R2 after arithmetic subtraction of measured bonus −0.019466. This accounting comparison cannot predict a policy trained without the bonus.
+
+## 2026-12-18 ICT — CP3 bridge reward source and retained comparison
+
+Compared the 162dfa4d and ab57aaf8 reward functions on stored a4/b4 traces. Missing continuous torso up and reset foot orientation prevent exact training reward replay. Assumed up 0.70 and 1.0, used first recorded foot orientation as reference. Conditional turn credit appeared in 13/16 matched CP3 and 14/16 B3-R2 lanes. B3-R5 also 14/16. No placement on any bridge trace. All 323 wrong-way loaded B3-R2 rows had lower potential. Nonbridge potential equal and bonus zero on 320453 valid controls. No causal policy comparison or promotion.

@@ -1970,3 +1970,7 @@ B3-R2 CPU preparation /data/nguyenbui/iarl/b3_r2_prepare_KPV28Jnz, tests3.log an
 ## 2026-12-18 ICT — B3-R2 failure attribution
 
 Read-only comparison of roCFbTvQ and WXEAQgQi training.json, reset_group_00 and a4/b4_trace_00. Retained B3-R2 arms CP3 and B3_R2_R5 had 308 and 323 supported bilateral controls. The opposite foot local Z projection never became positive during support. Peak during bilateral contact was −0.228 and −0.227 respectively. No inference of sole pressure or training placement totals.
+
+## 2026-12-18 ICT — CP3 bridge reward source and retained comparison
+
+/data/nguyenbui/iarl/b3_credit_review_hKm4I9vG/ retained.log SHA256 01dcd6a628f4965e6e7935f256dc611364565f9c4e37f4e42999de619fe5ea5a includes authenticated roCFbTvQ, WXEAQgQi and kjVVDLTY archive pins. tests.log cd1618651259f9d96f39947895064457f0ec004697d66634925673e78f8afd37. shapes.log fb879ad10df4c67069e57c52b4b21d3cba28c6cea7c9021bdb83420ce9741535. Generated source f0ff1662ab9d2f369c2267cbee87404527f0491a499bc97994ad3161b7aee66f. Abstract shapes only.

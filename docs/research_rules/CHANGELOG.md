@@ -1658,3 +1658,7 @@ Use a separate reset_digest in terrain_runtime.supervise to preserve plan identi
 ## 2026-12-18 ICT — B3-R2 failure attribution
 
 Documented B3-R2 contact and reward attribution from retained evidence. No algorithm, gate or runtime change.
+
+## 2026-12-18 ICT — CP3 bridge reward source and retained comparison
+
+Edited existing transfer credit, orientation-weighted kneel potential, reset state, PPO metric transport, plan metadata and supervisor accounting. Extended existing regression methods. No new production function, module or launcher.

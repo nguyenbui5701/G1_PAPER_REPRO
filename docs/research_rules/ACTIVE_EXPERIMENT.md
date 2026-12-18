@@ -2795,3 +2795,7 @@ HOLD B3-R2. Retain CP3. The hypothesis that mixed resets and supported rise/plac
 ## 2026-12-18 ICT — B3-R2 failure attribution
 
 Keep CP3 and existing implementation. The missing signal is progress rotating the opposite foot before it carries load. Current placement credit requires completed bilateral loading, shin unloading and positive orientation for three controls. No isolated causal estimate of reward versus sampling or action authority. Hold changes and further runs.
+
+## 2026-12-18 ICT — CP3 bridge reward source and retained comparison
+
+Bridge training only. Test whether rewarding supported pre-contact rotation and excluding reversed load from potential supplies earlier feedback. Proposed split of the existing 0.50 record budget is rise 0.15, turn 0.15 and placement 0.20. Three consecutive non-descending controls required. Scale rise and turn by original stance load up to 0.25 BW. Track component totals separately. Risk of credit for initial passive rotation and suppression of useful temporary descent remains. Physics, PD, mapping, curriculum, gates, termination and evaluator unchanged. HOLD native and PPO. Rollback by reviewed revert of ab57aaf8.
