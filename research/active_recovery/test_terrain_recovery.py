@@ -1200,6 +1200,62 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertFalse(b4_scientific_report(rows,plan)['all_review_gates_met'])
 
 
+    def test_directional_mixed_key_selection(self):
+        from types import SimpleNamespace
+        from .stage_b_consolidated import balanced_keys
+        # No native/JAX dispatch: deterministic surrogate for key plumbing.
+        # The production callback determines -1/bridge global ids after
+        # the same four pre-sampler splits; this catches accidental reindexing.
+        random=SimpleNamespace(PRNGKey=lambda seed:seed,
+            split=lambda key,n=2:np.asarray([key+1,key+2]) if n==2 else np.arange(n)+key,
+            fold_in=lambda key,salt:key+salt,
+            randint=lambda key,shape,lo,hi:lo+key%(hi-lo))
+        fake=SimpleNamespace(random=random,vmap=lambda fn:lambda keys:np.array([fn(k) for k in keys]))
+        seen=[]
+        def selector(key):
+            seen.append(int(key))
+            offset=(key-4)%6
+            return -1 if offset<2 else 16+offset-2
+        selected=balanced_keys(fake,0,size=20,repeats=4,seed_index_fn=selector,required_indices=[16,17,18,19])
+        np.testing.assert_array_equal(selected,np.concatenate([np.arange(i,i+24,6) for i in range(2,6)]))
+        self.assertEqual(seen[0],4)
+        self.assertEqual(len(set(selected)),16)
+        with self.assertRaisesRegex(RuntimeError,'KEY_COVERAGE'):
+            balanced_keys(fake,0,size=20,repeats=4,seed_index_fn=lambda k:-1,required_indices=[16,17,18,19])
+        # Default behavior remains the legacy fixed-posture selector.
+        legacy=balanced_keys(fake,0)
+        np.testing.assert_array_equal((legacy+4+2601603+2)%4,np.arange(4))
+
+    def test_directional_constructor_uses_training_lifecycle(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from .stage_b_consolidated import directional_native
+        import sys
+        class EndBeforePhysics(Exception):pass
+        calls=[]
+        def factory(*args,**kwargs):
+            def construct(**kw):
+                calls.append(kw)
+                # The existing native constructor only admits transfer reward
+                # in mixed training; assert the exact call before native import.
+                self.assertEqual(kw,dict(evaluation=None,recovery_mode='mixed',
+                    bounded_nominal=True,training_lifecycle=True))
+                raise EndBeforePhysics
+            return construct
+        rt=SimpleNamespace(environment_factory=factory)
+        spec=dict(lanes=16,controls=96,reset_mode='mixed',evaluation=None,
+                  randomized_physics=False,required_seed_indices=[16,17,18,19])
+        bank=dict(qpos=np.zeros((20,36)))
+        class DummyWrapper:pass
+        modules={'brax.envs.wrappers.training':SimpleNamespace(EpisodeWrapper=DummyWrapper,VmapWrapper=DummyWrapper),
+                 'm462_ppo_warmstart_run':SimpleNamespace(sample_gpu=lambda:None)}
+        with patch.dict(sys.modules,modules):
+            with self.assertRaises(EndBeforePhysics):
+                directional_native(rt,dict(jax=None,jp=np),None,{},spec,bank,None)
+            with self.assertRaisesRegex(RuntimeError,'DIRECTION_RESET_SCOPE'):
+                directional_native(rt,dict(jax=None,jp=np),None,{},dict(spec,reset_mode='kneel'),bank,None)
+        self.assertEqual(len(calls),1)
+
     def test_directional_r2_reader_matched_prefix_and_pose_conditioning(self):
         from .stage_b_consolidated import directional_report
         from .terrain_recovery import B3_CREDIT_CAPS
