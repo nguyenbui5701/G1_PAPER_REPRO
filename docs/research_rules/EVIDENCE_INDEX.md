@@ -1982,3 +1982,7 @@ Read-only comparison of roCFbTvQ and WXEAQgQi training.json, reset_group_00 and 
 ## 2026-12-18 ICT — Knee unloading during supported rise
 
 /data/nguyenbui/iarl/b3_knee_030BH2dA/phase123.log SHA256 30c1c3dc74836634643fc9ad490a5e8627c29cdb1e18bbff990846b8682b1c2c. Source roCFbTvQ archive 712c51012cc41d91c52a6729e64fa20e4ffbd0d500b87af0467c38f342e7a5dd, reset_group_00 and both matched a4/b4 traces. Zero-based control samples.
+
+## 2026-12-18 ICT — Stance transfer and geometric shin clearance
+
+/data/nguyenbui/iarl/b3_knee_release_Z0lqz8gB/ actor.log 2e76e49d6f5e825bb0bdf3c2c3e68a317df67fdc8271f674a9430a2614055ef6 on roCFbTvQ before first support loss assumes torso up .70, first observed free-foot orientation and gap 0 or .08 m. geometry.log d5d6c9585b27118614c1823fc3e1105455c1d13c6fce4a58c747fd5154f16f05 on mNcoiIIU first 800 substeps per PD trace, distinct from policy evidence. tests.log initial failure, tests_final.log, shapes.log, eval_shape.log. Model 740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643.

@@ -2807,3 +2807,7 @@ Supported placement and shin unloading each earn up to 0.10. Keep the 0.15 rise 
 ## 2026-12-18 ICT — Knee unloading during supported rise
 
 Focus on weight shift, supported rise and sustained knee release. A zero shin normal sample cannot establish knee clearance. Distinguish a persistent gap from contact with zero force and from loss of support. Keep CP3, hold native execution, reward changes and training.
+
+## 2026-12-18 ICT — Stance transfer and geometric shin clearance
+
+Keep CP3. Test whether matching original stance load gain to the kneeling shin load decrease before landing provides earlier feedback. Incremental record caps rise .10, turn .15, placement .10, bilateral unloading .05, matched shift .05, geometric clearance .05. Same three-control record rule. Positive shin capsule gap scaled by radius, low combined shin load and foot support required for clearance. No stance switch, contact or termination changes. New evaluation traces retain both gaps. Risk of early transient shift without later balance. Native and PPO held. Revert 03cede5f for rollback.

@@ -1670,3 +1670,7 @@ Split placement from unloading in b3_transfer_credit and derive reset history wi
 ## 2026-12-18 ICT — Knee unloading during supported rise
 
 Recorded phase 1–3 knee attribution on retained data only. No runtime or implementation change.
+
+## 2026-12-18 ICT — Stance transfer and geometric shin clearance
+
+Edited existing CP3 bridge reward, contact measurements, plan, evaluation trace and reader. Existing tests cover mirrored stance transfer, single-sample unloading, zero gap and sustained clearance. Legacy 14-field traces preserved.

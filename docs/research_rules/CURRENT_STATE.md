@@ -1805,3 +1805,7 @@ CP3 bridge source f5ed11b7118d3aa05ae42ce88636cdc79b52991b. Splitting credit adv
 ## 2026-12-18 ICT — Knee unloading during supported rise
 
 In 16 B3-R2 starts, four lanes briefly unloaded the initially kneeling shin before first support loss. Six isolated zero samples during rise at ticks 10–14 were followed by immediate reloading. The two consecutive zeros at ticks 63–64 in lane 15 occurred during descent below reset height.
+
+## 2026-12-18 ICT — Stance transfer and geometric shin clearance
+
+Owner requested joint review of shin unloading and knee release. Source 03cede5fa6924a70376ae93c879757d793e11098. Conditional stance-transfer signal in 13/16 CP3 and 14/16 B3-R2 episodes, no sustained clearance bonus even with an optimistic gap. Six zero-force samples with nonpositive gap observed separately in historical open-loop PD data. No new Actor rollout or learning claim.

@@ -1749,3 +1749,7 @@ Compared e1cf0faa and f5ed11b7 on three pinned archives and eight mirrored CPU f
 ## 2026-12-18 ICT — Knee unloading during supported rise
 
 Compared the initial kneeling shin separately from the stance-side shin in CP3 and B3-R2, using the original support prefix. Median stance load around six early B3-R2 zeros was 84.04%, 84.22%, 83.66% BW. No evidence of a matching increase when shin force vanished. No inference of actual lift or actuator saturation.
+
+## 2026-12-18 ICT — Stance transfer and geometric shin clearance
+
+First regression expected zero for a full stance transfer without clearance. Corrected that fixture to require shift only and retained a zero-credit no-transfer case. 101/101 CPU PASS. Generated PPO compiled and abstract JAX training, mixed evaluation and kneeling scan shapes passed. Historical PD geometry remeasurement used stored positions only. 9617 contact distances matched, max absolute difference 0 m. No new physics integration or SGD.
