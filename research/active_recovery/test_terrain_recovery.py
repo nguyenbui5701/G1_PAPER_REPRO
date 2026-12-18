@@ -983,7 +983,7 @@ class TerrainRecoveryTest(unittest.TestCase):
 
     def test_transfer_credit_sustained_and_nonrepeatable(self):
         from .terrain_recovery import b3_transfer_credit
-        initial=(.50,-.8,np.zeros((2,3),np.float32),np.zeros(3,np.float32))
+        initial=(.50,-.8,np.zeros((2,4),np.float32),np.zeros(4,np.float32))
         def step(history,**changes):
             args=dict(active=True,height=.65,previous_height=.50,up=.95,feet=np.array([.6,.4]),
                       shins=np.zeros(2),foot_up=np.ones(2),plant=0,support=True)
@@ -991,10 +991,10 @@ class TerrainRecoveryTest(unittest.TestCase):
         history=initial
         for i in range(3):
             history,r=step(history,feet=np.array([.7,0.]),shins=np.array([0.,.3]))
-            np.testing.assert_allclose(r,[.15,.15,0.] if i==2 else np.zeros(3))
+            np.testing.assert_allclose(r,[.15,.15,0.,0.] if i==2 else np.zeros(4))
         for i in range(3):
             history,r=step(history)
-            np.testing.assert_allclose(r,[0.,0.,.20] if i==2 else np.zeros(3))
+            np.testing.assert_allclose(r,[0.,0.,.10,.10] if i==2 else np.zeros(4))
         for ok in (False,True,True,True):
             history,r=step(history,support=ok)
             np.testing.assert_array_equal(r,0.)
@@ -1008,12 +1008,20 @@ class TerrainRecoveryTest(unittest.TestCase):
                 np.testing.assert_array_equal(r,0.)
         for plant in (0,1):
             history=initial
+            # Contact with shin support, interrupted unloading, then stable
+            # transfer. Repeating the same landing cannot pay again.
+            for i,shin in enumerate((.2,.2,.2,0.,0.,.2,0.,0.,0.,.2,0.,0.,0.)):
+                history,r=step(history,plant=plant,height=.50,
+                    feet=np.roll([.55,.20],plant),shins=np.roll([0.,shin],plant),
+                    foot_up=np.roll([1.,.75],plant))
+                np.testing.assert_allclose(r,[0.,0.,.06 if i==2 else 0.,.06 if i==8 else 0.])
+            history=initial
             for angle,expected in ((-.6,.2),(-.3,.3),(-.6,0.),(-.3,0.)):
                 for _ in range(3):
                     history,r=step(history,plant=plant,height=.50,
                         feet=np.roll([.7,0.],plant),shins=np.roll([0.,.3],plant),
                         foot_up=np.roll([1.,angle],plant))
-                self.assertEqual(r[0]+r[2],0.)
+                self.assertEqual(r[0]+r[2]+r[3],0.)
                 self.assertAlmostEqual(float(r[1]),.15*expected/1.8)
             self.assertEqual(r[1],0.)
             self.assertAlmostEqual(float(history[3][1]),.5/1.8)
@@ -1021,7 +1029,7 @@ class TerrainRecoveryTest(unittest.TestCase):
             history=initial
             for _ in range(3):
                 history,r=step(history,feet=np.array([load,0.]),shins=np.array([0.,1-load]))
-            np.testing.assert_allclose(r,[.15*load/.25,.15*load/.25,0.])
+            np.testing.assert_allclose(r,[.15*load/.25,.15*load/.25,0.,0.])
 
     def test_transfer_bank_draws(self):
         from .terrain_recovery import b3_sample_bank_index

@@ -1054,7 +1054,7 @@ def b3_state_potential(xp,w,loads,*,kneel=True,foot_up=None):
         loads['terrain_bodyweight_n'],kneel=kneel,foot_up=foot_up)
 
 
-B3_CREDIT_CAPS=dict(rise=.15,turn=.15,placement=.20)
+B3_CREDIT_CAPS=dict(rise=.15,turn=.15,placement=.10,unloading=.10)
 
 
 def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,foot_up,plant,support):
@@ -1069,10 +1069,13 @@ def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,
     rise=stance*xp.clip((height-initial)/xp.maximum(.65-initial,.01),0.,1.)
     turn=xp.where(feet[free]<=.01,stance*xp.clip(
         (foot_up[free]-start_up)/xp.maximum(1.-start_up,.01),0.,1.),0.)
-    placement=xp.where((xp.min(feet)>.01)&(xp.sum(shins)<=.01),
+    # The new foot can accept load while the opposite support pair still
+    # includes a shin. Only credit unloading with retained bilateral load.
+    placement=xp.where(xp.min(feet)>.01,
         xp.clip(xp.min(feet)/.25,0.,1.)*xp.clip(xp.min(foot_up),0.,1.),0.)
+    unloading=xp.where(xp.sum(shins)<=.01,placement,0.)
     score=xp.where(valid&oriented&(height>=previous_height),
-                   xp.stack((rise,turn,placement)),0.).astype(xp.float32)
+                   xp.stack((rise,turn,placement,unloading)),0.).astype(xp.float32)
     best=xp.maximum(peak,xp.minimum(score,xp.min(previous,axis=0)))
     increments=(best-peak)*xp.asarray(tuple(B3_CREDIT_CAPS.values()),xp.float32)
     return (initial,start_up,xp.stack((previous[1],score)),best),increments
@@ -1503,7 +1506,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                         events.update({k:jp.asarray(0.,jp.float32) for k in B3_EVENTS})
                         if transfer_reward:
                             free=1-jp.maximum(expected_side,0)
-                            credit=(w['height'],foot_up[free],jp.zeros((2,3),jp.float32),jp.zeros(3,jp.float32))
+                            n_credit=len(B3_CREDIT_CAPS)
+                            credit=(w['height'],foot_up[free],jp.zeros((2,n_credit),jp.float32),
+                                    jp.zeros(n_credit,jp.float32))
                             events.update({'b3_'+k+'_bonus':jp.asarray(0.,jp.float32) for k in B3_CREDIT_CAPS})
                             s=s.replace(info={**s.info,'terrain_transfer_credit':credit})
                             events['b3_transfer_bonus']=jp.asarray(0.,jp.float32)
