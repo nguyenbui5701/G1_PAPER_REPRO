@@ -1753,3 +1753,7 @@ Compared the initial kneeling shin separately from the stance-side shin in CP3 a
 ## 2026-12-18 ICT — Stance transfer and geometric shin clearance
 
 First regression expected zero for a full stance transfer without clearance. Corrected that fixture to require shift only and retained a zero-credit no-transfer case. 101/101 CPU PASS. Generated PPO compiled and abstract JAX training, mixed evaluation and kneeling scan shapes passed. Historical PD geometry remeasurement used stored positions only. 9617 contact distances matched, max absolute difference 0 m. No new physics integration or SGD.
+
+## 2026-12-18 ICT — Frozen knee recontact verification
+
+Owner-approved matched CUDA verification on 21f7f37c570b1cd54cac69bb0bf474654fb16637. 2 x 16 x 80 controls, 25600 physics substeps, 53 seconds, zero SGD. Shared reset identity matched. Passive substep outputs, no policy or physics edits. CPU kinematic cross-check of gap and first-order displacement. XLA cast warning, finite outputs. Historical later lane 15 tick 64 zero did not reproduce.

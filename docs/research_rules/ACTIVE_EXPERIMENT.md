@@ -2811,3 +2811,7 @@ Focus on weight shift, supported rise and sustained knee release. A zero shin no
 ## 2026-12-18 ICT — Stance transfer and geometric shin clearance
 
 Keep CP3. Test whether matching original stance load gain to the kneeling shin load decrease before landing provides earlier feedback. Incremental record caps rise .10, turn .15, placement .10, bilateral unloading .05, matched shift .05, geometric clearance .05. Same three-control record rule. Positive shin capsule gap scaled by radius, low combined shin load and foot support required for clearance. No stance switch, contact or termination changes. New evaluation traces retain both gaps. Risk of early transient shift without later balance. Native and PPO held. Revert 03cede5f for rollback.
+
+## 2026-12-18 ICT — Frozen knee recontact verification
+
+One-use Owner verification consumed. No further runtime or promotion. Hip pitch motion on the initially kneeling side contributed downward at all six early releases. This explains immediate recontact together with measured base and other joint motion. Mapping attenuates commands, but its causal effect on recovery has not been isolated. Preserve CP3 and avoid inferring a need for higher torque limits.

@@ -1674,3 +1674,7 @@ Recorded phase 1–3 knee attribution on retained data only. No runtime or imple
 ## 2026-12-18 ICT — Stance transfer and geometric shin clearance
 
 Edited existing CP3 bridge reward, contact measurements, plan, evaluation trace and reader. Existing tests cover mirrored stance transfer, single-sample unloading, zero gap and sustained clearance. Legacy 14-field traces preserved.
+
+## 2026-12-18 ICT — Frozen knee recontact verification
+
+Recorded one matched knee verification and attribution. No production source, launcher, training or acceptance changes.

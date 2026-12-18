@@ -1809,3 +1809,7 @@ In 16 B3-R2 starts, four lanes briefly unloaded the initially kneeling shin befo
 ## 2026-12-18 ICT — Stance transfer and geometric shin clearance
 
 Owner requested joint review of shin unloading and knee release. Source 03cede5fa6924a70376ae93c879757d793e11098. Conditional stance-transfer signal in 13/16 CP3 and 14/16 B3-R2 episodes, no sustained clearance bonus even with an optimistic gap. Six zero-force samples with nonpositive gap observed separately in historical open-loop PD data. No new Actor rollout or learning claim.
+
+## 2026-12-18 ICT — Frozen knee recontact verification
+
+Frozen CP3 and B3_R2_R5 matched 16 resets. All six early B3-R2 zero-load samples at controls 10–14 recurred. Measured 0.0022–0.0344 mm clearance at those samples with recontact 2 ms later. The COM projection was 130–165 mm from the stance box center and moving away. No leg torque saturation. Later trajectories diverged from the original archive.
