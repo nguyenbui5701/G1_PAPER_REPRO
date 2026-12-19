@@ -1778,3 +1778,7 @@ Share exact eight-field initial readback ABI, preflight field alignment before p
 
 ## B3-CONTACT-R4-R3 — retained action fork (2026-12-19 ICT)
 Extend existing r2_run/r4_main and authenticated reader, opt-in CLI only. Preserve R4-R2 controller and hard gates, R5 remains archived and disabled for R43. Preserve original pose4 full-state fork and candidate targets; independent reader validates native main/preview and archived action parity.
+
+
+## IARL MASTER DIRECTIVE v2.6.23-V1 — Source-backed full recovery (2026-12-19 ICT; Owner direction)
+Owner-approved directive changes active research route to HumanUP source-backed teacher and Berkeley DAgger, replaces next B3 hand-designed controller work; edit-first and decision-changing checks only. New opt-in `--humanup-p0` route in existing stage_b_contact.py, mapping tests in test_stage_b_contact.py. Original routes, model, reward, PD, physics, checkpoint, and runtime authorization ABI unchanged. Source 5aa50b74cc7f20f9178b08646a1bb1dd1198ef2e; tests 13eecb7e079d62526052ba561e07ef24b5bb400d.
