@@ -883,6 +883,18 @@ class HumanUPReferenceTest(unittest.TestCase):
         args['action']=np.ones(29)
         self.assertLess(b.tr.humanup_getup_reward(np,**args,terminal=np.bool_(False))[0],r)
 
+    def test_humanup_training_projection(self):
+        # Actual admitted generated source is also compiled in receipt review.
+        src="def f():\n    (_, metrics), params, optimizer_state = gradient_update_fn(\n    )\n    return (new_training_state, state, new_key), metrics\n"
+        result=b.rt.humanup_training_projection(src)
+        compile(result,'<test humanup projection>','exec')
+        for name in ('humanup_phase_complete_rows','humanup_timeout_rows',
+                     'HUMANUP_NONFINITE_PPO_STATE_OR_LOSS','HUMANUP_FIRST_GRADIENT_REJECTED_ZERO_ADAM'):
+            self.assertIn(name,result)
+        self.assertEqual(result.count('return (new_training_state, state, new_key), metrics'),1)
+        with self.assertRaises(Exception):
+            b.rt.humanup_training_projection('pass')
+
     def test_teacher_action_authority(self):
         t=b.tr
         d=np.array([.2,.8]);lims=np.array([[-1.,2.],[0.,2.7]])
