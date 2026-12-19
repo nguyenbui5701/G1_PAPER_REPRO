@@ -1838,3 +1838,7 @@ Documented R3 M0 source-fidelity ablation in existing governance modules, unchan
 
 ## HumanUP-R3 M0-R1 — active XML collision correction (2026-12-19 ICT)
 R3 source-fidelity correction: distinguish active URDF collision from commented mesh. Revised isolated M0 plan V2, unchanged governance v2.6.23-V1 and prior routes. No runtime grants or physics runs here.
+
+
+## HumanUP-R3 M0 — BOOT-R2 pinned CPU import correction (2026-12-19 ICT)
+Correct R3 bootstrap bypass by reusing existing pinned nvcc_compat import path before Playground/JAX, with real CPU import admission before plan digest and check slot. Plan V3, unchanged governance v2.6.23-V1, no physics/optimizer or package upgrades.

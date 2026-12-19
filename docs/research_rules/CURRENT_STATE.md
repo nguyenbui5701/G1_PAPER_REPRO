@@ -1973,3 +1973,7 @@ Owner approved HumanUP-R3 source implementation. M0 isolated two-hip-yaw contact
 
 ## HumanUP-R3 M0-R1 — active XML collision correction (2026-12-19 ICT)
 R3 initial plan STOP before digest: source URDF mesh collision is commented out on both hip-yaw links. Corrected M0-R1 cylinder-only active geometry, all 30 pair inventory unchanged (27 ground+3 self), other conditions unchanged. New digest and lab CPU check pending; M1/M2 and PPO HOLD.
+
+
+## HumanUP-R3 M0 — BOOT-R2 pinned CPU import correction (2026-12-19 ICT)
+R3 M0-R1 --check stopped at JAX import before model construction/physics due to omitted nvcc compatibility shim. BOOT-R2 patch prepared; new --plan will perform real CPU import admission and authorize only a new digest. M0 native result unavailable; M1/M2/PPO remain HOLD. Do not reinstall JAX, delete the prior slot, or rerun R2.

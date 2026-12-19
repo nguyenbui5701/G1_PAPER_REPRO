@@ -1033,6 +1033,75 @@ class HumanUPR2Test(unittest.TestCase):
 
 
 class HumanUPR3Test(unittest.TestCase):
+    def test_cpu_preflight_pinned_shim_precedes_playground_and_jax(self):
+        import builtins
+        import sys
+        from unittest import mock
+        events=[]
+        nv=dict(path='/pinned/nvcc_compat.py',bytes=7,sha256='a'*64)
+        def apply():
+            events.append('shim_apply');return dict(original_file=None,metadata_attribute_patched=True)
+        modules={
+            'nvcc_compat':SimpleNamespace(__file__=nv['path'],apply=apply),
+            'mujoco':SimpleNamespace(__version__='3.2.7'),
+            'mujoco_playground._src.locomotion.g1':SimpleNamespace(base=object()),
+            'mujoco_playground._src.locomotion.g1.joystick':SimpleNamespace(
+                default_config=lambda:SimpleNamespace(sim_dt=.002,restricted_joint_range=False)),
+            'jax':SimpleNamespace(__version__='0.4.35',default_backend=lambda:'cpu',config=SimpleNamespace(x64_enabled=False)),
+            'jaxlib':SimpleNamespace(__version__='0.4.35')}
+        real_import=builtins.__import__
+        def imp(name,*args,**kwargs):
+            if name in modules:
+                events.append(name)
+                if name!='nvcc_compat':self.assertIn('shim_apply',events)
+                return modules[name]
+            return real_import(name,*args,**kwargs)
+        with mock.patch.dict(os.environ,{'JAX_PLATFORMS':'cpu','CUDA_VISIBLE_DEVICES':''}), \
+             mock.patch.dict(sys.modules),mock.patch.object(sys,'path',list(sys.path)), \
+             mock.patch.object(b.rt,'receipt',return_value={k:nv[k] for k in ('bytes','sha256')}), \
+             mock.patch.object(builtins,'__import__',side_effect=imp),mock.patch('builtins.print'):
+            sys.modules.pop('jax',None);sys.modules.pop('jaxlib',None)
+            result=b.humanup_r3_cpu_import_preflight({'nvcc':nv})
+            self.assertEqual(events[:3],['nvcc_compat','shim_apply','mujoco'])
+            self.assertLess(events.index('shim_apply'),events.index('mujoco_playground._src.locomotion.g1'))
+            self.assertEqual(result,dict(jax='0.4.35',jaxlib='0.4.35',mujoco='3.2.7',backend='cpu',x64=False,nvcc=nv))
+            # Inherited GPU setting must stop before touching the shim.
+            with mock.patch.dict(os.environ,{'JAX_PLATFORMS':'cuda'}):
+                n=len(events)
+                with self.assertRaisesRegex(RuntimeError,'R3_CPU_PREIMPORT'):
+                    b.humanup_r3_cpu_import_preflight({'nvcc':nv})
+                self.assertEqual(len(events),n)
+            # A wrong shim pin must block all consumer imports.
+            events.clear()
+            with mock.patch.object(b.rt,'receipt',return_value={'bytes':0,'sha256':'bad'}):
+                with self.assertRaisesRegex(RuntimeError,'NVCC_PIN'):
+                    b.humanup_r3_cpu_import_preflight({'nvcc':nv})
+                self.assertEqual(events,['nvcc_compat'])
+
+    def test_cpu_preflight_before_digest_and_consumption_in_both_modes(self):
+        from unittest import mock
+        import contextlib
+        import io
+        def git(*args):
+            return {('symbolic-ref','--short','HEAD'):b.rt.BRANCH,
+                    ('status','--porcelain','--untracked-files=no'):'',
+                    ('rev-parse','HEAD'):'test-head'}[args]
+        for check in (False,True):
+            with tempfile.TemporaryDirectory() as tmp, \
+                 mock.patch.object(b.rt,'STORAGE',Path(tmp)), \
+                 mock.patch.object(b,'humanup_r3_archive',return_value=({'nvcc':{}},None,None,None,{})), \
+                 mock.patch.object(b,'humanup_r3_upstream',return_value={}),mock.patch.object(b,'bootstrap',return_value={}), \
+                 mock.patch.object(b.rt,'git',side_effect=git),mock.patch.object(b.subprocess,'run',return_value=SimpleNamespace(returncode=0)), \
+                 mock.patch.dict(os.environ,{'IARL_HUMANUP_R3_LAUNCHER_SHA256':'a'*64}), \
+                 mock.patch.object(b,'humanup_r3_cpu_import_preflight',side_effect=TypeError('injected import failure')) as preflight, \
+                 mock.patch.object(b,'load_model') as model,contextlib.redirect_stdout(io.StringIO()) as output:
+                with self.assertRaisesRegex(TypeError,'injected import failure'):
+                    b.humanup_r3(['archive','checkout']+(['a'*64] if check else []),check=check)
+                preflight.assert_called_once_with({'nvcc':{}})
+                model.assert_not_called()
+                self.assertNotIn('PLAN_SHA256',output.getvalue())
+                self.assertEqual(list(Path(tmp).iterdir()),[])
+
     def spec(self):
         return {s:dict(link=s+'_hip_yaw_link',xyz=[-.025,0.,-.1],rpy=[0.,.52,0.],radius=.03,
                        length=.2,active_collision='cylinder',mesh_collision=False) for s in ('left','right')}

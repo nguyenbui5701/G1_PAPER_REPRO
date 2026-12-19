@@ -1917,3 +1917,7 @@ R3 M0 implementation, 217 host tests (191 PASS, 26 SKIP); archive/geometry/decod
 
 ## HumanUP-R3 M0-R1 — active XML collision correction (2026-12-19 ICT)
 R3-M0-R1 owner traceback diagnosed against pinned upstream URDF. Updated exact parser, cylinder-only candidate, fixture and source pin. 218 host tests (191 PASS/27 SKIP), 0 failure; no native/optimizer. Previous failed plan not reused. Patch and launcher delivered; no remote push.
+
+
+## HumanUP-R3 M0 — BOOT-R2 pinned CPU import correction (2026-12-19 ICT)
+BOOT-R2: compare retained R2 native log and prepare_native against R3 call path, correct omitted existing pinned shim, move full CPU import check ahead of digest/slot in both modes. Regression 220 discovered, 193 PASS, 27 SKIP (mock import tests, exact archive tests; no local JAX/MuJoCo native run). No optimizer/physics or remote push; new delta patch and adapted prior launcher. Rule for future runners: a static find_spec is not import admission; reuse exact successful bootstrap before any transitive import, and fail before consumption.

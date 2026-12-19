@@ -162,17 +162,26 @@ def make_plan(ctx,boot,launcher):
         training_authorized=False,optimizer_updates=0,heldout_used=False)
 
 
-def load_model(plan,pd,*,apply_nvcc=True,r3_hip_geometry=None):
-    from types import SimpleNamespace
+def load_model_imports(plan,*,apply_nvcc=True,log_nvcc=False):
+    # Shared CPU model import path. The pinned shim is needed even for CPU:
+    # Playground imports Flax/JAX, whose import probes the CUDA namespace.
     nv=plan['nvcc'];sys.path.insert(0,str(Path(nv['path']).parent))
     import nvcc_compat
     need(rt.receipt(nvcc_compat.__file__)=={k:nv[k] for k in ('bytes','sha256')},'NVCC_PIN')
-    if apply_nvcc:nvcc_compat.apply()
+    if apply_nvcc:
+        receipt=nvcc_compat.apply()
+        if log_nvcc:print('NVCC',receipt,flush=True)
     import mujoco
     from mujoco_playground._src.locomotion.g1 import base
     from mujoco_playground._src.locomotion.g1.joystick import default_config
     cfg=default_config()
     need(mujoco.__version__=='3.2.7' and cfg.sim_dt==.002 and not cfg.restricted_joint_range,'MODEL_CONFIG')
+    return mujoco,base,cfg
+
+
+def load_model(plan,pd,*,apply_nvcc=True,r3_hip_geometry=None):
+    from types import SimpleNamespace
+    mujoco,base,cfg=load_model_imports(plan,apply_nvcc=apply_nvcc)
     scene=Path(base.consts.ROOT_PATH)/'xmls'/'scene_mjx_feetonly_flat_terrain.xml'
     original=mujoco.MjModel.from_xml_string(scene.read_text(),assets=base.get_assets())
     original.opt.timestep=cfg.sim_dt
@@ -3164,6 +3173,27 @@ def humanup_r3_replay(cm,initial,retained,hip,slot):
     return out
 
 
+def humanup_r3_cpu_import_preflight(plan):
+    """Reuse the pinned native shim, then exercise the real CPU import path.
+
+    Unlike the GPU PPO bootstrap this never registers a CUDA backend, loads
+    a policy, constructs a model, or advances physics. Both plan and check
+    must pass in their own process before a digest or slot is issued.
+    """
+    need(os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')=='' and
+         'jax' not in sys.modules and 'jaxlib' not in sys.modules,'R3_CPU_PREIMPORT')
+    mujoco,_,_=load_model_imports(plan,apply_nvcc=True,log_nvcc=True)
+    import jax
+    import jaxlib
+    backend=jax.default_backend()
+    need(jax.__version__==jaxlib.__version__=='0.4.35' and backend=='cpu' and
+         not jax.config.x64_enabled,'R3_CPU_RUNTIME')
+    receipt=dict(jax=jax.__version__,jaxlib=jaxlib.__version__,mujoco=mujoco.__version__,
+                 backend=backend,x64=False,nvcc=plan['nvcc'])
+    print('IARL_HUMANUP_R3_CPU_IMPORT_OK',receipt,flush=True)
+    return receipt
+
+
 def humanup_r3(args,*,check=False):
     need(len(args)==(3 if check else 2),'R3_USAGE: R2_ARCHIVE HUMANUP_CHECKOUT [DIGEST]')
     p,initial,z,old_model,archive_pins=humanup_r3_archive(args[0])
@@ -3176,8 +3206,9 @@ def humanup_r3(args,*,check=False):
                         cwd=rt.ROOT,check=False).returncode==0,'R3_PARENT')
     launcher=os.environ.get('IARL_HUMANUP_R3_LAUNCHER_SHA256','')
     need(len(launcher)==64 and all(c in '0123456789abcdef' for c in launcher),'R3_LAUNCHER')
-    plan=dict(schema='IARL_HUMANUP_R3_M0_CYLINDER_ONLY_CPU_V2',source=rt.git('rev-parse','HEAD'),
-         launcher_sha256=launcher,bootstrap=boot,archive_sha256=HUMANUP_R3_ARCHIVE_SHA,
+    cpu_import=humanup_r3_cpu_import_preflight(p)
+    plan=dict(schema='IARL_HUMANUP_R3_M0_CYLINDER_ONLY_CPU_V3',source=rt.git('rev-parse','HEAD'),
+         launcher_sha256=launcher,bootstrap=boot,cpu_import=cpu_import,archive_sha256=HUMANUP_R3_ARCHIVE_SHA,
          prior_plan=HUMANUP_R3_R2_DIGEST,archive_members=archive_pins,upstream=src,cp3_model=tr.CP3_PD_SHA,
          unchanged='source PD, torque limits, initial states, exact archived targets, all original contact pairs, timestep and solver',
          static_ticks=list(HUMANUP_R3_STATIC_TICKS),static_max_forward=40,replay_initial_forward_max=4,
@@ -3194,6 +3225,7 @@ def humanup_r3(args,*,check=False):
     need(args[2]==digest,'R3_OWNER_DIGEST')
     slot=rt.STORAGE/('iarl_humanup_r3_'+digest);slot.mkdir(mode=0o700)
     rt.record(slot/'plan.json',plan)
+    # This process has already applied the shim and imported Playground/JAX.
     mj,m=load_model(p,p['cp3_pd'],apply_nvcc=False)
     mj,variant,model_receipt=load_model(p,p['cp3_pd'],apply_nvcc=False,r3_hip_geometry=src['hip_geometry'])
     # Same source PD, fresh native state. Verify actual archive joint order and gains.
