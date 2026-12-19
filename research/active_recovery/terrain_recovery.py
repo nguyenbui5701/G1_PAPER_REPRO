@@ -532,7 +532,7 @@ def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None)
     return receipt
 
 
-def progressive_target(xp,default,action,joint_range,ctrl_range,height,up,active):
+def progressive_target(xp,default,action,joint_range,ctrl_range,height,up,active,*,full_range=False):
     """Bounded asymmetric target expansion, exact legacy mapping outside recovery."""
     legacy=default+action*.5
     lo=xp.maximum(joint_range[:,0],ctrl_range[:,0])
@@ -540,8 +540,11 @@ def progressive_target(xp,default,action,joint_range,ctrl_range,height,up,active
     blend=xp.clip(xp.maximum((.65-height)/.12,(.90-up)/.40),0.,1.)
     span=.5+.75*blend
     a=xp.clip(action,-1.,1.)
-    upper=xp.minimum(span,xp.maximum(hi-default,0.))
-    lower=xp.minimum(span,xp.maximum(default-lo,0.))
+    upper=xp.maximum(hi-default,0.)
+    lower=xp.maximum(default-lo,0.)
+    if not full_range:
+        upper=xp.minimum(span,upper)
+        lower=xp.minimum(span,lower)
     target=xp.clip(default+xp.where(a>=0,a*upper,a*lower),lo,hi)
     return xp.where(active,target,legacy)
 
@@ -1159,7 +1162,114 @@ def r4_resume_bonus(xp,mode,*,active,forward,tracking,slip):
     return xp.where(active,beta*quality,0.)
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False,b3_limit_guard=False,b3_transfer_guard=False,b_consolidated=False,b_consolidated_authority=False,b_consolidated_failure=False,redesign_gain=None,redesign_legacy_bank=False,redesign_b1=False,redesign_b2=False,redesign_b2_handoff=False,redesign_a5_retry=False,redesign_a5_dual_probe=False,redesign_r4_reward=None,cp3_pd=None,cp3_transfer=False,transfer_reward=False):
+
+# HumanUP Stage II: reference is a joint-space motion, never a simulated reset
+# or a policy output. Keep source and target actuation conventions separate.
+# Source configuration and URDF enumerate these 23 DOFs in the same order;
+# the published pickle does not itself contain DOF-name metadata.
+HUMANUP_JOINTS=tuple(f'{side}_{joint}_joint' for side in ('left','right')
+    for joint in ('hip_pitch','hip_roll','hip_yaw','knee','ankle_pitch','ankle_roll'))+(
+    'waist_yaw_joint','waist_roll_joint','waist_pitch_joint')+tuple(
+        f'{side}_{joint}_joint' for side in ('left','right')
+        for joint in ('shoulder_pitch','shoulder_roll','shoulder_yaw','elbow'))
+HUMANUP_METRICS=('humanup_score','humanup_tracking','humanup_regularization','humanup_foot_reward',
+    'humanup_joint_error2','humanup_head_error','humanup_head_height','humanup_phase',
+    'humanup_stable','humanup_terminal')
+HUMANUP_WRISTS=tuple(f'{side}_wrist_{axis}_joint' for side in ('left','right')
+    for axis in ('roll','pitch','yaw'))
+
+
+def humanup_reference_table(payload,mode,target_names,lower,upper):
+    """Validate named source reference; interpolate exactly at policy 50 Hz.
+
+    Preserve unclipped source positions for tracking (they are measurements).
+    Report limit excess, and provide bounded target coordinates separately.
+    Never use these rows as full-state, torque or dynamics evidence.
+    """
+    import numpy as np
+    if payload['schema']!='IARL_HUMANUP_REFERENCE_V1' or tuple(payload['joint_names'])!=HUMANUP_JOINTS:
+        raise ValueError('HUMANUP_REFERENCE_SCHEMA')
+    if mode not in ('getup','rollover'):
+        raise ValueError('HUMANUP_REFERENCE_MODE')
+    names=list(target_names)
+    if len(names)!=29 or len(set(names))!=29 or set(names)!=set(HUMANUP_JOINTS+HUMANUP_WRISTS):
+        raise ValueError('HUMANUP_REFERENCE_TARGET_NAMES')
+    ids=np.asarray([names.index(n) for n in HUMANUP_JOINTS],np.int32)
+    wrists=np.asarray([names.index(n) for n in HUMANUP_WRISTS],np.int32)
+    lower,upper=np.asarray(lower,float),np.asarray(upper,float)
+    if lower.shape!=(29,) or upper.shape!=(29,) or not np.isfinite(lower).all() or not np.isfinite(upper).all() or not np.all(lower<upper):
+        raise ValueError('HUMANUP_REFERENCE_LIMIT_ABI')
+    if np.any(lower[wrists]>0) or np.any(upper[wrists]<0):
+        raise ValueError('HUMANUP_REFERENCE_WRIST_ZERO')
+    r=payload[mode];n=58 if mode=='getup' else 61
+    ticks=400 if mode=='getup' else 200
+    q=np.asarray(r['q'],np.float32);head=np.asarray(r['head'],np.float32)
+    g=np.asarray(r['gravity'],np.float32) if mode=='rollover' else None
+    if q.shape!=(n,23) or head.shape!=(n,1) or not np.isfinite(q).all() or not np.isfinite(head).all():
+        raise ValueError('HUMANUP_REFERENCE_SHAPE')
+    if g is not None and (g.shape!=(n,3) or not np.isfinite(g).all() or not np.allclose(np.linalg.norm(g,axis=1),1.,atol=1e-5,rtol=0)):
+        raise ValueError('HUMANUP_REFERENCE_GRAVITY')
+    def interp(x):
+        old=np.linspace(0.,1.,n);new=np.linspace(0.,1.,ticks+1)
+        return np.stack([np.interp(new,old,x[:,i]) for i in range(x.shape[1])],axis=-1).astype(np.float32)
+    qi=interp(q);hi=interp(head)[:,0];gi=None if g is None else interp(g)
+    excess=np.maximum(np.maximum(lower[ids]-q,q-upper[ids]),0.)
+    target=np.zeros((ticks+1,29),np.float32)
+    target[:,ids]=np.clip(qi,lower[ids],upper[ids])
+    return dict(q=qi,head=hi,gravity=gi,target=target,ids=ids,wrists=wrists,ticks=ticks,
+        max_raw_excess_rad=float(np.max(excess)),raw_excess_samples=int(np.sum(excess>1e-6)))
+
+
+def humanup_tracking_term(xp,physical_q,table,ids,tick):
+    """HumanUP Stage II get-up joint tracking term, source sigma=.2.
+
+    Source indexes by elapsed control count, not the PPO unroll counter.
+    Returned term is source unscaled reward component (weight 8); dt
+    scaling is applied by the caller when composing the teacher reward.
+    """
+    i=xp.clip(tick,0,table.shape[0]-1).astype(xp.int32)
+    error=xp.sum(xp.square(physical_q[ids]-table[i]))
+    score=xp.exp(-error/4.)
+    return score,8.*score,error
+
+
+
+
+def humanup_getup_reward(xp,*,q,qd,tau,limits,torque_limits,action,previous_action,
+                        base_linear,base_angular,foot_xy,foot_up_xy,table,ids,tick,terminal):
+    """Stage II get-up reward terms from the pinned HumanUP source.
+
+    Use actual post-physics target-model joint forces/limits and the 23 source
+    DOFs. Fixed curriculum multiplier 1.0 for initial transfer admission;
+    no locomotion/resume reward, no external assistance. Deliberately report
+    head height separately until the source simulator's frame is reconciled.
+    """
+    score,track,e2=humanup_tracking_term(xp,q,table,ids,tick)
+    q=q[ids];qd=qd[ids];tau=tau[ids];a=action[ids];prev=previous_action[ids]
+    lim=limits[ids];mid=xp.mean(lim,axis=1);half=(lim[:,1]-lim[:,0])*.475
+    excess=xp.maximum(xp.abs(q-mid)-half,0.)
+    tor=xp.maximum(xp.abs(tau)/torque_limits[ids]-.95,0.)
+    ank=xp.asarray([4,5,10,11],xp.int32)
+    regular=(
+        -.1*xp.linalg.norm(base_linear)-.1*xp.sum(xp.square(base_angular))
+        -.001*xp.sum(xp.square(qd))-.1*xp.linalg.norm(a-prev)
+        -.003*xp.linalg.norm(tau)-5.*xp.sum(excess)-5.*xp.sum(tor)
+        -.0001*xp.linalg.norm(xp.abs(tau*qd))-5.*xp.sum(excess[ank])
+        -5.*xp.sum(excess[15:])-5.*xp.sum(tor[15:])
+        -.01*xp.linalg.norm(tau[ank])-.01*xp.linalg.norm(tau[15:]))
+    dist=xp.linalg.norm(foot_xy[0]-foot_xy[1])
+    feet=.5*(xp.exp(-100.*xp.abs(xp.clip(dist-.25,-.5,0.)))+
+             xp.exp(-100.*xp.abs(xp.clip(dist-1.,0.,1.))))
+    foot_term=2.*feet-.5*xp.sum(xp.linalg.norm(foot_up_xy,axis=1))
+    # The source scales all nonzero reward weights by policy dt.
+    reward=.02*(track+regular+foot_term-50.*terminal.astype(q.dtype))
+    return reward,dict(humanup_score=score,humanup_tracking=.02*track,
+        humanup_regularization=.02*regular,humanup_foot_reward=.02*foot_term,
+        humanup_joint_error2=e2)
+
+
+
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False,b3_limit_guard=False,b3_transfer_guard=False,b_consolidated=False,b_consolidated_authority=False,b_consolidated_failure=False,redesign_gain=None,redesign_legacy_bank=False,redesign_b1=False,redesign_b2=False,redesign_b2_handoff=False,redesign_a5_retry=False,redesign_a5_dual_probe=False,redesign_r4_reward=None,cp3_pd=None,cp3_transfer=False,transfer_reward=False,humanup_reference=None):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -1199,6 +1309,12 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
               and redesign_b2_handoff and not b_consolidated_failure),'CP3_TRANSFER_SCOPE')
     h.require(not transfer_reward or (cp3_transfer and recovery_mode=='mixed' and evaluation is None),
               'CP3_TRANSFER_TRAIN_ONLY')
+    humanup=humanup_reference is not None
+    h.require(not humanup or (recovery and cp3_pd is not None and redesign_gain==2 and
+        recovery_mode=='supine' and progressive and not (kneel_learning or b2_mapping or
+        b3_support or functional_handoff or phase_commands or resume_learning or cp3_transfer or
+        objective_alignment or redesign_b1 or redesign_b2)), 'HUMANUP_TEACHER_SCOPE')
+
     if recovery:
         import numpy as np
         qbank,vbank=map(np.asarray,(fallen_bank['qpos'],fallen_bank['qvel']))
@@ -1206,6 +1322,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                   and len(qbank)>=4 and qbank.dtype==vbank.dtype==np.float32
                   and np.isfinite(qbank).all() and np.isfinite(vbank).all()
                   and (set(fallen_bank['posture'])=={'prone','supine','left','right'} or
+                       humanup and set(fallen_bank['posture'])=={'supine'} or
                        progressive and set(fallen_bank['posture']) in ({'crouch'},{'kneel'},{'crouch','kneel'},{'prone','supine','left','right','crouch'}))
                   and len(fallen_bank['posture'])==len(qbank),'RECOVERY_BANK_SCHEMA')
         postures=list(fallen_bank['posture'])
@@ -1352,15 +1469,32 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 'TERRAIN_ORIGINAL_MODEL')
             if recovery:
                 if cp3_pd is not None:
-                    h.require(((evaluation==(0.,.2) and (recovery_mode in ('kneel','upright') or (cp3_transfer and recovery_mode=='crouch'))) or
+                    h.require(humanup or (((evaluation==(0.,.2) and (recovery_mode in ('kneel','upright') or (cp3_transfer and recovery_mode=='crouch'))) or
                                (evaluation is None and recovery_mode=='mixed')) and b3_support
-                              and not redesign_legacy_bank and not b2_probe_mode,'CP3_BRIDGE_SCOPE')
+                              and not redesign_legacy_bank and not b2_probe_mode),'CP3_BRIDGE_SCOPE')
                 model_receipt=configure_recovery_contact(self,redesign_gain=redesign_gain,cp3_pd=cp3_pd)
                 if cp3_pd is not None:
                     for key in ('actuator_gainprm','actuator_biasprm','jnt_range','actuator_ctrlrange'):
                         device=np.asarray(getattr(self.mjx_model,key))
                         h.require(np.array_equal(device,getattr(self.mj_model,key).astype(device.dtype)),
                                   'CP3_MJX_'+key)
+                if humanup:
+                    m=self.mj_model
+                    names=[mujoco.mj_id2name(m,mujoco.mjtObj.mjOBJ_JOINT,int(j))
+                           for j in m.actuator_trnid[:,0]]
+                    tab=humanup_reference_table(humanup_reference,'getup',names,
+                        m.jnt_range[1:,0],m.jnt_range[1:,1])
+                    h.require(np.array_equal(m.actuator_trnid[:,0],np.arange(1,30)) and
+                        np.array_equal(m.jnt_qposadr[1:],np.arange(7,36)) and
+                        np.all(m.jnt_actfrcrange[1:,1]>0),'HUMANUP_TARGET_ABI')
+                    self._humanup_ref=jp.asarray(tab['q'])
+                    self._humanup_head=jp.asarray(tab['head'])
+                    self._humanup_torque_limits=jp.asarray(m.jnt_actfrcrange[1:,1])
+                    self._humanup_ids=jp.asarray(tab['ids'])
+                    self._humanup_wrists=jp.asarray(tab['wrists'])
+                    self._humanup_foot_body=jp.asarray([m.body(side+'_ankle_roll_link').id
+                                                       for side in ('left','right')])
+                    self._humanup_head_geom=m.geom('recovery_head').id
                 if transfer_reward:
                     self._bridge_knees=jp.asarray([self.mj_model.joint(side+'_knee_joint').id
                                                    for side in ('left','right')])
@@ -1410,6 +1544,18 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
             return ~self._terrain_allow_refresh(info) if recovery else jp.asarray(False)
 
         def _progressive_target(self,state,action):
+            if humanup:
+                low=jp.maximum(self.mjx_model.jnt_range[1:,0],self.mjx_model.actuator_ctrlrange[:,0])
+                high=jp.minimum(self.mjx_model.jnt_range[1:,1],self.mjx_model.actuator_ctrlrange[:,1])
+                delta=self.mjx_model.qpos0[7:]-jp.asarray(self.mj_model.qpos0[7:])
+                # Brax tanh actions cannot span the source Gaussian target
+                # range under the nominal +/-0.5 rad offset. Reuse bounded
+                # asymmetric mapping over full physical ranges, teacher only.
+                target=progressive_target(jp,self._default_pose,action,self.mjx_model.jnt_range[1:],
+                    self.mjx_model.actuator_ctrlrange,jp.asarray(0.),jp.asarray(0.),jp.asarray(True),full_range=True)
+                # Do not drive the reference as a controller. The Actor is
+                # sole source of active targets; extra wrists target neutral.
+                return jp.clip(target.at[self._humanup_wrists].set(delta[self._humanup_wrists]),low,high)
             if not expanded:return self._default_pose+action*self._config.action_scale
             carry=state.info['terrain_recovery']
             w=recovery_witness(jp,self,state,state.info['command'])
@@ -1501,6 +1647,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     jp.where(seeded,ix,jp.asarray(-1,jp.int32)))
 
         def _terrain_seed_command(self,command,seeded):
+            if humanup:return jp.zeros_like(command)
             desired=jp.asarray([.2,0.,0.],jp.float32)
             return jp.where(seeded,jp.zeros_like(desired) if phase_commands else desired,command)
 
@@ -1513,6 +1660,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
             return jp.where(crouched,qpos[7:]+error,qpos[7:])
 
         def _terrain_allow_refresh(self,info):
+            if humanup:return jp.asarray(False)
             carry=info['terrain_recovery']
             completed=info['terrain_a5_window']['accepted'] if functional_handoff else jp.asarray(False)
             return ~carry['seen_fall']|carry['paid']|completed
@@ -1614,6 +1762,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                             s=s.replace(info={**s.info,'terrain_bcl_loss_streak':jp.asarray(0,jp.int32),'terrain_bcl_loss_seen':jp.asarray(False),'terrain_bcl_stall_streak':jp.asarray(0,jp.int32),'terrain_bcl_stall_bottom':jp.asarray(0.,jp.float32)})
                     metrics['terrain_valid']*=((metrics['terrain_ctrl_excess']<=1e-6)&
                         (metrics['terrain_joint_excess']<=1e-6)).astype(jp.float32) if recovery_mode=='mixed' else 1.
+                if humanup:
+                    events.update({k:jp.asarray(0.,jp.float32) for k in HUMANUP_METRICS})
+                    s=s.replace(info={**s.info,'terrain_humanup_previous_action':jp.zeros((29,),jp.float32)})
                 ev=recovery_metrics(jp,events)
                 s=s.replace(info={**s.info,'terrain_recovery':carry,
                                   **{k:v for k,v in ev.items()}},
@@ -1649,6 +1800,48 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 post=recovery_witness(jp,self,s,command)
                 carry,events=recovery_transition(jp,prior,**post,reset=jp.asarray(False),
                                                  seeded_fallen_reset=jp.asarray(False))
+                if humanup:
+                    # Isolated get-up task; no locomotion tracking requirement
+                    # or B3 shaping. The teacher timebase crosses unrolls.
+                    d=s.data;m=self.mjx_model
+                    delta=m.qpos0[7:]-jp.asarray(self.mj_model.qpos0[7:])
+                    physical=d.qpos[7:]-delta
+                    finite=(metrics['terrain_valid']==1)&post['valid']
+                    root_speed=jp.linalg.norm(d.qvel[:3])
+                    terminal=(s.done!=0)|~finite|(root_speed>2.5)|(post['height']>1.2)|(post['height']<0.)
+                    target_i=jp.minimum(tick+1,self._humanup_ref.shape[0]-1)
+                    feet=d.xpos[self._humanup_foot_body,:2]
+                    upxy=d.xmat[self._humanup_foot_body].reshape(2,3,3)[:,2,:2]
+                    reward,terms=humanup_getup_reward(jp,q=physical,qd=d.qvel[6:],
+                        tau=d.qfrc_actuator[6:],limits=m.jnt_range[1:]-delta[:,None],
+                        torque_limits=self._humanup_torque_limits,action=action,
+                        previous_action=state.info['terrain_humanup_previous_action'],
+                        base_linear=self.get_local_linvel(d,'pelvis'),base_angular=self.get_gyro(d,'pelvis'),
+                        foot_xy=feet,foot_up_xy=upxy,table=self._humanup_ref,
+                        ids=self._humanup_ids,tick=target_i,terminal=terminal)
+                    head=local_height(jp,m,self._floor_geom_id,d.geom_xpos[self._humanup_head_geom])
+                    herror=jp.abs(head-self._humanup_head[target_i])
+                    finite=finite&jp.isfinite(reward)&jp.isfinite(herror)
+                    metrics['terrain_valid']*=finite.astype(jp.float32)
+                    terminal=terminal|~finite
+                    stable=(carry['stable']>=RecoverySpec().stable_ticks)&~terminal
+                    events.update(terms,humanup_head_error=herror,humanup_head_height=head,
+                        humanup_phase=target_i/400.,humanup_stable=stable,humanup_terminal=terminal,
+                        fatal=terminal,fatal_native=(s.done!=0),fatal_witness=~post['valid'],
+                        fatal_invalid=~finite,stabilized=stable&~prior['stabilized_once'],
+                        upright=(post['height']>=RecoverySpec().upright_height)&
+                                (post['up']>=RecoverySpec().upright_up)&~post['nonfoot_ground_contact'],
+                        pelvis_height=post['height'],up_alignment=post['up'],
+                        target_span=jp.max(jp.abs(d.ctrl-self._default_pose)))
+                    carry['stabilized_once']=prior['stabilized_once']|stable
+                    ev=recovery_metrics(jp,events)
+                    s=s.replace(reward=reward.astype(s.reward.dtype),done=terminal.astype(s.done.dtype),
+                        obs={k:v.at[9:12].set(jp.zeros_like(command)) for k,v in s.obs.items()},
+                        info={**s.info,'command':jp.zeros_like(command),'terrain_recovery':carry,
+                              'terrain_recovery_tick':tick+1,'terrain_humanup_previous_action':action,
+                              **ev},metrics={**s.metrics,**ev})
+                    return s.replace(metrics={**s.metrics,**metrics},
+                        info={**s.info,'terrain_valid':metrics['terrain_valid']})
                 if functional_handoff:
                     # Freeze the legacy attempt at handoff, never forge paid.
                     # A4 historical strict evidence remains the comparator.
@@ -2021,7 +2214,7 @@ def recovery_metrics(xp,events):
     return {'getup_'+k:xp.asarray(v,xp.float32) for k,v in {**defaults,**events}.items()}
 
 
-def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2,model_sha256=None):
+def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2,model_sha256=None,postures=None,seed_joints=None):
     """Generate real settled fallen poses in CPU MuJoCo, not teleport success.
 
     Seeded starts are a separate training stratum. They cannot count as
@@ -2040,6 +2233,11 @@ def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2,model_sha256=Non
     if tuple(model.geom_quat[floor])!=(1.,0.,0.,0.):
         raise ValueError('fallen bank initially flat only')
     pose=model.keyframe('knees_bent').qpos.copy()
+    if seed_joints is not None:
+        q=np.asarray(seed_joints,float)
+        if q.shape!=(29,) or not np.isfinite(q).all() or np.any(q<model.jnt_range[1:,0]-1e-6) or np.any(q>model.jnt_range[1:,1]+1e-6):
+            raise ValueError('HUMANUP_BANK_REFERENCE')
+        pose[7:]=np.clip(q,model.jnt_range[1:,0],model.jnt_range[1:,1])
     if not isinstance(model_sha256,str) or len(model_sha256)!=64:
         raise ValueError('RECOVERY_BANK_MODEL_PIN')
     ground_geoms=np.asarray([b if a==floor else a
@@ -2055,6 +2253,10 @@ def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2,model_sha256=Non
     results=[];witnesses=[]
     starts=(('prone',np.array([0.,1.,0.])),('supine',np.array([0.,-1.,0.])),
             ('left',np.array([-1.,0.,0.])),('right',np.array([1.,0.,0.])))
+    if postures is not None:
+        if not postures or len(set(postures))!=len(postures) or not set(postures)<={n for n,_ in starts}:
+            raise ValueError('RECOVERY_BANK_POSTURE_SCOPE')
+        starts=tuple((n,a) for n,a in starts if n in postures)
     for name,axis in starts:
         # The neutral, high drop rolls onto the back. Start lateral
         # releases near their actual collision surfaces with reachable
