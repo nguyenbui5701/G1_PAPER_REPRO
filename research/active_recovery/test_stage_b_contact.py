@@ -903,6 +903,37 @@ class HumanUPReferenceTest(unittest.TestCase):
         # Existing recovery expansion remains capped at 1.25 rad.
         np.testing.assert_allclose(t.progressive_target(np,d,np.ones(2),lims,lims,0.,0.,True),[1.45,2.05])
 
+    def test_checkpoint_namespace_reproduces_parent_collision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            slot=Path(tmp).resolve()
+            plan=dict(task=dict(steps_per_rollout=262144),checkpoint_rollouts=[5,10,15,20])
+            name='policy_003932160.msgpack'
+            parent=slot/name;parent.write_bytes(b'parent')
+            with self.assertRaisesRegex(RuntimeError,'HUMANUP_CHECKPOINT_NAMESPACE_'+name):
+                b.rt.humanup_checkpoint_namespace(slot,parent,plan)
+            isolated=slot/'parent';isolated.mkdir()
+            parent.rename(isolated/name)
+            b.rt.humanup_checkpoint_namespace(slot,isolated/name,plan)
+            (slot/name).write_bytes(b'future')
+            with self.assertRaisesRegex(RuntimeError,'HUMANUP_CHECKPOINT_NAMESPACE_'+name):
+                b.rt.humanup_checkpoint_namespace(slot,isolated/name,plan)
+            self.assertEqual((isolated/name).read_bytes(),b'parent')
+
+    def test_checkpoint_namespace_resume_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            slot=Path(tmp).resolve()
+            parent=slot/'parent';parent.mkdir()
+            parent=parent/'policy_003932160.msgpack';parent.write_bytes(b'parent')
+            plan=dict(task=dict(steps_per_rollout=262144),checkpoint_rollouts=[5,10,15,20,25,30],
+                      humanup_resume=dict(checkpoint=dict(steps=2621440)))
+            for name in ('policy_001310720.msgpack','fullstate_002621440.msgpack',
+                         'training_progress_002621440.json','humanup_learning_curve.json'):
+                (slot/name).write_bytes(b'retained')
+            b.rt.humanup_checkpoint_namespace(slot,parent,plan)
+            (slot/'checkpoint_007864320.json').write_bytes(b'future')
+            with self.assertRaisesRegex(RuntimeError,'HUMANUP_CHECKPOINT_NAMESPACE_checkpoint_007864320'):
+                b.rt.humanup_checkpoint_namespace(slot,parent,plan)
+
     def test_schema_failure(self):
         p,n,lo,hi=self.fixture()
         p['rollover']['gravity'][0]=0
