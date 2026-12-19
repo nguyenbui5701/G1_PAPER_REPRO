@@ -1834,3 +1834,7 @@ Recorded inherited locomotion compatibility findings and next decision in CURREN
 
 ## HumanUP-R3 M0 — Recovery model-fidelity admission (2026-12-19 ICT)
 Documented R3 M0 source-fidelity ablation in existing governance modules, unchanged v2.6.23-V1 and root ABI. No runtime authorization beyond separately selected new check digest.
+
+
+## HumanUP-R3 M0-R1 — active XML collision correction (2026-12-19 ICT)
+R3 source-fidelity correction: distinguish active URDF collision from commented mesh. Revised isolated M0 plan V2, unchanged governance v2.6.23-V1 and prior routes. No runtime grants or physics runs here.

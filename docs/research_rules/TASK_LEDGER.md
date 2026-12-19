@@ -1913,3 +1913,7 @@ Completed offline inherited locomotion compatibility audit of retained R2 CLOCK-
 
 ## HumanUP-R3 M0 — Recovery model-fidelity admission (2026-12-19 ICT)
 R3 M0 implementation, 217 host tests (191 PASS, 26 SKIP); archive/geometry/decoder/action checks, compilation and launcher syntax verification. Native M0 result pending, M1 held source contract only, zero SGD; no remote push.
+
+
+## HumanUP-R3 M0-R1 — active XML collision correction (2026-12-19 ICT)
+R3-M0-R1 owner traceback diagnosed against pinned upstream URDF. Updated exact parser, cylinder-only candidate, fixture and source pin. 218 host tests (191 PASS/27 SKIP), 0 failure; no native/optimizer. Previous failed plan not reused. Patch and launcher delivered; no remote push.

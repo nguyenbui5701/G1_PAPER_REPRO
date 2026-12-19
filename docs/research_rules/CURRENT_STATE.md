@@ -1969,3 +1969,7 @@ R2 retained telemetry supports an inherited locomotion/recovery model mismatch h
 
 ## HumanUP-R3 M0 — Recovery model-fidelity admission (2026-12-19 ICT)
 Owner approved HumanUP-R3 source implementation. M0 isolated two-hip-yaw contact ablation and source Stage I contract prepared; native CPU admission pending new owner digest. No new training. CP3/locomotion and R2 evidence preserved. M1/M2 and PPO on HOLD pending M0 decision.
+
+
+## HumanUP-R3 M0-R1 — active XML collision correction (2026-12-19 ICT)
+R3 initial plan STOP before digest: source URDF mesh collision is commented out on both hip-yaw links. Corrected M0-R1 cylinder-only active geometry, all 30 pair inventory unchanged (27 ground+3 self), other conditions unchanged. New digest and lab CPU check pending; M1/M2 and PPO HOLD.

@@ -2146,3 +2146,7 @@ Inputs: R2 CLOCK-R1 archive SHA256 16b51fd304e437fb709553618bdf7c17f707cf0602072
 
 ## HumanUP-R3 M0 — Recovery model-fidelity admission (2026-12-19 ICT)
 R3 M0 uses exact R2 CLOCK-R1 archive/digest/parent and upstream commit 7516e0f27e6f4d1e7365cf64ea577a78247bd8cb, URDF blob 69867f4129209ccf356b62dfe7d82fb8d8783370 and Stage I config 8aa4985df172fc015fd2ed5060ee849d5c6e2abd. R3 plan binds 9 archive member pins, exact source/CPU bootstrap and source implementation files. Output static baseline/candidate JSON, model receipt, raw candidate NPZ and complete.json; no baseline replay or optimizer.
+
+
+## HumanUP-R3 M0-R1 — active XML collision correction (2026-12-19 ICT)
+R3-M0-R1 evidence: owner --plan traceback B3_CONTACT_R3_SOURCE_HIP_COLLISIONS; read pinned HumanUP custom collision URDF commit 7516e0f27e6f4d1e7365cf64ea577a78247bd8cb blob 69867f4129209ccf356b62dfe7d82fb8d8783370, bilateral active cylinder and commented mesh collision. New source-layout/negative tests; old R2 archive unchanged. Prior R3-M0 candidate cylinder + mesh never executed.

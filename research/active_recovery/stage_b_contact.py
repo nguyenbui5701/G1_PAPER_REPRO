@@ -235,9 +235,8 @@ def null_gate(a,b):
 
 
 class ContactModel:
-    def __init__(self,mj,m,*,allow_ground_mesh=False):
+    def __init__(self,mj,m):
         self.mj=mj;self.m=m
-        self.allow_ground_mesh=allow_ground_mesh
         self.feet=np.array([m.geom(s+'_foot').id for s in ('left','right')])
         self.shins=np.array([m.geom(s+'_shin').id for s in ('left','right')])
         self.floor=m.geom('floor').id;self.site=m.site('imu_in_pelvis').id
@@ -253,7 +252,6 @@ class ContactModel:
              tuple(sorted((self.feet[0],self.shins[1]))),tuple(sorted((self.feet[1],self.shins[0])))}
         self.kinds={int(mj.mjtGeom.mjGEOM_BOX),int(mj.mjtGeom.mjGEOM_CAPSULE),int(mj.mjtGeom.mjGEOM_SPHERE),
                     int(mj.mjtGeom.mjGEOM_CYLINDER),int(mj.mjtGeom.mjGEOM_ELLIPSOID)}
-        if allow_ground_mesh:self.kinds.add(int(mj.mjtGeom.mjGEOM_MESH))
         need(all(int(m.geom_type[g]) in self.kinds for g in self.ground),'GROUND_PRIMITIVES')
 
     def data(self,q,v=None,u=None):
@@ -269,16 +267,7 @@ class ContactModel:
                   np.where(typ==int(enums.mjGEOM_CAPSULE),size[:,0]+abs(R[:,2,2])*size[:,1],
                   np.where(typ==int(enums.mjGEOM_CYLINDER),size[:,0]*np.sqrt(np.maximum(1.-R[:,2,2]**2,0.))+abs(R[:,2,2])*size[:,1],
                   np.where(typ==int(enums.mjGEOM_ELLIPSOID),np.linalg.norm(R[:,2,:]*size,axis=1),size[:,0]))))
-        gap=d.geom_xpos[ids,2]-self.plane-extent
-        if self.allow_ground_mesh:
-            # Compiled mesh vertices are in geom-local coordinates, including
-            # compiler recentering. Exact vertical support of the vertex hull.
-            for j in np.flatnonzero(typ==int(enums.mjGEOM_MESH)):
-                mid=int(self.m.geom_dataid[ids[j]])
-                k=int(self.m.mesh_vertadr[mid]);n=int(self.m.mesh_vertnum[mid])
-                need(n>0,'R3_MESH_VERTICES')
-                gap[j]=d.geom_xpos[ids[j],2]-self.plane+np.min(self.m.mesh_vert[k:k+n]@R[j,2,:])
-        return gap
+        return d.geom_xpos[ids,2]-self.plane-extent
 
     def forbidden_gap(self,d):
         return float(min(self.mj.mj_geomDistance(self.m,d,int(a),int(b),1.,None) for a,b in self.forbidden))
@@ -2989,23 +2978,23 @@ def humanup_r3_archive(path):
 
 def humanup_r3_source_geometry(urdf):
     import xml.etree.ElementTree as ET
+    # ElementTree deliberately excludes XML comments. The source has a
+    # visual mesh and a COMMENTED mesh collision, not a second collision.
     tree=ET.fromstring(urdf);out={}
     for side in ('left','right'):
         link=side+'_hip_yaw_link';nodes=tree.findall("./link[@name='"+link+"']")
-        need(len(nodes)==1,'R3_SOURCE_LINK')
+        need(len(nodes)==1,'R3_SOURCE_LINK_'+side)
         cols=nodes[0].findall('collision')
-        cylinders=[c for c in cols if c.find('geometry/cylinder') is not None]
-        meshes=[c for c in cols if c.find('geometry/mesh') is not None]
-        need(len(cols)==2 and len(cylinders)==len(meshes)==1,'R3_SOURCE_HIP_COLLISIONS')
-        c=cylinders[0];mesh=meshes[0];o=c.find('origin');mo=mesh.find('origin')
-        need(o is not None and mo is not None and
-             list(map(float,mo.get('xyz','').split()))==[0.,0.,0.] and
-             list(map(float,mo.get('rpy','').split()))==[0.,0.,0.],'R3_SOURCE_MESH_FRAME')
-        g=c.find('geometry/cylinder')
-        out[side]=dict(link=link,xyz=list(map(float,o.get('xyz','').split())),
-                       rpy=list(map(float,o.get('rpy','').split())),radius=float(g.get('radius')),
-                       length=float(g.get('length')),mesh=mesh.find('geometry/mesh').get('filename'))
-    # exact recipe check performed again by the XML builder
+        need(len(cols)==1,'R3_SOURCE_HIP_COLLISIONS_'+side)
+        c=cols[0];geos=c.findall('geometry');origins=c.findall('origin')
+        need(len(geos)==len(origins)==1 and len(geos[0])==1 and
+             geos[0][0].tag=='cylinder','R3_SOURCE_HIP_CYLINDER_'+side)
+        o=origins[0];g=geos[0][0]
+        spec=dict(link=link,xyz=list(map(float,o.get('xyz','').split())),
+                  rpy=list(map(float,o.get('rpy','').split())),radius=float(g.get('radius')),
+                  length=float(g.get('length')),active_collision='cylinder',mesh_collision=False)
+        need(spec==tr.humanup_r3_expected_hip(side),'R3_SOURCE_HIP_SPEC_'+side)
+        out[side]=spec
     return out
 
 
@@ -3187,10 +3176,10 @@ def humanup_r3(args,*,check=False):
                         cwd=rt.ROOT,check=False).returncode==0,'R3_PARENT')
     launcher=os.environ.get('IARL_HUMANUP_R3_LAUNCHER_SHA256','')
     need(len(launcher)==64 and all(c in '0123456789abcdef' for c in launcher),'R3_LAUNCHER')
-    plan=dict(schema='IARL_HUMANUP_R3_M0_CPU_V1',source=rt.git('rev-parse','HEAD'),
+    plan=dict(schema='IARL_HUMANUP_R3_M0_CYLINDER_ONLY_CPU_V2',source=rt.git('rev-parse','HEAD'),
          launcher_sha256=launcher,bootstrap=boot,archive_sha256=HUMANUP_R3_ARCHIVE_SHA,
          prior_plan=HUMANUP_R3_R2_DIGEST,archive_members=archive_pins,upstream=src,cp3_model=tr.CP3_PD_SHA,
-         unchanged='source PD, torque limits, initial states, exact archived targets, original self-pairs, timestep and solver',
+         unchanged='source PD, torque limits, initial states, exact archived targets, all original contact pairs, timestep and solver',
          static_ticks=list(HUMANUP_R3_STATIC_TICKS),static_max_forward=40,replay_initial_forward_max=4,
          max_candidate_controls=4*HUMANUP_R3_HORIZON,max_physics_substeps=4*HUMANUP_R3_HORIZON*10,
          optimizer_updates=0,training_authorized=False,source_stage1_status='HELD_CONTRACT_ONLY',
@@ -3198,6 +3187,7 @@ def humanup_r3(args,*,check=False):
          source_pins={f:rt.receipt(rt.ROOT/f) for f in ('research/active_recovery/stage_b_contact.py',
                       'research/active_recovery/terrain_recovery.py','research/active_recovery/terrain_runtime.py')})
     digest=rt.sha(rt.canonical(plan))
+    print('IARL_HUMANUP_R3_COLLISION=2_HIP_CYLINDERS_ONLY_ALL_PAIRS_UNCHANGED_NO_MESH',flush=True)
     print('IARL_HUMANUP_R3_PLAN_SHA256='+digest,flush=True)
     print('IARL_HUMANUP_R3_SCOPE=40_STATIC_FORWARD_MAX_600_CPU_CONTROLS_MAX_ZERO_SGD',flush=True)
     if not check:return
@@ -3216,9 +3206,10 @@ def humanup_r3(args,*,check=False):
              np.array_equal(mod.jnt_actfrcrange[1:],old_model['force_range']) and
              np.array_equal(mod.actuator_ctrlrange,old_model['ctrl_range']),'R3_PD_ARCHIVE_PARITY')
     base_hip={m.geom('recovery_'+side+'_hip_yaw').id for side in ('left','right')}
-    cand_hip={c[k] for c in model_receipt['changes'] for k in ('proxy_id','mesh_id')}
-    cm=ContactModel(mj,m);cv=ContactModel(mj,variant,allow_ground_mesh=True)
-    need(cm.bw==cv.bw and cm.floor==cv.floor,'R3_BW')
+    cand_hip={c['proxy_id'] for c in model_receipt['changes']}
+    cm=ContactModel(mj,m);cv=ContactModel(mj,variant)
+    need(cm.bw==cv.bw and cm.floor==cv.floor and base_hip==cand_hip and
+         np.array_equal(cm.ground,cv.ground) and cm.forbidden==cv.forbidden,'R3_MATCHED_PAIR_ABI')
     model_receipt.update(baseline_ground_pairs=cm.ground.tolist(),candidate_ground_pairs=cv.ground.tolist(),
                         baseline_forbidden_pairs=[list(x) for x in sorted(cm.forbidden)],
                         baseline_geom_names=[mj.mj_id2name(m,mj.mjtObj.mjOBJ_GEOM,i) for i in range(m.ngeom)],

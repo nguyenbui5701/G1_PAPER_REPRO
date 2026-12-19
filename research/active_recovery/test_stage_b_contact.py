@@ -1035,7 +1035,7 @@ class HumanUPR2Test(unittest.TestCase):
 class HumanUPR3Test(unittest.TestCase):
     def spec(self):
         return {s:dict(link=s+'_hip_yaw_link',xyz=[-.025,0.,-.1],rpy=[0.,.52,0.],radius=.03,
-                       length=.2,mesh='meshes/'+s+'_hip_yaw_link.STL') for s in ('left','right')}
+                       length=.2,active_collision='cylinder',mesh_collision=False) for s in ('left','right')}
 
     def xml(self):
         import xml.etree.ElementTree as ET
@@ -1051,36 +1051,62 @@ class HumanUPR3Test(unittest.TestCase):
         ET.SubElement(contact,'pair',name='left_foot_right_foot',geom1='left_foot',geom2='right_foot',condim='1')
         return tree
 
-    def test_geometry_exact_source_recipe_and_only_new_floor_pairs(self):
+    def source_xml(self):
+        # Reproduce the actual active/commented layout in the pinned URDF,
+        # without requiring Isaac Gym or the upstream repository on host.
+        pieces=[]
+        for side in ('left','right'):
+            link=side+'_hip_yaw_link'
+            visual=f'<visual><geometry><mesh filename="meshes/{link}.STL"/></geometry></visual>'
+            disabled=f'<!-- <collision><geometry><mesh filename="meshes/{link}.STL"/></geometry></collision> -->'
+            cylinder='<collision><origin xyz="-.025 0 -.1" rpy="0 .52 0"/><geometry><cylinder radius=".03" length=".2"/></geometry></collision>'
+            pieces.append(f'<link name="{link}">'+visual+(cylinder+disabled if side=='left' else disabled+cylinder)+'</link>')
+        return '<robot>'+''.join(pieces)+'</robot>'
+
+    def test_geometry_exact_source_recipe_pairs_and_mesh_unchanged(self):
+        import xml.etree.ElementTree as ET
         tree=self.xml()
-        prior=dict(tree.find(".//pair[@name='left_foot_right_foot']").attrib)
+        prior=ET.tostring(tree.find('contact'))
+        meshes=[ET.tostring(x) for x in tree.findall('.//geom') if x.get('type')=='mesh']
         changes=b.tr.humanup_r3_hip_xml(tree,self.spec())
-        self.assertEqual(len(changes),2);self.assertEqual(len(tree.findall('./contact/pair')),5)
-        self.assertEqual(prior,tree.find(".//pair[@name='left_foot_right_foot']").attrib)
+        self.assertEqual(len(changes),2)
+        self.assertEqual(ET.tostring(tree.find('contact')),prior)
+        self.assertEqual([ET.tostring(x) for x in tree.findall('.//geom') if x.get('type')=='mesh'],meshes)
         for c in changes:
             g=tree.find(".//geom[@name='"+c['proxy']+"']")
             self.assertEqual(g.get('type'),'cylinder');self.assertEqual(g.get('size'),'.03 .1')
             self.assertEqual(g.get('mass'),'0');self.assertIsNone(g.get('fromto'))
-            self.assertEqual(tree.find(".//pair[@name='"+c['pair']+"']").get('geom1'),c['mesh'])
+            self.assertFalse(c['mesh_collision'])
+            pair=tree.find(".//pair[@name='"+c['pair']+"']")
+            self.assertEqual({pair.get('geom1'),pair.get('geom2')},{'floor',c['proxy']})
 
     def test_geometry_wrong_source_and_duplicate_pair_rejected(self):
+        import xml.etree.ElementTree as ET
         z=self.spec();z['left']['radius']=.04
         with self.assertRaisesRegex(RuntimeError,'SOURCE_SPEC'):b.tr.humanup_r3_hip_xml(self.xml(),z)
         tree=self.xml();b.tr.humanup_r3_hip_xml(tree,self.spec())
         with self.assertRaises(RuntimeError):b.tr.humanup_r3_hip_xml(tree,self.spec())
+        tree=self.xml();ET.SubElement(tree.find('contact'),'pair',name='extra',geom1='recovery_left_hip_yaw',geom2='other')
+        with self.assertRaisesRegex(RuntimeError,'FLOOR_PAIR'):b.tr.humanup_r3_hip_xml(tree,self.spec())
 
-    def test_parse_source_collision_frames(self):
-        import xml.etree.ElementTree as ET
-        root=ET.Element('robot')
-        for side,v in self.spec().items():
-            l=ET.SubElement(root,'link',name=v['link'])
-            c=ET.SubElement(l,'collision');ET.SubElement(c,'origin',xyz='-.025 0 -.1',rpy='0 .52 0')
-            g=ET.SubElement(c,'geometry');ET.SubElement(g,'cylinder',radius='.03',length='.2')
-            c=ET.SubElement(l,'collision');ET.SubElement(c,'origin',xyz='0 0 0',rpy='0 0 0')
-            g=ET.SubElement(c,'geometry');ET.SubElement(g,'mesh',filename=v['mesh'])
-        self.assertEqual(b.humanup_r3_source_geometry(ET.tostring(root)),self.spec())
-        root.find(".//link[@name='left_hip_yaw_link']/collision[2]/origin").set('xyz','1 0 0')
-        with self.assertRaisesRegex(RuntimeError,'SOURCE_MESH_FRAME'):b.humanup_r3_source_geometry(ET.tostring(root))
+    def test_parse_source_collision_frames_and_comments(self):
+        src=self.source_xml()
+        self.assertEqual(b.humanup_r3_source_geometry(src),self.spec())
+        # Make the commented mesh active: MUST reject, not silently ignore.
+        active=src.replace('<!-- ','').replace(' -->','')
+        with self.assertRaisesRegex(RuntimeError,'SOURCE_HIP_COLLISIONS_left'):
+            b.humanup_r3_source_geometry(active)
+        with self.assertRaisesRegex(RuntimeError,'SOURCE_HIP_SPEC_left'):
+            b.humanup_r3_source_geometry(src.replace('xyz="-.025 0 -.1"','xyz="-.025 0 -.2"',1))
+        with self.assertRaisesRegex(RuntimeError,'SOURCE_HIP_CYLINDER_left'):
+            b.humanup_r3_source_geometry(src.replace('<cylinder radius=".03" length=".2"/>','<sphere radius=".03"/>',1))
+
+    @unittest.skipUnless(os.environ.get('HUMANUP_R3_TEST_CHECKOUT'),'pinned upstream checkout required')
+    def test_actual_pinned_upstream_urdf(self):
+        # Exact upstream git object, pin, config and source inventory.
+        result=b.humanup_r3_upstream(os.environ['HUMANUP_R3_TEST_CHECKOUT'])
+        self.assertEqual(result['hip_geometry'],self.spec())
+        self.assertEqual(result['urdf']['git_blob'],b.HUMANUP_PINS[b.HUMANUP_URDF])
 
     def test_stage1_scale_and_six_neutral_wrists(self):
         ids=np.array([i for i,n in enumerate(b.tr.HUMANUP_JOINTS+b.tr.HUMANUP_WRISTS) if n not in b.tr.HUMANUP_WRISTS])
@@ -1101,16 +1127,17 @@ class HumanUPR3Test(unittest.TestCase):
         np.testing.assert_array_equal(z['unsupported_active'],[0,0,0,1,1,0,1])
         np.testing.assert_array_equal(z['edges'][0],[7,0,0,0])
 
-    def test_mesh_plane_gap_compiled_local_vertices(self):
-        # A pure numerical fixture, not a MuJoCo collision test.
-        cm=object.__new__(b.ContactModel);cm.allow_ground_mesh=True;cm.plane=0.
+    def test_cylinder_plane_gap_source_extent(self):
+        # Numerical geometry fixture: cylinder axial and radial extents,
+        # not a native MuJoCo collision run.
+        cm=object.__new__(b.ContactModel);cm.plane=0.
         cm.mj=SimpleNamespace(mjtGeom=SimpleNamespace(mjGEOM_BOX=1,mjGEOM_CAPSULE=2,
-             mjGEOM_CYLINDER=3,mjGEOM_ELLIPSOID=4,mjGEOM_MESH=5))
-        cm.m=SimpleNamespace(geom_size=np.array([[.1,.2,.3]]),geom_type=np.array([5]),
-             geom_dataid=np.array([0]),mesh_vertadr=np.array([0]),mesh_vertnum=np.array([3]),
-             mesh_vert=np.array([[0,0,-.2],[.1,0,.4],[0,.1,0.]]))
-        d=SimpleNamespace(geom_xmat=np.eye(3).reshape(1,9),geom_xpos=np.array([[0.,0.,.3]]))
-        np.testing.assert_allclose(cm.gap(d,[0]),[.1])
+             mjGEOM_CYLINDER=3,mjGEOM_ELLIPSOID=4))
+        cm.m=SimpleNamespace(geom_size=np.array([[.03,.1,0.],[.03,.1,0.]]),geom_type=np.array([3,3]))
+        t=.52;R=np.array([[np.cos(t),0,np.sin(t)],[0,1,0],[-np.sin(t),0,np.cos(t)]])
+        d=SimpleNamespace(geom_xmat=np.stack([np.eye(3),R]).reshape(2,9),
+                          geom_xpos=np.array([[0.,0.,.3],[0.,0.,.3]]))
+        np.testing.assert_allclose(cm.gap(d,[0,1]),[.2,.3-.03*np.sin(t)-.1*np.cos(t)])
 
     @unittest.skipUnless(os.environ.get('HUMANUP_R3_TEST_ARCHIVE'),'exact R2 clock result required')
     def test_actual_R2_clock_archive_and_tamper(self):
