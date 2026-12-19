@@ -2628,24 +2628,64 @@ def humanup_r2_decision(p0,pd0,pd1):
                 scientific_recovery=False,cp3_reference_strict=nominal,source_pd_reference_strict=bool(source))
 
 
+# R2 clock correction: same EpisodeWrapper/VmapWrapper contract as
+# terrain_runtime.b2_reachability_probe, which avoids PTR_WRAPPED_CLOCK_REQUIRED.
+HUMANUP_R2_WRAPPER_BLOB='2c09c8268a29d14c832dd07050575e4541ee98af'
+HUMANUP_R2_V1_SOURCE_BLOB='69434f79f675796894e9dff3cbdc9a9b43500c31'
+
+
+def humanup_r2_wrapper_pin():
+    from importlib.machinery import PathFinder
+    spec=PathFinder.find_spec('brax')
+    need(spec is not None and spec.submodule_search_locations,'R2_BRAX_LOCATION')
+    f=Path(next(iter(spec.submodule_search_locations)))/'envs/wrappers/training.py'
+    raw=f.read_bytes()
+    blob=hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+    need(blob==HUMANUP_R2_WRAPPER_BLOB,'R2_WRAPPER_SOURCE_PIN')
+    return pin(raw)
+
+
+def humanup_r2_episode_task(env,episode_wrapper,vmap_wrapper):
+    # No AutoReset: let the owner loop stop on the true first terminal.
+    # The 501st control is never dispatched; avoid artificial timeout at 500.
+    return episode_wrapper(vmap_wrapper(env),episode_length=HUMANUP_R2_HORIZON+1,action_repeat=1)
+
+
+def humanup_r2_verify_clock(clock,truncation,recovery_tick,expected,*,done=None,native_done=None):
+    operands=[np.asarray(v) for v in (clock,truncation,recovery_tick)]
+    need(all(v.shape==() and np.isfinite(v) for v in operands)
+         and 0<=expected<=HUMANUP_R2_HORIZON
+         and operands[0]==expected and operands[1]==0 and operands[2]==expected,
+         'R2_WRAPPED_CLOCK')
+    if done is not None:
+        need(native_done is not None and np.asarray(done).shape==np.asarray(native_done).shape==()
+             and done in (0,1) and native_done in (0,1) and done==native_done,'R2_TERMINAL_PARITY')
+
+
 def humanup_r2_p0(api,plan,slot,bank,reference,rows,payload):
-    """Unwrapped exact nominal CP3 MJX, one initial state per retained pose.
-    Scalar jitted step, so first terminal really stops that lane. No AutoReset.
+    """Nominal CP3 MJX with real episode clock, single-lane Vmap.
+    One initial state per retained pose. No AutoReset, no timeout within cap.
     """
     from brax.training.acme import running_statistics
+    from brax.envs.wrappers.training import EpisodeWrapper,VmapWrapper
     jax,jp=api['jax'],api['jp']
     env=rt.environment_factory(api,plan,slot,'worker.json',fallen_bank=bank,
                                humanup_reference=reference)(recovery_mode='supine',training_lifecycle=True)
+    task=humanup_r2_episode_task(env,EpisodeWrapper,VmapWrapper)
+    def unbatch(state):
+        return jax.tree_util.tree_map(lambda v:v[0],state)
     mj=env.mj_model
     need(np.array_equal(np.asarray(env.mjx_model.qpos0),np.asarray(mj.qpos0,dtype=np.float32)),'R2_NOMINAL_QPOS0')
     feet=tuple(int(x) for x in env._feet_geom_id)
     shins=(mj.geom('left_shin').id,mj.geom('right_shin').id)
     pairs=np.sort(np.asarray((feet,(feet[0],shins[1]),(feet[1],shins[0])),np.int32),axis=1)
-    reset=jax.jit(env.reset)
+    reset=jax.jit(task.reset)
     starts={};keys={}
     for i in range(64):
         key=jax.random.fold_in(jax.random.PRNGKey(plan['seed']),i)
-        s=reset(key);jax.block_until_ready(s)
+        batched=reset(key[None,:]);jax.block_until_ready(batched)
+        s=unbatch(batched)
+        humanup_r2_verify_clock(s.info['steps'],s.info['truncation'],s.info['terrain_recovery_tick'],0)
         lane=int(np.asarray(s.info['terrain_seed_index']))
         need(0<=lane<4 and bool(s.info['terrain_seeded_start']) and float(s.info['terrain_valid'])==1
              and not bool(s.done),'R2_RESET_VALID')
@@ -2654,21 +2694,25 @@ def humanup_r2_p0(api,plan,slot,bank,reference,rows,payload):
             need(np.allclose(q[2:],bank['qpos'][lane,2:],atol=2e-6,rtol=0)
                  and np.allclose(v,bank['qvel'][lane],atol=2e-6,rtol=0)
                  and np.allclose(u,q[7:],atol=2e-6,rtol=0),'R2_MATCHED_BANK')
-            starts[lane]=s;keys[lane]=i
+            starts[lane]=batched;keys[lane]=i
         if len(starts)==4:break
     need(len(starts)==4,'R2_BANK_COVERAGE')
     starts=[starts[i] for i in range(4)]
-    initial={k:np.stack([np.asarray(getattr(s.data,k)) for s in starts]) for k in ('qpos','qvel','ctrl')}
+    initial={k:np.stack([np.asarray(getattr(s.data,k))[0] for s in starts]) for k in ('qpos','qvel','ctrl')}
     rt.record(slot/'p0_reset.json',dict(key_fold_indices=[keys[i] for i in range(4)],reset_calls=max(keys.values())+1,
+                                        wrapper='EpisodeWrapper(VmapWrapper(env))',episode_length=501,
+                                        action_repeat=1,autoreset=False,wrapper_clock_initial=0,
                                         policy_inputs='same reset State and fixed policy RNG for all checkpoints',
                                         nominal_not_domain_randomized=True,
                                         pairs=pairs.tolist(),geom_names=[mj.geom(i).name for i in range(mj.ngeom)]))
     save_npz(slot,'p0_reset.npz',initial)
     inference=api['networks'].make_inference_fn(api['nets'])
-    def one(s,norm,actor):
+    def one(batched,norm,actor):
+        s=unbatch(batched)
         action,_=inference((norm,actor),deterministic=True)(s.obs,jax.random.PRNGKey(0))
         norm_obs=running_statistics.normalize(s.obs,norm)
-        t=env.step(s,action);d=t.data;c=d.contact
+        after=task.step(batched,action[None,:])
+        t=unbatch(after);d=t.data;c=d.contact
         g=c.geom;valid=jp.all(g>=0,axis=1)
         adr=c.efc_address
         ix=jp.clip(adr,0,d.efc_force.shape[0]-4)
@@ -2688,10 +2732,12 @@ def humanup_r2_p0(api,plan,slot,bank,reference,rows,payload):
                    contact_normal=jp.where(active,jp.sum(edges,axis=1),0.),
                    unsupported_active=valid&(adr>=0)&(c.dist<=c.includemargin)&~active,
                    collision=collisions,done=t.done,reward=t.reward,valid=t.info['terrain_valid'],
+                   clock=t.info['steps'],truncation=t.info['truncation'],
+                   recovery_tick=t.info['terrain_recovery_tick'],
                    **load,**{k:t.info['getup_'+k] for k in tr.HUMANUP_METRICS},
                    **{k:t.info['getup_'+k] for k in ('fatal_native','fatal_witness','fatal_invalid','pelvis_height','up_alignment')},
                    **{k:t.metrics[k] for k in ('terrain_joint_excess','terrain_ctrl_excess','terrain_min_plane_dist')})
-        return t,trace
+        return after,trace
     step=jax.jit(one);reports=[]
     for label,row in rows.items():
         pdir=slot/label;pdir.mkdir()
@@ -2702,6 +2748,15 @@ def humanup_r2_p0(api,plan,slot,bank,reference,rows,payload):
             for tick in range(HUMANUP_R2_HORIZON):
                 s,z=step(s,norm,params.policy)
                 z={k:np.asarray(v) for k,v in z.items()}
+                try:
+                    humanup_r2_verify_clock(z['clock'],z['truncation'],z['recovery_tick'],tick+1,
+                                             done=z['done'],native_done=z['humanup_terminal'])
+                except RuntimeError:
+                    # Preserve the actual fault witness, not a fabricated clock.
+                    buf=io.BytesIO();np.savez_compressed(buf,**z)
+                    receipt=rt.write(slot/f'p0_clock_fault_{label}_{lane}.npz',buf.getvalue())
+                    rt.record(slot/'p0_clock_fault.json',dict(policy=label,pose=lane,expected=tick+1,trace=receipt))
+                    raise
                 rec.append(z)
                 finite=all(np.isfinite(v).all() for v in z.values())
                 if not finite or bool(z['done']):break
@@ -2720,6 +2775,7 @@ def humanup_r2_p0(api,plan,slot,bank,reference,rows,payload):
             report=dict(policy=label,pose=lane,controls=len(rec),done=bool(z['done']),cause=cause,
                         valid=valid,trace=receipt,normalizer_count=row['normalizer_count'],
                         stable_controls=int(np.sum(trace['humanup_stable']!=0)),
+                        wrapped_clock_verified=True,truncation_count=0,autoreset=False,
                         interleg_contact=humanup_r2_contact_summary(trace,pairs) if finite else None)
             reports.append(report);print('R2_P0',label,lane,len(rec),cause,flush=True)
     rt.record(slot/'p0_report.json',reports)
@@ -2817,7 +2873,8 @@ def humanup_r2(args,*,check=False):
     need(len(args)==(3 if check else 2),'R2_USAGE: ARCHIVE REFERENCE [DIGEST]')
     old,rows,payload,bank,ref,bank_pin=humanup_r2_inputs(*args[:2])
     need(rt.git('symbolic-ref','--short','HEAD')==rt.BRANCH and
-         rt.git('rev-parse','HEAD^')==HUMANUP_R2_PARENT and
+         rt.git('rev-parse','HEAD^^')==HUMANUP_R2_PARENT and
+         rt.git('rev-parse','HEAD^:research/active_recovery/stage_b_contact.py')==HUMANUP_R2_V1_SOURCE_BLOB and
          not rt.git('status','--porcelain','--untracked-files=no'),'R2_SOURCE_TREE')
     boot=ssrpc_bootstrap_identity(rt.ROOT)
     need(boot==old['bootstrap'],'R2_BOOTSTRAP_DRIFT')
@@ -2825,7 +2882,9 @@ def humanup_r2(args,*,check=False):
     need(len(launcher)==64 and all(c in '0123456789abcdef' for c in launcher),'R2_LAUNCHER')
     plan={k:old[k] for k in ('worker_jax_platforms','nvcc','brax_train_sha256','parent_config','parent_reward',
         'reset_penetration_limit_m','cp3_pd','recovery_parent','recovery_check','progressive','redesign_gain','reference')}
-    plan.update(schema='IARL_HUMANUP_R2_P0_P1',source=rt.git('rev-parse','HEAD'),bootstrap=boot,
+    plan.update(schema='IARL_HUMANUP_R2_P0_P1_CLOCK_R1',source=rt.git('rev-parse','HEAD'),bootstrap=boot,
+        p0_wrapper=dict(source=humanup_r2_wrapper_pin(),git_blob=HUMANUP_R2_WRAPPER_BLOB,
+                        episode_length=HUMANUP_R2_HORIZON+1,action_repeat=1,vmap_lanes=1,autoreset=False),
         launcher_sha256=launcher,archive_sha256=HUMANUP_R2_SHA,bank=bank_pin,policies=rows,
         seed=2601921,horizon=500,source_pd=HUMANUP_R2_PD,source_pd_blob=HUMANUP_PINS[
         'simulation/legged_gym/legged_gym/envs/g1track/g1waist_track_config.py'],

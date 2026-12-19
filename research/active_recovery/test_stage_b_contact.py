@@ -943,6 +943,38 @@ class HumanUPReferenceTest(unittest.TestCase):
             b.tr.humanup_reference_table(p,'getup',n[:-1],lo,hi)
 
 class HumanUPR2Test(unittest.TestCase):
+    def test_r2_episode_wrapper_contract(self):
+        env=object()
+        class Vmap:
+            def __init__(self,wrapped):self.env=wrapped
+        class Episode:
+            def __init__(self,wrapped,*,episode_length,action_repeat):
+                self.env=wrapped;self.horizon=episode_length;self.repeat=action_repeat
+        task=b.humanup_r2_episode_task(env,Episode,Vmap)
+        self.assertIsInstance(task,Episode)
+        self.assertIsInstance(task.env,Vmap)
+        self.assertIs(task.env.env,env)
+        self.assertEqual(task.horizon,501)
+        self.assertEqual(task.repeat,1)
+
+    def test_r2_clock_reset_active_and_native_terminal(self):
+        b.humanup_r2_verify_clock(0,0,0,0)
+        b.humanup_r2_verify_clock(np.int32(1),np.float32(0),np.int32(1),1,
+                                 done=np.float32(0),native_done=np.float32(0))
+        b.humanup_r2_verify_clock(27,0,27,27,done=1,native_done=1)
+        # Horizon 500 stays a live science observation, never wrapper time-limit.
+        b.humanup_r2_verify_clock(500,0,500,500,done=0,native_done=0)
+        b.humanup_r2_verify_clock(500,0,500,500,done=1,native_done=1)
+
+    def test_r2_clock_reject_reset_timeout_and_terminal_mismatch(self):
+        for args in ((0,0,1,1),(1,1,1,1),(2,0,1,2),(501,0,501,501),
+                     (np.array([1]),0,1,1),(np.nan,0,1,1)):
+            with self.subTest(args=args),self.assertRaisesRegex(RuntimeError,'R2_WRAPPED_CLOCK'):
+                b.humanup_r2_verify_clock(*args)
+        for a,c in ((1,0),(0,1),(1,None),(np.nan,0)):
+            with self.subTest(done=a,native=c),self.assertRaisesRegex(RuntimeError,'R2_TERMINAL_PARITY'):
+                b.humanup_r2_verify_clock(4,0,4,4,done=a,native_done=c)
+
     def test_pd_exact_named_groups_and_unchanged_wrists(self):
         names=list(b.tr.HUMANUP_JOINTS+b.tr.HUMANUP_WRISTS)[::-1]
         m=SimpleNamespace(actuator_gainprm=np.ones((29,10))*75.,
