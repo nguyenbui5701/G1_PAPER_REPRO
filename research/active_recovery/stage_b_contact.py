@@ -2060,7 +2060,131 @@ def r4_main(argv):
     print('B3_CONTACT_'+tag+'_STATUS='+status+' ZERO_SGD',flush=True)
 
 
+
+# IARL MASTER DIRECTIVE v2.6.23-V1: source-backed recovery teacher.
+# Preserve CP3/locomotion and legacy contact routes. Start with the actual
+# published HumanUP reference, not another hand-authored kneeling controller.
+# Do not infer Isaac Gym trajectory column order from URDF ordering.
+# P0 inspects the pinned model and source only; a compatibility receipt is
+# neither a recovery witness nor approval for native simulation or PPO.
+HUMANUP_COMMIT='7516e0f27e6f4d1e7365cf64ea577a78247bd8cb'
+HUMANUP_URDF='simulation/legged_gym/resources/robots/g1_modified/g1_29dof_fixedwrist_custom_collision.urdf'
+HUMANUP_PINS={
+    HUMANUP_URDF:'69867f4129209ccf356b62dfe7d82fb8d8783370',
+    'simulation/legged_gym/legged_gym/scripts/log_traj.py':'e8ce1bb8c67aafb4f2e74ad5f8937faa842405e9',
+    'simulation/legged_gym/legged_gym/envs/g1waist/g1waist_up_config.py':'8aa4985df172fc015fd2ed5060ee849d5c6e2abd',
+    'simulation/legged_gym/legged_gym/envs/g1track/g1waist_track_config.py':'adba057eba85b227bf64244127703ae2d8dd7535',
+    'simulation/legged_gym/legged_gym/envs/g1track/g1waist_track.py':'fac6ff8f8422da90e8cbd1fcd3da778caa6a8a02',
+    'simulation/legged_gym/legged_gym/envs/g1waistroll/g1waistroll_up_config.py':'92957867c8f1c0d61b285e497450fb0015e484f8',
+}
+HUMANUP_WRISTS={f'{side}_wrist_{axis}_joint' for side in ('left','right')
+                for axis in ('roll','pitch','yaw')}
+
+
+def humanup_joint_review(urdf, target):
+    """Name-based static ABI, not a claim of global frame or zero-pose parity.
+
+    target: ordered actuator rows with joint name, axis, range and addresses.
+    A different axis or disjoint range requires review, never silent remapping.
+    Fixed wrists are explicitly excluded from the 23-DOF reference.
+    """
+    import xml.etree.ElementTree as ET
+    src={}
+    fixed=set()
+    for j in ET.fromstring(urdf).findall('joint'):
+        name=j.attrib['name']
+        need(name not in src and name not in fixed,'HUMANUP_DUPLICATE_SOURCE')
+        if j.attrib['type']=='fixed':
+            fixed.add(name)
+        elif j.attrib['type']=='revolute':
+            a=np.asarray(j.find('axis').attrib['xyz'].split(),float)
+            l=j.find('limit').attrib
+            rng=np.asarray([l['lower'],l['upper']],float)
+            need(a.shape==(3,) and np.isfinite(a).all() and np.linalg.norm(a)>0
+                 and np.isfinite(rng).all() and rng[0]<rng[1],'HUMANUP_URDF_JOINT')
+            origin=j.find('origin')
+            src[name]=dict(axis=a.tolist(),range_rad=rng.tolist(),
+                origin={} if origin is None else dict(origin.attrib),effort_nm=float(l['effort']))
+    names=[r['name'] for r in target]
+    need(len(src)==23 and HUMANUP_WRISTS<=fixed,'HUMANUP_SOURCE_ABI')
+    need(len(names)==len(set(names))==29,'HUMANUP_TARGET_ABI')
+    rows=[]
+    for i,r in enumerate(target):
+        name=r['name']
+        a=np.asarray(r['axis'],float);t=np.asarray(r['range_rad'],float)
+        need(a.shape==(3,) and np.isfinite(a).all() and np.linalg.norm(a)>0 and
+             t.shape==(2,) and np.isfinite(t).all() and t[0]<t[1],'HUMANUP_TARGET_ROW')
+        row=dict(r,actuator_index=i,reference=name in src)
+        if name in src:
+            z=src[name];b=np.asarray(z['axis'],float);q=np.asarray(z['range_rad'],float)
+            cosine=float(np.dot(a,b)/(np.linalg.norm(a)*np.linalg.norm(b)))
+            overlap=[float(max(t[0],q[0])),float(min(t[1],q[1]))]
+            row.update(source=z,axis_cosine=cosine,axis_same_local=bool(cosine>=1-1e-6),
+                       overlap_rad=overlap,range_identical=bool(np.allclose(t,q,atol=1e-5,rtol=0)))
+        rows.append(row)
+    missing=sorted(set(src)-set(names));extra=sorted(set(names)-set(src))
+    review=sorted(r['name'] for r in rows if r['reference'] and
+        (not r['axis_same_local'] or r['overlap_rad'][0]>=r['overlap_rad'][1]))
+    return dict(rows=rows,source_dof=23,target_actuators=29,missing=missing,extra=extra,
+        axes_or_disjoint_range_review=review,static_name_axis_compatible=not missing and
+        set(extra)==HUMANUP_WRISTS and not review,
+        wrist_policy='unresolved: fixed source wrist frames must be checked before neutral targets',
+        trajectory_column_order_verified=False,global_joint_frames_verified=False)
+
+
+def humanup_p0(args):
+    """Compile the exact CP3 model and emit the static source/model receipt.
+
+    No MjData integration, arbitrary pickle loading, upstream code execution,
+    policy import, GPU training or reward edits. Reuse the B3 CPU bootstrap.
+    """
+    need(len(args)==2,'HUMANUP_USAGE: --humanup-p0 CHECKOUT REPORT.json')
+    checkout=Path(args[0]).resolve();out=Path(args[1]).resolve()
+    need(not out.exists() and out.parent.is_dir(),'HUMANUP_REPORT_PATH')
+    need(rt.git('symbolic-ref','--short','HEAD')==rt.BRANCH and
+         not rt.git('status','--porcelain','--untracked-files=no'),'HUMANUP_SOURCE_TREE')
+    boot=bootstrap()
+    got=subprocess.check_output(['git','-C',str(checkout),'rev-parse','HEAD'],timeout=30).decode().strip()
+    need(got==HUMANUP_COMMIT,'HUMANUP_COMMIT')
+    pins={}
+    for path,sha in HUMANUP_PINS.items():
+        f=checkout/path;need(f.is_file() and not f.is_symlink(),'HUMANUP_SOURCE_FILE')
+        raw=f.read_bytes()
+        need(hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==sha,'HUMANUP_SOURCE_PIN')
+        pins[path]=pin(raw)
+    a=archive_members(rt.STORAGE/(CONFIRM+'.tar.gz'),CONFIRM_SHA,CONFIRM,
+        ('confirmation_plan.json','parent_review.json','complete.json','pd_model_receipt.json'))
+    plan,parent,end,pd=(json.loads(a[k]) for k in ('confirmation_plan.json','parent_review.json','complete.json','pd_model_receipt.json'))
+    need(end['status']=='B2_CP3_CONFIRM_HOLD_REVIEW' and end['selected']==parent['selected']=='CP3'
+         and pd==parent['pd_model'] and pd['model_sha256']==tr.CP3_PD_SHA,'HUMANUP_CP3_BINDING')
+    mj,m=load_model(plan,pd)
+    target=[]
+    for i in range(m.nu):
+        j=int(m.actuator_trnid[i,0])
+        need(int(m.actuator_trntype[i])==int(mj.mjtTrn.mjTRN_JOINT) and
+             int(m.jnt_type[j])==int(mj.mjtJoint.mjJNT_HINGE) and m.jnt_limited[j],'HUMANUP_HINGE_ABI')
+        target.append(dict(name=mj.mj_id2name(m,mj.mjtObj.mjOBJ_JOINT,j),
+            qpos_address=int(m.jnt_qposadr[j]),qvel_address=int(m.jnt_dofadr[j]),
+            axis=m.jnt_axis[j].tolist(),range_rad=m.jnt_range[j].tolist(),
+            ctrl_range=m.actuator_ctrlrange[i].tolist(),force_range=m.actuator_forcerange[i].tolist(),
+            gain=m.actuator_gainprm[i].tolist(),bias=m.actuator_biasprm[i].tolist(),
+            joint_pos=m.jnt_pos[j].tolist()))
+    abi=humanup_joint_review((checkout/HUMANUP_URDF).read_bytes(),target)
+    r=dict(schema='IARL_HUMANUP_P0_STATIC_V1',source=rt.git('rev-parse','HEAD'),
+        upstream_commit=HUMANUP_COMMIT,upstream_pins=pins,bootstrap=boot,cp3=pd,
+        source_reference=dict(policy_dt=.02,up_seconds=8,roll_seconds=4,
+            source_actions=23,reference_payload='joint positions, head height, projected gravity; not integration state',
+            reference_data_admitted=False),
+        target_policy_dt=DT,target_physics_dt=float(m.opt.timestep),joint_review=abi,
+        status='REVIEW_REFERENCE_AND_FRAMES' if abi['static_name_axis_compatible'] else 'HOLD_MODEL_MAPPING',
+        native_controls=0,physics_substeps=0,optimizer_updates=0,training_authorized=False)
+    receipt=rt.record(out,r)
+    print('IARL_HUMANUP_P0_STATUS='+r['status']+' ZERO_SGD',flush=True)
+    print('IARL_HUMANUP_P0_REPORT='+str(out),flush=True)
+    print('IARL_HUMANUP_P0_SHA256='+receipt['sha256'],flush=True)
+
 if __name__=='__main__':
-    if len(sys.argv)>1 and sys.argv[1] in ('--plan-r4','--check-r4','--plan-r4-r2','--check-r4-r2','--plan-r5','--check-r5','--plan-r4-r3','--check-r4-r3'):r4_main(sys.argv[1:])
+    if len(sys.argv)>1 and sys.argv[1]=='--humanup-p0':humanup_p0(sys.argv[2:])
+    elif len(sys.argv)>1 and sys.argv[1] in ('--plan-r4','--check-r4','--plan-r4-r2','--check-r4-r2','--plan-r5','--check-r5','--plan-r4-r3','--check-r4-r3'):r4_main(sys.argv[1:])
     elif len(sys.argv)>1 and sys.argv[1] in ('--plan-r2','--check-r2','--plan-r3','--check-r3'):r2_main(sys.argv[1:])
     else:main(sys.argv[1:])
