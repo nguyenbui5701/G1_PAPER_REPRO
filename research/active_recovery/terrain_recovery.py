@@ -360,7 +360,7 @@ def redesign_hip_roll_model(mujoco,m,gain):
 
 CP3_PD_SHA='740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643'
 
-def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None,r3_hip_geometry=None):
+def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None,r3_hip_geometry=None,m1_spec=None):
     """Compile an isolated derived model; never mutate original assets/model.
 
     Existing explicit pair semantics, body/joint/actuator/sensor ABI and
@@ -529,6 +529,9 @@ def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None,
         need(not to_mjx and cp3_pd is not None,'R3_CPU_ONLY_CP3')
         m,env._humanup_r3_receipt=humanup_r3_hip_candidate(
             mujoco,m,tree,raw,assets,r3_hip_geometry,invariant)
+    if m1_spec is not None:
+        need(not to_mjx and cp3_pd is not None and r3_hip_geometry is None,'M1_ISOLATED_CP3')
+        m,env._humanup_m1_receipt=humanup_m1_compile_teacher(mujoco,m,tree,raw,assets,m1_spec)
     env._mj_model=m
     if to_mjx:
         env._mjx_model=mjx.put_model(m)
@@ -537,6 +540,248 @@ def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None,
     env._recovery_contact_receipt=receipt
     return receipt
 
+
+
+def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps):
+    """Isolated, authored source-geometry transfer on the CP3 skeleton.
+
+    The input tree is a fresh, already CP3-authenticated in-memory tree.
+    Map each source primitive/frame at neutral configuration to the named
+    target body. Retain the target skeleton/inertia and six real fixed wrists;
+    no claim of exact PhysX import or identical waist pivots. The source
+    capsule replacement is an explicit straight-cylinder-section convention.
+    """
+    import xml.etree.ElementTree as ET
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+    def need(ok,label):
+        if not bool(ok):raise RuntimeError('M1_XML_'+label)
+    def fmt(x):return ' '.join(format(float(v),'.17g') for v in np.ravel(x))
+    def vec(attrs,key,default):return np.array(list(map(float,attrs.get(key,default).split())))
+    def rot(attrs):
+        return Rotation.from_euler('xyz',vec(attrs,'rpy','0 0 0')).as_matrix()
+    def quat(R):
+        q=Rotation.from_matrix(R).as_quat()
+        return np.r_[q[3],q[:3]]
+    def compose(parent,p,R):
+        return parent[0]+parent[1]@p,parent[1]@R
+    def map_frame(body,p,R):
+        sp,sr=source[body];tp,tr=target[body]
+        return tr.T@(sp+sr@p-tp),tr.T@sr@R
+    tree=ET.fromstring(ET.tostring(tree))
+    scene=ET.fromstring(scene_raw)
+    mech=spec['source_mechanical'];joints=mech['joints']
+    identity=(np.zeros(3),np.eye(3));source={'pelvis':identity};target={}
+    pending=dict(joints)
+    while pending:
+        before=len(pending)
+        for name,j in list(pending.items()):
+            if j['parent'] in source:
+                source[j['child']]=compose(source[j['parent']],vec(j['origin'],'xyz','0 0 0'),rot(j['origin']))
+                del pending[name]
+        need(len(pending)<before,'SOURCE_TREE')
+    pelvis=tree.find(".//body[@name='pelvis']")
+    need(pelvis is not None,'PELVIS')
+    bodies={};parents={};local={}
+    def walk(node,parent):
+        name=node.get('name');need(name and name not in bodies,'BODY')
+        p=vec(node.attrib,'pos','0 0 0');q=vec(node.attrib,'quat','1 0 0 0')
+        need(not any(k in node.attrib for k in ('euler','axisangle','xyaxes','zaxis')),'BODY_ROTATION')
+        R=Rotation.from_quat(np.r_[q[1:],q[0]]).as_matrix()
+        target[name]=identity if parent is None else compose(target[parent],p,R)
+        bodies[name]=node;parents[name]=parent;local[name]=(p,R)
+        for child in node.findall('body'):walk(child,name)
+    walk(pelvis,None)
+    need(set(source)<=set(target),'LINK_NAMES')
+    rows=[]
+    for name,j in joints.items():
+        body=j['child'];node=bodies[body]
+        need(parents[body]==j['parent'],'PARENT_'+name)
+        tpos,trot=local[body];spos=vec(j['origin'],'xyz','0 0 0');srot=rot(j['origin'])
+        translation=float(np.linalg.norm(tpos-spos))
+        angle=float(Rotation.from_matrix(trot.T@srot).magnitude())
+        neutral=float(np.linalg.norm(source[body][0]-target[body][0]))
+        # Waist/shoulder offsets in the pinned target XML are known and
+        # intentionally retained. A larger unexpected discrepancy fails.
+        need(translation<=.025 and neutral<=.025 and angle<=.001,'FRAME_'+name)
+        nodes=[x for x in node.findall('joint') if x.get('name')==name]
+        need(len(nodes)==1,'JOINT_'+name)
+        if j['type']=='fixed':
+            need(translation<=1e-5 and angle<=1e-4,'WRIST_FRAME_'+name)
+            node.remove(nodes[0])
+        else:
+            i=HUMANUP_JOINTS.index(name)
+            nodes[0].set('range',fmt(limits[i]))
+            nodes[0].set('actuatorfrcrange',fmt([-caps[i],caps[i]]))
+            nodes[0].set('actuatorfrclimited','true')
+        rows.append(dict(joint=name,source_parent=j['parent'],target_parent=parents[body],
+                         local_translation_delta_m=translation,local_rotation_delta_rad=angle,
+                         neutral_translation_delta_m=neutral,fixed=j['type']=='fixed'))
+    contact=tree.find('contact');actuator=tree.find('actuator')
+    need(contact is not None and actuator is not None,'SECTIONS')
+    # Preserve all target geoms as noncolliding visual/guard shapes; explicitly
+    # replace dynamic pair topology. Retain legacy negative-gap safety pairs.
+    for item in list(contact):contact.remove(item)
+    for item in list(actuator):actuator.remove(item)
+    for i,name in enumerate(HUMANUP_JOINTS):
+        bound=fmt([-caps[i],caps[i]])
+        ET.SubElement(actuator,'motor',name=name,joint=name,gear='1',ctrllimited='true',
+                      ctrlrange=bound,forcelimited='true',forcerange=bound)
+    for root in (tree,scene):
+        for tag in ('keyframe','sensor'):
+            child=root.find(tag)
+            if child is not None:root.remove(child)
+        need(root.find('equality') is None and root.find('tendon') is None,'EXTRA_CONSTRAINTS')
+    # Floor/old shapes use only explicit pair topology, no implicit overlap.
+    floor=scene.find(".//geom[@name='floor']");need(floor is not None,'FLOOR')
+    floor.set('contype','0');floor.set('conaffinity','0')
+    for g in tree.iter('geom'):
+        g.set('contype','0');g.set('conaffinity','0')
+    primitives=[]
+    for body,cols in mech['active_collision'].items():
+        need(body in bodies,'COLLISION_BODY')
+        for i,c in enumerate(cols):
+            need(c['type']=='cylinder','PRIMITIVE')
+            radius=float(c['parameters']['radius']);half=float(c['parameters']['length'])/2
+            need(radius>0 and half>0,'SIZE')
+            p,R=map_frame(body,vec(c['origin'],'xyz','0 0 0'),rot(c['origin']))
+            name='m1_'+body+'_'+str(i)
+            ET.SubElement(bodies[body],'geom',name=name,type='capsule',pos=fmt(p),quat=fmt(quat(R)),
+                size=fmt([radius,half]),mass='0',contype='0',conaffinity='0',condim='3',group='3')
+            ET.SubElement(contact,'pair',name='m1_floor_'+name,geom1=name,geom2='floor',
+                condim='3',friction='1 1',margin='0',gap='0')
+            primitives.append(dict(name=name,body=body,radius_m=radius,cylinder_half_length_m=half,
+                target_local_pos=p.tolist(),target_local_quat=quat(R).tolist()))
+    need(len(primitives)==15,'COLLISION_COUNT')
+    # Explicit source-inspired non-adjacent body contact; true Isaac collision
+    # filter unavailable. Same-body and parent-child pairs excluded. Positive
+    # ground/self force is frictional (dim3); separate old guard pairs dim1.
+    self_pairs=[]
+    for i,a in enumerate(primitives):
+        for b in primitives[i+1:]:
+            ba,bb=a['body'],b['body']
+            if ba==bb or parents[ba]==bb or parents[bb]==ba:continue
+            name='m1_self_'+str(len(self_pairs))
+            ET.SubElement(contact,'pair',name=name,geom1=a['name'],geom2=b['name'],
+                          condim='3',friction='1 1',margin='0',gap='0')
+            self_pairs.append([a['name'],b['name']])
+    guards=[['left_foot','right_foot'],['left_foot','right_shin'],['right_foot','left_shin']]
+    for i,(a,b) in enumerate(guards):
+        ET.SubElement(contact,'pair',name='m1_guard_'+str(i),geom1=a,geom2=b,condim='1',margin='0',gap='0')
+    # Source head URDF link origin is near pelvis. Record both link origin
+    # and inertial center: actual Isaac fixed-link body-state ABI unavailable.
+    # The inertial center is an explicitly selected teacher proxy because
+    # source height targets 1.3/1.1 refer to a physically elevated head.
+    h=spec['head_frame'];need(h['parent']=='torso_link','HEAD_PARENT')
+    p=vec(h['joint_origin'],'xyz','0 0 0');R=rot(h['joint_origin'])
+    com=p+R@vec(h['inertial_origin'],'xyz','0 0 0')
+    for name,xyz in (('m1_head_origin',p),('m1_head_com',com)):
+        q,_=map_frame('torso_link',xyz,np.eye(3))
+        ET.SubElement(bodies['torso_link'],'site',name=name,pos=fmt(q),size='.005')
+    # Source link-frame orientation/linear velocity resolved via mapped sites.
+    for side in ('left','right'):
+        body=side+'_ankle_roll_link';p,R=map_frame(body,np.zeros(3),np.eye(3))
+        ET.SubElement(bodies[body],'site',name='m1_'+side+'_foot_frame',pos=fmt(p),
+                      quat=fmt(quat(R)),size='.005')
+    receipt=dict(frame_rows=rows,primitives=primitives,self_pairs=self_pairs,guard_pairs=guards,
+        shape_rule='capsule radius=URDF radius, straight segment=URDF cylinder length; PhysX import not measured',
+        head_choice='URDF head inertial COM proxy, link origin also measured; Isaac collapse/body-state semantics unverified',
+        friction=1.,self_filter='explicit all named active primitive pairs except same link/direct parent',
+        physical_wrist='remove six hinges/actuators; retain fixed inertial bodies at verified neutral local transforms',
+        removed_old_ground_pairs=True,guard_pairs_active=True)
+    return ET.tostring(tree,encoding='utf-8'),ET.tostring(scene,encoding='utf-8'),receipt
+
+
+def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec):
+    """Compile new 23 motor derivative only after exact CP3 receipt.
+    Never mutate base, source repository, or CP3 assets. No forward/step.
+    """
+    import numpy as np
+    import hashlib
+    def need(ok,label):
+        if not bool(ok):raise RuntimeError('M1_MODEL_'+label)
+    source=spec['source_mechanical'];rows={r['name']:r for r in spec['mechanical_comparison']['joints']}
+    ids=np.array([base.joint(n).id for n in HUMANUP_JOINTS])
+    orig_a=np.array([int(np.flatnonzero(base.actuator_trnid[:,0]==i)[0]) for i in ids])
+    need(base.nu==29 and np.all(base.actuator_gear[orig_a,0]==1) and
+         np.all(base.actuator_gear[orig_a,1:]==0),'GEAR')
+    need(np.allclose(base.jnt_axis[ids],[source['joints'][n]['axis'] for n in HUMANUP_JOINTS],atol=1e-6,rtol=0),'AXES')
+    need(np.all(base.jnt_qposadr[ids]>=7) and np.all(base.jnt_dofadr[ids]>=6),'ADDRESSES')
+    hard=np.array([[source['joints'][n]['limit'][k] for k in ('lower','upper')] for n in HUMANUP_JOINTS])
+    limits=np.stack((np.maximum.reduce([base.jnt_range[ids,0],base.actuator_ctrlrange[orig_a,0],hard[:,0]]),
+                     np.minimum.reduce([base.jnt_range[ids,1],base.actuator_ctrlrange[orig_a,1],hard[:,1]])),axis=1)
+    default=np.asarray(HUMANUP_M1_DEFAULT)
+    need(np.all(limits[:,0]<limits[:,1]) and np.all(default>=limits[:,0]) and np.all(default<=limits[:,1]),'TARGET_BOUNDS')
+    caps=np.array([rows[n]['proposed_isolated_cap_nm'] for n in HUMANUP_JOINTS])
+    need(np.all(caps>0) and np.all(caps<=base.jnt_actfrcrange[ids,1]) and np.all(caps<=-base.jnt_actfrcrange[ids,0]),'CAPS')
+    robot,scene,receipt=humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps)
+    new_assets=dict(assets);new_assets['g1_mjx_feetonly.xml']=robot
+    m=mj.MjModel.from_xml_string(scene.decode(),assets=new_assets)
+    m.opt.timestep=base.opt.timestep
+    need((m.nq,m.nv,m.nu,m.njnt)==(30,29,23,24) and m.nbody==base.nbody,'23_DOF')
+    names=[mj.mj_id2name(m,mj.mjtObj.mjOBJ_JOINT,int(j)) for j in m.actuator_trnid[:,0]]
+    need(tuple(names)==HUMANUP_JOINTS and np.array_equal(m.actuator_trnid[:,0],np.arange(1,24)) and
+         np.array_equal(m.jnt_qposadr[1:],np.arange(7,30)) and np.array_equal(m.jnt_dofadr[1:],np.arange(6,29)),'ORDER')
+    need(np.all(m.actuator_gear[:,0]==1) and np.all(m.actuator_gear[:,1:]==0) and
+         np.all(m.actuator_gainprm[:,0]==1) and np.all(m.actuator_biasprm==0) and
+         np.all(m.actuator_trntype==mj.mjtTrn.mjTRN_JOINT) and
+         np.all(m.actuator_gaintype==mj.mjtGain.mjGAIN_FIXED) and
+         np.all(m.actuator_biastype==mj.mjtBias.mjBIAS_NONE) and
+         np.all(m.actuator_dyntype==mj.mjtDyn.mjDYN_NONE) and
+         np.array_equal(m.jnt_axis[1:],base.jnt_axis[ids]) and
+         np.all(m.actuator_ctrllimited) and np.all(m.actuator_forcelimited) and
+         np.all(m.jnt_actfrclimited[1:]) and np.all(m.jnt_limited[1:]),'MOTOR_ABI')
+    target=np.stack((-caps,caps),axis=1)
+    need(np.allclose(m.actuator_ctrlrange,target,rtol=0,atol=1e-8) and
+         np.allclose(m.actuator_forcerange,target,rtol=0,atol=1e-8) and
+         np.allclose(m.jnt_actfrcrange[1:],target,rtol=0,atol=1e-8) and
+         np.allclose(m.jnt_range[1:],limits,rtol=0,atol=1e-8),'LIMITS')
+    for k in ('body_mass','body_inertia','body_ipos','body_iquat','body_pos','body_quat','body_parentid'):
+        need(np.array_equal(getattr(m,k),getattr(base,k)),'INERTIA_'+k)
+    for k in ('dof_armature','dof_damping','dof_frictionloss'):
+        need(np.array_equal(getattr(m,k)[6:],getattr(base,k)[base.jnt_dofadr[ids]]),'DOF_'+k)
+    for k in ('timestep','gravity','cone','integrator','solver','iterations','ls_iterations','disableflags','enableflags'):
+        need(np.array_equal(getattr(m.opt,k),getattr(base.opt,k)),'SOLVER_'+k)
+    need(m.opt.timestep==.002 and int(m.opt.cone)==0 and m.npair==15+len(receipt['self_pairs'])+3,'PAIR_COUNT')
+    need(np.all(m.geom_contype==0) and np.all(m.geom_conaffinity==0),'NO_IMPLICIT_CONTACT')
+    ground=[m.geom(x['name']).id for x in receipt['primitives']]
+    floor=m.geom('floor').id
+    guards=[sorted([m.geom(a).id,m.geom(b).id]) for a,b in receipt['guard_pairs']]
+    # All three old negative-gap witnesses are explicitly in the new model.
+    pairs={tuple(sorted([int(a),int(b)])):i for i,(a,b) in enumerate(zip(m.pair_geom1,m.pair_geom2))}
+    need(all(tuple(x) in pairs and m.pair_dim[pairs[tuple(x)]]==1 for x in guards),'GUARD_PAIRS')
+    need(all(tuple(sorted([floor,g])) in pairs and m.pair_dim[pairs[tuple(sorted([floor,g]))]]==3 and
+             np.all(m.pair_friction[pairs[tuple(sorted([floor,g]))],:2]==1.) for g in ground),'GROUND_PAIRS')
+    need(int(m.geom_type[floor])==int(mj.mjtGeom.mjGEOM_PLANE) and np.allclose(m.geom_quat[floor],[1,0,0,0]),'FLOOR_FRAME')
+    for g,row in zip(ground,receipt['primitives']):
+        need(int(m.geom_type[g])==int(mj.mjtGeom.mjGEOM_CAPSULE) and
+             int(m.geom_bodyid[g])==int(m.body(row['body']).id) and
+             np.allclose(m.geom_size[g,:2],[row['radius_m'],row['cylinder_half_length_m']],atol=1e-8,rtol=0) and
+             np.allclose(m.geom_pos[g],row['target_local_pos'],atol=1e-8,rtol=0) and
+             abs(float(m.geom_quat[g]@np.asarray(row['target_local_quat'])))>=1-1e-8,'COMPILED_PRIMITIVE')
+    for a,b in receipt['self_pairs']:
+        pair=tuple(sorted([int(m.geom(a).id),int(m.geom(b).id)]))
+        need(pair in pairs and m.pair_dim[pairs[pair]]==3 and np.all(m.pair_friction[pairs[pair],:2]==1.),'SELF_PAIR')
+    need(np.all(m.pair_margin==0) and np.all(m.pair_gap==0),'PAIR_MARGIN')
+
+    receipt.update(robot_sha256=hashlib.sha256(robot).hexdigest(),scene_sha256=hashlib.sha256(scene).hexdigest(),
+        joints=names,limits=limits.tolist(),source_reward_limits=hard.tolist(),caps=caps.tolist(),
+        kp=[rows[n]['source_kp'] for n in names],kd=[rows[n]['source_kd'] for n in names],
+        archived_qpos_addresses=base.jnt_qposadr[ids].tolist(),archived_qvel_addresses=base.jnt_dofadr[ids].tolist(),
+        ground_ids=[int(g) for g in ground],floor_id=int(floor),guard_ids=[[int(g) for g in pair] for pair in guards],
+        bodyweight_n=float(m.body_mass.sum()*abs(m.opt.gravity[2])),
+        head_sites=[int(m.site(n).id) for n in ('m1_head_origin','m1_head_com')],
+        foot_sites=[int(m.site('m1_'+s+'_foot_frame').id) for s in ('left','right')],
+        foot_bodies=[int(m.body(s+'_ankle_roll_link').id) for s in ('left','right')],
+        pelvis_body=int(m.body('pelvis').id),model_arrays={})
+    for key in ('qpos0','body_mass','body_inertia','body_pos','body_quat','jnt_range','jnt_axis','jnt_qposadr',
+                'jnt_dofadr','actuator_gear','actuator_ctrlrange','actuator_forcerange','geom_pos','geom_quat',
+                'geom_size','geom_type','geom_bodyid','pair_geom1','pair_geom2','pair_dim','pair_friction',
+                'pair_margin','pair_gap','pair_solref','pair_solimp','actuator_trntype','actuator_gaintype',
+                'actuator_biastype','actuator_dyntype','site_pos','site_quat','site_bodyid','dof_armature','dof_damping','dof_frictionloss'):
+        a=np.asarray(getattr(m,key));receipt['model_arrays'][key]=dict(shape=list(a.shape),dtype=str(a.dtype),
+            sha256=hashlib.sha256(a.tobytes()).hexdigest())
+    return m,receipt
 
 
 def humanup_r3_expected_hip(side):

@@ -1400,4 +1400,71 @@ class HumanUPM1EvidenceTest(unittest.TestCase):
             self.assertIsNone(rows['left_wrist_roll_joint']['proposed_isolated_cap_nm'])
 
 
+
+class HumanUPM1NativeBindingTests(unittest.TestCase):
+    def test_actual_mechanical_xml_and_flags(self):
+        import xml.etree.ElementTree as ET
+        root=os.environ.get('HUMANUP_M1_SOURCE_SNAPSHOT')
+        a=os.environ.get('HUMANUP_M1_R3_ARCHIVE');r=os.environ.get('HUMANUP_R2_ARCHIVE')
+        if not root or not a or not r:self.skipTest('pinned source snapshot and receipts required')
+        _,initial,old=b.humanup_m1_m0_evidence(a,r)
+        c=b.humanup_m1_binding_source(lambda k:Path(root,Path(k).name).read_bytes(),old)
+        self.assertEqual(c['source_learner']['actual_initial_std'],[1.]*23)
+        self.assertFalse(c['source_learner']['fixed_std']);self.assertFalse(c['source_learner']['std_curriculum'])
+        self.assertEqual(c['source_learner']['source_rollout'],24)
+        tree=ET.parse(Path(root,'g1_mjx_feetonly.xml')).getroot()
+        original=ET.tostring(tree)
+        # The actual CP3 tree adds these two legacy shin guard geoms.
+        for side in ('left','right'):
+            g=tree.find(".//geom[@name='"+side+"_shin']")
+            if g is None:
+                ET.SubElement(tree.find(".//body[@name='"+side+"_knee_link']"),'geom',name=side+'_shin',type='capsule',size='.02 .1')
+        source=c['source_mechanical']['joints']
+        limits=[[source[n]['limit']['lower'],source[n]['limit']['upper']] for n in b.tr.HUMANUP_JOINTS]
+        rows={x['name']:x for x in c['mechanical_comparison']['joints']}
+        caps=[rows[n]['proposed_isolated_cap_nm'] for n in b.tr.HUMANUP_JOINTS]
+        before=ET.tostring(tree)
+        robot,scene,receipt=b.tr.humanup_m1_teacher_xml(tree,b'<mujoco><worldbody><geom name="floor" type="plane"/></worldbody></mujoco>',c,limits,caps)
+        self.assertEqual(ET.tostring(tree),before)
+        out=ET.fromstring(robot)
+        self.assertEqual(len(out.findall('./actuator/motor')),23)
+        self.assertEqual(sum(x['fixed'] for x in receipt['frame_rows']),6)
+        self.assertEqual(len(receipt['primitives']),15);self.assertEqual(len(receipt['self_pairs']),97)
+        self.assertEqual(len(out.findall('./contact/pair')),115)
+        self.assertTrue(all(out.find(".//joint[@name='"+n+"']") is None for n in b.tr.HUMANUP_WRISTS))
+        self.assertAlmostEqual(max(x['local_translation_delta_m'] for x in receipt['frame_rows']),.019,places=5)
+        self.assertAlmostEqual(max(x['neutral_translation_delta_m'] for x in receipt['frame_rows']),.01,places=5)
+        self.assertIsNotNone(out.find(".//site[@name='m1_head_com']"))
+        self.assertIsNotNone(out.find(".//site[@name='m1_head_origin']"))
+        self.assertGreater(np.max(abs(initial['qpos'][:,[7+old['joints'].index(n) for n in b.tr.HUMANUP_WRISTS]])),.23)
+
+    def test_wrapper_physical_precedence_and_clock(self):
+        from types import SimpleNamespace as S
+        def state(tick,physical=False,source=False,trunc=False):
+            return S(info=dict(m1_physical_fault=np.array([physical]),m1_source_fault=np.array([source]),
+                truncation=np.array([trunc]),m1_timeout=np.array([trunc]),m1_substeps=np.array([0 if tick==0 else 10]),
+                steps=np.array([tick]),m1_tick=np.array([tick])),data=S(time=np.array([.02*tick])),
+                done=np.array([physical or source or trunc]))
+        self.assertTrue(b.humanup_m1_clock(state(0),0))
+        self.assertTrue(b.humanup_m1_clock(state(500,trunc=True),500,boundary=True))
+        self.assertTrue(b.humanup_m1_clock(state(500,physical=True),500,boundary=True))
+        self.assertFalse(b.humanup_m1_clock(state(500,physical=True,trunc=True),500,boundary=True))
+        self.assertFalse(b.humanup_m1_clock(state(499,trunc=True),499))
+        bad=state(1);bad.data.time[:]=.04
+        self.assertFalse(b.humanup_m1_clock(bad,1))
+
+    def test_gaussian_and_source_gae(self):
+        mean=np.zeros((2,23));std=np.ones(23);raw=np.full((2,23),11.)
+        lp,ent=b.rt.humanup_m1_gaussian(np,mean,std,raw)
+        np.testing.assert_allclose(lp,23*(-.5*121-.5*np.log(2*np.pi)))
+        self.assertAlmostEqual(ent,23*.5*np.log(2*np.pi*np.e))
+        reward=np.array([[1.,1.],[2.,2.]]);value=np.array([[3.,3.],[4.,4.]])
+        nxt=np.array([[4.,4.],[99.,99.]]);done=np.array([[0,0],[1,1]])
+        timeout=np.array([[0,0],[1,0]]);valid=np.ones_like(done,bool)
+        returns,adv,rawadv=b.rt.humanup_m1_gae(np,reward,value,nxt,done,timeout,valid)
+        np.testing.assert_allclose(rawadv[1],[1.96,-2.])
+        np.testing.assert_allclose(rawadv[0],1+.99*4-3+.99*.95*rawadv[1])
+        np.testing.assert_allclose(returns,rawadv+value);self.assertAlmostEqual(adv.std(ddof=1),1.)
+        np.testing.assert_array_equal(b.rt.humanup_m1_reset_indices(np,np.arange(5),.2,5,np.zeros(5,int)),[4,0,0,0,0])
+
 if __name__=='__main__':unittest.main()

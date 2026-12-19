@@ -1850,3 +1850,6 @@ R3 M0 V4 receipt repair: explicit Python scalar conversion; pre-digest compiled 
 
 ## HumanUP-R3 M0 RESULT / M1 held source implementation (2026-12-19 ICT)
 M0 native V4 closed as consumed evidence (not strict-admitted or scientific recovery). Add opt-in M1 source kernels and review entrypoint; do not modify consumed R3 helper clipping, prior Stage II PPO, CP3, original model or runtime/launcher. Found actual raw +/-10, inactive assistance, source net force/observation history, 0.8 imported effort and cylinder-to-capsule loader setting. Model and learning binding explicitly pending; unchanged master directive v2.6.23-V1 and root legacy ABI. No physics/SGD grant.
+
+## 2026-12-19 ICT — HumanUP-R3 M1 native teacher source/admission (governance v2.6.23-V1 unchanged)
+Owner GO four-part source integration after 0409c3c5f8673dcb9762725c835cbe5d2f4dadd0. Three existing source modules extended only on new M1 route, targeted tests added, new one-use launcher derived from R3/B2. Source/mechanical/learner adaptations and bounded zero-optimizer admission documented; no native execution by SA, no alter CP3 baseline, no PPO grant, runtime evidence pending.

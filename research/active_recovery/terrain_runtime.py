@@ -4091,5 +4091,268 @@ def main():
         worker(STORAGE/('iarl_v1_terrain_once_'+d),d)
 
 
+
+# HumanUP-R3 M1 isolated Stage I native teacher. Nothing below dispatches
+# training or imports a legacy locomotion checkpoint. The owner admission
+# calls these functions only after the exact new digest is consumed.
+HUMANUP_M1_SEED=2601923
+HUMANUP_M1_CHECK_HORIZON=32
+HUMANUP_M1_TIMEOUT=500
+HUMANUP_M1_PERF_LANES=128
+
+
+def humanup_m1_gaussian(xp,mean,std,raw):
+    """Unsquashed source Normal; never score the clipped PD command."""
+    logp=xp.sum(-.5*((raw-mean)/std)**2-xp.log(std)-.5*math.log(2*math.pi),axis=-1)
+    entropy=xp.sum(xp.log(std)+.5*math.log(2*math.pi*math.e),axis=-1)
+    return logp,entropy
+
+
+def humanup_m1_gae(xp,rewards,values,next_values,done,timeout,valid):
+    """Source PPORMA timeout correction uses CURRENT V, not terminal V.
+    Valid is a rollout mask for genuinely stopped admission lanes only.
+    The production collector must fill slots via real episode boundaries.
+    """
+    if not (rewards.shape==values.shape==next_values.shape==done.shape==timeout.shape==valid.shape):
+        raise ValueError('M1_GAE_ABI')
+    corrected=rewards+.99*values*timeout
+    advantage=xp.zeros_like(values[0]);out=[]
+    for i in range(rewards.shape[0]-1,-1,-1):
+        not_done=1.-done[i].astype(values.dtype)
+        advantage=xp.where(valid[i],corrected[i]+.99*not_done*next_values[i]-values[i]+
+                           .99*.95*not_done*advantage,0.)
+        out.append(advantage)
+    adv=xp.stack(out[::-1]);returns=adv+values
+    # Source unbiased batch std over real transitions only.
+    n=xp.sum(valid);avg=xp.sum(xp.where(valid,adv,0.))/xp.maximum(n,1)
+    var=xp.sum(xp.where(valid,(adv-avg)**2,0.))/xp.maximum(n-1,1)
+    normalized=xp.where(valid,(adv-avg)/(xp.sqrt(var)+1e-8),0.)
+    return returns,normalized,adv
+
+
+def humanup_m1_rma_init(jax,jp,key):
+    """Source architecture and PyTorch Linear/Conv1d fan-in initialization.
+    Actual inherited flags fix_action_std=False/action_std_curriculum=False
+    mean initial trainable std=1 (not the config minimum std vector).
+    """
+    def layer(k,shape):
+        fan=math.prod(shape[:-1]);bound=1./math.sqrt(fan)
+        a,b=jax.random.split(k)
+        return dict(w=jax.random.uniform(a,shape,minval=-bound,maxval=bound,dtype=jp.float32),
+                    b=jax.random.uniform(b,(shape[-1],),minval=-bound,maxval=bound,dtype=jp.float32))
+    shapes=[(54,64),(64,20),(74,30),(4,30,20),(2,20,10),(30,20),
+            (94,512),(512,256),(256,128),(128,23),
+            (868,512),(512,256),(256,128),(128,1)]
+    layers=[layer(k,s) for k,s in zip(jax.random.split(key,len(shapes)),shapes)]
+    return dict(priv=tuple(layers[:2]),history=tuple(layers[2:6]),actor=tuple(layers[6:10]),
+                critic=tuple(layers[10:]),std=jp.ones((23,),jp.float32))
+
+
+def humanup_m1_rma_apply(jax,jp,params,obs,*,history=False):
+    """Actor raw Gaussian mean and full-observation critic. Conv flatten
+    is channels-first like Torch (10 channels x 3 output time positions).
+    """
+    if obs.ndim!=2 or obs.shape[1]!=868:raise ValueError('M1_RMA_OBS')
+    def linear(x,l):return x@l['w']+l['b']
+    def mlp(x,ls,final_elu=False):
+        for i,l in enumerate(ls):
+            x=linear(x,l)
+            if i<len(ls)-1 or final_elu:x=jax.nn.elu(x)
+        return x
+    priv=mlp(obs[:,74:128],params['priv'],True)
+    hs=params['history'];hist=jax.nn.elu(linear(obs[:,128:].reshape(-1,10,74),hs[0]))
+    for l,stride in zip(hs[1:3],(2,1)):
+        hist=jax.nn.elu(jax.lax.conv_general_dilated(hist,l['w'],(stride,),'VALID',
+            dimension_numbers=('NWC','WIO','NWC'))+l['b'])
+    hist=jax.nn.elu(linear(hist.transpose(0,2,1).reshape(-1,30),hs[3]))
+    latent=hist if history else priv
+    mean=mlp(jp.concatenate((obs[:,:74],latent),axis=1),params['actor'])
+    value=mlp(obs,params['critic'])[:,0]
+    return mean,value,priv,hist
+
+
+def humanup_m1_rma_losses(jax,jp,params,batch,counter):
+    """Source PPORMA clipped surrogate/value/entropy/priv loss and separate
+    history DAgger loss. No gradient penalty coefficient (source zero).
+    Evaluation of gradients only; no optimizer, install, or update.
+    """
+    mean,value,priv,hist=humanup_m1_rma_apply(jax,jp,params,batch['obs'])
+    std=params['std'];logp,entropy=humanup_m1_gaussian(jp,mean,std,batch['raw'])
+    ratio=jp.exp(logp-batch['logp'])
+    surrogate=jp.maximum(-batch['adv']*ratio,-batch['adv']*jp.clip(ratio,.8,1.2))
+    clipped=batch['value']+jp.clip(value-batch['value'],-.2,.2)
+    value_loss=jp.maximum((value-batch['returns'])**2,(clipped-batch['returns'])**2)
+    def norm(x):
+        s=jp.sum(x*x,axis=-1)
+        return jp.where(s>0,jp.sqrt(jp.where(s>0,s,1.)),0.)
+    priv_loss=norm(priv-jax.lax.stop_gradient(hist))
+    hist_loss=norm(hist-jax.lax.stop_gradient(priv))
+    coef=.1*jp.clip((counter-2000.)/3000.,0.,1.)
+    mask=batch['valid'];n=jp.maximum(jp.sum(mask),1)
+    def avg(x):return jp.sum(jp.where(mask,x,0.))/n
+    kl=jp.sum(jp.log(std/batch['std']+1e-5)+(batch['std']**2+
+               (batch['mean']-mean)**2)/(2*std**2)-.5,axis=-1)
+    loss=avg(surrogate+value_loss-.01*entropy+coef*priv_loss)
+    return loss,avg(hist_loss),dict(surrogate=avg(surrogate),value=avg(value_loss),
+        entropy=avg(entropy),priv=avg(priv_loss),hist=avg(hist_loss),kl=avg(kl),priv_coef=coef)
+
+
+def humanup_m1_reset_indices(xp,lane_ids,standing_fraction,num_envs,fallen_draws):
+    """Fixed source standing stratum at true reset; 4 actual fallen banks."""
+    return xp.where(lane_ids<xp.floor(num_envs*standing_fraction),4,fallen_draws)
+
+
+def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates):
+    """MJX-native 23 motor, 50Hz task. No hidden pushes, reset or reference.
+    Caller wraps with the pinned EpisodeWrapper(VmapWrapper) at 500 controls.
+    State is a Playground State; finished lanes are not re-integrated.
+    """
+    from mujoco_playground._src import mjx_env
+    from ml_collections import config_dict
+    mm=mjx.put_model(model)
+    lim=jp.asarray(receipt['limits'],jp.float32);source_lim=jp.asarray(receipt['source_reward_limits'],jp.float32)
+    cap=jp.asarray(receipt['caps'],jp.float32);kp=jp.asarray(receipt['kp'],jp.float32);kd=jp.asarray(receipt['kd'],jp.float32)
+    default=jp.asarray(tr.HUMANUP_M1_DEFAULT,jp.float32)
+    # Reuse exact 23->29 mapping+obs kernels, zero slots for physically
+    # removed wrists (never a virtual actuator). Source order is consecutive.
+    ids=jp.arange(23,dtype=jp.int32);pad=lambda a:jp.concatenate((a,jp.zeros(6,dtype=a.dtype)))
+    qdefault=pad(default);lo=pad(lim[:,0]);hi=pad(lim[:,1])
+    floor=int(receipt['floor_id']);ground=jp.asarray(receipt['ground_ids'],jp.int32)
+    guards=jp.asarray(receipt['guard_ids'],jp.int32);bodies=jp.asarray(receipt['foot_bodies'],jp.int32)
+    foot_sites=jp.asarray(receipt['foot_sites'],jp.int32);head_sites=jp.asarray(receipt['head_sites'],jp.int32)
+    pelvis=int(receipt['pelvis_body']);root_ids=jp.asarray(model.body_rootid)
+    geom_bodies=jp.asarray(model.geom_bodyid);bw=receipt['bodyweight_n']
+    qbank=jp.asarray(bank['qpos'],jp.float32);vbank=jp.asarray(bank['qvel'],jp.float32)
+    ubank=jp.asarray(bank['ctrl'],jp.float32)
+    gravity=jp.asarray([0.,0.,-1.],jp.float32)
+    def measure(d):
+        c=d.contact;geom=jp.asarray(c.geom)
+        z=contact_decode(jp,d.efc_force,geom,jp.asarray(c.dim),jp.asarray(c.efc_address),
+            c.dist,c.includemargin,c.frame.reshape(-1,3,3),c.friction,geom_bodies,model.nbody)
+        # All active ground primitives are capsules on the authenticated plane.
+        axis=d.geom_xmat[ground].reshape(-1,3,3)[:,2,2]
+        sizes=mm.geom_size[ground]
+        gap=d.geom_xpos[ground,2]-mm.geom_pos[floor,2]-sizes[:,0]-sizes[:,1]*jp.abs(axis)
+        mp=jp.all(jp.sort(geom,axis=1)[:,None,:]==guards[None,:,:],axis=2)&jp.all(geom>=0,axis=1)[:,None]
+        guard_gap=jp.min(jp.where(mp,c.dist[:,None],jp.asarray(1.,c.dist.dtype)))
+        q=d.qpos[7:];force=d.qfrc_actuator[6:]
+        joint=jp.max(jp.maximum(jp.maximum(lim[:,0]-q,q-lim[:,1]),0.))
+        excess=jp.max(jp.maximum(jp.abs(force)-cap,0.))
+        command=jp.max(jp.maximum(jp.abs(d.ctrl)-cap,0.))
+        valid=jp.all(jp.isfinite(d.qpos))&jp.all(jp.isfinite(d.qvel))&jp.all(jp.isfinite(force))&jp.all(
+            jp.isfinite(gap))&jp.all(jp.isfinite(d.ctrl))&jp.all(jp.isfinite(z['body_net']))&~jp.any(z['unknown_active'])
+        valid=valid&jp.all(jp.isfinite(c.dist))&jp.all(jp.isfinite(d.efc_force))
+        no_external=jp.all(d.qfrc_applied==0)&jp.all(d.xfrc_applied==0)
+        fault=(~valid)|(~no_external)|(jp.min(gap)<-gates['contact_penetration_m'])|(
+            guard_gap<gates['forbidden_gap_m'])|(joint>gates['joint_rad'])|(
+            excess>gates['force_nm'])|(command>gates['force_nm'])
+        # Net world contact forces, not total scalar contact normals.
+        ground_contact=jp.any(geom==floor,axis=1)&z['valid']
+        other=jp.where(geom[:,0]==floor,geom[:,1],geom[:,0])
+        ob=geom_bodies[jp.clip(other,0,model.ngeom-1)]
+        normal=jp.where(ground_contact,z['normal'],0.)
+        foot_load=jp.stack([jp.sum(jp.where(ob==i,normal,0.)) for i in receipt['foot_bodies']])
+        other_load=jp.sum(normal)-jp.sum(foot_load)
+        R=d.xmat[pelvis].reshape(3,3);twist=d.cvel[pelvis]
+        # cvel world twist about root subtree COM. Translate to body origin.
+        root_p=d.xpos[pelvis];root_v=twist[3:]+jp.cross(twist[:3],root_p-d.subtree_com[root_ids[pelvis]])
+        # Local substep stop preserves the earlier CPU physical envelope;
+        # the source's separate control-boundary terminal is still exposed.
+        root_speed=jp.linalg.norm(root_v)
+        fault=fault|(~jp.isfinite(root_speed))|(root_speed>2.5)|(d.qpos[2]<0.)|(d.qpos[2]>1.2)
+        fpos=d.site_xpos[foot_sites];frot=d.site_xmat[foot_sites].reshape(2,3,3)
+        ft=d.cvel[bodies]
+        fvel=ft[:,3:]+jp.cross(ft[:,:3],fpos-d.subtree_com[root_ids[bodies]])
+        return dict(fault=fault,valid=valid,no_external=no_external,ground_gap=jp.min(gap),
+            guard_gap=guard_gap,joint_excess=joint,force_excess=excess,command_excess=command,
+            foot_force=z['body_net'][bodies],body_net=z['body_net'],foot_load=foot_load,
+            other_load=other_load,ground_load=jp.sum(normal),head=d.site_xpos[head_sites,2],
+            feet_xyz=fpos,feet_gravity=frot.transpose(0,2,1)@gravity,feet_velocity=fvel,
+            base_linear=R.T@root_v,base_angular=R.T@twist[:3],gravity=R.T@gravity,
+            root_linear=root_v,root_speed=root_speed,root_height=d.qpos[2],up=R[2,2],unknown=jp.sum(z['unknown_active']),
+            # raw contact operands remain available from the same Data.
+            bw=jp.asarray(bw,jp.float32))
+    def observation(d,action,hist,tick,w):
+        return tr.humanup_m1_observation(jp,gyro=w['base_angular'],quaternion_wxyz=d.qpos[3:7],
+            q=pad(d.qpos[7:]),qd=pad(d.qvel[6:]),default=qdefault,ids=ids,raw_action=action,history=hist,tick=tick)
+    class Teacher(mjx_env.MjxEnv):
+        def __init__(self):super().__init__(config_dict.ConfigDict(dict(ctrl_dt=.02,sim_dt=.002)))
+        @property
+        def xml_path(self):return 'isolated_in_memory_humanup_m1'
+        @property
+        def action_size(self):return 23
+        @property
+        def mj_model(self):return model
+        @property
+        def mjx_model(self):return mm
+        @property
+        def observation_size(self):return 868
+        @property
+        def unwrapped(self):return self
+        def reset(self,rng):
+            index=jax.random.randint(rng,(),0,qbank.shape[0])
+            d=mjx_env.init(mm,qpos=qbank[index],qvel=vbank[index],ctrl=ubank[index])
+            w=measure(d);action=jp.zeros(23,jp.float32)
+            tick=jp.asarray(0,jp.int32)
+            obs,hist=observation(d,action,jp.zeros((10,74),jp.float32),tick,w)
+            zero=jp.asarray(0.,jp.float32)
+            info=dict(m1_tick=tick,m1_index=index,m1_history=hist,m1_raw=action,m1_clipped=action,
+                # Source reset explicitly zeros last velocities/forces/height.
+                m1_last_qd=jp.zeros(23,jp.float32),m1_last_force=jp.zeros((2,3),jp.float32),
+                m1_last_height=zero,m1_regularization=jp.asarray(1.,jp.float32),m1_substeps=tick,
+                m1_physical_fault=w['fault'],m1_source_fault=jp.asarray(False),m1_timeout=jp.asarray(False),
+                m1_witness=w,m1_last_torque=jp.zeros(23,jp.float32),m1_target=default,m1_source_target=default,m1_target_clamp=action,
+                m1_raw_reward={k:zero for k in tr.HUMANUP_M1_WEIGHTS},
+                m1_weighted_reward={k:zero for k in tr.HUMANUP_M1_WEIGHTS})
+            return mjx_env.State(d,obs,zero,w['fault'].astype(jp.float32),{},info)
+        def step(self,state,action):
+            def active(s):
+                prior=s.info;mapping=tr.humanup_m1_action(jp,action,qdefault,ids,lo,hi)
+                target=mapping['target'][:23]
+                action_finite=jp.all(jp.isfinite(action))&jp.all(jp.isfinite(target))
+                def sub(carry,_):
+                    d,bad,count,tau,minimum,maximum=carry
+                    def advance(_):
+                        torque,_=tr.humanup_m1_pd_torque(jp,target,d.qpos[7:],d.qvel[6:],kp,kd,cap)
+                        nd=mjx.forward(mm,mjx.step(mm,d.replace(ctrl=torque)))
+                        w=measure(nd)
+                        # Keep measured extrema across all actual substeps.
+                        low=jp.minimum(minimum,jp.stack([w['ground_gap'],w['guard_gap']]))
+                        high=jp.maximum(maximum,jp.stack([w['joint_excess'],w['force_excess'],w['command_excess']]))
+                        return nd,w['fault'],count+1,torque,low,high
+                    return jax.lax.cond(bad,lambda _:carry,advance,operand=None),None
+                dtype=s.data.qpos.dtype
+                init=(s.data,~action_finite|prior['m1_physical_fault'],jp.asarray(0,jp.int32),
+                      prior['m1_last_torque'],jp.full((2,),1.,dtype),jp.zeros((3,),dtype))
+                (d,bad,substeps,tau,minimum,maximum),_=jax.lax.scan(sub,init,None,length=10)
+                w=measure(d);w={**w,'ground_gap':jp.minimum(w['ground_gap'],minimum[0]),
+                    'guard_gap':jp.minimum(w['guard_gap'],minimum[1]),
+                    'joint_excess':jp.maximum(w['joint_excess'],maximum[0]),
+                    'force_excess':jp.maximum(w['force_excess'],maximum[1]),
+                    'command_excess':jp.maximum(w['command_excess'],maximum[2])}
+                tick=prior['m1_tick']+1
+                term=tr.humanup_m1_terminal(jp,root_height=d.qpos[2],root_linear=w['root_linear'],
+                    tick=tick,physical_fault=bad|w['fault']|(substeps!=10))
+                reward,raw,weighted=tr.humanup_m1_reward(jp,q=d.qpos[7:],qd=d.qvel[6:],
+                    last_qd=prior['m1_last_qd'],tau=tau,limits=source_lim,torque_limits=cap,default=default,
+                    action=mapping['clipped'],last_action=prior['m1_clipped'],base_z=d.qpos[2],
+                    last_base_z=prior['m1_last_height'],head_z=w['head'][1],gravity=w['gravity'],
+                    base_linear=w['base_linear'],base_angular=w['base_angular'],feet_xyz=w['feet_xyz'],
+                    feet_gravity=w['feet_gravity'],feet_velocity=w['feet_velocity'],feet_force=w['foot_force'],
+                    last_feet_force=prior['m1_last_force'],regularization=prior['m1_regularization'],fatal=term['fatal'])
+                obs,hist=observation(d,action,prior['m1_history'],tick,w)
+                bad=term['physical_fault']|~jp.isfinite(reward)|~jp.all(jp.isfinite(obs))
+                # Timeout remains wrapper truncation; physical fault has priority.
+                info={**prior,'m1_tick':tick,'m1_history':hist,'m1_raw':action,'m1_clipped':mapping['clipped'],
+                    'm1_last_qd':d.qvel[6:],'m1_last_force':w['foot_force'],'m1_last_height':d.qpos[2],
+                    'm1_substeps':substeps,'m1_physical_fault':bad,'m1_source_fault':term['source_fault'],
+                    'm1_timeout':term['timeout']&~bad,'m1_witness':w,'m1_last_torque':tau,'m1_target':target,'m1_source_target':mapping['source_target'][:23],
+                    'm1_target_clamp':mapping['clamp_excess'][:23],
+                    'm1_raw_reward':raw,'m1_weighted_reward':weighted}
+                return s.replace(data=d,obs=obs,reward=reward,done=(term['fatal']|bad).astype(jp.float32),info=info)
+            return jax.lax.cond(state.done!=0,lambda s:s,active,state)
+    return Teacher(),measure
+
+
 if __name__=='__main__':
     main()
