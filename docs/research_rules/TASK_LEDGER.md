@@ -1848,3 +1848,6 @@ R4 Owner GO; edited existing stage_b_contact.py and test_stage_b_contact.py, reu
 
 ## B3-CONTACT-R4-R2 (2026-12-19 ICT)
 P0: failed R4 archive review and LP certificate correction; 127 retained matrices offline, 115 tests discovered (113 passed, 2 skipped). P1: natural half-kneel seed generation with native settle admission, no production reset change; owner runtime pending. P2: original R4 retained prefix continuation and optional natural starts, independent receipt; owner check pending. No local MuJoCo, native GPU, SGD or scientific promotion. Rollback by reverting reviewed R4-R2 child.
+
+## B3-CONTACT-R5 (2026-12-19 ICT)
+P0: exact R4-R2 receipt and old-pose early matched forks, defer natural geometry. P1: sustained support and early touchdown envelope in existing diagnostic hierarchy; offline matched preview attribution 33 states / 9 changed. P2: owner native check on four original poses; 120 local regression tests discovered, 118 PASS/2 SKIP; Python/Bash compile and independent reader positive fixture plus rehashed metric tamper rejection. Native R5 not executed locally, no PPO/SGD. Rollback reviewed revert of direct R5 child.

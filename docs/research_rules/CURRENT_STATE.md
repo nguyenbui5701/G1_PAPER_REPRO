@@ -1904,3 +1904,6 @@ Corrected native R3 consumed (source 8b2d5374dd4c5464a9993ca4352569a0bcf8a4e7): 
 
 ## IARL V1 B3-CONTACT-R4-R2 — numerical certificate and natural half-kneel checks (2026-12-19 ICT)
 R4 owner archive e5769fa3f8d67dec81923c81daead51b97b2954d3bc8ce7e0249e62f26269a05 stopped at R3_LP_LOCK (worker rc1, no completed lane receipts; exact offending matrix unavailable). No inference of physical failure. R4-R2 source review only: re-certify each LP tier, bounded tighter numerical retry, lane-local HOLD on uncertified hierarchy. Retain original matched R3 prefixes. Generate up to two separate naturally aligned half-kneel diagnostic starts after native settling; do not modify production reset bank. Native R4-R2 pending; PPO HOLD.
+
+## IARL V1 B3-CONTACT-R5 — original-pose support continuation (2026-12-19 ICT)
+R4-R2 owner native archive ecf16ede3ac9963fb02c8cd419960c0e4a213815e029250b8c86a461daca0aa5 completed rc0, raw25/25, finite18/18, matched R3 prefix40/40, main/preview61/61, three LP bound residue retries recovered. Natural seeds 0/6 admitted; Owner explicitly defers natural pose correction. R5 uses only original four poses, early matched forks before loss of stance and rapid descent. Same PD, model, physical gates, CP3 guide, no production reset/reward change. R5 native pending; PPO HOLD.

@@ -1769,3 +1769,6 @@ R4 opt-in retained-prefix continuation, shadow legacy center-drift gate and limi
 
 ## B3-CONTACT-R4-R2 — numerical certificate & natural seed scope (2026-12-19 ICT)
 Patch existing stage_b_contact/terrain_recovery/test_stage_b_contact. Repair LP certificate handling, log tier attempts, isolate uncertified lane, extend raw contact kinematics with shin orientation. Reuse FK/static seed helpers with opt-in geometry bounds, native settle and continuous full-state start; legacy generator defaults unchanged. No physics, PD, reward or training change.
+
+## B3-CONTACT-R5 — sustained support and early touchdown braking (2026-12-19 ICT)
+Opt-in R5 path in existing stage_b_contact.py and test_stage_b_contact.py. Preserve R1–R4-R2 behavior and terrain_recovery.py. Owner defers all natural seeds; R5 retains exact old poses and historical start states. Add phase-conditioned soft load/clearance and descent viability rows, actual preview telemetry, early matched forks. Reuse launcher bootstrap and hard native gates. No reward, PD, physics or training change.

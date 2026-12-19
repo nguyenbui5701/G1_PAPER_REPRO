@@ -568,4 +568,77 @@ class ContactR42Test(unittest.TestCase):
         row['loads'][0]=0.
         self.assertFalse(b.r42_natural_admission(row,g,0)['physical'])
 
+class ContactR5Test(unittest.TestCase):
+    def row(self,plant,t,*,foot_gap=.20,stance=.70,peer=0.,shin=0.,stance_gap=.010,com=.12):
+        f=1-plant;loads=np.zeros(5);loads[plant]=stance;loads[f]=peer;loads[2+plant]=shin
+        foot=np.zeros((2,3));foot[f]=[.2,0.,foot_gap]
+        gaps=np.full(2,.010);gaps[plant]=stance_gap
+        fg=np.zeros(2);fg[f]=foot_gap
+        counts=np.zeros(2,dtype=int);counts[plant]=4;counts[f]=4 if peer>.01 else 0
+        return dict(qpos=np.zeros(36),qvel=np.zeros(35),foot=foot,foot_gap=fg,
+            foot_rot=np.stack([np.eye(3)]*2),point_slip_mps=np.zeros(2),foot_contact_count=counts,
+            pelvis_up=1.,com=np.array([com,0.,.4]),loads=loads,time=t,ground_gap=0.,
+            forbidden_gap=.01,gap=gaps)
+
+    def test_r5_brake_early_and_mirror(self):
+        for p in (0,1):
+            c=self.row(p,.02,foot_gap=.2);fast=self.row(p,.022,foot_gap=.198)
+            slow=self.row(p,.022,foot_gap=.1995)
+            a=b.r5_support_metrics(c,[fast],p,2);z=b.r5_support_metrics(c,[slow],p,2)
+            self.assertAlmostEqual(a['descent_peak_mps'],1.)
+            self.assertAlmostEqual(a['descent_cap_mps'],.54,places=1)
+            self.assertLess(z['descent_peak_mps'],z['descent_cap_mps'])
+            c=self.row(p,.02,foot_gap=.01);z=b.r5_support_metrics(c,[slow],p,1)
+            self.assertAlmostEqual(z['descent_cap_mps'],.06)
+
+    def test_r5_stance_not_replaced_by_shin_or_predicted_peer(self):
+        c=self.row(0,.02);r=self.row(0,.022,stance=.30,peer=.40,shin=.40)
+        m=b.r5_support_metrics(c,[r],0,2)
+        self.assertEqual(m['stance_target_bw'],.55)
+        self.assertAlmostEqual(m['feet_min_bw'],.70)
+        self.assertAlmostEqual(m['shin_peak_bw'],.40)
+        c=self.row(0,.02,peer=.35);m=b.r5_support_metrics(c,[r],0,2)
+        self.assertAlmostEqual(m['stance_target_bw'],.30)
+        c['foot_contact_count'][1]=0
+        self.assertEqual(b.r5_support_metrics(c,[r],0,2)['stance_target_bw'],.55)
+
+    def test_r5_features_priorities_and_no_legacy_changes(self):
+        p=0;origin=self.row(p,0.,com=.15);current=self.row(p,.02,com=.12)
+        good=self.row(p,.022,foot_gap=.1995,stance=.75,com=.1199)
+        bad=self.row(p,.022,foot_gap=.198,stance=.40,shin=.40,stance_gap=-.001,com=.1199)
+        cfg=dict(brake_seconds=.04,center_cap=.005,guide=np.zeros(36),landing_xy=np.array([.2,0.]))
+        limits=np.tile([-1.,1.],(29,1)).T
+        a=b.r3_features(origin,current,p,2,[good],limits,cfg)
+        c=b.r3_features(origin,current,p,2,[good],limits,dict(cfg,r5=False))
+        for x,y in zip(a,c):np.testing.assert_array_equal(x,y)
+        cfg['r5']=True
+        v,g,s,k=b.r3_features(origin,current,p,2,[bad],limits,cfg)
+        self.assertEqual(len(v),len(a[0])+5)
+        np.testing.assert_array_equal(k[-5:],np.zeros(5))
+        x=b.r3_preview_key(origin,current,p,2,[good],limits,cfg)
+        y=b.r3_preview_key(origin,current,p,2,[bad],limits,cfg)
+        self.assertTrue(b.r3_better(x,y))
+        self.assertFalse(b.r3_better(y,x))
+        for phase in range(5):
+            val,goal,scale,groups=b.r3_features(origin,current,p,phase,[good],limits,cfg)
+            self.assertEqual(val.shape,v.shape)
+            self.assertTrue(np.isfinite(val).all())
+            self.assertTrue(np.all(scale>0))
+
+    def test_r5_preserves_exact_archive_and_scope(self):
+        storage=os.environ.get('B3_CONTACT_R4_DIR')
+        if not storage:self.skipTest('Owner R4-R2 archive required')
+        receipt,trace=b.r5_read_r42(storage)
+        self.assertEqual(receipt['outer']['sha256'],b.R5_OUTER_SHA)
+        self.assertEqual(set(trace),{0,4,8,12})
+        self.assertEqual(b.R5_PREFIX,{0:1,4:12,8:7,12:8})
+        self.assertTrue(all(b.R5_PREFIX[i]<len(trace[i]['qpos'])-1 for i in trace))
+        self.assertEqual(b.R5_MAX_MAIN,540)
+        for lane in trace:self.assertTrue(trace[lane]['sub_clean'].all())
+
+    def test_r5_missing_receipt_stop(self):
+        with tempfile.TemporaryDirectory() as p:
+            with self.assertRaisesRegex(RuntimeError,'R5_R42_OUTER'):
+                b.r5_read_r42(p)
+
 if __name__=='__main__':unittest.main()

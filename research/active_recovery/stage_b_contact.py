@@ -903,6 +903,32 @@ R3_MAX_LINEAR=60*R2_MAX_MAIN # baseline + identical null + 29 + optional 29
 R3_MAX_LINEAR_SUBSTEPS=R3_MAX_LINEAR*SUBSTEPS
 
 
+def r5_support_metrics(current,rows,p,phase):
+    """Same-state actual substeps. Soft viability targets, not new hard gates.
+    Stance support is relaxed only when the peer foot is already loaded at
+    the decision state, not for predicted touchdown or shin contact.
+    """
+    f=1-p
+    peer=float(current['loads'][f]) if phase>=2 and current['foot_contact_count'][f]>0 else 0.
+    mix=float(np.clip((peer-.10)/.25,0.,1.))
+    stance_target=.55-.25*mix
+    # Brake before the 20mm touchdown zone. Prospective descent envelope:
+    # v^2 <= v_touch^2 + 2*a*remaining_distance, with a modest velocity cap.
+    # Use the same current-state goal for all common-prefix probes.
+    clearance=max(0.,float(current['foot_gap'][f])-.020)
+    down_cap=min(.55,float(np.sqrt(.06**2+2*.8*clearance)))
+    gaps=np.asarray([current['foot_gap'][f]]+[r['foot_gap'][f] for r in rows])
+    down=np.maximum(0.,-np.diff(gaps)/.002)
+    loads=np.asarray([r['loads'] for r in rows])
+    shin=np.asarray([r['gap'] for r in rows])
+    return dict(stance_target_bw=stance_target,stance_min_bw=float(loads[:,p].min()),
+        feet_min_bw=float(loads[:,:2].sum(1).min()),feet_target_bw=.70,
+        stance_shin_min_gap_m=float(shin[:,p].min()),stance_shin_target_gap_m=.002,
+        shin_peak_bw=float(loads[:,2:4].sum(1).max()),shin_target_bw=.01,
+        descent_peak_mps=float(down.max()),descent_cap_mps=down_cap,
+        peer_current_bw=peer,foot_gap_end_m=float(gaps[-1]))
+
+
 def r3_features(origin,current,plant,phase,rows,limits,r4=None):
     """Common actual substep prefix; all features are upper-bound residuals.
     CoM direction is measured both in fixed and moving stance frames, in
@@ -977,7 +1003,10 @@ def r3_features(origin,current,plant,phase,rows,limits,r4=None):
         landing_err=np.linalg.norm(end['foot'][f,:2]-r4['landing_xy'])
         old_err=np.linalg.norm(current['foot'][f,:2]-r4['landing_xy'])
         add(landing_err,max(.025,old_err-.002),.005,2 if phase==2 else -1)
-        gapgoal=max(.002,current['foot_gap'][f]-(.0008 if near else .004))
+        lower_step=.0008 if near else .004
+        if r4.get('r5'):
+            lower_step=min(lower_step,.7*.020*r5_support_metrics(current,rows,p,phase)['descent_cap_mps'])
+        gapgoal=max(.002,current['foot_gap'][f]-lower_step)
         add(end['foot_gap'][f],gapgoal,.004,2 if phase==2 else -1)
         add(1-end['foot_rot'][f,2,2],.05,.08,2 if phase>=2 else -1)
         add(-end['loads'][f],-.10,.05,2 if phase>=2 and near else -1)
@@ -989,6 +1018,16 @@ def r3_features(origin,current,plant,phase,rows,limits,r4=None):
         add(-end['qpos'][2],-min(r4['guide'][2],current['qpos'][2]+.002),.01,3 if phase>=3 else -1)
         add(np.linalg.norm(end['qpos'][7:22]-r4['guide'][7:22])/np.sqrt(15),.20,.10,3 if phase>=3 else -1)
         add(1-end['pelvis_up'],.10,.1,3 if phase>=3 else -1)
+        if r4.get('r5'):
+            sm=r5_support_metrics(current,rows,p,phase)
+            # Always protect the loaded foot; after release, combined FOOT
+            # support and shin recontact become high-priority viability rows.
+            # Do not require peer touchdown before it is physically available.
+            add(-sm['stance_min_bw'],-sm['stance_target_bw'],.05,0)
+            add(-sm['feet_min_bw'],-sm['feet_target_bw'],.05,0 if phase>=2 else -1)
+            add(-sm['stance_shin_min_gap_m'],-sm['stance_shin_target_gap_m'],.002,0 if phase>=1 else -1)
+            add(sm['shin_peak_bw'],sm['shin_target_bw'],.05,0 if phase>=2 else -1)
+            add(sm['descent_peak_mps'],sm['descent_cap_mps'],.05,0)
     return tuple(np.asarray(x,float) for x in (values,goals,scales,groups))
 
 
@@ -1227,9 +1266,12 @@ def r2_run(cm,state,plant,*,reference_initial=None,r3=False,retained=None,initia
                     support_impulse_bw_s=float(.002*sum(r['loads'][:4].sum() for r in pred)),
                     legacy_first_bad_substep=next((j+1 for j,r in enumerate(pred) if not r['legacy_clean']),None),
                     point_slip_peak_mps=float(max(r['point_slip_mps'][p] for r in pred)))
+            if cfg and cfg.get('r5') and not replaying:
+                decision['previews'][-1]['r5_support']=r5_support_metrics(rows[-1],pred,p,phase)
             if r3:
                 if good:
-                    score=r3_preview_key(origin,rows[-1],p,phase,pred,cm.m.jnt_range[1:].T,cfg)
+                    score=r3_preview_key(origin,rows[-1],p,phase,pred,cm.m.jnt_range[1:].T,
+                        dict(cfg,r5=False) if replaying and cfg.get('r5') else cfg)
                     decision['previews'][-1].update(hierarchy=list(score[0]),residuals=score[1].tolist())
                     if best_key is None or r3_better(score,best_key):
                         best_key=score;accepted=(u,pred,r2_snapshot(cm,scratch));decision['selected_attempt']=attempt
@@ -1714,9 +1756,75 @@ def r42_natural_starts(cm,slot,pins):
     return out,reports,settle_controls
 
 
+# R5: four original poses only, early matched forks from actual R4-R2 run.
+R5_SCHEMA='B3_CONTACT_CPU_R5'
+R5_SOURCE='09235d9a6e0535943aa0627c11be7e2f09ba6aad'
+R5_OUTER='iarl_v1_b3_contact_r4_r2_outer_check_lSgFhY01.tar.gz'
+R5_OUTER_SHA='ecf16ede3ac9963fb02c8cd419960c0e4a213815e029250b8c86a461daca0aa5'
+R5_PLAN_SHA='4eca2c4dcf16ffb3239d3ad08f036210997c039960c48e588390affa4f76c024'
+R5_PREFIX={0:1,4:12,8:7,12:8}
+R5_HORIZONS={i:135 for i in DISCOVERY}
+R5_MAX_MAIN=sum(R5_HORIZONS.values())
+
+
+def r5_read_r42(storage):
+    """Verify completed R4-R2, but do not admit or simulate natural starts."""
+    path=Path(storage)/R5_OUTER
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size<128*1024**2,'R5_R42_OUTER')
+    blob=path.read_bytes();need(pin(blob)['sha256']==R5_OUTER_SHA,'R5_R42_OUTER_PIN')
+    def members(raw):
+        out={};size=0
+        with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as t:
+            for m in t:
+                if m.isdir():continue
+                pp=Path(m.name);size+=m.size
+                need(m.isfile() and not pp.is_absolute() and '..' not in pp.parts and m.name not in out
+                     and m.size<64*1024**2 and size<256*1024**2,'R5_MEMBER')
+                out[m.name]=t.extractfile(m).read()
+        return out
+    outer=members(blob)
+    need(outer.get(path.name[:-7]+'/outer_status.txt')==b'worker_rc=0\ntee_rc=0\n','R5_R42_EXIT')
+    inner=[k for k in outer if k.endswith('.tar.gz') and '/' not in k]
+    need(len(inner)==1,'R5_R42_INNER')
+    files=members(outer[inner[0]])
+    slot='b3_contact_cpu_r4_r2_'+R5_PLAN_SHA
+    files={k[len(slot)+1:]:v for k,v in files.items() if k.startswith(slot+'/')}
+    plan,report,end=(json.loads(files[k]) for k in ('plan.json','contact_report.json','complete.json'))
+    need(pin(files['plan.json'])['sha256']==R5_PLAN_SHA and plan['schema']==R42_SCHEMA and plan['source']==R5_SOURCE
+         and plan['model']==tr.CP3_PD_SHA and plan['prior_r3']['outer']['sha256']==R4_OUTER_SHA
+         and end['report']==pin(files['contact_report.json']) and report['counts']==end['counts']
+         and report['status']==end['status']=='HOLD_CPU_CONTINUATION'
+         and report['natural_admitted_lanes']==[] and report['natural_settle_controls']==200
+         and report['optimizer_updates']==report['native_mjx_controls']==report['new_training_steps']==end['optimizer_updates']==0
+         and not report['training_authorized'] and not end['training_authorized']
+         and not report['full_recovery'] and not report['curriculum_installed'],'R5_R42_SCOPE')
+    need(len(report['raw'])==25 and all(Path(k).name==k and k in files and pin(files[k])==v for k,v in report['raw'].items()),'R5_R42_RAW')
+    traces={}
+    for k in report['raw']:
+        if not k.endswith('.npz'):continue
+        with np.load(io.BytesIO(files[k]),allow_pickle=False) as z:result={i:z[i] for i in z.files}
+        need(all(np.isfinite(x).all() for x in result.values()),'R5_R42_FINITE')
+        for lane in DISCOVERY:
+            if k==f'lane{lane}_online.npz':traces[lane]=result
+    need(set(traces)==set(DISCOVERY) and [len(traces[i]['qpos'])-1 for i in DISCOVERY]==[11,21,15,14]
+         and all(np.all(x['sub_clean']) for x in traces.values()),'R5_R42_TRACE')
+    exact=0
+    for row in report['rows']:
+        lane=row['lane'];name=f'lane{lane}_online';dec=json.loads(files[name+'_decisions.json'])
+        need(row['decision_pin']==pin(files[name+'_decisions.json']) and row['status']=='HOLD_NATIVE_PREVIEW'
+             and sum(d.get('main_preview_exact',False) for d in dec)==len(traces[lane]['qpos'])-1
+             and sum(d.get('retained_prefix_exact',False) for d in dec)==R4_PREFIX[lane],'R5_R42_DECISIONS')
+        exact+=sum(d.get('main_preview_exact',False) for d in dec)
+    need(exact==61 and set(r['lane'] for r in report['rows'])==set(DISCOVERY),'R5_R42_PARITY')
+    return dict(outer=pin(blob),plan=pin(files['plan.json']),report=pin(files['contact_report.json']),
+                model=json.loads(files['model.json']),bootstrap=plan['bootstrap'],parent=plan['parent'],
+                source_pins=plan['source_pins'],counts=report['counts']),traces
+
+
 def r4_main(argv):
+    r5=argv[0] in ('--plan-r5','--check-r5')
     r42=argv[0] in ('--plan-r4-r2','--check-r4-r2')
-    rev='r4-r2' if r42 else 'r4';tag='R4_R2' if r42 else 'R4'
+    rev='r5' if r5 else 'r4-r2' if r42 else 'r4';tag='R5' if r5 else 'R4_R2' if r42 else 'R4'
     need(argv==['--plan-'+rev] or (len(argv)==2 and argv[0]=='--check-'+rev and len(argv[1])==64),'R4_CLI')
     need(Path.cwd()==rt.ROOT and rt.git('branch','--show-current')==rt.BRANCH and
          rt.git('rev-parse','HEAD')==rt.git('rev-parse','refs/remotes/origin/'+rt.BRANCH) and
@@ -1726,7 +1834,7 @@ def r4_main(argv):
     spec=make_plan(ctx,boot,os.environ.get('IARL_CONTACT_LAUNCHER_SHA256',''))
     need(pd==prior['model'] and boot==prior['bootstrap'] and spec['parent']==prior['parent']
          and all(spec['source_pins'][k]==v for k,v in prior['source_pins'].items()
-             if k!='research/active_recovery/stage_b_contact.py' and not (r42 and k=='research/active_recovery/terrain_recovery.py')),'R4_FROZEN_ANCESTRY')
+             if k!='research/active_recovery/stage_b_contact.py' and not ((r42 or r5) and k=='research/active_recovery/terrain_recovery.py')),'R4_FROZEN_ANCESTRY')
     if r42:
         need(rt.git('rev-parse',R42_SOURCE+':research/active_recovery/terrain_recovery.py')=='f3bd82ea6ef24701709e6464bc83ca20c9a890fc','R42_GENERATOR_BASE')
     spec.update(schema=R4_SCHEMA,prior_r3=prior,retained_prefix=R4_PREFIX,
@@ -1744,6 +1852,26 @@ def r4_main(argv):
              max_substeps=(R42_MAX_MAIN+R42_MAX_PREVIEW+R42_MAX_SETTLE)*SUBSTEPS,
              natural_scope='separate diagnostic starts only; frozen original bank; native settled full state',
              solver_retry='explicit primal/dual 1e-9 and presolve=False; original per-row cert; lane HOLD if uncertified')
+    if r5:
+        prior42,retained42=r5_read_r42(rt.STORAGE)
+        need(pd==prior42['model'] and boot==prior42['bootstrap'] and spec['parent']==prior42['parent']
+             and all(spec['source_pins'][k]==v for k,v in prior42['source_pins'].items()
+                     if k!='research/active_recovery/stage_b_contact.py'),'R5_FROZEN_R42_ANCESTRY')
+        # Match the full historical R3 prefixes before using earlier R42 forks.
+        for lane in DISCOVERY:
+            for k,v in traces[lane].items():
+                if k not in retained42[lane] or k=='sub_control':continue
+                n=R4_PREFIX[lane]*SUBSTEPS if k.startswith('sub_') else R4_PREFIX[lane]+1
+                need(np.array_equal(v[:n],retained42[lane][k][:n]),'R5_R42_PRIOR_PARITY_'+k)
+        traces=retained42
+        spec.update(schema=R5_SCHEMA,prior_r42=prior42,retained_prefix=R5_PREFIX,horizons=R5_HORIZONS,
+            max_main=R5_MAX_MAIN,max_preview=3*R5_MAX_MAIN,max_linear_controls=60*R5_MAX_MAIN,
+            max_linear_substeps=60*R5_MAX_MAIN*SUBSTEPS,max_controls=4*R5_MAX_MAIN,
+            max_substeps=4*R5_MAX_MAIN*SUBSTEPS,natural_scope='deferred; four original poses only',
+            support_objective=dict(stance_bw=.55,stance_min_after_peer_bw=.30,feet_bw=.70,
+                stance_shin_clearance_m=.002,shin_load_bw=.01,descent_touch_mps=.06,
+                descent_max_mps=.55,descent_decel_mps2=.8,descent_brake_distance_m=.020),
+            scope='old-pose native matched continuation; soft support viability and early descent braking; unchanged hard gates; ZERO SGD')
     raw=rt.canonical(spec);key=hashlib.sha256(raw).hexdigest()
     if argv==['--plan-'+rev]:
         print('B3_CONTACT_'+tag+'_PLAN='+raw.decode().strip(),flush=True)
@@ -1773,12 +1901,12 @@ def r4_main(argv):
         else:
             p=int(z['initial_plant'][i]);state=run_start(z,i);old=traces[i]
             need(all(np.array_equal(state[j],old[k][0]) for j,k in enumerate(('qpos','qvel','ctrl'))),'R4_START')
-        f=1-p;prefix=0 if fresh else R4_PREFIX[i]
+        f=1-p;prefix=0 if fresh else (R5_PREFIX if r5 else R4_PREFIX)[i]
         # Use original R1 same-side CP3 geometry guide convention.
         guide_idx=min(range(8,12) if p==0 else range(12,16),key=lambda j:np.linalg.norm(bank[j,7:22]-state[0][7:22]))
         guide=bank[guide_idx];fkdata=cm.data(state[0]);start=cm.fk(fkdata,state[0]);g=cm.fk(fkdata,guide)
         landing=start['foot'][p,:2]+yaw_frame(start['rot'][p])@yaw_frame(g['rot'][p]).T@(g['foot'][f,:2]-g['foot'][p,:2])
-        cm.r4=dict(prefix=prefix,horizon=R42_NATURAL_HORIZON if fresh else R4_HORIZON if i==4 else prefix+45,guide=guide,
+        cm.r4=dict(prefix=prefix,horizon=R5_HORIZONS[i] if r5 else R42_NATURAL_HORIZON if fresh else R4_HORIZON if i==4 else prefix+45,guide=guide,r5=r5,
                    landing_xy=landing,center_cap=R4_CENTER_CAP if i==8 else GATES['stance_slip_m'],
                    brake_seconds=.08 if i==0 else R3_BRAKE_SECONDS)
         trace,pre,linear,run=r2_run(cm,state,p,r3=True,retained=old,initial_data=d,
@@ -1790,7 +1918,7 @@ def r4_main(argv):
         decisions=run.pop('decisions');pins[name+'_decisions.json']=rt.record(slot/(name+'_decisions.json'),decisions)
         need(sum(d.get('retained_prefix_exact',False) for d in decisions)==prefix,'R4_PREFIX_INCOMPLETE')
         for k,v in run['counts'].items():counts[k]+=v
-        cap=R42_MAX_MAIN if r42 else R4_MAX_MAIN
+        cap=R5_MAX_MAIN if r5 else R42_MAX_MAIN if r42 else R4_MAX_MAIN
         need(counts['main_controls']<=cap and counts['preview_controls']<=3*cap
              and counts['linear_controls']<=60*cap and counts['linear_substeps']<=60*cap*SUBSTEPS
              and counts['linear_forward']==counts['linear_substeps'],'R4_BUDGET')
@@ -1799,10 +1927,12 @@ def r4_main(argv):
                    landing_xy=landing.tolist(),prefix=prefix,center_cap_m=cm.r4['center_cap'],
                    brake_seconds=cm.r4['brake_seconds'],mapping_low_height_controls=len(mapping),
                    mapping_peak_excess_rad=max(mapping,default=None),decision_pin=pins[name+'_decisions.json'])
-        rows.append(run);print('B3_CONTACT_R4_LANE',i,run['status'],'phase',run['phase'],flush=True)
+        rows.append(run);print('B3_CONTACT_'+tag+'_LANE',i,run['status'],'phase',run['phase'],flush=True)
     status='REVIEW_CPU_NEAR_CROUCH_GEOMETRY' if any(r['phase']==4 and r['gate']['passed'] for r in rows) else 'HOLD_CPU_CONTINUATION'
     result=dict(status=status,rows=rows,raw=pins,counts=counts,training_authorized=False,optimizer_updates=0,
         native_mjx_controls=0,new_training_steps=0,full_recovery=False,curriculum_installed=False)
+    if r5:
+        result.update(natural_scope='deferred',natural_settle_controls=0,natural_admitted_lanes=[])
     if r42:
         result.update(natural_admitted_lanes=sorted(natural),natural_settle_controls=settle_controls,
                       natural_recovery_witnesses=[r['lane'] for r in rows if r['start_family']=='natural' and r['phase']==4])
@@ -1812,6 +1942,6 @@ def r4_main(argv):
 
 
 if __name__=='__main__':
-    if len(sys.argv)>1 and sys.argv[1] in ('--plan-r4','--check-r4','--plan-r4-r2','--check-r4-r2'):r4_main(sys.argv[1:])
+    if len(sys.argv)>1 and sys.argv[1] in ('--plan-r4','--check-r4','--plan-r4-r2','--check-r4-r2','--plan-r5','--check-r5'):r4_main(sys.argv[1:])
     elif len(sys.argv)>1 and sys.argv[1] in ('--plan-r2','--check-r2','--plan-r3','--check-r3'):r2_main(sys.argv[1:])
     else:main(sys.argv[1:])
