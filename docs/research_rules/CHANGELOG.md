@@ -1856,3 +1856,6 @@ Owner GO four-part source integration after 0409c3c5f8673dcb9762725c835cbe5d2f4d
 
 ## 2026-12-19 ICT — M1-R1 source-clock and equilibrium (governance v2.6.23-V1 unchanged)
 Owner GO after prior M1 reset HOLD. Reuse M1 route and existing launcher with distinct R1 slot; only isolated source clock, equilibrium/diagnostic hold, chatter and scoped numerical comparison adjustments; retain legacy model, physical gates, source gains/caps, learner/reward and consumed results. 18 focused offline fixtures pass, no SA native/training.
+
+
+2026-12-19 ICT — HumanUP M1-R2 isolated source reset candidate: archive R1 consumed/standing reused, historical failed seeds separate, pinned official canonical fallen literal/one warmup and bounded static geometry correction if needed; one fresh integrated admission digest. R2 local soft joint-state tolerance .00025rad, target/torque/penetration and all legacy constraints unchanged. No governance version/rule change, production authority, native SA run or optimizer update.

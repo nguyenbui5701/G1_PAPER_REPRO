@@ -1504,6 +1504,105 @@ class HumanUPM1NativeBindingTests(unittest.TestCase):
         np.testing.assert_array_equal(tr.humanup_m1_chatter_update(np,t,-t,v,v,cap,run),0)
         np.testing.assert_array_equal(tr.humanup_m1_chatter_update(np,t*.1,-t*.1,v,-v,cap,run),0)
 
+    def test_r2_prior_exact_standing_reuse(self):
+        a=os.environ.get('HUMANUP_M1_R1_ARCHIVE')
+        if not a:self.skipTest('consumed R1 archive required')
+        e,model,plan,source,stand,hold=b.humanup_m1_r2_prior(a)
+        self.assertEqual(sum(x['substeps'] for x in e['lanes']),1057)
+        self.assertEqual([x['accepted'] for x in e['lanes']],[False]*4+[True])
+        self.assertFalse(e['historical_fallen_replayed'])
+        self.assertEqual(plan['source'],b.HUMANUP_M1_R2_PARENT)
+        self.assertEqual(model['physics_clock']['decimation'],20)
+        self.assertAlmostEqual(stand['qpos'][2],.7886492477074393)
+        self.assertLess(np.linalg.norm(stand['qvel'][:3]),.00001)
+        self.assertEqual(len(hold['reference_action']),23)
+        self.assertEqual(source['target_clock']['sim_dt'],.001)
+        with tempfile.TemporaryDirectory() as tmp:
+            bad=Path(tmp,'bad.tar.gz');bad.write_bytes(b'not the R1 receipt')
+            with self.assertRaisesRegex(RuntimeError,'M1_R2_PRIOR_HASH'):b.humanup_m1_r2_prior(bad)
+
+    def test_r2_source_literal_and_free_joint_abi(self):
+        from scipy.spatial.transform import Rotation
+        root=os.environ.get('HUMANUP_M1_SOURCE_SNAPSHOT')
+        if not root:self.skipTest('pinned upstream source snapshot required')
+        src=b.humanup_m1_r2_source_reset(lambda k:Path(root,Path(k).name).read_bytes())
+        q,v=b.humanup_m1_r2_reset_state(src)
+        self.assertEqual(src['joints'],list(b.tr.HUMANUP_JOINTS))
+        self.assertEqual(src['source_warmup_steps'],1)
+        self.assertAlmostEqual(q[2],.056526);self.assertAlmostEqual(q[9],1.6115)
+        self.assertAlmostEqual(q[21],-.52);self.assertAlmostEqual(np.linalg.norm(q[3:7]),1.)
+        r=Rotation.from_quat(q[[4,5,6,3]])
+        raw=np.asarray(src['root_state_xyz_xyzw_world_velocity'])
+        np.testing.assert_allclose(r.as_matrix(),Rotation.from_quat(raw[3:7]).as_matrix(),atol=1e-12)
+        np.testing.assert_allclose(r.apply(v[3:6]),raw[10:13],atol=1e-12)
+        np.testing.assert_array_equal(v[:3],raw[7:10]);np.testing.assert_array_equal(v[6:],0.)
+        with self.assertRaisesRegex(RuntimeError,'M1_R2_SOURCE_RESET_PIN'):
+            b.humanup_m1_r2_source_reset(lambda _:b'tamper')
+
+    def test_r2_static_grid_budget_and_gate_isolation(self):
+        from itertools import product
+        grid=list(product((-.04,0.,.04),(-.04,0.,.04),(.00045,.0012,.0022)))
+        optimum=np.array([.015,-.025,.001])
+        def evaluate(x):return (x-optimum)/[.04,.04,.0005],dict(point=x.tolist())
+        x,c,r=b.humanup_m1_equilibrium_search(evaluate,start=(0.,0.,.00045),
+            bounds=((-.08,-.08,.00005),(.08,.08,.0028)),scale=(.04,.04,.0005),
+            names=('roll','pitch','depth_m'),grid=grid,nfev=12)
+        np.testing.assert_allclose(x,optimum,atol=1e-6)
+        self.assertGreater(r['evaluations'],27);self.assertLessEqual(r['evaluations'],80)
+        self.assertEqual(b.GATES['joint_rad'],1e-6)
+        self.assertEqual(b.HUMANUP_M1_R2_GATES['joint_rad'],.00025)
+        self.assertEqual({k:v for k,v in b.HUMANUP_M1_R2_GATES.items() if k!='joint_rad'},
+            {k:v for k,v in b.GATES.items() if k!='joint_rad'})
+
+    def test_r2_optimizer_prefers_safe_candidate(self):
+        # Even when the unsafe row has the globally best numeric residual.
+        def evaluate(x):
+            return np.array([x[0],x[1]-.00045]),dict(valid=x[0]>=.03)
+        x,c,r=b.humanup_m1_equilibrium_search(evaluate,grid=[(.04,.00045),(0.,.00045)],prefer_valid=True,nfev=8)
+        self.assertTrue(c['valid']);self.assertGreaterEqual(x[0],.03)
+        self.assertGreater(r['physically_admissible_static_evaluations'],0)
+        self.assertLessEqual(r['evaluations'],80)
+
+    def test_r2_bank_duplicate_slots_not_diversity(self):
+        fallen=dict(qpos=np.arange(30.),qvel=np.arange(29.),ctrl=np.arange(23.))
+        stand={k:v+100 for k,v in fallen.items()}
+        bank=b.humanup_m1_r2_bank(fallen,stand)
+        for k in fallen:
+            self.assertEqual(bank[k].shape,(5,len(fallen[k])))
+            np.testing.assert_array_equal(bank[k][:4],np.tile(fallen[k],(4,1)))
+            np.testing.assert_array_equal(bank[k][4],stand[k])
+            self.assertFalse(np.shares_memory(bank[k],fallen[k]))
+
+    def test_r2_single_warmup_and_no_retry_mock(self):
+        # Plumbing only: explicitly no simulated physics inference from mock.
+        from unittest import mock
+        from types import SimpleNamespace as S
+        root=os.environ.get('HUMANUP_M1_SOURCE_SNAPSHOT')
+        if not root:self.skipTest('pinned upstream source snapshot required')
+        src=b.humanup_m1_r2_source_reset(lambda k:Path(root,Path(k).name).read_bytes())
+        for fail in (False,True):
+            steps=[]
+            def data(_):return S(qpos=np.zeros(30),qvel=np.zeros(29),ctrl=np.zeros(23),qacc=np.zeros(29),time=0.)
+            def step(_,d):steps.append(1);d.time=.001;d.qpos[2]+=.0001;d.qvel[2]=.0123
+            def measure(mj,m,d,binding,**kwargs):
+                bad=bool(fail and d.time>0)
+                return dict(strict=not bad,finite=True,ground_gap_m=-.0031 if bad else -.0005,guard_gap_m=.1,
+                    joint_excess_rad=0.,force_excess_nm=0.,command_excess_nm=0.,root_speed=abs(d.qvel[2]),
+                    root_angular=0.,up=.5,ground_load=200.,unknown_active=0,warning_count=0,contacts=np.empty((0,15)))
+            mj=S(MjData=data,mj_forward=lambda *_:None,mj_step=step)
+            binding=dict(joints=list(b.tr.HUMANUP_JOINTS),limits=np.tile([-3.,3.],(23,1)),caps=np.full(23,20.),
+                kp=np.full(23,20.),kd=np.ones(23),bodyweight_n=327.,ground_ids=[1],floor_id=0)
+            with tempfile.TemporaryDirectory() as tmp,mock.patch.object(b,'humanup_m1_cpu_measure',side_effect=measure):
+                bank,r=b.humanup_m1_r2_fallen(mj,None,binding,src,Path(tmp))
+                self.assertEqual(len(steps),1);self.assertEqual(r['physics_substeps'],1)
+                self.assertEqual(r['accepted'],not fail)
+                self.assertEqual(r['mode'],'SOURCE_LITERAL')
+                self.assertTrue(r['no_post_step_state_edit'])
+                if fail:self.assertIsNone(bank)
+                else:
+                    self.assertAlmostEqual(bank['qpos'][2],.056626)
+                    self.assertAlmostEqual(bank['qvel'][2],.0123)
+
     def test_gaussian_and_source_gae(self):
         mean=np.zeros((2,23));std=np.ones(23);raw=np.full((2,23),11.)
         lp,ent=b.rt.humanup_m1_gaussian(np,mean,std,raw)

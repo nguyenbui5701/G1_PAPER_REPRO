@@ -3614,10 +3614,11 @@ def humanup_m1_native_import(old):
     return native,jax,jp,mjx,EpisodeWrapper,VmapWrapper
 
 
-def humanup_m1_cpu_measure(mj,m,d,binding):
+def humanup_m1_cpu_measure(mj,m,d,binding,*,gates=None):
     """Full signed-gap and actual CPU mj_contactForce witness; no proxy
     normal-force replacement. Head origin/COM and two foot frames exposed.
     """
+    gates=GATES if gates is None else gates
     g=np.asarray(binding['ground_ids']);floor=binding['floor_id'];size=m.geom_size[g]
     axis=d.geom_xmat[g].reshape(-1,3,3)[:,2,2]
     gap=d.geom_xpos[g,2]-m.geom_pos[floor,2]-size[:,0]-size[:,1]*np.abs(axis)
@@ -3648,9 +3649,9 @@ def humanup_m1_cpu_measure(mj,m,d,binding):
     up=float(d.xmat[binding['pelvis_body']].reshape(3,3)[2,2])
     finite=all(np.isfinite(v).all() for v in (d.qpos,d.qvel,d.ctrl,force,gap,body_net))
     warning_count=int(sum(int(x.number) for x in d.warning))
-    strict=bool(finite and not unknown and not warning_count and float(gap.min())>=-GATES['contact_penetration_m'] and
-          guard>=GATES['forbidden_gap_m'] and joint<=GATES['joint_rad'] and
-          fex<=GATES['force_nm'] and uex<=GATES['force_nm'] and np.all(d.qfrc_applied==0) and
+    strict=bool(finite and not unknown and not warning_count and float(gap.min())>=-gates['contact_penetration_m'] and
+          guard>=gates['forbidden_gap_m'] and joint<=gates['joint_rad'] and
+          fex<=gates['force_nm'] and uex<=gates['force_nm'] and np.all(d.qfrc_applied==0) and
           np.all(d.xfrc_applied==0))
     foot_velocity=[]
     for site in binding['foot_sites']:
@@ -3671,31 +3672,39 @@ HUMANUP_M1_STATIC_EVAL_MAX=80
 HUMANUP_M1_STATIC_NFEV=24
 
 
-def humanup_m1_equilibrium_search(evaluate):
-    """Two-dimensional deterministic statics, with a hard evaluation cap.
-    No retries or simulation steps. Keep the best finite residual even if
-    SciPy's numerical convergence flag is false; actual settle is the gate.
-    evaluate returns (finite residual vector, candidate payload).
+def humanup_m1_equilibrium_search(evaluate,*,start=(0.,.00045),
+        bounds=((-.20,.00005),(.20,.0028)),scale=(.10,.0005),
+        names=('pitch','depth_m'),grid=(),nfev=HUMANUP_M1_STATIC_NFEV,prefer_valid=False):
+    """Bounded deterministic statics, no simulation steps/learner.
+    R1 defaults preserve the standing search; R2 may seed a small fixed
+    geometry grid before a single local solve. Retain the best finite row.
     """
     from scipy.optimize import least_squares
-    rows=[];best=None
+    rows=[];best=None;best_valid=None;valid_count=0
     def residual(x):
-        nonlocal best
-        need(len(rows)<HUMANUP_M1_STATIC_EVAL_MAX,'M1_R1_STATIC_BUDGET')
+        nonlocal best,best_valid,valid_count
+        need(len(rows)<HUMANUP_M1_STATIC_EVAL_MAX,'M1_STATIC_BUDGET')
         r,candidate=evaluate(np.asarray(x,float))
         r=np.asarray(r,float)
-        need(r.ndim==1 and np.isfinite(r).all(),'M1_R1_STATIC_RESIDUAL')
+        need(r.ndim==1 and np.isfinite(r).all(),'M1_STATIC_RESIDUAL')
         score=float(r@r)
-        rows.append(dict(pitch=float(x[0]),depth_m=float(x[1]),residual=r.tolist(),score=score))
-        if best is None or score<best[0]:
-            best=(score,np.asarray(x,float).copy(),candidate)
+        rows.append(dict(**{k:float(v) for k,v in zip(names,x)},residual=r.tolist(),score=score))
+        item=(score,np.asarray(x,float).copy(),candidate)
+        if best is None or score<best[0]:best=item
+        if prefer_valid and candidate['valid']:
+            valid_count+=1
+            if best_valid is None or score<best_valid[0]:best_valid=item
         return r
-    result=least_squares(residual,[0.,.00045],bounds=([-.20,.00005],[.20,.0028]),
-        x_scale=[.10,.0005],diff_step=.002,max_nfev=HUMANUP_M1_STATIC_NFEV,
-        ftol=1e-5,xtol=1e-5,gtol=1e-5)
-    need(best is not None,'M1_R1_STATIC_EMPTY')
-    return best[1],best[2],dict(evaluations=len(rows),solver_nfev=int(result.nfev),
-        solver_converged=bool(result.success),selected_score=best[0],rows=rows)
+    for x in grid:residual(x)
+    initial=(best_valid or best)[1] if best is not None else start
+    result=least_squares(residual,initial,bounds=bounds,x_scale=scale,diff_step=.002,
+        max_nfev=nfev,ftol=1e-5,xtol=1e-5,gtol=1e-5)
+    need(best is not None,'M1_STATIC_EMPTY')
+    selected=best_valid or best
+    report=dict(evaluations=len(rows),solver_nfev=int(result.nfev),
+        solver_converged=bool(result.success),selected_score=selected[0],rows=rows)
+    if prefer_valid:report['physically_admissible_static_evaluations']=valid_count
+    return selected[1],selected[2],report
 
 
 def humanup_m1_standing_equilibrium(mj,m,binding,slot):
@@ -3886,7 +3895,7 @@ def humanup_m1_settle_bank(mj,m,initial,binding,slot):
     return bank,rows,hold
 
 
-def humanup_m1_compare_reset(mj,m,jax,jp,env,measure,bank,slot):
+def humanup_m1_compare_reset(mj,m,jax,jp,env,measure,bank,slot,*,gates=None,indices=range(5)):
     """Cold same-state CPU and independent native MJX vector contact check.
     Use official MJX support.contact_force as a second decoder for active
     constraints. Comparison tolerances are engineering admission, not
@@ -3896,10 +3905,10 @@ def humanup_m1_compare_reset(mj,m,jax,jp,env,measure,bank,slot):
     from mujoco_playground._src import mjx_env
     step=jax.jit(lambda q,v,u:mjx_env.init(env.mjx_model,qpos=q,qvel=v,ctrl=u))
     inspect=jax.jit(measure);rows=[]
-    for i in range(5):
+    for i in indices:
         d=mj.MjData(m);d.qpos[:]=bank['qpos'][i];d.qvel[:]=bank['qvel'][i];d.ctrl[:]=bank['ctrl'][i]
         mj.mj_forward(m,d)
-        c=humanup_m1_cpu_measure(mj,m,d,env._m1_binding)
+        c=humanup_m1_cpu_measure(mj,m,d,env._m1_binding,gates=gates)
         md=step(*[jp.asarray(bank[k][i],jp.float32) for k in ('qpos','qvel','ctrl')])
         w=jax.device_get(inspect(md));host=jax.device_get(md)
         contact=host.contact;active=np.all(np.asarray(contact.geom)>=0,axis=1)&(np.asarray(contact.efc_address)>=0)&(
@@ -3941,7 +3950,7 @@ def humanup_m1_compare_reset(mj,m,jax,jp,env,measure,bank,slot):
             foot_frame_error_m=foot_err,foot_rotation_matrix_error=rmat_err,foot_velocity_error_mps=vel_err,
             state_error=pose_err,torque_error_nm=torque_err,
             guard_penetration_error_m=guard_err,trace=trace))
-    rt.record(slot/'contact_parity.json',dict(lanes=rows,valid=all(r['valid'] for r in rows),
+    rt.record(slot/'contact_parity.json',dict(lanes=rows,checked_indices=list(indices),valid=all(r['valid'] for r in rows),
         tolerances=dict(body_force='max(0.05BW,0.15 CPU body net)',decoder_abs_n=.001,decoder_relative=1e-5,frame_gap_m=.0001,
                         foot_matrix=.0001,foot_velocity_mps=.001,torque_nm=.01)))
     return all(r['valid'] for r in rows)
@@ -4203,40 +4212,290 @@ def humanup_m1_r1_prior(path):
     return dict(archive=pin(raw),plan_sha256=HUMANUP_M1_R1_PRIOR_DIGEST,model_sha256=HUMANUP_M1_R1_PRIOR_MODEL,
         source=p['source'],status=c['status'],lanes=lanes,optimizer_updates=0),m,p
 
+HUMANUP_M1_R2_PARENT='ece6cf713e9f9f28f0e32327d7a7382a0a3ea530'
+HUMANUP_M1_R2_PRIOR_SHA='14e70e44e2e1aca0b57ff6713a47e0c43939b4381b741824343b686a432f8bb1'
+HUMANUP_M1_R2_PRIOR_DIGEST='4dd10a60476773d74320268a48d91c55e8c413817a5a0e6f845ace2e7808d0a2'
+HUMANUP_M1_R2_PRIOR_MODEL='118fd146adcc6e67c853b1076e1d0f564b08359ccf820e1c8a91ee8e0369c517'
+HUMANUP_M1_R2_GATES={**GATES,'joint_rad':.00025}
+HUMANUP_M1_R2_ANGLE=.08
+HUMANUP_M1_R2_Z=.025
+HUMANUP_M1_R2_MARGIN=.001
+HUMANUP_M1_R2_WARMUP=1
+
+
+def humanup_m1_r2_prior(path):
+    """Authenticate all consumed R1 raw lanes and reuse only accepted stand.
+    No historical integration; old fallen lanes remain rejected evidence.
+    """
+    path=Path(path)
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size<8*1024**2,'M1_R2_PRIOR_FILE')
+    raw=path.read_bytes();need(rt.sha(raw)==HUMANUP_M1_R2_PRIOR_SHA,'M1_R2_PRIOR_HASH')
+    prefix='iarl_humanup_m1_r1_'+HUMANUP_M1_R2_PRIOR_DIGEST+'/'
+    names={'plan.json','model.json','complete.json','reset_report.json','source_contract.json','standing_equilibrium.json',
+           *[f'settle_{i}.npz' for i in range(5)]}
+    files={}
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        for part in tf:
+            if not part.name.startswith(prefix) or part.name==prefix:continue
+            key=part.name[len(prefix):]
+            if not key:continue
+            need(key in names and key not in files and part.isfile() and part.size<=4*1024**2,'M1_R2_PRIOR_MEMBER')
+            files[key]=tf.extractfile(part).read()
+    need(set(files)==names,'M1_R2_PRIOR_COVERAGE')
+    plan,model,complete,report,source,eq=[json.loads(files[k]) for k in ('plan.json','model.json','complete.json',
+        'reset_report.json','source_contract.json','standing_equilibrium.json')]
+    need(rt.sha(files['plan.json'])==HUMANUP_M1_R2_PRIOR_DIGEST==complete['plan_sha256'] and
+         plan['source']==HUMANUP_M1_R2_PARENT and plan['schema']=='IARL_HUMANUP_R3_M1_R1_SOURCE_CLOCK_EQUILIBRIUM_1' and
+         rt.sha(files['model.json'])==plan['model_receipt_sha256']==HUMANUP_M1_R2_PRIOR_MODEL and
+         rt.sha(files['source_contract.json'])==plan['source_contract_sha256'] and
+         plan['prior_m1']['archive']['sha256']==HUMANUP_M1_R1_PRIOR_SHA and
+         complete['status']=='HOLD_RESET_QUALIFICATION' and complete['results']=={'settled_lanes':1} and
+         complete['ppo_admission']=='NO_GO' and complete['optimizer_updates']==plan['optimizer_updates']==report['optimizer_updates']==0 and
+         not complete['training_authorized'] and not complete['scientific_recovery'] and
+         report['accepted']==1 and len(report['lanes'])==5 and eq['reachable'] and eq['actual_strict'],'M1_R2_PRIOR_BINDING')
+    rows=[];stand=None
+    for i,row in enumerate(report['lanes']):
+        key=f'settle_{i}.npz'
+        need(row['lane']==i and row['trace']==pin(files[key]) and row['accepted']==(i==4) and row['standing']==(i==4) and
+             row['substeps']==(64,65,64,64,800)[i] and row['saturated_reversal_peak']==0,'M1_R2_PRIOR_TRACE')
+        with np.load(io.BytesIO(files[key]),allow_pickle=False) as z:a={k:z[k] for k in z.files}
+        n=row['substeps']+1;t=a['trace'];ac=a['action_target_chatter']
+        need(t.shape==(n,101) and ac.shape==(n,70) and all(np.isfinite(v).all() for v in a.values()) and
+             np.array_equal(t[:,0],np.arange(n)) and np.array_equal(ac[:,0],t[:,0]) and
+             np.array_equal(t[-1,1:31],a['final_qpos']) and np.array_equal(t[-1,31:60],a['final_qvel']) and
+             np.array_equal(t[-1,60:83],a['final_ctrl']),'M1_R2_PRIOR_TRACE_ABI')
+        col={k:t[:,j] for j,k in enumerate(report['trace_columns'])}
+        need(np.all(col['strict'][:-1]==1) and col['strict'][-1]==int(i==4),'M1_R2_PRIOR_STRICT')
+        if i==4:
+            bw=model['bodyweight_n'];d=slice(-HUMANUP_M1_SETTLE_DWELL,None)
+            need(row['qualified_dwell_substeps']==50 and np.all(col['root_speed'][d]<=GATES['terminal_lin_mps']) and
+                 np.all(col['root_angular'][d]<=GATES['terminal_ang_radps']) and np.max(abs(t[d,37:60]))<=.5 and
+                 np.all(t[d,3]>=.55) and np.all(col['up'][d]>=.9) and np.all(col['head_com_z'][d]>1.1) and
+                 np.all(col['left_foot_n'][d]>=GATES['foot_bw']*bw) and np.all(col['right_foot_n'][d]>=GATES['foot_bw']*bw) and
+                 np.all(col['other_n'][d]<=GATES['other_bw']*bw),'M1_R2_STANDING_DWELL')
+            stand={k:a['final_'+k].copy() for k in ('qpos','qvel','ctrl')}
+        else:
+            need(row['reason']=='STRICT_PHYSICAL_STOP' and col['ground_gap_m'][-1]<-GATES['contact_penetration_m'],
+                 'M1_R2_HISTORICAL_STOP')
+        rows.append(dict(lane=i,accepted=row['accepted'],substeps=row['substeps'],trace=row['trace'],
+            minimum_ground_gap_m=float(col['ground_gap_m'].min()),last_root_speed=float(col['root_speed'][-1]),
+            joint_excess_rad=float(col['joint_excess_rad'].max()),reason=row['reason']))
+    need(stand is not None,'M1_R2_STANDING_MISSING')
+    evidence=dict(archive=pin(raw),plan_sha256=HUMANUP_M1_R2_PRIOR_DIGEST,source=plan['source'],
+        model_sha256=HUMANUP_M1_R2_PRIOR_MODEL,lanes=rows,standing_equilibrium=pin(files['standing_equilibrium.json']),
+        standing_trace=report['lanes'][4]['trace'],historical_fallen_replayed=False,optimizer_updates=0)
+    return evidence,model,plan,source,stand,eq['hold']
+
+
+def humanup_m1_r2_source_reset(read):
+    """Extract literal Stage-I reset from pinned actual source AST.
+    Isaac root state is xyz, xyzw, world linear/angular; MuJoCo uses wxyz
+    and local free-joint angular qvel. Source DOF velocity is reset to zero.
+    """
+    import ast
+    path=HUMANUP_M1_BASE+'g1waist/g1waist_up.py'
+    raw=read(path)
+    need(hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==HUMANUP_M1_SOURCE_PINS[path],'M1_R2_SOURCE_RESET_PIN')
+    tree=ast.parse(raw.decode());values={}
+    for node in ast.walk(tree):
+        if not isinstance(node,ast.Assign) or len(node.targets)!=1:continue
+        target=node.targets[0]
+        if not isinstance(target,ast.Attribute) or not isinstance(target.value,ast.Name) or target.value.id!='self':continue
+        if target.attr not in ('initial_root_states','initial_dof_pos'):continue
+        call=node.value
+        # Source exact expression torch.tensor([...]).to(...).repeat(...).
+        need(isinstance(call,ast.Call) and call.func.attr=='repeat' and
+             isinstance(call.func.value,ast.Call) and call.func.value.func.attr=='to','M1_R2_SOURCE_RESET_AST')
+        tensor=call.func.value.func.value
+        need(isinstance(tensor,ast.Call) and tensor.func.attr=='tensor' and len(tensor.args)==1 and
+             target.attr not in values,'M1_R2_SOURCE_RESET_TENSOR')
+        values[target.attr]=ast.literal_eval(tensor.args[0])
+    need(set(values)=={'initial_root_states','initial_dof_pos'} and len(values['initial_root_states'])==13 and
+         len(values['initial_dof_pos'])==23,'M1_R2_SOURCE_RESET_ABI')
+    need('self.dof_vel[env_ids] = 0.0' in raw.decode() and 'self.gym.simulate(self.sim)' in raw.decode(),
+         'M1_R2_SOURCE_RESET_PROTOCOL')
+    return dict(file=path,git_blob=HUMANUP_M1_SOURCE_PINS[path],root_state_xyz_xyzw_world_velocity=values['initial_root_states'],
+        joints=list(tr.HUMANUP_JOINTS),dof_pos=values['initial_dof_pos'],dof_vel=[0.]*23,
+        source_plane=True,source_warmup_steps=1,source_lines=[92,97,301,349,431,451])
+
+
+def humanup_m1_r2_reset_state(source,*,rotation=None):
+    from scipy.spatial.transform import Rotation
+    r=np.asarray(source['root_state_xyz_xyzw_world_velocity'],float)
+    rot=Rotation.from_quat(r[3:7]) if rotation is None else rotation
+    xyzw=rot.as_quat();quat=xyzw[[3,0,1,2]];quat=quat if quat[0]>=0 else -quat
+    q=np.r_[r[:3],quat,np.asarray(source['dof_pos'],float)]
+    v=np.r_[r[7:10],rot.inv().apply(r[10:13]),np.asarray(source['dof_vel'],float)]
+    need(q.shape==(30,) and v.shape==(29,) and np.isfinite(q).all() and np.isfinite(v).all(),'M1_R2_SOURCE_RESET_STATE')
+    return q,v
+
+
+def humanup_m1_r2_bank(fallen,stand):
+    """Four identical canonical-source slots, independent policy RNG;
+    not four independent fallen poses or evidence of OOD robustness.
+    """
+    return {k:np.stack([fallen[k]]*4+[stand[k]]) for k in ('qpos','qvel','ctrl')}
+
+
+def humanup_m1_r2_fallen(mj,m,binding,source,slot):
+    """One canonical fallen initialization, at most one physical substep.
+    Cold source geometry first. If inadmissible, find one bounded static
+    adaptation before any integration (root roll/pitch/depth only plus
+    1mrad inward joint margin); inverse-PD bias for this single warmup only.
+    No correction after stepping, no recovery witness, no learned hold.
+    """
+    from scipy.spatial.transform import Rotation
+    from itertools import product
+    gates=HUMANUP_M1_R2_GATES
+    q0,v0=humanup_m1_r2_reset_state(source)
+    cap=np.asarray(binding['caps']);kp=np.asarray(binding['kp']);kd=np.asarray(binding['kd'])
+    lim=np.asarray(binding['limits']);default=np.asarray(tr.HUMANUP_M1_DEFAULT)
+    bw=binding['bodyweight_n'];ground=np.asarray(binding['ground_ids']);floor=binding['floor_id']
+    need(list(binding['joints'])==source['joints'] and
+         np.max(np.maximum(lim[:,0]-q0[7:],q0[7:]-lim[:,1]))<=0.,'M1_R2_SOURCE_JOINT_LIMITS')
+    def measure(d):return humanup_m1_cpu_measure(mj,m,d,binding,gates=gates)
+    def safe(d,w):
+        return bool(w['strict'] and np.isfinite(d.qacc).all() and 0<=d.qpos[2]<.35 and w['root_speed']<=2.5)
+    def clean(value):
+        if isinstance(value,np.ndarray):return clean(value.tolist())
+        if isinstance(value,list):return [clean(v) for v in value]
+        if isinstance(value,dict):return {k:clean(v) for k,v in value.items()}
+        if isinstance(value,(np.floating,float)):return float(value) if np.isfinite(value) else None
+        if isinstance(value,np.generic):return value.item()
+        return value
+    def snapshot(d,w):
+        return clean(dict(qpos=d.qpos.tolist(),qvel=d.qvel.tolist(),ctrl=d.ctrl.tolist(),qacc=d.qacc.tolist(),time=float(d.time),
+            **{k:w[k] for k in ('strict','ground_gap_m','guard_gap_m','joint_excess_rad','force_excess_nm','command_excess_nm',
+                'root_speed','root_angular','up','ground_load','unknown_active','warning_count')},
+            contacts=w['contacts'].tolist()))
+    literal=mj.MjData(m);literal.qpos[:]=q0;literal.qvel[:]=v0;literal.ctrl[:]=0.;mj.mj_forward(m,literal)
+    w=measure(literal);base=snapshot(literal,w);d=literal
+    selected='SOURCE_LITERAL';static=None;action=None
+    # A far-above-ground pose is not a faithful near-ground fallen reset.
+    direct=safe(d,w) and w['ground_gap_m']<=.001
+    if not direct:
+        need(w['finite'] and np.isfinite(literal.qacc).all() and not w['warning_count'] and not w['unknown_active'],
+             'M1_R2_LITERAL_TECHNICAL_FAULT')
+        source_R=Rotation.from_quat(q0[[4,5,6,3]])
+        qjoint=np.clip(q0[7:],lim[:,0]+HUMANUP_M1_R2_MARGIN,lim[:,1]-HUMANUP_M1_R2_MARGIN)
+        def evaluate(x):
+            roll,pitch,depth=x
+            rot=Rotation.from_rotvec([roll,pitch,0.])*source_R
+            q,v=humanup_m1_r2_reset_state(source,rotation=rot);q[7:]=qjoint
+            z=mj.MjData(m);z.qpos[:]=q;mj.mj_forward(m,z)
+            size=m.geom_size[ground];axis=z.geom_xmat[ground].reshape(-1,3,3)[:,2,2]
+            gap=z.geom_xpos[ground,2]-m.geom_pos[floor,2]-size[:,0]-size[:,1]*abs(axis)
+            q[2]+=-depth-float(gap.min())
+            z.qpos[:]=q;z.qvel[:]=0.;z.ctrl[:]=0.;mj.mj_forward(m,z)
+            z.qacc[:]=0.;mj.mj_inverse(m,z)
+            inv=z.qfrc_inverse.copy();tau=inv[6:];target=q[7:]+tau/kp
+            raw=2.*(target-default);a=np.clip(2.*(np.clip(target,lim[:,0],lim[:,1])-default),-10.,10.)
+            mapped=np.clip(default+.5*a,lim[:,0],lim[:,1])
+            z.qvel[:]=v;z.ctrl[:]=tr.humanup_m1_pd_torque(np,mapped,q[7:],v[6:],kp,kd,cap)[0];mj.mj_forward(m,z)
+            mw=measure(z);valid=safe(z,mw) and abs(q[2]-q0[2])<=HUMANUP_M1_R2_Z and mw['ground_load']>=.5*bw
+            res=np.r_[inv[:3]/bw,inv[3:6]/(.5*bw),np.maximum(abs(tau)-cap,0.)/cap,
+                np.maximum(np.maximum(lim[:,0]-target,target-lim[:,1]),0.),
+                np.maximum(abs(raw)-10.,0.),.02*np.array([roll,pitch])/.08,
+                .02*(q[2]-q0[2])/.025,10.*max(.5-mw['ground_load']/bw,0.),0. if valid else 100.]
+            payload=dict(qpos=q.copy(),qvel=v.copy(),action=a.copy(),ctrl=z.ctrl.copy(),valid=bool(valid),
+                inverse=inv.tolist(),snapshot=snapshot(z,mw),target_projection_rad=float(np.max(abs(mapped-target))))
+            return res,payload
+        # 27 fixed statics plus <=12 local iterations * four residual calls.
+        grid=list(product((-.04,0.,.04),(-.04,0.,.04),(.00045,.0012,.0022)))
+        point,c,info=humanup_m1_equilibrium_search(evaluate,start=(0.,0.,.00045),
+            bounds=((-HUMANUP_M1_R2_ANGLE,-HUMANUP_M1_R2_ANGLE,.00005),(HUMANUP_M1_R2_ANGLE,HUMANUP_M1_R2_ANGLE,.0028)),
+            scale=(.04,.04,.0005),names=('roll','pitch','depth_m'),grid=grid,nfev=12,prefer_valid=True)
+        selected='BOUNDED_STATIC_SOURCE_ADAPTATION';action=c['action']
+        d=mj.MjData(m);d.qpos[:]=c['qpos'];d.qvel[:]=c['qvel'];d.ctrl[:]=c['ctrl'];mj.mj_forward(m,d);w=measure(d)
+        direct=bool(c['valid'] and safe(d,w) and w['ground_load']>=.5*bw)
+        static=dict(solver=info,selected_roll_pitch_depth=point.tolist(),inverse_generalized_force=c['inverse'],
+            target_projection_rad=c['target_projection_rad'],selected_candidate=c['snapshot'],valid=direct)
+    before=snapshot(d,w);raw_before={k:getattr(d,k).copy() for k in ('qpos','qvel','ctrl','qacc')}
+    steps=0;accepted=False
+    if direct:
+        # Source reset_idx simulates once. No prior action exists at cold boot;
+        # literal uses zero torque, corrected pose uses explicit legal bias.
+        # Store actual post-step state; no velocity reset or pose rewrite.
+        mj.mj_step(m,d);mj.mj_forward(m,d);steps=1;w=measure(d);accepted=safe(d,w)
+    after=snapshot(d,w)
+    rec=humanup_m1_save_raw(slot,'source_fallen_reset.npz',dict(literal_qpos=q0,literal_qvel=v0,
+        **{k:np.stack([raw_before[k],getattr(d,k)]) for k in raw_before},
+        time=np.array([before['time'],after['time']])))
+    report=dict(accepted=accepted,mode=selected,source_literal=base,static=static,initial=before,final=after,
+        root_z_adjustment_m=float(before['qpos'][2]-q0[2]),joint_projection_rad=float(np.max(abs(np.asarray(before['qpos'])[7:]-q0[7:]))),
+        warmup_action=None if action is None else action.tolist(),physics_substeps=steps,optimizer_updates=0,
+        no_post_step_state_edit=True,trace=rec,scope='canonical source reset, not an equilibrated 0.8s fallen pose or get-up')
+    rt.record(slot/'source_fallen_reset.json',report)
+    return ({k:getattr(d,k).copy() for k in ('qpos','qvel','ctrl')} if accepted else None),report
+
+
+def humanup_m1_r2_reset_bank(mj,m,binding,source,stand,slot):
+    # R1 accepted 800 continuous stand substeps on exactly the same native
+    # model; cold forward rechecks that immutable endpoint, no repeat settle.
+    d=mj.MjData(m)
+    for k in ('qpos','qvel','ctrl'):getattr(d,k)[:]=stand[k]
+    mj.mj_forward(m,d);w=humanup_m1_cpu_measure(mj,m,d,binding)
+    bw=binding['bodyweight_n']
+    ok=bool(w['strict'] and w['root_speed']<=GATES['terminal_lin_mps'] and
+        w['root_angular']<=GATES['terminal_ang_radps'] and np.max(abs(d.qvel[6:]))<=.5 and
+        d.qpos[2]>=.55 and w['up']>=.9 and w['head_z'][1]>1.1 and
+        min(w['foot_load'])>=GATES['foot_bw']*bw and w['other_load']<=GATES['other_bw']*bw)
+    rt.record(slot/'standing_reuse.json',dict(accepted=ok,prior_plan=HUMANUP_M1_R2_PRIOR_DIGEST,
+        previous_800_substeps_reused=True,new_physics_substeps=0,strict=w['strict'],root_speed=w['root_speed'],
+        root_angular=w['root_angular'],ground_gap_m=w['ground_gap_m'],foot_load=w['foot_load'].tolist()))
+    fallen,report=humanup_m1_r2_fallen(mj,m,binding,source,slot) if ok else (None,{'accepted':False,'physics_substeps':0})
+    bank=humanup_m1_r2_bank(fallen,stand) if fallen is not None and ok else None
+    rt.record(slot/'reset_report.json',dict(accepted=int(ok)+int(report['accepted']),unique_required=2,
+        distinct_fallen_poses=int(report['accepted']),standing_reused=ok,fallen_accepted=bool(report['accepted']),
+        bank_slots=5 if bank is not None else 0,slot_aliases=[0,0,0,0,4] if bank is not None else [],
+        historical_fallen_status=['REJECTED_R1_NOT_REPLAYED']*4,physics_substeps=report['physics_substeps'],
+        optimizer_updates=0,scope='source Stage-I canonical reset distribution, historical OOD not admitted'))
+    if bank is not None:save_npz(slot,'teacher_reset_bank.npz',bank)
+    return bank,report,ok
+
+
 def humanup_m1_native(args,*,check=False):
-    need(len(args)==(5 if check else 4),'M1_R1_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT M1_ARCHIVE [DIGEST]')
-    prior,prior_model,prior_plan=humanup_m1_r1_prior(args[3])
-    evidence,initial,old_model=humanup_m1_m0_evidence(*args[:2])
+    need(len(args)==(5 if check else 4),'M1_R2_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT M1_R1_ARCHIVE [DIGEST]')
+    prior,prior_model,prior_plan,prior_source,stand,hold=humanup_m1_r2_prior(args[3])
+    evidence,_,old_model=humanup_m1_m0_evidence(*args[:2])
     old,*_=humanup_r3_archive(args[1])
     checkout=Path(args[2]).resolve()
     def git(*a):return subprocess.check_output(['git','-C',str(checkout),*a],timeout=30)
     need(git('rev-parse',HUMANUP_COMMIT+'^{commit}').decode().strip()==HUMANUP_COMMIT,'M1_UPSTREAM_COMMIT')
-    source=humanup_m1_binding_source(lambda path:git('show',HUMANUP_COMMIT+':'+path),old_model)
+    read=lambda path:git('show',HUMANUP_COMMIT+':'+path)
+    source=humanup_m1_binding_source(read,old_model)
+    need(rt.canonical(source)==rt.canonical(prior_source),'M1_R2_SOURCE_CONTRACT_DRIFT')
+    fallen_source=humanup_m1_r2_source_reset(read)
     head=rt.git('rev-parse','HEAD')
     need(rt.git('symbolic-ref','--short','HEAD')==rt.BRANCH and
          not rt.git('status','--porcelain','--untracked-files=no') and
-         subprocess.run(['git','merge-base','--is-ancestor',HUMANUP_M1_PARENT,head],cwd=rt.ROOT).returncode==0,'M1_TREE')
+         subprocess.run(['git','merge-base','--is-ancestor',HUMANUP_M1_R2_PARENT,head],cwd=rt.ROOT).returncode==0,'M1_TREE')
     launcher=os.environ.get('IARL_HUMANUP_M1_LAUNCHER_SHA256','')
     need(len(launcher)==64 and all(c in '0123456789abcdef' for c in launcher),'M1_LAUNCHER')
     native,jax,jp,mjx,episode,vmap=humanup_m1_native_import(old)
     mj,m,binding=load_model(old,old['cp3_pd'],apply_nvcc=False,m1_spec=source)
-    # Same source/CP3-derived mechanical bytes and array hashes as consumed
-    # M1; clock is the only compilation treatment. No historical replay.
-    need(rt.canonical({k:v for k,v in binding.items() if k!='physics_clock'})==rt.canonical(prior_model) and
-         rt.canonical(native)==rt.canonical(prior_plan['native']),'M1_R1_MODEL_OR_RUNTIME_DRIFT')
+    # Entire compiled model, source clock, native runtime identical to R1.
+    need(rt.canonical(binding)==rt.canonical(prior_model) and
+         rt.canonical(native)==rt.canonical(prior_plan['native']),'M1_R2_MODEL_OR_RUNTIME_DRIFT')
+    source['fallen_reset']=fallen_source
+    source['status']='R2_SOURCE_RESET_NATIVE_CANDIDATE_RUNTIME_UNVERIFIED'
     model_raw=rt.canonical(binding);source_raw=rt.canonical(source)
     print('IARL_HUMANUP_M1_MODEL_RECEIPT_OK '+rt.sha(model_raw),flush=True)
-    plan=dict(schema='IARL_HUMANUP_R3_M1_R1_SOURCE_CLOCK_EQUILIBRIUM_1',source=head,launcher_sha256=launcher,
-        evidence=evidence,prior_m1=prior,native=native,source_contract_sha256=rt.sha(source_raw),model_receipt_sha256=rt.sha(model_raw),
-        cp3_model=tr.CP3_PD_SHA,gates=GATES,seed=rt.HUMANUP_M1_SEED,reset_lanes=5,
-        clock=binding['physics_clock'],settle_substeps_per_lane=HUMANUP_M1_SETTLE_SUBSTEPS,
-        reset_dwell=HUMANUP_M1_SETTLE_DWELL,rollout_lanes=5,rollout_horizon=32,timeout_controls=500,capacity_lanes=[128,8192],
-        static_equilibrium=dict(max_residual_evaluations=HUMANUP_M1_STATIC_EVAL_MAX,
-            max_scipy_nfev=HUMANUP_M1_STATIC_NFEV,allowed_static_target_projection_rad=.005,
-            allowed_static_estimated_cap_excess_nm=.1,diagnostic_hold=True,optimizer_updates=0),
+    plan=dict(schema='IARL_HUMANUP_R3_M1_R2_SOURCE_FALLEN_RESET_1',source=head,launcher_sha256=launcher,
+        evidence=evidence,prior_m1_r1=prior,native=native,source_contract_sha256=rt.sha(source_raw),model_receipt_sha256=rt.sha(model_raw),
+        cp3_model=tr.CP3_PD_SHA,gates=HUMANUP_M1_R2_GATES,seed=rt.HUMANUP_M1_SEED,reset_lanes=5,
+        clock=binding['physics_clock'],unique_reset_states=2,reset_slot_aliases=[0,0,0,0,4],
+        standing_reuse=dict(prior_trace=prior['standing_trace'],prior_dwell_ms=50,prior_settle_ms=800,new_steps=0),
+        fallen_source=fallen_source,fallen_warmup_substeps=1,contact_parity_unique_indices=[0,4],rollout_lanes=5,rollout_horizon=32,timeout_controls=500,capacity_lanes=[128,8192],
+        static_equilibrium=dict(only_if_literal_not_admissible=True,max_residual_evaluations=HUMANUP_M1_STATIC_EVAL_MAX,
+            fixed_grid=27,max_scipy_nfev=12,root_roll_pitch_bound_rad=HUMANUP_M1_R2_ANGLE,
+            root_z_bound_m=HUMANUP_M1_R2_Z,inward_joint_margin_rad=HUMANUP_M1_R2_MARGIN,
+            depth_bounds_m=[.00005,.0028],minimum_actual_support_bw=.5,
+            inverse_PD_bias_warmup_only=True,optimizer_updates=0),
+        joint_tolerance_note='R2 soft actual-state tolerance .00025rad; exact physical target limits unchanged; standing reuse original strict gates',
         chatter_gate=dict(saturated_fraction=.99,consecutive_velocity_torque_reversal_edges=tr.HUMANUP_M1_CHATTER_EDGES),
         contact_decoder_tolerance='max(.001N,1e-5*peak official N); actual physical caps unchanged',
-        max_cpu_substeps=5*HUMANUP_M1_SETTLE_SUBSTEPS,max_mjx_controls=5*32+500+128+8192,
+        max_cpu_substeps=HUMANUP_M1_R2_WARMUP,max_mjx_controls=5*32+500+128+8192,
         max_mjx_substeps=(5*32+500+128+8192)*tr.HUMANUP_M1_DECIMATION,
         wrapper=dict(episode_length=500,action_repeat=1,autoreset=False),optimizer_updates=0,
         learning_scope='architecture, raw distribution, normalization, GAE, clipped loss and history gradients; no optimizer',
@@ -4245,22 +4504,24 @@ def humanup_m1_native(args,*,check=False):
             'research/active_recovery/terrain_recovery.py','research/active_recovery/terrain_runtime.py')})
     digest=rt.sha(rt.canonical(plan))
     print('IARL_HUMANUP_M1_PLAN_SHA256='+digest,flush=True)
-    print('IARL_HUMANUP_M1_SCOPE=4000_CPU_SUBSTEPS_8980_MJX_CONTROLS_MAX_ZERO_OPTIMIZER',flush=True)
+    print('IARL_HUMANUP_M1_SCOPE=1_CPU_WARMUP_SUBSTEP_80_STATIC_EVALS_8980_MJX_CONTROLS_MAX_ZERO_OPTIMIZER',flush=True)
     if not check:return
-    need(args[4]==digest,'M1_R1_OWNER_DIGEST')
-    slot=rt.STORAGE/('iarl_humanup_m1_r1_'+digest);slot.mkdir(mode=0o700)
+    need(args[4]==digest,'M1_R2_OWNER_DIGEST')
+    slot=rt.STORAGE/('iarl_humanup_m1_r2_'+digest);slot.mkdir(mode=0o700)
     rt.record(slot/'plan.json',plan);rt.write(slot/'source_contract.json',source_raw);rt.write(slot/'model.json',model_raw)
     status='HOLD_TECHNICAL';result={}
     try:
         status='HOLD_RESET_QUALIFICATION'
-        bank,settle,hold=humanup_m1_settle_bank(mj,m,initial,binding,slot)
-        result['settled_lanes']=sum(r['accepted'] for r in settle)
+        bank,fallen,standing=humanup_m1_r2_reset_bank(mj,m,binding,fallen_source,stand,slot)
+        result.update(qualified_unique_reset_states=int(standing)+int(fallen['accepted']),
+            admitted_bank_slots=5 if bank is not None else 0,fallen_warmup_substeps=fallen['physics_substeps'],
+            historical_fallen_admitted=0,standing_reused=bool(standing))
         status='HOLD_RESET_QUALIFICATION'
         if bank is not None:
-            env,measure=rt.humanup_m1_native_environment(jax,jp,mjx,m,bank,binding,humanup_m1_world_contact,GATES)
+            env,measure=rt.humanup_m1_native_environment(jax,jp,mjx,m,bank,binding,humanup_m1_world_contact,HUMANUP_M1_R2_GATES)
             env._m1_binding=binding
             status='HOLD_CONTACT_PARITY'
-            if humanup_m1_compare_reset(mj,m,jax,jp,env,measure,bank,slot):
+            if humanup_m1_compare_reset(mj,m,jax,jp,env,measure,bank,slot,gates=HUMANUP_M1_R2_GATES,indices=(0,4)):
                 task=episode(vmap(env),episode_length=500,action_repeat=1)
                 keys=humanup_m1_key_bank(jax,jp)
                 result['rollout']=humanup_m1_native_rollout(jax,jp,task,keys,bank,slot)
