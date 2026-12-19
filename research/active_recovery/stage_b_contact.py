@@ -162,12 +162,12 @@ def make_plan(ctx,boot,launcher):
         training_authorized=False,optimizer_updates=0,heldout_used=False)
 
 
-def load_model(plan,pd):
+def load_model(plan,pd,*,apply_nvcc=True):
     from types import SimpleNamespace
     nv=plan['nvcc'];sys.path.insert(0,str(Path(nv['path']).parent))
     import nvcc_compat
     need(rt.receipt(nvcc_compat.__file__)=={k:nv[k] for k in ('bytes','sha256')},'NVCC_PIN')
-    nvcc_compat.apply()
+    if apply_nvcc:nvcc_compat.apply()
     import mujoco
     from mujoco_playground._src.locomotion.g1 import base
     from mujoco_playground._src.locomotion.g1.joystick import default_config
@@ -2183,8 +2183,184 @@ def humanup_p0(args):
     print('IARL_HUMANUP_P0_REPORT='+str(out),flush=True)
     print('IARL_HUMANUP_P0_SHA256='+receipt['sha256'],flush=True)
 
+
+# Exact owner-supplied published trajectory members, source tensors are
+# contiguous little-endian float32. Read their bytes, never pickle.load.
+HUMANUP_REFERENCE_MEMBERS={
+ 'getup_traj/dof_pos_all.pkl':('33677b673a09403e4bfcc5d9bba6b15ad2f065f07b2835fe80af001a6691b1c3',(58,23),249),
+ 'getup_traj/head_height_all.pkl':('7cb866506e0e55cf5e1cf9a671bf693215281a6ed0bd79e5e9ac1d7cb6241356',(58,1),248),
+ 'rollover_traj/dof_pos_all.pkl':('65f268021bd7e08547a6216409ffb01deab751e9c8e29179885d32afd7347b64',(61,23),239),
+ 'rollover_traj/head_height_all.pkl':('b775e691e391e651a9b68117a710c29ff0eeb4ddffed9a0a10cfb46f923a8ec4',(61,1),238),
+ 'rollover_traj/projected_gravity_all.pkl':('3a2599077321d07545162c29f926a3666fc47b550b40a6c6828ef6194a022fb5',(61,3),238),
+}
+
+
+def humanup_reference_payload(getup_zip,rollover_zip):
+    """Decode precisely the five authenticated tensor records as inert bytes."""
+    import pickletools,struct,zipfile
+    result=dict(schema='IARL_HUMANUP_REFERENCE_V1',upstream_commit=HUMANUP_COMMIT,
+        joint_names=list(tr.HUMANUP_JOINTS),source_order='URDF/config/explicit index groups corroborated; no runtime DOF-name metadata',
+        source_policy_dt=.02,source_pins={},getup={},rollover={})
+    fields={'dof_pos_all.pkl':'q','head_height_all.pkl':'head','projected_gravity_all.pkl':'gravity'}
+    for mode,path in (('getup',getup_zip),('rollover',rollover_zip)):
+        p=Path(path)
+        need(p.is_file() and p.stat().st_size<64*1024,'HUMANUP_REFERENCE_ZIP_SIZE')
+        with zipfile.ZipFile(p) as z:
+            names=[n for n in HUMANUP_REFERENCE_MEMBERS if n.startswith(mode+'_traj/')]
+            need(sorted(z.namelist())==sorted(names),'HUMANUP_REFERENCE_ZIP_INVENTORY')
+            for name in names:
+                expected,shape,offset=HUMANUP_REFERENCE_MEMBERS[name]
+                need(0<z.getinfo(name).file_size<8192,'HUMANUP_REFERENCE_MEMBER_SIZE')
+                raw=z.read(name)
+                need(pin(raw)['sha256']==expected,'HUMANUP_REFERENCE_MEMBER_PIN')
+                # No deserialization. Member hash binds the complete pickle
+                # opcodes including shape, contiguous strides and zero offset.
+                data=[arg for op,arg,_ in pickletools.genops(raw) if op.name=='BINBYTES']
+                need(len(data)==1,'HUMANUP_REFERENCE_STORAGE')
+                data=data[0][offset:]
+                count=int(np.prod(shape))
+                need(len(data)==8+4*count and struct.unpack('<Q',data[:8])[0]==count,'HUMANUP_REFERENCE_STORAGE_SHAPE')
+                a=np.frombuffer(data[8:],'<f4').reshape(shape)
+                need(np.isfinite(a).all(),'HUMANUP_REFERENCE_FINITE')
+                result[mode][fields[name.split('/')[-1]]]=a.tolist()
+                result['source_pins'][name]=pin(raw)
+    return result
+
+
+def humanup_reference_export(args):
+    need(len(args)==3,'HUMANUP_REFERENCE_USAGE: --humanup-reference GETUP.zip ROLLOVER.zip OUT.json')
+    p=Path(args[2]);need(not p.exists() and p.parent.is_dir(),'HUMANUP_REFERENCE_OUTPUT')
+    result=humanup_reference_payload(args[0],args[1])
+    rec=rt.record(p,result)
+    print('HUMANUP_REFERENCE_JSON='+str(p),flush=True)
+    print('HUMANUP_REFERENCE_SHA256='+rec['sha256'],flush=True)
+
+
+
+
+HUMANUP_REFERENCE_SHA='98be632308ed88ee69f4eccb58a40ac2715a15bd10c60371f6e3fa209df45bb9'
+
+
+def humanup_p1(args,*,check=False):
+    """One native get-up teacher admission; never starts an optimizer.
+
+    Reuse exact CP3 checkpoint/compiled model and existing PPO projection,
+    not prior B3 kneeling banks or a tracking controller. A digest is scoped
+    to the source, reference and exact bounded check.
+    """
+    from m463_push_ppo_train import ssrpc_bootstrap_identity
+    need(len(args)==(2 if check else 1),'HUMANUP_P1_USAGE: REFERENCE.json [CHECK_DIGEST]')
+    ref=Path(args[0]).resolve()
+    need(ref.is_file() and ref.stat().st_size==62432,'HUMANUP_REFERENCE_FILE')
+    raw=ref.read_bytes();need(pin(raw)['sha256']==HUMANUP_REFERENCE_SHA,'HUMANUP_REFERENCE_PIN')
+    reference=json.loads(raw)
+    need(rt.git('symbolic-ref','--short','HEAD')==rt.BRANCH and
+         not rt.git('status','--porcelain','--untracked-files=no'),'HUMANUP_SOURCE_TREE')
+    boot=ssrpc_bootstrap_identity(rt.ROOT)
+    files=('confirmation_plan.json','parent_review.json','complete.json','pd_model_receipt.json')
+    policy_name='selected_parent/policy_003932160.msgpack'
+    a=archive_members(rt.STORAGE/(CONFIRM+'.tar.gz'),CONFIRM_SHA,CONFIRM,(*files,policy_name))
+    original,parent,end,pd=(json.loads(a[k]) for k in files)
+    row=parent['checkpoint'];need(end['selected']==parent['selected']=='CP3' and
+        pd==parent['pd_model'] and pd['model_sha256']==tr.CP3_PD_SHA and
+        pin(a[policy_name])=={k:row['policy'][k] for k in ('bytes','sha256')},'HUMANUP_CP3_BINDING')
+    plan={k:original[k] for k in ('worker_jax_platforms','nvcc','brax_train_sha256',
+        'parent_config','parent_reward','reset_penetration_limit_m')}
+    plan.update(schema=rt.HUMANUP_SCHEMA,source=rt.git('rev-parse','HEAD'),bootstrap=boot,
+        reference=pin(raw),upstream_commit=HUMANUP_COMMIT,confirmation=CONFIRM_SHA,
+        recovery_parent=row,cp3_pd=pd,progressive=True,redesign_gain=2,
+        recovery_check=dict(model_sha256=tr.CP3_PD_SHA),mode='supine_getup',
+        seed=2601901,lanes=4,controls=36,episode_length=34,physics_substeps_cap=4*36*10,
+        settle_cap=4*12*750,flat_only=True,external_assistance=False,
+        optimizer_updates=0,training_authorized=False,
+        proposed_ppo=dict(envs=8192,unroll=32,rollouts=20,controls_per_lane=640,
+                          transitions=5242880,adam_updates=800))
+    digest=rt.sha(rt.canonical(plan))
+    print('IARL_HUMANUP_P1_PLAN_SHA256='+digest,flush=True)
+    print('IARL_HUMANUP_P1_PLAN_SCOPE=FOUR_SUPINE_LANES_36_CONTROLS_ZERO_SGD',flush=True)
+    if not check:return
+    need(args[1]==digest,'HUMANUP_P1_DIGEST')
+    slot=rt.STORAGE/('iarl_humanup_p1_check_'+digest);slot.mkdir(mode=0o700)
+    rt.record(slot/'plan.json',plan);rt.record(slot/'worker.json',dict(digest=digest,native_check=True,training_authorized=False))
+    print('IARL_HUMANUP_P1_SLOT='+str(slot),flush=True)
+    api=rt.prepare_native(plan)
+    jax,jp=api['jax'],api['jp']
+    mj,m=load_model(original,pd,apply_nvcc=False)
+    names=[mj.mj_id2name(m,mj.mjtObj.mjOBJ_JOINT,int(j)) for j in m.actuator_trnid[:,0]]
+    tab=tr.humanup_reference_table(reference,'getup',names,m.jnt_range[1:,0],m.jnt_range[1:,1])
+    # Seed from mapped FIRST source joint pose; actual target physics
+    # settles the supine root and determines all qvel/contact operands.
+    bank=tr.build_fallen_bank(mj,m,seed=plan['seed'],per_posture=4,
+        model_sha256=tr.CP3_PD_SHA,postures=('supine',),seed_joints=tab['target'][0])
+    rt.record(slot/'supine_bank.json',{**bank,'qpos':bank['qpos'].tolist(),'qvel':bank['qvel'].tolist()})
+    rt.write(slot/row['policy']['name'],a[policy_name])
+    parent_pair=rt.load_recovery_parent(api,plan,slot=str(slot))
+    make_env=rt.environment_factory(api,plan,slot,'worker.json',fallen_bank=bank,humanup_reference=reference)
+    env=make_env(recovery_mode='supine',training_lifecycle=True)
+    generated=rt.generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=True,humanup=True)
+    rt.write(slot/'terrain_brax_generated.py',generated.encode())
+    from functools import partial
+    rand=tr.slope_randomizer(jax,jp,api['registry'].get_domain_randomizer(api['ENV']),
+        env._floor_geom_id,recovery=True,cp3_pd=pd,angles=np.zeros(plan['lanes'],np.float32))
+    keys=jax.random.split(jax.random.PRNGKey(plan['seed']+1),plan['lanes'])
+    random_keys=jax.random.split(jax.random.PRNGKey(plan['seed']+2),plan['lanes'])
+    wrapped=rt.training_wrapper(api,plan,env,episode_length=plan['episode_length'],
+        action_repeat=1,randomization_fn=partial(rand,rng=random_keys))
+    init=jax.jit(wrapped.reset)(keys);jax.block_until_ready(init)
+    need(np.all(np.asarray(init.info['terrain_seeded_start'])) and np.all(np.asarray(init.info['terrain_valid'])==1),
+        'HUMANUP_P1_RESET')
+    policy=api['networks'].make_inference_fn(api['nets'])((parent_pair[0],parent_pair[1].policy),deterministic=True)
+    def one(state):
+        action,_=policy(state.obs,jax.random.PRNGKey(0))
+        after=wrapped.step(state,action)
+        value=api['nets'].value_network.apply(parent_pair[0],parent_pair[1].value,state.obs)
+        bootstrap=api['nets'].value_network.apply(parent_pair[0],parent_pair[1].value,after.obs)
+        trace=dict(reward=after.reward,done=after.done,truncation=after.info['truncation'],
+            tick=after.info['terrain_recovery_tick'],prior_tick=state.info['terrain_recovery_tick'],
+            valid=after.info['terrain_valid'],value=value,bootstrap=bootstrap,
+            wrist_target=after.data.ctrl[:,tab['wrists']],
+            **{k:after.info['getup_'+k] for k in tr.HUMANUP_METRICS})
+        return after,trace
+    def scan(state):
+        return jax.lax.scan(lambda x,_:one(x),state,None,length=plan['controls'])
+    after,z=jax.jit(scan)(init);jax.block_until_ready(after)
+    z={k:np.asarray(v) for k,v in z.items()}
+    need(all(np.isfinite(v).all() for v in z.values()) and np.all(z['valid']==1),'HUMANUP_P1_NATIVE_FINITE')
+    done=z['done']!=0
+    need(np.all(z['tick']==np.where(done,0,z['prior_tick']+1)),'HUMANUP_P1_AUTORESET_PHASE')
+    need(np.allclose(z['humanup_phase'],np.minimum(z['prior_tick']+1,400)/400.,rtol=0,atol=1e-6),'HUMANUP_P1_REWARD_PHASE')
+    # Use real collected rewards and value predictions in pinned Brax GAE.
+    # A time-limit's pre-reset value is unavailable in this smoke, so report
+    # finite GAE only, not exact time-limit bootstrap parity or gradient PASS.
+    _,adv=api['losses'].compute_gae(truncation=jp.asarray(z['truncation']),
+        termination=jp.asarray(done*(1-z['truncation'])),rewards=jp.asarray(z['reward']),
+        values=jp.asarray(z['value']),bootstrap_value=jp.asarray(z['bootstrap'][-1]),
+        lambda_=plan['parent_config'].get('gae_lambda',.95),discount=plan['parent_config']['discounting'])
+    need(np.isfinite(np.asarray(adv)).all(),'HUMANUP_P1_GAE_FINITE')
+    with (slot/'native_trace.npz').open('xb') as f:np.savez_compressed(f,**z)
+    report=dict(status='REVIEW_NATIVE_TEACHER_ADMISSION',source=plan['source'],plan_sha256=digest,
+        source_reference=plan['reference'],model=pd['model_sha256'],parent=row['policy'],
+        bank=rt.receipt(slot/'supine_bank.json'),trace=rt.receipt(slot/'native_trace.npz'),
+        generated_ppo=rt.receipt(slot/'terrain_brax_generated.py'),lanes=plan['lanes'],
+        controls=plan['lanes']*plan['controls'],max_episode_tick=int(z['prior_tick'].max()+1),
+        autoresets=int(done.sum()),time_limit_resets=int(np.sum(done&(z['truncation']>0))),
+        native_terminal_count=int(np.sum(done&(z['truncation']==0))),gae_finite=True,
+        phase_verified=True,tracking_score_min=float(z['humanup_score'].min()),
+        tracking_score_mean=float(z['humanup_score'].mean()),
+        head_proxy_error_min=float(z['humanup_head_error'].min()),
+        head_proxy_error_max=float(z['humanup_head_error'].max()),
+        head_frame_equivalence=False,gradient_verified=False,optimizer_updates=0,training_authorized=False,
+        scientific_recovery=False)
+    rt.record(slot/'humanup_p1_check.json',report)
+    print('IARL_HUMANUP_P1_CHECK_REPORT='+str(slot/'humanup_p1_check.json'),flush=True)
+    print('IARL_HUMANUP_P1_CHECK_STATUS='+report['status']+' ZERO_SGD',flush=True)
+
+
+
 if __name__=='__main__':
-    if len(sys.argv)>1 and sys.argv[1]=='--humanup-p0':humanup_p0(sys.argv[2:])
+    if len(sys.argv)>1 and sys.argv[1] in ('--humanup-p1-plan','--humanup-p1-check'):humanup_p1(sys.argv[2:],check=sys.argv[1]=='--humanup-p1-check')
+    elif len(sys.argv)>1 and sys.argv[1]=='--humanup-reference':humanup_reference_export(sys.argv[2:])
+    elif len(sys.argv)>1 and sys.argv[1]=='--humanup-p0':humanup_p0(sys.argv[2:])
     elif len(sys.argv)>1 and sys.argv[1] in ('--plan-r4','--check-r4','--plan-r4-r2','--check-r4-r2','--plan-r5','--check-r5','--plan-r4-r3','--check-r4-r3'):r4_main(sys.argv[1:])
     elif len(sys.argv)>1 and sys.argv[1] in ('--plan-r2','--check-r2','--plan-r3','--check-r3'):r2_main(sys.argv[1:])
     else:main(sys.argv[1:])
