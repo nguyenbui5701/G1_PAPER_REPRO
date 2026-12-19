@@ -1835,4 +1835,77 @@ class HumanUPM1R4AdmissionTest(unittest.TestCase):
                 self.assertEqual(report['static']['dynamic']['feasible'],accept)
 
 
+class HumanUPM1R42AdmissionTest(unittest.TestCase):
+    def prior(self):
+        paths=[os.environ.get('HUMANUP_M1_R'+i+'_ARCHIVE') for i in ('2','3','4')]
+        if not all(paths):self.skipTest('exact M1-R2/R3/R4 archives required')
+        r=b.humanup_m1_r3_prior(paths[0]);c=b.humanup_m1_r4_prior(paths[1],r)
+        evidence,seed,a=b.humanup_m1_r42_prior(paths[2],r,c)
+        return paths,r,c,evidence,seed,a
+
+    def test_retained_candidate_and_tamper(self):
+        paths,r,c,evidence,seed,a=self.prior()
+        self.assertEqual(len(evidence['members']),12);self.assertEqual(evidence['candidate'],1)
+        self.assertEqual(evidence['cpu_substeps'],0)
+        self.assertAlmostEqual(seed['qpos'][21],-.495)
+        self.assertAlmostEqual(seed['qacc'][20],-80.9852971722)
+        m=r[2];lim=np.asarray(m['limits']);target=np.asarray(b.tr.HUMANUP_M1_DEFAULT)+.5*a
+        tau,_=b.tr.humanup_m1_pd_torque(np,np.clip(target,lim[:,0],lim[:,1]),seed['qpos'][7:],seed['qvel'][6:],
+            np.asarray(m['kp']),np.asarray(m['kd']),np.asarray(m['caps']))
+        np.testing.assert_array_equal(tau,seed['ctrl'])
+        with tempfile.TemporaryDirectory() as tmp:
+            altered=bytearray(Path(paths[2]).read_bytes());altered[-10]^=1
+            f=Path(tmp)/'changed.tar.gz';f.write_bytes(altered)
+            with self.assertRaisesRegex(RuntimeError,'M1_R42_PRIOR_HASH'):b.humanup_m1_r42_prior(f,r,c)
+
+    def test_actual_capped_warmup_and_one_matched_correction(self):
+        # Fabricated response for branch/limit/step accounting, not physics.
+        from unittest import mock
+        _,r,_,_,seed,a=self.prior();m=r[2];cap=np.asarray(m['caps']);steps=[];forwards=[]
+        def data(_):return SimpleNamespace(qpos=np.zeros(30),qvel=np.zeros(29),ctrl=np.zeros(23),qacc=np.zeros(29),time=0.)
+        def forward(_,d):
+            forwards.append(d.ctrl.copy());d.qacc[:]=seed['qacc']
+            # A changed unsaturated hip command provides a synthetic inward response.
+            if abs(d.ctrl[1]-seed['ctrl'][1])>1.:d.qacc[20]=0.
+        def step(_,d):
+            steps.append(d.ctrl.copy());d.qpos[2]+=.0001;d.time+=.001
+        def measure(*args,**kwargs):
+            return dict(strict=True,finite=True,unknown_active=0,warning_count=0,ground_load=m['bodyweight_n']*.77,
+                ground_gap_m=-.00054,guard_gap_m=.036,joint_excess_rad=0.,force_excess_nm=0.,
+                command_excess_nm=0.,root_speed=0.,root_angular=0.)
+        mj=SimpleNamespace(MjData=data,mj_forward=forward,mj_step=step)
+        for corrected in (False,True):
+            steps.clear();forwards.clear()
+            with tempfile.TemporaryDirectory() as tmp,mock.patch.object(b,'humanup_m1_cpu_measure',side_effect=measure):
+                fallen,report=b.humanup_m1_r42_fallen(mj,None,m,seed,a,Path(tmp),corrected=corrected)
+                self.assertEqual(len(steps),1);self.assertEqual(report['outcome'],'PASS')
+                self.assertTrue(np.all(abs(steps[0])<=cap));self.assertAlmostEqual(fallen['qpos'][2],seed['qpos'][2]+.0001)
+                with np.load(Path(tmp)/'source_fallen_reset.npz',allow_pickle=False) as z:
+                    np.testing.assert_array_equal(z['qpos'][0],seed['qpos'])
+                    np.testing.assert_array_equal(z['qvel'][0],seed['qvel'])
+                self.assertLessEqual(len(forwards),48 if corrected else 2)
+                if corrected:
+                    self.assertEqual(report['selected']['joint'],'left_hip_roll_joint')
+                    self.assertGreaterEqual(report['selected']['qacc'][20],seed['qacc'][20]+10.)
+                    self.assertAlmostEqual(np.max(abs(np.asarray(report['selected']['raw'])-a)),.08)
+                else:np.testing.assert_array_equal(steps[0],seed['ctrl'])
+
+    def test_no_correction_without_predicted_improvement_and_no_step_on_drift(self):
+        from unittest import mock
+        _,r,_,_,seed,a=self.prior();m=r[2];steps=[]
+        def data(_):return SimpleNamespace(qpos=np.zeros(30),qvel=np.zeros(29),ctrl=np.zeros(23),qacc=np.zeros(29),time=0.)
+        def forward(_,d):d.qacc[:]=seed['qacc']
+        def measure(*args,**kwargs):
+            return dict(strict=True,finite=True,unknown_active=0,warning_count=0,ground_load=m['bodyweight_n'],
+                ground_gap_m=-.00054,guard_gap_m=.036,root_speed=0.)
+        mj=SimpleNamespace(MjData=data,mj_forward=forward,mj_step=lambda *_:steps.append(1))
+        with tempfile.TemporaryDirectory() as tmp,mock.patch.object(b,'humanup_m1_cpu_measure',side_effect=measure):
+            fallen,report=b.humanup_m1_r42_fallen(mj,None,m,seed,a,Path(tmp),corrected=True)
+            self.assertIsNone(fallen);self.assertEqual(report['physics_substeps'],0);self.assertEqual(steps,[])
+            bad={**seed,'qacc':seed['qacc']+1.}
+            with self.assertRaisesRegex(RuntimeError,'M1_R42_COLD_REPLAY'):
+                b.humanup_m1_r42_fallen(mj,None,m,bad,a,Path(tmp))
+            self.assertEqual(steps,[])
+
+
 if __name__=='__main__':unittest.main()

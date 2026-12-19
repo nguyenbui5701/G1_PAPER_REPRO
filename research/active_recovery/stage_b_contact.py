@@ -4786,11 +4786,139 @@ def humanup_m1_r4_prior(path,retained):
         arm_b_ground_gap_m=float(zb['sub_w_ground_gap'][0,9]),optimizer_updates=0)
 
 
-def humanup_m1_native(args,*,check=False,r3=False,r4=False):
-    need(not (r3 and r4) and len(args)==(5 if check else 4)+int(r3)+2*int(r4),
-        'M1_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT M1_R1_ARCHIVE [M1_R2_ARCHIVE] [M1_R3_ARCHIVE] [DIGEST]')
-    retained=humanup_m1_r3_prior(args[4]) if r3 or r4 else None
-    consumed_r3=humanup_m1_r4_prior(args[5],retained) if r4 else None
+HUMANUP_M1_R42_PARENT='cb186c53a338de67b05bb03978bdef5fa83d8090'
+HUMANUP_M1_R42_SHA='fcc856e73e6516d63970281a8484135b5174307fc5fc0c6abd913fb16c271816'
+HUMANUP_M1_R42_DIGEST='c47b2c6124ebbab33fd16b0efd9813b04669ed11b5e0dce1cebe5836e8fc6e7c'
+HUMANUP_M1_R42_RAW_DELTA=.08
+HUMANUP_M1_R42_ACCEL_GAIN=10.
+
+
+def humanup_m1_r42_prior(path,retained,consumed_r3):
+    """Bind the exact unstepped R4 candidate 1, not a new reset search."""
+    path=Path(path)
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size==43214,'M1_R42_PRIOR_FILE')
+    raw=path.read_bytes();need(rt.sha(raw)==HUMANUP_M1_R42_SHA,'M1_R42_PRIOR_HASH')
+    prefix='iarl_humanup_m1_r4_'+HUMANUP_M1_R42_DIGEST;logs='iarl_humanup_m1_r4_check_6ind5haV'
+    dirs={prefix,logs,prefix+'/candidate_0',prefix+'/candidate_1'}
+    names={'plan.json','model.json','source_contract.json','complete.json'}|{
+        f'candidate_{i}/source_fallen_reset.{ext}' for i in range(2) for ext in ('json','npz')}
+    wanted={prefix+'/'+k for k in names}|{logs+'/'+k for k in ('status.txt','source_head.txt','runtime.log','resources.log')}
+    files={};seen=set()
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        for member in tf:
+            if member.isdir():
+                need(member.name in dirs and member.name not in seen,'M1_R42_PRIOR_DIRECTORY');seen.add(member.name);continue
+            need(member.isfile() and member.name in wanted and member.name not in files and member.size<1024**2,'M1_R42_PRIOR_MEMBER')
+            files[member.name]=tf.extractfile(member).read()
+    need(set(files)==wanted and seen==dirs,'M1_R42_PRIOR_COVERAGE')
+    f={k:files[prefix+'/'+k] for k in names}
+    p,m,source,c=[json.loads(f[k+'.json']) for k in ('plan','model','source_contract','complete')]
+    rr,rp,rm,rs,*_=retained
+    need(rt.sha(f['plan.json'])==c['plan_sha256']==HUMANUP_M1_R42_DIGEST and p['source']==HUMANUP_M1_R42_PARENT
+         and p['schema']=='IARL_HUMANUP_R3_M1_R4_DYNAMIC_RESET_CONDITIONED_ADMISSION_1'
+         and p['prior_m1_r2']==rr and p['prior_m1_r3']==consumed_r3 and p['native']==rp['native']
+         and p['gates']==HUMANUP_M1_R2_GATES and p['clock']==m['physics_clock']
+         and m==rm and source==rs and rt.sha(f['model.json'])==p['model_receipt_sha256']
+         and rt.sha(f['source_contract.json'])==p['source_contract_sha256']
+         and files[logs+'/source_head.txt'].decode().strip()==HUMANUP_M1_R42_PARENT
+         and files[logs+'/status.txt'].decode().splitlines()==['EXIT_CODE=0','MODE=check','DIGEST='+HUMANUP_M1_R42_DIGEST]
+         and c['status']=='HOLD_DYNAMIC_RESET' and c['optimizer_updates']==0
+         and c['ppo_admission']=='NO_GO' and not c['training_authorized'] and not c['scientific_recovery']
+         and len(c['results']['candidates'])==2,'M1_R42_PRIOR_BINDING')
+    for i in range(2):
+        stem=f'candidate_{i}/source_fallen_reset';r=json.loads(f[stem+'.json'])
+        row=c['results']['candidates'][i]
+        need(row['candidate']==i and row['status']=='HOLD_DYNAMIC_RESET' and not row['static_accepted']
+             and not r['accepted'] and row['cpu_substeps']==r['physics_substeps']==0 and r['optimizer_updates']==0
+             and r['no_post_step_state_edit'] and r['trace']==pin(f[stem+'.npz']),'M1_R42_PRIOR_TRACE')
+        with np.load(io.BytesIO(f[stem+'.npz']),allow_pickle=False) as z:arr={k:z[k] for k in z.files}
+        need(set(arr)=={'literal_qpos','literal_qvel','qpos','qvel','ctrl','qacc','time'}
+             and all(np.isfinite(v).all() for v in arr.values()) and np.array_equal(arr['time'],[0.,0.])
+             and all(arr[k].shape==(2,n) and np.array_equal(arr[k][0],arr[k][1])
+                     and np.array_equal(arr[k][0],r['initial'][k]) for k,n in (('qpos',30),('qvel',29),('ctrl',23),('qacc',29))),
+             'M1_R42_PRIOR_UNSTEPPED')
+    # Candidate 1 is last by construction, not selected by a fresh search.
+    anchor=np.asarray(r['warmup_action'],float);w=m['joints'].index('waist_pitch_joint')
+    need(anchor.shape==(23,) and np.isfinite(anchor).all() and np.max(abs(anchor))<=10.
+         and r['initial']['strict'] and r['static']['waist_margin_rad']==.025
+         and not r['static']['valid'] and min(r['static']['dynamic']['predicted_margin_rad'])>=.001
+         and r['static']['dynamic']['inverse_torque_ratio']>1. and abs(arr['ctrl'][0,w])==m['caps'][w]
+         and r['initial']['ground_load']>=.5*m['bodyweight_n']
+         and abs(r['root_z_adjustment_m'])<=HUMANUP_M1_R2_Z,'M1_R42_PRIOR_CANDIDATE')
+    evidence=dict(archive=pin(raw),members={k:pin(v) for k,v in sorted(files.items())},
+        plan_sha256=HUMANUP_M1_R42_DIGEST,source=p['source'],candidate=1,
+        cpu_substeps=0,mjx_substeps=0,optimizer_updates=0,initial_waist_accel_radps2=float(arr['qacc'][0,6+w]),
+        initial_ground_load_bw=r['initial']['ground_load']/m['bodyweight_n'])
+    return evidence,{k:arr[k][0].copy() for k in ('qpos','qvel','ctrl','qacc')},anchor
+
+
+def humanup_m1_r42_fallen(mj,m,binding,seed,anchor,slot,*,corrected=False):
+    """Fresh cold forward per action, actual bounded PD; one source warmup.
+    The inverse equilibrium residual is diagnostic only, never a torque override.
+    Correction is one deterministic coordinate candidate, no repeated integration.
+    """
+    lim=np.asarray(binding['limits']);cap=np.asarray(binding['caps']);kp=np.asarray(binding['kp']);kd=np.asarray(binding['kd'])
+    default=np.asarray(tr.HUMANUP_M1_DEFAULT,float);q=seed['qpos'];v=seed['qvel']
+    widx=binding['joints'].index('waist_pitch_joint');bw=binding['bodyweight_n']
+    def evaluate(raw):
+        raw=np.asarray(raw,float);target=default+.5*raw
+        if np.any(abs(raw)>10.) or np.any(target<lim[:,0]-1e-12) or np.any(target>lim[:,1]+1e-12):return None
+        target=np.clip(target,lim[:,0],lim[:,1])
+        d=mj.MjData(m);d.qpos[:]=q;d.qvel[:]=v
+        d.ctrl[:]=tr.humanup_m1_pd_torque(np,target,q[7:],v[6:],kp,kd,cap)[0]
+        mj.mj_forward(m,d);w=humanup_m1_cpu_measure(mj,m,d,binding,gates=HUMANUP_M1_R2_GATES)
+        need(w['finite'] and not w['unknown_active'] and not w['warning_count'] and np.isfinite(d.qacc).all(),'M1_R42_FORWARD_TECHNICAL')
+        margin=humanup_m1_dynamic_margin(q[7:],v[6:],d.qacc[6:],lim)
+        return d,w,dict(raw=raw.tolist(),target=target.tolist(),ctrl=d.ctrl.tolist(),qacc=d.qacc.tolist(),
+            predicted_margin_rad=margin.tolist(),ground_load_bw=float(w['ground_load']/bw),
+            ground_gap_m=w['ground_gap_m'],guard_gap_m=w['guard_gap_m'],strict=w['strict'])
+    base=evaluate(anchor);need(base is not None,'M1_R42_ARCHIVED_ACTION')
+    d,w,br=base
+    need(np.max(abs(d.ctrl-seed['ctrl']))<=1e-9 and np.array_equal(d.qpos,q) and np.array_equal(d.qvel,v)
+         and np.max(abs(d.qacc-seed['qacc']))<=1e-6,'M1_R42_COLD_REPLAY')
+    rows=[br];selected=base
+    def physical(x):
+        return bool(x[1]['strict'] and x[1]['ground_load']>=.5*bw and 0<=x[0].qpos[2]<.35 and x[1]['root_speed']<=2.5)
+    need(physical(base),'M1_R42_COLD_PHYSICAL_DRIFT')
+    if corrected:
+        selected=None
+        for j in range(23):
+            for sign in (-1.,1.):
+                raw=np.asarray(anchor,float).copy();raw[j]+=sign*HUMANUP_M1_R42_RAW_DELTA
+                item=evaluate(raw)
+                if item is None:continue
+                r=item[2];r.update(joint=binding['joints'][j],sign=sign);rows.append(r)
+                # Screen only the optional intervention; hard limits are actual-state gates.
+                if not physical(item) or min(r['predicted_margin_rad'])<.001 or r['qacc'][6+widx]<br['qacc'][6+widx]+HUMANUP_M1_R42_ACCEL_GAIN:continue
+                # Prefer waist direction, then less root angular acceleration; no extra simulation.
+                rank=lambda x:(x[2]['qacc'][6+widx],-float(np.linalg.norm(x[0].qacc[3:6])))
+                if selected is None or rank(item)>rank(selected):selected=item
+    report=dict(corrected=corrected,forward_rows=rows,selected=None,physics_substeps=0,accepted=False,
+        outcome='PHYSICAL',optimizer_updates=0,no_post_step_state_edit=True)
+    if selected is not None and physical(selected):
+        d,w,r=selected;report['selected']=r
+        before={k:getattr(d,k).copy() for k in ('qpos','qvel','ctrl','qacc')}
+        mj.mj_step(m,d);mj.mj_forward(m,d)
+        post=humanup_m1_cpu_measure(mj,m,d,binding,gates=HUMANUP_M1_R2_GATES)
+        report['physics_substeps']=1
+        report['trace']=humanup_m1_save_raw(slot,'source_fallen_reset.npz',dict(
+            **{k:np.stack([before[k],getattr(d,k)]) for k in before},time=np.array([0.,d.time])))
+        technical=not(post['finite'] and not post['unknown_active'] and not post['warning_count']
+                      and np.isfinite(d.qacc).all() and abs(d.time-.001)<=1e-12)
+        accepted=bool(not technical and post['strict'] and 0<=d.qpos[2]<.35 and post['root_speed']<=2.5)
+        report.update(accepted=accepted,outcome='TECHNICAL' if technical else 'PASS' if accepted else 'PHYSICAL',
+            final={k:post[k] if np.isfinite(post[k]) else None for k in ('joint_excess_rad','ground_gap_m','guard_gap_m',
+                'ground_load','root_speed','root_angular','force_excess_nm','command_excess_nm')})
+    rt.record(slot/'source_fallen_reset.json',report)
+    return ({k:getattr(d,k).copy() for k in ('qpos','qvel','ctrl')} if report['accepted'] else None),report
+
+
+def humanup_m1_native(args,*,check=False,r3=False,r4=False,r42=False):
+    need(sum((r3,r4,r42))<=1 and len(args)==(5 if check else 4)+int(r3)+2*int(r4)+3*int(r42),
+        'M1_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT M1_R1_ARCHIVE [M1_R2_ARCHIVE] [M1_R3_ARCHIVE] [M1_R4_ARCHIVE] [DIGEST]')
+    retained=humanup_m1_r3_prior(args[4]) if r3 or r4 or r42 else None
+    consumed_r3=humanup_m1_r4_prior(args[5],retained) if r4 or r42 else None
+    consumed_r4,retained_seed,retained_anchor=humanup_m1_r42_prior(args[6],retained,consumed_r3) if r42 else (None,None,None)
     prior,prior_model,prior_plan,prior_source,stand,hold=humanup_m1_r2_prior(args[3])
     evidence,_,old_model=humanup_m1_m0_evidence(*args[:2])
     old,*_=humanup_r3_archive(args[1])
@@ -4837,7 +4965,7 @@ def humanup_m1_native(args,*,check=False,r3=False,r4=False):
         training_authorized=False,scientific_recovery=False,
         source_pins={f:rt.receipt(rt.ROOT/f) for f in ('research/active_recovery/stage_b_contact.py',
             'research/active_recovery/terrain_recovery.py','research/active_recovery/terrain_runtime.py')})
-    if r3 or r4:
+    if r3 or r4 or r42:
         rr,rp,rm,rs,bank,anchor,old_action=retained
         need(rt.canonical(binding)==rt.canonical(rm) and rt.canonical(source)==rt.canonical(rs) and
              rt.canonical(native)==rt.canonical(rp['native']) and rt.canonical(evidence)==rt.canonical(rp['evidence']) and
@@ -4853,7 +4981,7 @@ def humanup_m1_native(args,*,check=False,r3=False,r4=False):
             wrapper=plan['wrapper'],source_pins=plan['source_pins'],optimizer_updates=0,
             learning_scope='diagnostic-only; no stochastic distribution change or learner admission',
             ppo_admission='NO_GO',training_authorized=False,scientific_recovery=False)
-    if r4:
+    if r4 or r42:
         plan=dict(schema='IARL_HUMANUP_R3_M1_R4_DYNAMIC_RESET_CONDITIONED_ADMISSION_1',source=head,
             launcher_sha256=launcher,prior_m1_r3=consumed_r3,prior_m1_r2=rr,
             model_receipt_sha256=rt.sha(model_raw),source_contract_sha256=rt.sha(source_raw),
@@ -4877,26 +5005,41 @@ def humanup_m1_native(args,*,check=False,r3=False,r4=False):
             wrapper=plan['wrapper'],source_pins=plan['source_pins'],optimizer_updates=0,
             learning_scope='conditional actual rollout, normalizer, GAE, effective Gaussian and source RMA gradients only',
             ppo_admission='NO_GO',training_authorized=False,scientific_recovery=False)
+    if r42:
+        plan.update(schema='IARL_HUMANUP_M1_R4_R2_DYNAMIC_BOUNDED_ACTION_1',prior_m1_r4=consumed_r4,
+            candidate_order='exact R4 candidate1; one corrected action only on actual physical failure of warmup or A hold',
+            bounded_action=dict(raw_delta=HUMANUP_M1_R42_RAW_DELTA,min_waist_accel_improvement=HUMANUP_M1_R42_ACCEL_GAIN,
+                max_selection_forward_calls=47,max_total_action_forward_calls=48,max_cpu_warmup_substeps=2,unchanged_initial_qpos_qvel=True,
+                actual_pd_cap=True,forecast_only_for_optional_correction=True),
+            standing_replayed=False)
+        plan.pop('static_equilibrium');plan.pop('candidate_waist_margins_rad')
+        plan['distribution']['anchor']='selected actual legal raw action, fixed global per admitted bank'
     digest=rt.sha(rt.canonical(plan))
     print('IARL_HUMANUP_M1_PLAN_SHA256='+digest,flush=True)
-    print('IARL_HUMANUP_M1_SCOPE='+('R4_TWO_CPU_WARMUP_SUBSTEPS_8986_MJX_CONTROLS_MAX_ZERO_OPTIMIZER' if r4 else 'R3_ZERO_CPU_SUBSTEPS_4_MJX_CONTROLS_MAX_ZERO_OPTIMIZER' if r3 else '1_CPU_WARMUP_SUBSTEP_80_STATIC_EVALS_8980_MJX_CONTROLS_MAX_ZERO_OPTIMIZER'),flush=True)
+    print('IARL_HUMANUP_M1_SCOPE='+('R42_RETAINED_CANDIDATE_MAX_TWO_WARMUPS_8986_MJX_CONTROLS_ZERO_OPTIMIZER' if r42 else 'R4_TWO_CPU_WARMUP_SUBSTEPS_8986_MJX_CONTROLS_MAX_ZERO_OPTIMIZER' if r4 else 'R3_ZERO_CPU_SUBSTEPS_4_MJX_CONTROLS_MAX_ZERO_OPTIMIZER' if r3 else '1_CPU_WARMUP_SUBSTEP_80_STATIC_EVALS_8980_MJX_CONTROLS_MAX_ZERO_OPTIMIZER'),flush=True)
     if not check:return
     need(args[-1]==digest,'M1_OWNER_DIGEST')
-    slot=rt.STORAGE/(('iarl_humanup_m1_r4_' if r4 else 'iarl_humanup_m1_r3_' if r3 else 'iarl_humanup_m1_r2_')+digest);slot.mkdir(mode=0o700)
+    slot=rt.STORAGE/(('iarl_humanup_m1_r4_r2_' if r42 else 'iarl_humanup_m1_r4_' if r4 else 'iarl_humanup_m1_r3_' if r3 else 'iarl_humanup_m1_r2_')+digest);slot.mkdir(mode=0o700)
     rt.record(slot/'plan.json',plan);rt.write(slot/'source_contract.json',source_raw);rt.write(slot/'model.json',model_raw)
     status='HOLD_TECHNICAL';result={}
     try:
-        if r4:
+        if r4 or r42:
             status='HOLD_DYNAMIC_RESET';result['candidates']=[]
-            for index,margin in enumerate(HUMANUP_M1_R4_MARGINS):
+            for index,margin in enumerate((.025,.025) if r42 else HUMANUP_M1_R4_MARGINS):
                 sub=slot/f'candidate_{index}';sub.mkdir(mode=0o700)
-                fallen,fr=humanup_m1_r2_fallen(mj,m,binding,fallen_source,sub,r4_margin=margin)
+                if r42:
+                    fallen,fr=humanup_m1_r42_fallen(mj,m,binding,retained_seed,retained_anchor,sub,corrected=bool(index))
+                else:fallen,fr=humanup_m1_r2_fallen(mj,m,binding,fallen_source,sub,r4_margin=margin)
                 status='HOLD_DYNAMIC_RESET'
                 row=dict(candidate=index,waist_margin_rad=margin,static_accepted=fallen is not None,
                     cpu_substeps=fr['physics_substeps'],status='HOLD_DYNAMIC_RESET')
                 result['candidates'].append(row)
+                if r42:
+                    row['warmup_accepted']=row.pop('static_accepted')
+                    row.update(correction=bool(index),warmup_outcome=fr['outcome'])
+                    if fr['outcome']=='TECHNICAL':row['status']=status='HOLD_DIAGNOSTIC_TECHNICAL';break
                 if fallen is None:continue
-                new_bank=humanup_m1_r2_bank(fallen,stand);new_anchor=np.asarray(fr['warmup_action'],np.float32)
+                new_bank=humanup_m1_r2_bank(fallen,stand);new_anchor=np.asarray(fr['selected']['raw'] if r42 else fr['warmup_action'],np.float32)
                 save_npz(sub,'teacher_reset_bank.npz',new_bank)
                 env,measure=rt.humanup_m1_native_environment(jax,jp,mjx,m,new_bank,binding,humanup_m1_world_contact,
                     HUMANUP_M1_R2_GATES,diagnostic=True);env._m1_binding=binding
@@ -4907,6 +5050,8 @@ def humanup_m1_native(args,*,check=False,r3=False,r4=False):
                 row['status']=status=row['probe']['status']
                 if status=='HOLD_DIAGNOSTIC_TECHNICAL':break
                 if status!='REVIEW_CONDITIONED_ROLLOUT':
+                    if r42 and row['probe']['arms']['A_WARMUP_HOLD']['outcome']!='PHYSICAL':break
+                    del task,env,measure
                     jax.clear_caches();continue
                 # No new candidate after stochastic admission starts. Same
                 # selected bank; discard diagnostic telemetry compilation.
@@ -4985,6 +5130,7 @@ def humanup_m1_native(args,*,check=False,r3=False,r4=False):
 
 if __name__=='__main__':
     if len(sys.argv)>1 and sys.argv[1]=='--humanup-m1-review':humanup_m1_review(sys.argv[2:])
+    elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-r4-r2-plan','--humanup-m1-r4-r2-check'):humanup_m1_native(sys.argv[2:],check=sys.argv[1]=='--humanup-m1-r4-r2-check',r42=True)
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-r4-plan','--humanup-m1-r4-check'):humanup_m1_native(sys.argv[2:],check=sys.argv[1]=='--humanup-m1-r4-check',r4=True)
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-r3-plan','--humanup-m1-r3-check'):humanup_m1_native(sys.argv[2:],check=sys.argv[1]=='--humanup-m1-r3-check',r3=True)
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-plan','--humanup-m1-check'):humanup_m1_native(sys.argv[2:],check=sys.argv[1]=='--humanup-m1-check')
