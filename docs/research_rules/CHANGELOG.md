@@ -1762,3 +1762,7 @@ B3-CONTACT-R3 opt-in existing contact module and existing focused tests. Replace
 
 ### B3-CONTACT-R3 consumed / solver tie-break correction — 2026-12-19 ICT
 Fix R3 optional LP tie-break numerical false infeasible, not physical gate failure. No change to controller objectives, row locks, target trust, actuator, physics, reward or other experiments. Keep certified priority incumbent if optional L1 fails; persist numerical diagnostics and exact bounds. R2/R3 retained receipts independently reviewed. Rollback by reviewed revert.
+
+
+### B3-CONTACT-R4 — Phase-Conditioned Recovery Continuation & Contact Viability (2026-12-19 ICT)
+R4 opt-in retained-prefix continuation, shadow legacy center-drift gate and limited pose3 diagnostic contact-point test; phase-aware landing/near-crouch guidance, pose1 early brake and support readback. Original R1/R2/R3 CLI and production policy/model/reward/PD preserve semantics. No governance version, legacy marker, physics or training changes. Separate fresh owner digest.

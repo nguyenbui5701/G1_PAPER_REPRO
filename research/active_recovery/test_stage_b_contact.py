@@ -239,6 +239,25 @@ class ContactOnlineTest(unittest.TestCase):
         self.assertTrue(all(x['common_substeps']==10 for x in lin))
         self.assertTrue(all(x['probe_com_delta'].shape==(29,3) for x in lin))
         np.testing.assert_array_equal(trace['ctrl'][1],state[2])
+        # R4 continues exactly from a retained prefix using the existing
+        # controller and records the real integration-state fork. Synthetic
+        # mock only: not proof of physical feasibility.
+        retained=trace
+        cm.r4=dict(prefix=2,horizon=4,guide=state[0],landing_xy=np.zeros(2),
+                   center_cap=.005,brake_seconds=.08)
+        extra=dict(point_slip_mps=np.zeros(2),foot_contact_count=np.ones(2,int),
+                   foot_cop_xy=np.zeros((2,2)),foot_rot=np.stack([np.eye(3)]*2),pelvis_up=1.)
+        with patch.object(b,'r4_contact_kinematics',return_value=extra),patch.object(b,'mapping_audit',return_value=0.):
+            rr,pp,ll,report=b.r2_run(cm,state,0,r3=True,retained=retained)
+            self.assertEqual(report['counts']['main_controls'],4)
+            self.assertEqual(sum(d.get('retained_prefix_exact',False) for d in report['decisions']),2)
+            self.assertEqual(rr['fork_control'],2)
+            self.assertEqual(rr['fork_state'].shape,(101,))
+            corrupted={k:v.copy() for k,v in retained.items()}
+            corrupted['sub_qpos'][0,0]+=1e-6
+            with self.assertRaisesRegex(RuntimeError,'R4_PREFIX_qpos'):
+                b.r2_run(cm,state,0,r3=True,retained=corrupted)
+        del cm.r4
         # Zero physical response (despite target perturbations) retries
         # once, then holds without a second main control.
         old=cm.mj.mj_forward
@@ -419,5 +438,75 @@ class ContactHierarchyTest(unittest.TestCase):
         self.assertEqual(b.R3_MAX_LINEAR_SUBSTEPS,432000)
         self.assertEqual(b.R3_MAX_PREVIEW,2160)
 
+
+
+class ContactR4Test(unittest.TestCase):
+    def test_retained_r3_exact_archive(self):
+        path=os.environ.get('B3_CONTACT_R4_DIR')
+        if not path:self.skipTest('Owner corrected R3 archive required')
+        receipt,trace=b.r4_read_r3(path)
+        self.assertEqual(receipt['outer']['sha256'],b.R4_OUTER_SHA)
+        self.assertEqual([len(trace[i]['qpos'])-1 for i in b.DISCOVERY],[7,12,15,14])
+        z=trace[4];z['pelvis_up']=1-2*(z['qpos'][:,4]**2+z['qpos'][:,5]**2)
+        z['point_slip_mps']=np.zeros((len(z['qpos']),2))
+        phase,gate=b.r4_phase(z,1,{'guide':z['qpos'][-1]})
+        self.assertEqual(phase,2)
+        self.assertEqual(gate['release_control'],12)
+        self.assertIsNone(gate['bilateral_control'])
+
+    def test_slip_distinguishes_loaded_contact_and_keeps_other_gates(self):
+        cfg={'center_cap':b.R4_CENTER_CAP}
+        row=dict(clean=True,loads=np.array([.7,0,0,.3,0]),foot=np.zeros((2,3)),
+                 foot_contact_count=np.array([1,0]),point_slip_mps=np.zeros(2))
+        origin={'foot':row['foot'].copy()}
+        row['foot'][0,0]=.005003284
+        self.assertFalse(b.r2_safe(row,origin,0))
+        self.assertTrue(b.r4_safe(row,origin,0,cfg))
+        self.assertFalse(b.r4_safe(row,origin,0,{'center_cap':.005}))
+        row['point_slip_mps'][0]=.06
+        self.assertFalse(b.r4_safe(row,origin,0,cfg))
+        row['point_slip_mps'][0]=0;row['foot_contact_count'][0]=0
+        self.assertFalse(b.r4_safe(row,origin,0,cfg))
+        row['foot_contact_count'][0]=1;row['clean']=False
+        self.assertFalse(b.r4_safe(row,origin,0,cfg))
+        row['clean']=True;row['loads'][:]=0
+        self.assertFalse(b.r4_safe(row,origin,0,cfg))
+        row['loads'][:]=[.7,0,0,.3,0];row['foot'][0,0]=.010001
+        self.assertFalse(b.r4_safe(row,origin,0,cfg))
+
+    def test_ordered_bilateral_and_crouch_requires_continuous_contact(self):
+        z=ContactGateTest().fixture()
+        z['pelvis_up']=np.ones(len(z['qpos']));z['point_slip_mps']=np.zeros((len(z['qpos']),2))
+        cfg={'guide':z['qpos'][-1]}
+        phase,g=b.r4_phase(z,0,cfg)
+        self.assertEqual(phase,4)
+        self.assertGreater(g['near_crouch_control'],g['bilateral_control'])
+        z['sub_control']=np.repeat(np.arange(1,len(z['qpos'])),10)
+        z['sub_loads']=np.repeat(z['loads'][1:],10,axis=0)
+        z['sub_gap']=np.repeat(z['gap'][1:],10,axis=0)
+        z['sub_clean']=np.ones(len(z['sub_control']),bool)
+        z['sub_loads'][::10,1]=0.
+        phase,g=b.r4_phase(z,0,cfg)
+        self.assertEqual(phase,2)
+        self.assertIsNone(g['bilateral_control'])
+
+    def test_phase_features_constant_abi_and_release_changes_priority(self):
+        def row(x,t):
+            return dict(qpos=np.zeros(36),qvel=np.zeros(35),foot=np.array([[0.,0.,0.],[.2,.1,.02]]),
+                foot_gap=np.array([0.,.02]),foot_rot=np.stack([np.eye(3)]*2),point_slip_mps=np.zeros(2),
+                pelvis_up=1.,com=np.array([x,0.,.4]),loads=np.array([.8,0.,0.,.1,0.]),
+                time=t,ground_gap=0.,forbidden_gap=.01,gap=np.array([.02,.01]))
+        origin,current,end=row(-.15,0),row(-.14,.02),row(-.1399,.022)
+        cfg=dict(brake_seconds=.08,center_cap=.01,guide=np.zeros(36),landing_xy=np.array([.2,.1]))
+        limits=np.tile([-1.,1.],(29,1)).T
+        a=b.r3_features(origin,current,0,1,[end],limits,cfg)
+        c=b.r3_features(origin,current,0,2,[end],limits,cfg)
+        self.assertEqual(a[0].shape,c[0].shape)
+        self.assertTrue(np.all(c[3][np.flatnonzero(a[3]==1)[:6]]==-1))
+        for phase in range(5):
+            vals,goals,scales,groups=b.r3_features(origin,current,0,phase,[end],limits,cfg)
+            self.assertTrue(np.isfinite(vals).all())
+            self.assertTrue(np.all(scales>0))
+            self.assertGreater(sum(groups==0),0)
 
 if __name__=='__main__':unittest.main()
