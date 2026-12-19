@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# HumanUP M1-PPO-P1 Source-Conditioned PPORMA preflight (--plan/--check, ZERO optimizer)
-# and separately authorized 8192x640 pilot (--run-plan/--run, exact preflight receipt + digest).
+# HumanUP M1-PPO-P2 CP4 warm-start + posture-decoupled exploration preflight (--plan/--check, ZERO optimizer)
+# and separately authorized 8192x640 pilot (--run-plan/--run, exact P2 preflight receipt + digest).
 set -Eeuo pipefail
 umask 077
 preflight_archive=""
@@ -12,19 +12,21 @@ else echo "Usage: $0 --plan | --check SHA256 | --run-plan PREFLIGHT_ARCHIVE | --
 base="$HOME/nguyenbui/humanoid"
 root="${IARL_REPO:-$base/G1_PAPER_REPRO}"
 storage=/data/nguyenbui/iarl
-parent=f063b772860660a626fe7c283e914d37e476b76c
+parent=52a75abfc1a8b1c240a6178bb722cb169c08c0e2
 r2="${IARL_HUMANUP_R2_ARCHIVE:-$storage/iarl_humanup_r2_check_k4wQAW8L.tar.gz}"
 if [[ ! -f "$r2" && -z ${IARL_HUMANUP_R2_ARCHIVE:-} ]]; then r2="$HOME/Downloads/iarl_humanup_r2_check_k4wQAW8L.tar.gz"; fi
 r3="${IARL_HUMANUP_R3_ARCHIVE:-$storage/iarl_humanup_r3_check_QPqZ4vjh.tar.gz}"
 if [[ ! -f "$r3" && -z ${IARL_HUMANUP_R3_ARCHIVE:-} ]]; then r3="$HOME/Downloads/iarl_humanup_r3_check_QPqZ4vjh.tar.gz"; fi
 prior_r5="${IARL_HUMANUP_M1_R5_ARCHIVE:-$storage/iarl_humanup_m1_r5_check_wGNYiZpY.tar.gz}"
 if [[ ! -f "$prior_r5" && -z ${IARL_HUMANUP_M1_R5_ARCHIVE:-} ]]; then prior_r5="$HOME/Downloads/iarl_humanup_m1_r5_check_wGNYiZpY.tar.gz"; fi
+prior_p1_run="${IARL_HUMANUP_M1_P1_RUN_ARCHIVE:-$storage/iarl_humanup_m1_ppo_p1_run_MeXSBz9D.tar.gz}"
+if [[ ! -f "$prior_p1_run" && -z ${IARL_HUMANUP_M1_P1_RUN_ARCHIVE:-} ]]; then prior_p1_run="$HOME/Downloads/iarl_humanup_m1_ppo_p1_run_MeXSBz9D.tar.gz"; fi
 upstream="${IARL_HUMANUP_CHECKOUT:-$base/HumanUP}"
 if [[ ! -d "$upstream" && -z ${IARL_HUMANUP_CHECKOUT:-} && -d "$base/humanup" ]]; then upstream="$base/humanup"; fi
 if [[ ! -d "$upstream" && -z ${IARL_HUMANUP_CHECKOUT:-} && -d "$storage/HumanUP_7516e0f" ]]; then upstream="$storage/HumanUP_7516e0f"; fi
 launcher=$(realpath "$0")
 [[ -d "$storage" && -w "$storage" ]] || { echo TECHNICAL_STOP: STORAGE; exit 1; }
-work=$(mktemp -d "$storage/iarl_humanup_m1_ppo_p1_${mode}_XXXXXXXX")
+work=$(mktemp -d "$storage/iarl_humanup_m1_ppo_p2_${mode}_XXXXXXXX")
 capture=0; slot=""; worker=""; reader=""
 finish(){
  local rc=$?; trap - EXIT HUP INT TERM; set +e
@@ -59,23 +61,24 @@ research/active_recovery/iarl_v1_humanup_m1_admission.sh
 research/active_recovery/stage_b_contact.py
 research/active_recovery/terrain_runtime.py
 research/active_recovery/test_stage_b_contact.py' ]] || fail UNREVIEWED_DIFF
-[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 86a8299b8f30f7c98b1867a0a4dffa98864a9123 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
-[[ $(git hash-object docs/research_rules/CHANGELOG.md) == 09efb81ab693481c61f9c97f7d8b0df45e4ce490 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
-[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 13eb5b5c0417fa593011d9e9c51a23a52fd1ef79 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
-[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 31da216f8915c67f42622d267092bf6405d626b7 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
-[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == 8aa9ca5cb0140bbb0a91f2a0f70c343dbd569fe0 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
-[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 34cfa0ec07ac37df301809fa048a9f2f07a7b431 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
+[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 0a666338699c40fc293cc710f73d0d339aaefbf6 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
+[[ $(git hash-object docs/research_rules/CHANGELOG.md) == de41f95e5e22d91195a7ccb5668be9b1835ee557 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
+[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 0c0ce34a04d825fa53e899b8078fc85466de9aef ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
+[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 95b073bab07747b7ad760d84815f3cea2786450f ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
+[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == b91fdf94f8e290ac9dbfd4aa0542723078a4b349 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
+[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 98adcb8813412b93df93b2bb679ba2636cb4fbc4 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
 [[ $(git hash-object research/active_recovery/terrain_recovery.py) == 5c943fa5d053f36c04952e9386d4756d52090238 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_recovery.py
-[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 6771fb7023d35a0df00bb221917b06ca45939873 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
-[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == ea24f3aaec71c2fded04188aa14335d2a60d1e8f ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
+[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 3921cab6e743a8835cb6cc4892448a21216706e7 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
+[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 7cc33f6269918a6374c19ca5de02efbf64dc8810 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
 [[ $(git hash-object "$launcher") == $(git rev-parse HEAD:research/active_recovery/iarl_v1_humanup_m1_admission.sh) ]] || fail LAUNCHER_BLOB_MISMATCH
 git rev-parse HEAD > "$work/source_head.txt"
 [[ -f "$r2" && ! -L "$r2" ]] || fail "R2 archive missing: $r2"
 [[ -f "$r3" && ! -L "$r3" ]] || fail "R3 archive missing: $r3"
 [[ -f "$prior_r5" && ! -L "$prior_r5" ]] || fail "M1-R5 consumed archive missing: $prior_r5"
+[[ -f "$prior_p1_run" && ! -L "$prior_p1_run" ]] || fail "M1-PPO-P1 run archive missing: $prior_p1_run"
 [[ -d "$upstream" ]] || fail "HumanUP checkout missing: $upstream (set IARL_HUMANUP_CHECKOUT)"
 if [[ $mode == run-plan || $mode == run ]]; then
- [[ -f "$preflight_archive" && ! -L "$preflight_archive" ]] || fail "M1-PPO-P1 preflight archive missing: $preflight_archive"
+ [[ -f "$preflight_archive" && ! -L "$preflight_archive" ]] || fail "M1-PPO-P2 preflight archive missing: $preflight_archive"
 fi
 python="$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/bin/python"
 [[ -x "$python" ]] || fail PINNED_INTERPRETER_MISSING
@@ -86,18 +89,18 @@ export IARL_HUMANUP_M1_LAUNCHER_SHA256=$(sha256sum "$launcher" | cut -d' ' -f1)
 mkdir "$work/tmp"; export TMPDIR="$work/tmp"
 wall_limit=1800s
 if [[ $mode == plan ]]; then
- args=(--humanup-m1-ppo-p1-plan "$r3" "$r2" "$upstream" "$prior_r5")
+ args=(--humanup-m1-ppo-p2-plan "$r3" "$r2" "$upstream" "$prior_r5" "$prior_p1_run")
 elif [[ $mode == check ]]; then
- slot="$storage/iarl_humanup_m1_ppo_p1_check_$digest"
+ slot="$storage/iarl_humanup_m1_ppo_p2_check_$digest"
  [[ ! -e "$slot" && ! -L "$slot" ]] || fail DIGEST_ALREADY_CONSUMED
- args=(--humanup-m1-ppo-p1-check "$r3" "$r2" "$upstream" "$prior_r5" "$digest")
+ args=(--humanup-m1-ppo-p2-check "$r3" "$r2" "$upstream" "$prior_r5" "$prior_p1_run" "$digest")
 elif [[ $mode == run-plan ]]; then
- args=(--humanup-m1-ppo-p1-run-plan "$r3" "$r2" "$upstream" "$prior_r5" "$preflight_archive")
+ args=(--humanup-m1-ppo-p2-run-plan "$r3" "$r2" "$upstream" "$prior_r5" "$prior_p1_run" "$preflight_archive")
 else
  wall_limit=7200s
- slot="$storage/iarl_humanup_m1_ppo_p1_run_$digest"
+ slot="$storage/iarl_humanup_m1_ppo_p2_run_$digest"
  [[ ! -e "$slot" && ! -L "$slot" ]] || fail RUN_DIGEST_ALREADY_CONSUMED
- args=(--humanup-m1-ppo-p1-run "$r3" "$r2" "$upstream" "$prior_r5" "$preflight_archive" "$digest")
+ args=(--humanup-m1-ppo-p2-run "$r3" "$r2" "$upstream" "$prior_r5" "$prior_p1_run" "$preflight_archive" "$digest")
 fi
 exec 9>"$storage/.iarl_v1_b0b1_loaded.lock"; flock -n 9 || fail ANOTHER_LOADED_OR_PPO_LAUNCH_ACTIVE
 check_resources(){
@@ -134,15 +137,15 @@ if [[ $rc == 0 ]]; then
  grep -q '^IARL_HUMANUP_M1_NATIVE_IMPORT_OK ' "$work/runtime.log" || fail GPU_IMPORT_RECEIPT_MISSING
  grep -Eq '^IARL_HUMANUP_M1_MODEL_RECEIPT_OK [0-9a-f]{64}$' "$work/runtime.log" || fail MODEL_RECEIPT_PREFLIGHT_MISSING
  if [[ $mode == plan || $mode == check ]]; then
-   grep -Eq '^IARL_HUMANUP_M1_PLAN_SHA256=[0-9a-f]{64}$' "$work/runtime.log" || fail PLAN_RECEIPT_MISSING
+   grep -Eq '^IARL_HUMANUP_M1_P2_PLAN_SHA256=[0-9a-f]{64}$' "$work/runtime.log" || fail PLAN_RECEIPT_MISSING
  else
-   grep -Eq '^IARL_HUMANUP_M1_RUN_SHA256=[0-9a-f]{64}$' "$work/runtime.log" || fail RUN_PLAN_RECEIPT_MISSING
+   grep -Eq '^IARL_HUMANUP_M1_P2_RUN_SHA256=[0-9a-f]{64}$' "$work/runtime.log" || fail RUN_PLAN_RECEIPT_MISSING
  fi
  if [[ $mode == check || $mode == run ]]; then
    if [[ $mode == check ]]; then
-     grep -Fxq "IARL_HUMANUP_M1_PLAN_SHA256=$digest" "$work/runtime.log" || fail DIGEST_RECEIPT_MISMATCH
+     grep -Fxq "IARL_HUMANUP_M1_P2_PLAN_SHA256=$digest" "$work/runtime.log" || fail DIGEST_RECEIPT_MISMATCH
    else
-     grep -Fxq "IARL_HUMANUP_M1_RUN_SHA256=$digest" "$work/runtime.log" || fail RUN_DIGEST_RECEIPT_MISMATCH
+     grep -Fxq "IARL_HUMANUP_M1_P2_RUN_SHA256=$digest" "$work/runtime.log" || fail RUN_DIGEST_RECEIPT_MISMATCH
    fi
    [[ -f "$slot/complete.json" && -f "$slot/model.json" && -f "$slot/source_contract.json" ]] || fail CHECK_RECEIPT_MISSING
    model_sha=$(sha256sum "$slot/model.json" | cut -d' ' -f1)

@@ -4112,6 +4112,20 @@ HUMANUP_M1_PPO_DAGGER_FREQ=20
 HUMANUP_M1_PPO_CHECKPOINTS=(5,10,15,20)
 HUMANUP_M1_PPO_GROUPS=('actor','critic','priv','std')
 HUMANUP_M1_HIST_GROUPS=('history',)
+HUMANUP_M1_P2_STANDING_STD_SCALE=.25
+HUMANUP_M1_P2_FALLEN_STD_SCHEDULE=((0,1,.15,'U1_U2_015'),(2,4,.20,'U3_U5_020'),(5,19,.25,'U6_U20_025'))
+HUMANUP_M1_P2_EARLY_FATAL_RATE=.075
+HUMANUP_M1_P2_EARLY_CONSECUTIVE=2
+HUMANUP_M1_P2_EARLY_ROOT_Z=.08
+HUMANUP_M1_P2_EARLY_HEAD_Z=.13
+
+
+def humanup_m1_p2_std_scales(local_unroll):
+    """Frozen pre-declared M1-PPO-P2 exploration std schedule (local U1..U20 -> global 20..39)."""
+    for lo,hi,f_scale,phase in HUMANUP_M1_P2_FALLEN_STD_SCHEDULE:
+        if lo<=local_unroll<=hi:
+            return float(f_scale),float(HUMANUP_M1_P2_STANDING_STD_SCALE),phase
+    raise ValueError(f'M1_P2_SCHEDULE_RANGE:{local_unroll}')
 
 
 def humanup_m1_gaussian(xp,mean,std,raw):
@@ -4195,16 +4209,31 @@ def humanup_m1_condition(xp,raw_obs,anchor):
     return (1.-alpha)*anchor,alpha
 
 
+def humanup_m1_condition_decoupled(xp,raw_obs,anchor,fallen_std_scale,standing_std_scale=HUMANUP_M1_P2_STANDING_STD_SCALE):
+    """Posture-decoupled Gaussian conditioning (M1-PPO-P2):
+    Mean conditioning preserves exact P1 formula; exploration std scales independently by posture.
+    Observable posture only (no hidden lane ID, no stratum-specific anchor).
+    """
+    if raw_obs.shape[-1]!=868 or anchor.shape!=(23,):raise ValueError('M1_CONDITION_ABI')
+    up=xp.cos(raw_obs[...,3])*xp.cos(raw_obs[...,4])
+    b=xp.clip((up-.65)/.25,0.,1.)[...,None]
+    alpha_mean=.10+.90*b
+    alpha_std=(1.-b)*fallen_std_scale+b*standing_std_scale
+    return (1.-alpha_mean)*anchor,alpha_mean,alpha_std
+
+
 def humanup_m1_rma_losses(jax,jp,params,batch,counter):
     """Source PPORMA clipped surrogate/value/entropy/priv loss and separate
-    history DAgger loss. No gradient penalty coefficient (source zero).
-    Evaluation of gradients only; no optimizer, install, or update.
+    history DAgger loss. Supports both coupled P1 (condition_alpha) and
+    decoupled P2 (condition_alpha_mean + condition_alpha_std) conditioning.
     """
     mean,value,priv,hist=humanup_m1_rma_apply(jax,jp,params,batch['obs'])
     std=params['std']
     if 'condition_bias' in batch:
-        mean=batch['condition_bias']+batch['condition_alpha']*mean
-        std=batch['condition_alpha']*std
+        alpha_m=batch['condition_alpha_mean'] if 'condition_alpha_mean' in batch else batch['condition_alpha']
+        alpha_s=batch['condition_alpha_std'] if 'condition_alpha_std' in batch else alpha_m
+        mean=batch['condition_bias']+alpha_m*mean
+        std=alpha_s*std
     logp,entropy=humanup_m1_gaussian(jp,mean,std,batch['raw'])
     ratio=jp.exp(logp-batch['logp'])
     surrogate=jp.maximum(-batch['adv']*ratio,-batch['adv']*jp.clip(ratio,.8,1.2))
@@ -4220,9 +4249,19 @@ def humanup_m1_rma_losses(jax,jp,params,batch,counter):
     def avg(x):return jp.sum(jp.where(mask,x,0.))/n
     kl=jp.sum(jp.log(std/batch['std']+1e-5)+(batch['std']**2+
                (batch['mean']-mean)**2)/(2*std**2)-.5,axis=-1)
+    clip_hit=(jp.abs(ratio-1.)>.2).astype(jp.float32)
     loss=avg(surrogate+value_loss-.01*entropy+coef*priv_loss)
-    return loss,avg(hist_loss),dict(surrogate=avg(surrogate),value=avg(value_loss),
-        entropy=avg(entropy),priv=avg(priv_loss),hist=avg(hist_loss),kl=avg(kl),priv_coef=coef)
+    parts=dict(surrogate=avg(surrogate),value=avg(value_loss),entropy=avg(entropy),
+        priv=avg(priv_loss),hist=avg(hist_loss),kl=avg(kl),priv_coef=coef,clip_frac=avg(clip_hit))
+    if 'fallen_mask' in batch:
+        fm=mask&batch['fallen_mask'];sm=mask&~batch['fallen_mask']
+        fn=jp.maximum(jp.sum(fm),1);sn=jp.maximum(jp.sum(sm),1)
+        parts.update(
+            kl_fallen=jp.sum(jp.where(fm,kl,0.))/fn,
+            kl_standing=jp.sum(jp.where(sm,kl,0.))/sn,
+            clip_frac_fallen=jp.sum(jp.where(fm,clip_hit,0.))/fn,
+            clip_frac_standing=jp.sum(jp.where(sm,clip_hit,0.))/sn)
+    return loss,avg(hist_loss),parts
 
 
 def humanup_m1_reset_indices(xp,lane_ids,standing_fraction,num_envs,fallen_draws):
@@ -4495,12 +4534,15 @@ def humanup_m1_rma_minibatch_grad(jax,jp,params,flat_batch,indices,counter,*,mod
         return (loss if mode=='ppo' else hist_loss),parts
     val_and_grad=jax.value_and_grad(one_micro,has_aux=True)
     zero_g=jax.tree_util.tree_map(lambda x:jp.zeros_like(x),params)
-    zero_p={k:jp.asarray(0.,jp.float32) for k in ('surrogate','value','entropy','priv','hist','kl','priv_coef')}
+    p_keys=('surrogate','value','entropy','priv','hist','kl','priv_coef')
+    if 'fallen_mask' in flat_batch:
+        p_keys=p_keys+('clip_frac','kl_fallen','kl_standing','clip_frac_fallen','clip_frac_standing')
+    zero_p={k:jp.asarray(0.,jp.float32) for k in p_keys}
     def body(carry,idx):
         l_acc,g_acc,p_acc=carry
         (l,parts),g=val_and_grad(params,idx)
         g_acc=jax.tree_util.tree_map(lambda a,b:a+b,g_acc,g)
-        p_acc={k:p_acc[k]+parts[k] for k in p_acc}
+        p_acc={k:p_acc[k]+parts.get(k,jp.asarray(0.,jp.float32)) for k in p_acc}
         return (l_acc+l,g_acc,p_acc),None
     (l_sum,g_sum,p_sum),_=jax.lax.scan(body,(jp.asarray(0.,jp.float32),zero_g,zero_p),chunks)
     inv=jp.asarray(1./microbatches,jp.float32)
@@ -4518,6 +4560,8 @@ def humanup_m1_ppo_update(jax,jp,params,ppo_opt,flat_batch,key,counter,*,
     if n%(minibatches*microbatches)!=0:raise ValueError('M1_PPO_BATCH_DIV')
     perm=jax.random.permutation(key,n).reshape(minibatches,-1)
     lr_before=ppo_opt['lr']
+    has_strata='fallen_mask' in flat_batch
+    z0=jp.asarray(0.,jp.float32)
     def mb_step(carry,idx):
         p,opt=carry
         loss,parts,grads=humanup_m1_rma_minibatch_grad(
@@ -4526,16 +4570,21 @@ def humanup_m1_ppo_update(jax,jp,params,ppo_opt,flat_batch,key,counter,*,
         p2,opt2,gnorm=humanup_m1_adam_step(
             jax,jp,p,grads,opt,HUMANUP_M1_PPO_GROUPS,max_grad_norm=max_grad_norm,lr=new_lr)
         return (p2,opt2),(loss,parts['surrogate'],parts['value'],parts['entropy'],
-            parts['priv'],parts['kl'],parts['priv_coef'],gnorm,new_lr)
+            parts['priv'],parts['kl'],parts['priv_coef'],gnorm,new_lr,
+            parts.get('clip_frac',z0),parts.get('kl_fallen',z0),parts.get('kl_standing',z0),
+            parts.get('clip_frac_fallen',z0),parts.get('clip_frac_standing',z0))
     def epoch_step(carry,_):
         return jax.lax.scan(mb_step,carry,perm)
     (params,ppo_opt),hist=jax.lax.scan(epoch_step,(params,ppo_opt),None,length=epochs)
-    loss,surr,val,ent,priv,kl,pcoef,gnorm,lrs=hist
+    loss,surr,val,ent,priv,kl,pcoef,gnorm,lrs,cfrac,kl_f,kl_s,cf_f,cf_s=hist
     metrics=dict(
         loss=jp.mean(loss),surrogate=jp.mean(surr),value=jp.mean(val),entropy=jp.mean(ent),
         priv=jp.mean(priv),priv_coef=jp.mean(pcoef),kl_mean=jp.mean(kl),kl_max=jp.max(kl),
         grad_norm_mean=jp.mean(gnorm),grad_norm_max=jp.max(gnorm),
         lr_before=lr_before,lr_after=ppo_opt['lr'],updates=jp.asarray(epochs*minibatches,jp.int32))
+    if has_strata:
+        metrics.update(clip_frac=jp.mean(cfrac),kl_fallen=jp.mean(kl_f),kl_standing=jp.mean(kl_s),
+            clip_frac_fallen=jp.mean(cf_f),clip_frac_standing=jp.mean(cf_s))
     return params,ppo_opt,counter+jp.asarray(1,jp.int32),metrics
 
 
@@ -4581,10 +4630,12 @@ def humanup_m1_merge_two_templates(jax,jp,fallen_tpl,standing_tpl,delivered,done
 
 
 def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,gates,*,
-        num_envs=HUMANUP_M1_PPO_ENVS,rollout_len=HUMANUP_M1_PPO_ROLLOUT):
+        num_envs=HUMANUP_M1_PPO_ENVS,rollout_len=HUMANUP_M1_PPO_ROLLOUT,decoupled=False):
     """Build one JIT-scanned continuous collector for 8192x32 PPORMA.
     No blanket unroll-boundary reset; per-lane reset on done only; no duplicate raw_obs storage;
     stratum-split streaming telemetry and fail-closed technical fault detection.
+    When decoupled=True (M1-PPO-P2), accepts dynamic scalar (fallen_std_scale, standing_std_scale)
+    so one compiled executable serves all schedule phases without recompilation.
     """
     anchor_a=jp.asarray(anchor,jp.float32)
     lane_ids=jp.arange(num_envs,dtype=jp.int32)
@@ -4592,17 +4643,23 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
     joint_cap=jp.asarray(gates['joint_rad'],jp.float32)
     pen_cap=jp.asarray(-gates['contact_penetration_m'],jp.float32)
     guard_cap=jp.asarray(gates['forbidden_gap_m'],jp.float32)
-    def collect_unroll(cstate,params,use_history):
+    has_cap_vec='cap_vec' in gates
+    cap_vec=jp.asarray(gates['cap_vec'],jp.float32) if has_cap_vec else None
+    def _collect(cstate,params,use_history,f_std_scale,s_std_scale):
         def step_fn(carry,_):
-            env_s,obs_n,nm,nv,nc,reg_scale,term_h,ctrl_cnt,ep_ticks,key=carry
+            env_s,obs_n,nm,nv,nc,reg_scale,term_h,ctrl_cnt,ep_ticks,bilat_run,key=carry
             raw_obs=env_s.obs
             pre_index=env_s.info['m1_index']
             pre_fallen=pre_index<4
             pre_stand=~pre_fallen
             s_mean,value,_,_=humanup_m1_rma_apply_flag(jax,jp,params,obs_n,use_history)
-            bias,alpha=humanup_m1_condition(jp,raw_obs,anchor_a)
-            mean=bias+alpha*s_mean
-            std=alpha*jp.broadcast_to(params['std'],mean.shape)
+            if decoupled:
+                bias,alpha_m,alpha_s=humanup_m1_condition_decoupled(jp,raw_obs,anchor_a,f_std_scale,s_std_scale)
+            else:
+                bias,alpha_m=humanup_m1_condition(jp,raw_obs,anchor_a)
+                alpha_s=alpha_m
+            mean=bias+alpha_m*s_mean
+            std=alpha_s*jp.broadcast_to(params['std'],mean.shape)
             key,k_act,k_rst=jax.random.split(key,3)
             eps=jax.random.normal(k_act,mean.shape,dtype=jp.float32)
             raw=mean+std*eps
@@ -4615,6 +4672,7 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
             timeout_b=delivered.info['truncation']!=0
             phys_b=delivered.info['m1_physical_fault']
             src_b=delivered.info['m1_source_fault']
+            fatal_b=phys_b|src_b
             chatter=delivered.info['m1_chatter_peak']
             next_ticks=ep_ticks+1
             geometric=(w['joint_excess']>joint_cap)|(w['ground_gap']<pen_cap)|(w['guard_gap']<guard_cap)
@@ -4625,12 +4683,12 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                 jp.all(jp.isfinite(raw))&jp.all(jp.isfinite(logp))&jp.all(jp.isfinite(value)))
             clock_ok=(jp.all(delivered.info['steps']==next_ticks)&
                 jp.all(delivered.info['m1_tick']==next_ticks)&
-                jp.all(timeout_b==((next_ticks==HUMANUP_M1_TIMEOUT)&~(phys_b|src_b))))
+                jp.all(timeout_b==((next_ticks==HUMANUP_M1_TIMEOUT)&~fatal_b)))
             technical=(~finite|~clock_ok|~jp.all(w['valid'])|jp.any(w['unknown']>0)|
                 ~jp.all(w['no_external'])|jp.any(w['force_excess']>force_cap)|
                 jp.any(w['command_excess']>force_cap)|jp.any(chatter>=tr.HUMANUP_M1_CHATTER_EDGES)|
                 jp.any((substeps<1)|(substeps>20))|jp.any(phys_b&~witnessed)|jp.any(witnessed&~phys_b)|
-                jp.any((substeps<20)&~phys_b)|jp.any((phys_b|src_b)&~done_b)|jp.any((phys_b|src_b)&timeout_b))
+                jp.any((substeps<20)&~phys_b)|jp.any(fatal_b&~done_b)|jp.any(fatal_b&timeout_b))
             term_h2=jp.where(done_b,delivered.data.qpos[:,2],term_h)
             ctrl_cnt2=ctrl_cnt+jp.asarray(1,jp.int32)
             reg_scale2,stand_frac=tr.humanup_m1_curriculum(jp,reg_scale,term_h2,ctrl_cnt2)
@@ -4647,18 +4705,36 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
             ep_ticks2=jp.where(done_b,jp.asarray(0,jp.int32),next_ticks)
             # Stratum-split compact telemetry (computed on device, zero full-state dump).
             bw=w['bw']
-            bilat=(w['foot_load'][:,0]>=.10*bw)&(w['foot_load'][:,1]>=.10*bw)&(w['other_load']<=.01*bw)
+            l_foot=w['foot_load'][:,0]>=.10*bw
+            r_foot=w['foot_load'][:,1]>=.10*bw
             other_c=w['other_load']>.01*bw
-            act_clip=jp.mean((jp.abs(raw)>=10.).astype(jp.float32))
-            tau_sat=jp.mean((jp.abs(delivered.info['m1_last_torque'])>=.99*jp.asarray(
-                gates.get('cap_vec',1e9),jp.float32)).astype(jp.float32)) if 'cap_vec' in gates else jp.asarray(0.,jp.float32)
+            bilat=l_foot&r_foot&~other_c
+            single_foot=(l_foot^r_foot)&~other_c
+            any_foot=l_foot|r_foot
+            nf_all=~fatal_b
+            bilat_run_cur=jp.where(nf_all&bilat,bilat_run+jp.asarray(1,jp.int32),jp.asarray(0,jp.int32))
+            bilat_run2=jp.where(done_b,jp.asarray(0,jp.int32),bilat_run_cur)
+            raw_clip_lane=jp.mean((jp.abs(raw)>=10.).astype(jp.float32),axis=-1)
+            act_clip=jp.mean(raw_clip_lane)
+            tau_sat_lane=(jp.mean((jp.abs(delivered.info['m1_last_torque'])>=.99*cap_vec).astype(jp.float32),axis=-1)
+                if has_cap_vec else jp.zeros((num_envs,),jp.float32))
+            tau_sat=jp.mean(tau_sat_lane)
+            tclamp=delivered.info.get('m1_target_clamp',jp.zeros((num_envs,23),jp.float32))
+            tclamp_hit=tclamp>0.
+            tclamp_any=jp.any(tclamp_hit,axis=-1)
+            eff_mean_rms=jp.sqrt(jp.mean(mean*mean,axis=-1))
+            eff_std_mean=jp.mean(std,axis=-1)
+            rz=w['root_height'];hz=w['head'][:,1];up_v=w['up']
+            early_prog=(rz>=HUMANUP_M1_P2_EARLY_ROOT_Z)&(hz>=HUMANUP_M1_P2_EARLY_HEAD_Z)
+            motion_ms=(rz>=.15)&(hz>=.25)
             def strata_stats(m):
                 cnt=jp.sum(m.astype(jp.float32))
-                nd=m&~done_b;dd=m&done_b
-                nd_c=jp.sum(nd.astype(jp.float32));dd_c=jp.sum(dd.astype(jp.float32))
-                return dict(
+                nd=m&~done_b;dd=m&done_b;nf=m&nf_all
+                dd_c=jp.sum(dd.astype(jp.float32));nf_c=jp.sum(nf.astype(jp.float32))
+                m2=m[:,None]
+                out=dict(
                     count=cnt,substeps=jp.sum(jp.where(m,substeps,0)),
-                    done=dd_c,fatal=jp.sum((m&(phys_b|src_b)).astype(jp.float32)),
+                    done=dd_c,fatal=jp.sum((m&fatal_b).astype(jp.float32)),
                     timeout=jp.sum((m&timeout_b).astype(jp.float32)),
                     joint_fault=jp.sum((m&(w['joint_excess']>joint_cap)).astype(jp.float32)),
                     pen_fault=jp.sum((m&(w['ground_gap']<pen_cap)).astype(jp.float32)),
@@ -4666,45 +4742,92 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                     env_fault=jp.sum((m&envelope).astype(jp.float32)),
                     rew_nonterm_sum=jp.sum(jp.where(nd,delivered.reward,0.)),
                     rew_term_sum=jp.sum(jp.where(dd,delivered.reward,0.)),
-                    root_z_sum=jp.sum(jp.where(m,w['root_height'],0.)),
-                    root_z_max=jp.max(jp.where(m,w['root_height'],-1e9)),
-                    head_z_sum=jp.sum(jp.where(m,w['head'][:,1],0.)),
-                    head_z_max=jp.max(jp.where(m,w['head'][:,1],-1e9)),
-                    up_sum=jp.sum(jp.where(m,w['up'],0.)),
-                    up_max=jp.max(jp.where(m,w['up'],-1e9)),
+                    root_z_sum=jp.sum(jp.where(m,rz,0.)),
+                    root_z_max=jp.max(jp.where(m,rz,-1e9)),
+                    head_z_sum=jp.sum(jp.where(m,hz,0.)),
+                    head_z_max=jp.max(jp.where(m,hz,-1e9)),
+                    up_sum=jp.sum(jp.where(m,up_v,0.)),
+                    up_max=jp.max(jp.where(m,up_v,-1e9)),
                     bilat_sum=jp.sum((m&bilat).astype(jp.float32)),
                     other_c_sum=jp.sum((m&other_c).astype(jp.float32)),
-                    alpha_sum=jp.sum(jp.where(m,alpha[:,0],0.)),
+                    alpha_sum=jp.sum(jp.where(m,alpha_m[:,0],0.)),
                     done_len_sum=jp.sum(jp.where(dd,next_ticks.astype(jp.float32),0.)),
                     max_tick=jp.max(jp.where(m,next_ticks,0)))
-            step_out=dict(obs=obs_n,condition_bias=bias,condition_alpha=alpha,raw=raw,mean=mean,std=std,
-                logp=logp,value=value,next_value=next_val,reward=delivered.reward,
-                done=delivered.done,timeout=delivered.info['truncation'])
+                if decoupled:
+                    out.update(
+                        alpha_std_sum=jp.sum(jp.where(m,alpha_s[:,0],0.)),
+                        eff_mean_rms_sum=jp.sum(jp.where(m,eff_mean_rms,0.)),
+                        eff_std_mean_sum=jp.sum(jp.where(m,eff_std_mean,0.)),
+                        raw_clip_sum=jp.sum(jp.where(m,raw_clip_lane,0.)),
+                        tau_sat_sum=jp.sum(jp.where(m,tau_sat_lane,0.)),
+                        target_clamp_any_sum=jp.sum((m&tclamp_any).astype(jp.float32)),
+                        target_clamp_joint_hits=jp.sum(jp.where(m2,tclamp_hit.astype(jp.float32),0.),axis=0),
+                        target_clamp_joint_max=jp.max(jp.where(m2,tclamp,0.),axis=0),
+                        nf_count=nf_c,
+                        nf_root_z_sum=jp.sum(jp.where(nf,rz,0.)),
+                        nf_root_z_max=jp.max(jp.where(nf,rz,-1e9)),
+                        nf_head_z_sum=jp.sum(jp.where(nf,hz,0.)),
+                        nf_head_z_max=jp.max(jp.where(nf,hz,-1e9)),
+                        nf_up_sum=jp.sum(jp.where(nf,up_v,0.)),
+                        nf_up_max=jp.max(jp.where(nf,up_v,-1e9)),
+                        nf_early_progress_sum=jp.sum((nf&early_prog).astype(jp.float32)),
+                        nf_motion_milestone_sum=jp.sum((nf&motion_ms).astype(jp.float32)),
+                        nf_up_065_sum=jp.sum((nf&(up_v>=.65)).astype(jp.float32)),
+                        nf_up_090_sum=jp.sum((nf&(up_v>=.90)).astype(jp.float32)),
+                        nf_bilat_sum=jp.sum((nf&bilat).astype(jp.float32)),
+                        nf_single_foot_sum=jp.sum((nf&single_foot).astype(jp.float32)),
+                        nf_any_foot_sum=jp.sum((nf&any_foot).astype(jp.float32)),
+                        nf_other_c_sum=jp.sum((nf&other_c).astype(jp.float32)),
+                        max_bilat_dwell=jp.max(jp.where(m,bilat_run_cur,0)))
+                return out
+            if decoupled:
+                step_out=dict(obs=obs_n,condition_bias=bias,condition_alpha_mean=alpha_m,
+                    condition_alpha_std=alpha_s,raw=raw,mean=mean,std=std,
+                    logp=logp,value=value,next_value=next_val,reward=delivered.reward,
+                    done=delivered.done,timeout=delivered.info['truncation'],fallen_mask=pre_fallen)
+            else:
+                step_out=dict(obs=obs_n,condition_bias=bias,condition_alpha=alpha_m,raw=raw,mean=mean,std=std,
+                    logp=logp,value=value,next_value=next_val,reward=delivered.reward,
+                    done=delivered.done,timeout=delivered.info['truncation'])
             telem=dict(technical=technical,act_clip=act_clip,tau_sat=tau_sat,
                 fallen=strata_stats(pre_fallen),standing=strata_stats(pre_stand),
                 fallen_mask=pre_fallen)
-            nxt=(next_env,next_obs_n,nm2,nv2,nc2,reg_scale2,term_h2,ctrl_cnt2,ep_ticks2,key)
+            nxt=(next_env,next_obs_n,nm2,nv2,nc2,reg_scale2,term_h2,ctrl_cnt2,ep_ticks2,bilat_run2,key)
             return nxt,(step_out,telem)
+        bilat0=cstate.get('bilat_dwell',jp.zeros((num_envs,),jp.int32))
         init=(cstate['env_state'],cstate['obs_norm'],cstate['norm_mean'],cstate['norm_var'],
               cstate['norm_count'],cstate['reg_scale'],cstate['term_heights'],
-              cstate['control_counter'],cstate['episode_ticks'],cstate['rng_key'])
+              cstate['control_counter'],cstate['episode_ticks'],bilat0,cstate['rng_key'])
         fin,(rollout,telem)=jax.lax.scan(step_fn,init,None,length=rollout_len)
         new_cstate=dict(env_state=fin[0],obs_norm=fin[1],norm_mean=fin[2],norm_var=fin[3],
             norm_count=fin[4],reg_scale=fin[5],term_heights=fin[6],control_counter=fin[7],
-            episode_ticks=fin[8],rng_key=fin[9])
+            episode_ticks=fin[8],rng_key=fin[10])
+        if decoupled or 'bilat_dwell' in cstate:new_cstate['bilat_dwell']=fin[9]
         return new_cstate,rollout,telem
-    return jax.jit(collect_unroll)
+    if decoupled:
+        return jax.jit(_collect)
+    return jax.jit(lambda cstate,params,use_history:_collect(
+        cstate,params,use_history,jp.asarray(.10,jp.float32),jp.asarray(1.,jp.float32)))
 
 
 def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params,norm_mean,norm_var,
-        gates,*,horizon=HUMANUP_M1_TIMEOUT,num_stochastic=16,seed=HUMANUP_M1_SEED+99):
+        gates,*,horizon=HUMANUP_M1_TIMEOUT,num_stochastic=16,seed=HUMANUP_M1_SEED+99,
+        fallen_std_scale=None,standing_std_scale=None):
     """Independent post-pilot evaluation: deterministic mean + stochastic K=16 on both
     fallen and standing resets, for BOTH privileged and history actors.
     Zero optimizer, zero hold-action, zero reset assistance, no AutoReset.
+    Optional (fallen_std_scale, standing_std_scale) evaluates decoupled P2 distribution.
     """
     import numpy as np
     anchor_a=jp.asarray(anchor,jp.float32)
     nm=jp.asarray(norm_mean,jp.float32);nv=jp.asarray(norm_var,jp.float32)
+    force_cap=jp.asarray(gates['force_nm'],jp.float32)
+    joint_cap=jp.asarray(gates['joint_rad'],jp.float32)
+    pen_cap=jp.asarray(-gates['contact_penetration_m'],jp.float32)
+    guard_cap=jp.asarray(gates['forbidden_gap_m'],jp.float32)
+    use_decoupled=(fallen_std_scale is not None)
+    f_s=jp.asarray(float(fallen_std_scale),jp.float32) if use_decoupled else jp.asarray(.10,jp.float32)
+    s_s=jp.asarray(float(HUMANUP_M1_P2_STANDING_STD_SCALE if standing_std_scale is None else standing_std_scale),jp.float32)
     n_lanes=2*(1+num_stochastic)
     # Lane layout: [0]: fallen det, [1..K]: fallen stoch, [K+1]: stand det, [K+2..2K+1]: stand stoch
     is_stand=jp.arange(n_lanes)>=1+num_stochastic
@@ -4720,9 +4843,13 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
             s,k=carry
             obs_n=tr.humanup_m1_normalize(jp,s.obs,nm,nv)
             s_mean,_,_,_=humanup_m1_rma_apply_flag(jax,jp,params,obs_n,use_history)
-            bias,alpha=humanup_m1_condition(jp,s.obs,anchor_a)
-            mean=bias+alpha*s_mean
-            std=alpha*jp.broadcast_to(params['std'],mean.shape)
+            if use_decoupled:
+                bias,alpha_m,alpha_s=humanup_m1_condition_decoupled(jp,s.obs,anchor_a,f_s,s_s)
+            else:
+                bias,alpha_m=humanup_m1_condition(jp,s.obs,anchor_a)
+                alpha_s=alpha_m
+            mean=bias+alpha_m*s_mean
+            std=alpha_s*jp.broadcast_to(params['std'],mean.shape)
             k,sk=jax.random.split(k)
             eps=jp.where(is_det[:,None],jp.asarray(0.,jp.float32),
                          jax.random.normal(sk,mean.shape,dtype=jp.float32))
@@ -4730,17 +4857,56 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
             was_done=s.done!=0
             ns=task.step(s,raw)
             w=ns.info['m1_witness'];bw=w['bw']
-            bilat=(~was_done)&(w['foot_load'][:,0]>=.10*bw)&(w['foot_load'][:,1]>=.10*bw)&(w['other_load']<=.01*bw)
+            phys_b=ns.info['m1_physical_fault'];src_b=ns.info['m1_source_fault']
+            fatal_b=phys_b|src_b
+            done_b=ns.done!=0;timeout_b=ns.info['truncation']!=0
+            # Complete technical witness (matching production collector fail-closed checks).
+            tech_ok=(w['valid']&(w['unknown']==0)&w['no_external']&
+                jp.isfinite(ns.reward)&jp.isfinite(w['root_height'])&
+                jp.isfinite(w['head'][:,1])&jp.isfinite(w['up'])&
+                jp.all(jp.isfinite(ns.obs),axis=-1))
+            if 'force_excess' in w and 'command_excess' in w:
+                tech_ok=tech_ok&(w['force_excess']<=force_cap)&(w['command_excess']<=force_cap)
+            if 'm1_chatter_peak' in ns.info:
+                tech_ok=tech_ok&(ns.info['m1_chatter_peak']<tr.HUMANUP_M1_CHATTER_EDGES)
+            if 'm1_substeps' in ns.info:
+                sub=ns.info['m1_substeps']
+                tech_ok=tech_ok&(sub>=1)&(sub<=20)&~((sub<20)&~phys_b)
+            if 'joint_excess' in w and 'ground_gap' in w and 'guard_gap' in w and 'root_speed' in w:
+                geom=(w['joint_excess']>joint_cap)|(w['ground_gap']<pen_cap)|(w['guard_gap']<guard_cap)
+                envp=(w['root_speed']>2.5)|(w['root_height']<0.)|(w['root_height']>1.2)
+                wit=geom|envp
+                tech_ok=tech_ok&~(phys_b&~wit)&~(wit&~phys_b)&~(fatal_b&~done_b)&~(fatal_b&timeout_b)
+            valid_nf=(~was_done)&tech_ok&~fatal_b
+            l_foot=w['foot_load'][:,0]>=.10*bw
+            r_foot=w['foot_load'][:,1]>=.10*bw
+            other_c=w['other_load']>.01*bw
+            bilat=valid_nf&l_foot&r_foot&~other_c
+            single_foot=valid_nf&(l_foot^r_foot)&~other_c
             upright_bilat=bilat&(w['root_height']>=.65)&(w['up']>=.90)
-            out=dict(active=~was_done,done=ns.done!=0,timeout=ns.info['truncation']!=0,
-                fatal=ns.info['m1_physical_fault']|ns.info['m1_source_fault'],
-                valid=w['valid']&(w['unknown']==0)&w['no_external'],
+            motion_ms=valid_nf&(w['root_height']>=.15)&(w['head'][:,1]>=.25)
+            early_prog=valid_nf&(w['root_height']>=HUMANUP_M1_P2_EARLY_ROOT_Z)&(w['head'][:,1]>=HUMANUP_M1_P2_EARLY_HEAD_Z)
+            out=dict(active=~was_done,done=done_b,timeout=timeout_b,fatal=fatal_b,
+                valid=tech_ok,valid_nf=valid_nf,
                 root_z=w['root_height'],head_z=w['head'][:,1],up=w['up'],
-                bilat=bilat,upright_bilat=upright_bilat,reward=ns.reward)
+                bilat=bilat,single_foot=single_foot,upright_bilat=upright_bilat,
+                motion_ms=motion_ms,early_prog=early_prog,reward=ns.reward)
             return (ns,k),out
         _,trace=jax.lax.scan(body,(init_s,key),None,length=horizon)
         return trace
     run_jit=jax.jit(run_actor)
+    def longest_run(arr):
+        best=0;cur=0
+        for flag in arr:
+            cur=cur+1 if flag else 0
+            if cur>best:best=cur
+        return best
+    def trailing_run(arr):
+        cur=0
+        for flag in reversed(arr):
+            if flag:cur+=1
+            else:break
+        return cur
     results={}
     for name,uh in (('privileged',False),('history',True)):
         tr_d=jax.tree_util.tree_map(np.asarray,run_jit(jp.asarray(uh),jax.random.PRNGKey(seed+(1 if uh else 0))))
@@ -4749,12 +4915,17 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
             act=tr_d['active'][:,lane]
             surv=int(act.sum())
             last=max(0,surv-1)
+            nf_mask=tr_d['valid_nf'][:surv,lane]
+            nf_cnt=int(nf_mask.sum())
             ub=tr_d['upright_bilat'][:surv,lane]
-            # Longest consecutive upright bilateral support dwell
-            dwell=0;cur=0
-            for flag in ub:
-                cur=cur+1 if flag else 0
-                if cur>dwell:dwell=cur
+            bi=tr_d['bilat'][:surv,lane]
+            ms=tr_d['motion_ms'][:surv,lane]
+            ep_w=tr_d['early_prog'][:surv,lane]
+            dwell=longest_run(ub)
+            bilat_dwell=longest_run(bi)
+            final_bilat_dwell=trailing_run(bi)
+            ms_dwell=longest_run(ms)
+            early_dwell=longest_run(ep_w)
             fallen_start=lane<1+num_stochastic
             tech_ok=bool(np.all(tr_d['valid'][:surv,lane])) if surv>0 else False
             fatal=bool(tr_d['fatal'][last,lane]) if surv>0 else True
@@ -4765,13 +4936,26 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
             fin_hz=float(tr_d['head_z'][last,lane]) if surv>0 else 0.
             max_up=float(np.max(tr_d['up'][:surv,lane])) if surv>0 else 0.
             fin_up=float(tr_d['up'][last,lane]) if surv>0 else 0.
+            # Valid nonfatal motion extrema (never credit fault/collision overshoot).
+            nf_max_rz=float(np.max(tr_d['root_z'][:surv,lane][nf_mask])) if nf_cnt>0 else 0.
+            nf_max_hz=float(np.max(tr_d['head_z'][:surv,lane][nf_mask])) if nf_cnt>0 else 0.
+            nf_max_up=float(np.max(tr_d['up'][:surv,lane][nf_mask])) if nf_cnt>0 else 0.
             episodes.append(dict(
                 lane=lane,stratum='fallen' if fallen_start else 'standing',
                 deterministic=bool(lane in (0,1+num_stochastic)),
-                survival_controls=surv,fatal=fatal,timeout=timeout,technical_ok=tech_ok,
+                survival_controls=surv,valid_nonfatal_controls=nf_cnt,
+                fatal=fatal,timeout=timeout,technical_ok=tech_ok,
                 max_root_z=max_rz,final_root_z=fin_rz,max_head_z=max_hz,final_head_z=fin_hz,
                 max_up=max_up,final_up=fin_up,
-                bilateral_controls=int(tr_d['bilat'][:surv,lane].sum()),
+                nf_max_root_z=nf_max_rz,nf_max_head_z=nf_max_hz,nf_max_up=nf_max_up,
+                up_reached_065=bool(nf_max_up>=.65),
+                bilateral_controls=int(bi.sum()),
+                single_foot_controls=int(tr_d['single_foot'][:surv,lane].sum()),
+                max_bilateral_dwell=bilat_dwell,
+                final_bilateral_dwell=final_bilat_dwell,
+                max_early_progress_dwell=early_dwell,
+                max_motion_discovery_dwell=ms_dwell,
+                motion_discovery_hit=bool(ms_dwell>=5),
                 max_upright_bilateral_dwell=dwell,
                 return_sum=float(tr_d['reward'][:surv,lane].sum()),
                 unsupported_fallen_to_standing=bool(fallen_start and tech_ok and not fatal and dwell>=25),
@@ -4779,19 +4963,36 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
         def agg(sub):
             return dict(n=len(sub),mean_survival=float(np.mean([e['survival_controls'] for e in sub])),
                 fatal_count=sum(int(e['fatal']) for e in sub),timeout_count=sum(int(e['timeout']) for e in sub),
+                technical_ok_count=sum(int(e['technical_ok']) for e in sub),
                 mean_max_root_z=float(np.mean([e['max_root_z'] for e in sub])),
                 max_root_z=float(np.max([e['max_root_z'] for e in sub])),
+                nf_mean_max_root_z=float(np.mean([e['nf_max_root_z'] for e in sub])),
+                nf_max_root_z=float(np.max([e['nf_max_root_z'] for e in sub])),
+                nf_max_head_z=float(np.max([e['nf_max_head_z'] for e in sub])),
+                nf_max_up=float(np.max([e['nf_max_up'] for e in sub])),
+                up_reached_065_count=sum(int(e['up_reached_065']) for e in sub),
                 mean_final_root_z=float(np.mean([e['final_root_z'] for e in sub])),
                 mean_max_up=float(np.mean([e['max_up'] for e in sub])),
                 mean_return=float(np.mean([e['return_sum'] for e in sub])),
+                survival_ge_100_count=sum(int(e['survival_controls']>=100 and e['technical_ok']) for e in sub),
+                mean_max_bilateral_dwell=float(np.mean([e['max_bilateral_dwell'] for e in sub])),
+                mean_final_bilateral_dwell=float(np.mean([e['final_bilateral_dwell'] for e in sub])),
+                single_foot_episode_count=sum(int(e['single_foot_controls']>0) for e in sub),
+                bilateral_episode_count=sum(int(e['bilateral_controls']>0) for e in sub),
+                motion_discovery_ge5_count=sum(int(e['motion_discovery_hit']) for e in sub),
                 unsupported_getup_count=sum(int(e['unsupported_fallen_to_standing']) for e in sub),
                 standing_retained_count=sum(int(e['standing_retained']) for e in sub))
-        results[name]=dict(
-            fallen_det=episodes[0],
-            fallen_stoch=agg([e for e in episodes if e['stratum']=='fallen' and not e['deterministic']]),
-            standing_det=episodes[1+num_stochastic],
-            standing_stoch=agg([e for e in episodes if e['stratum']=='standing' and not e['deterministic']]),
-            episodes=episodes)
+        f_det=episodes[0];f_st=agg([e for e in episodes if e['stratum']=='fallen' and not e['deterministic']])
+        s_det=episodes[1+num_stochastic];s_st=agg([e for e in episodes if e['stratum']=='standing' and not e['deterministic']])
+        gates_summary=dict(
+            motion_discovery_seeds_ge5=f_st['motion_discovery_ge5_count'],
+            motion_discovery_progress_met=bool(f_st['motion_discovery_ge5_count']>=4),
+            standing_det_ge100=bool(s_det['survival_controls']>=100 and s_det['technical_ok']),
+            standing_stoch_ge100_count=s_st['survival_ge_100_count'],
+            standing_progress_met=bool(s_det['survival_controls']>=100 and s_det['technical_ok'] and s_st['survival_ge_100_count']>=8),
+            first_actual_getup_met=bool(f_det['unsupported_fallen_to_standing'] or f_st['unsupported_getup_count']>0))
+        results[name]=dict(fallen_det=f_det,fallen_stoch=f_st,standing_det=s_det,standing_stoch=s_st,
+            decision_gates=gates_summary,episodes=episodes)
     return results
 
 

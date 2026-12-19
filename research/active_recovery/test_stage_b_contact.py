@@ -2481,4 +2481,332 @@ class HumanUPM1PPOP1Test(unittest.TestCase):
         self.assertEqual(res['privileged']['standing_stoch']['standing_retained_count'],1)
 
 
+class HumanUPM1PPOP2Test(unittest.TestCase):
+    """Targeted offline tests for M1-PPO-P2 CP4 warm-start & posture-decoupled exploration."""
+
+    @staticmethod
+    def _fake_jax():
+        jax=HumanUPM1PPOP1Test._fake_jax()
+        def uniform(key,shape,minval=-1.,maxval=1.,dtype=np.float32):
+            rng=np.random.default_rng(int(np.asarray(key).flat[0]))
+            return rng.uniform(minval,maxval,size=shape).astype(dtype)
+        jax.random.uniform=uniform
+        return jax
+
+    def test_p1_run_prior_and_cp4_loader_real_archive_and_tamper(self):
+        p=os.environ.get('HUMANUP_M1_P1_RUN_ARCHIVE')
+        if not p:self.skipTest('exact M1-PPO-P1 run archive required')
+        jax=self._fake_jax()
+        ev,cp4,csr,bank,treatment,model,source,plan=b.humanup_m1_ppo_p2_prior(p)
+        self.assertEqual(ev['plan_sha256'],b.HUMANUP_M1_PPO_P2_P1_RUN_DIGEST)
+        self.assertEqual(ev['cp4_sha256'],b.HUMANUP_M1_PPO_P2_CP4_SHA)
+        self.assertEqual(ev['cp4_param_sha256'],b.HUMANUP_M1_PPO_P2_CP4_PARAM_SHA)
+        self.assertEqual(ev['collector_snapshot_sha256'],b.HUMANUP_M1_PPO_P2_CSR_SHA)
+        self.assertFalse(ev['scientific_recovery'])
+        st=b.humanup_m1_ppo_p2_load_cp4(cp4,csr,jax,np)
+        self.assertEqual(st['param_sha256'],b.HUMANUP_M1_PPO_P2_CP4_PARAM_SHA)
+        self.assertEqual(int(st['ppo_opt']['step']),400)
+        self.assertEqual(int(st['hist_opt']['step']),20)
+        self.assertEqual(int(st['control_counter']),640)
+        self.assertEqual(int(st['rma_counter']),21)
+        self.assertEqual(st['global_iter_start'],20)
+        self.assertEqual(float(st['norm_count']),5251073.0)
+        self.assertAlmostEqual(float(st['ppo_opt']['lr']),3.8443366e-4,places=8)
+        self.assertAlmostEqual(float(st['hist_opt']['lr']),2e-4,places=8)
+        self.assertAlmostEqual(float(np.mean(st['params']['std'])),1.0367163,places=5)
+        self.assertEqual(st['term_heights'].shape,(8192,))
+        # Tamper: corrupt weight -> param SHA mismatch
+        bad_cp4={k:v.copy() for k,v in cp4.items()}
+        bad_cp4['params__std'][0]+=np.float32(1e-3)
+        with self.assertRaisesRegex(RuntimeError,'M1_PPO_P2_CP4_PARAM_HASH'):
+            b.humanup_m1_ppo_p2_load_cp4(bad_cp4,csr,jax,np)
+        # Tamper: NaN rejected before param digest
+        bad_nan={k:v.copy() for k,v in cp4.items()}
+        bad_nan['params__std'][0]=np.float32(np.nan)
+        with self.assertRaisesRegex(RuntimeError,'M1_UNFLATTEN_FINITE'):
+            b.humanup_m1_ppo_p2_load_cp4(bad_nan,csr,jax,np)
+        # Tamper: extra unexpected key rejected
+        bad_extra={**cp4,'params__rogue':np.zeros(1,np.float32)}
+        with self.assertRaisesRegex(RuntimeError,'M1_UNFLATTEN_EXTRA'):
+            b.humanup_m1_ppo_p2_load_cp4(bad_extra,csr,jax,np)
+        # Tamper: csr counter drift rejected
+        bad_csr={k:v.copy() for k,v in csr.items()};bad_csr['control_counter']=np.int32(641)
+        with self.assertRaisesRegex(RuntimeError,'M1_PPO_P2_CSR_PARITY'):
+            b.humanup_m1_ppo_p2_load_cp4(cp4,bad_csr,jax,np)
+
+    def test_p2_schedule_and_resume_global_iteration_accounting(self):
+        expected=[.15]*2+[.20]*3+[.25]*15
+        for u,exp in enumerate(expected):
+            f_s,s_s,ph=b.rt.humanup_m1_p2_std_scales(u)
+            self.assertEqual(f_s,exp);self.assertEqual(s_s,.25)
+        with self.assertRaises(ValueError):b.rt.humanup_m1_p2_std_scales(-1)
+        with self.assertRaises(ValueError):b.rt.humanup_m1_p2_std_scales(20)
+        # Global iterations 20..39: only global 20 triggers DAgger; cumulative 800 PPO / 40 hist / 840 total / rma 42.
+        global_iters=[20+u for u in range(20)]
+        dagger_iters=[g for g in global_iters if g%b.rt.HUMANUP_M1_PPO_DAGGER_FREQ==0]
+        self.assertEqual(dagger_iters,[20])
+        ppo_cum=400+20*5*4;hist_cum=20+len(dagger_iters)*5*4;rma_end=21+20+len(dagger_iters)
+        self.assertEqual((ppo_cum,hist_cum,ppo_cum+hist_cum,rma_end),(800,40,840,42))
+        self.assertEqual(5251073+20*32*8192,10493953)
+
+    def test_p2_decoupled_conditioning_mean_parity_and_alpha_std(self):
+        anchor=np.linspace(-.5,.5,23,dtype=np.float32)
+        src_mean=np.linspace(.2,-.3,23,dtype=np.float32)[None,:]
+        # Three postures: fallen (up=0.45), transition (up=0.775, b=0.5), standing (up=1.0)
+        raw_obs=np.zeros((3,868),np.float32)
+        raw_obs[0,3]=np.arccos(.45);raw_obs[1,3]=np.arccos(.775);raw_obs[2,3]=0.
+        b1,a1=b.rt.humanup_m1_condition(np,raw_obs,anchor)
+        det_p1=b1+a1*src_mean
+        for f_s in (.15,.20,.25):
+            b2,am2,as2=b.rt.humanup_m1_condition_decoupled(np,raw_obs,anchor,f_s,.25)
+            det_p2=b2+am2*src_mean
+            np.testing.assert_allclose(det_p2,det_p1,atol=1e-6)
+            np.testing.assert_allclose(am2[:,0],[.10,.55,1.00],atol=1e-6)
+            np.testing.assert_allclose(as2[:,0],[f_s,.5*(f_s+.25),.25],atol=1e-6)
+        # Recover exact P1 when (0.10, 1.0)
+        _,am_eq,as_eq=b.rt.humanup_m1_condition_decoupled(np,raw_obs,anchor,.10,1.0)
+        np.testing.assert_allclose(as_eq,am_eq,atol=1e-6)
+
+    def test_p2_loss_logp_entropy_kl_ratio_and_stratum_clip_frac(self):
+        from unittest import mock
+        jax=self._fake_jax()
+        anchor=np.linspace(-.2,.2,23,dtype=np.float32)
+        raw_obs=np.zeros((4,868),np.float32)
+        raw_obs[0,3]=np.arccos(.40);raw_obs[1,3]=np.arccos(.50)  # fallen
+        raw_obs[2,3]=0.;raw_obs[3,3]=.1                          # standing
+        fallen_mask=np.array([True,True,False,False])
+        bias,am,astd=b.rt.humanup_m1_condition_decoupled(np,raw_obs,anchor,.20,.25)
+        src_mean=np.full((4,23),.3,np.float32)
+        src_std=np.full(23,1.2,np.float32)
+        eff_mean=bias+am*src_mean;eff_std=astd*src_std
+        raw=eff_mean+eff_std*np.linspace(-1.,1.,4*23,dtype=np.float32).reshape(4,23)
+        old_lp,exp_ent=b.rt.humanup_m1_gaussian(np,eff_mean,eff_std,raw)
+        batch=dict(obs=np.zeros((4,868),np.float32),raw=raw,mean=eff_mean,std=eff_std,
+            logp=old_lp,adv=np.array([1.,-1.,2.,-2.],np.float32),value=np.zeros(4,np.float32),
+            returns=np.zeros(4,np.float32),valid=np.ones(4,bool),
+            condition_bias=bias,condition_alpha_mean=am,condition_alpha_std=astd,fallen_mask=fallen_mask)
+        with mock.patch.object(b.rt,'humanup_m1_rma_apply',
+                return_value=(src_mean,np.zeros(4,np.float32),np.zeros((4,20),np.float32),np.zeros((4,20),np.float32))):
+            loss,hist,parts=b.rt.humanup_m1_rma_losses(jax,np,{'std':src_std},batch,21)
+            self.assertAlmostEqual(float(parts['surrogate']),0.,places=6)
+            self.assertAlmostEqual(float(parts['entropy']),float(exp_ent.mean()),places=5)
+            self.assertAlmostEqual(float(parts['kl']),23*np.log(1+1e-5),places=5)
+            self.assertAlmostEqual(float(parts['kl_fallen']),23*np.log(1+1e-5),places=5)
+            self.assertAlmostEqual(float(parts['kl_standing']),23*np.log(1+1e-5),places=5)
+            self.assertAlmostEqual(float(parts['clip_frac']),0.,places=6)
+            self.assertAlmostEqual(float(parts['clip_frac_fallen']),0.,places=6)
+            self.assertAlmostEqual(float(parts['clip_frac_standing']),0.,places=6)
+        # Shift old_lp on fallen rows only -> clip_frac_fallen=1.0, clip_frac_standing=0.0
+        batch2={**batch,'logp':old_lp-np.array([.5,.5,0.,0.],np.float32)}
+        with mock.patch.object(b.rt,'humanup_m1_rma_apply',
+                return_value=(src_mean,np.zeros(4,np.float32),np.zeros((4,20),np.float32),np.zeros((4,20),np.float32))):
+            _,_,parts2=b.rt.humanup_m1_rma_losses(jax,np,{'std':src_std},batch2,21)
+            self.assertAlmostEqual(float(parts2['clip_frac_fallen']),1.,places=6)
+            self.assertAlmostEqual(float(parts2['clip_frac_standing']),0.,places=6)
+            self.assertAlmostEqual(float(parts2['clip_frac']),.5,places=6)
+        # Verify unscaled source_std or coupled alpha_mean would NOT produce ratio==1.
+        wrong_lp,_=b.rt.humanup_m1_gaussian(np,eff_mean,src_std,raw)
+        self.assertGreater(float(np.max(np.abs(wrong_lp-old_lp))),1.)
+        # Microbatch parity (4 vs 1) on decoupled P2 batch with fallen_mask.
+        def fake_vag(fn,has_aux=False):
+            def go(p,idx):
+                val,aux=fn(p,idx)
+                return (val,aux),{k:np.full_like(v,float(np.mean(idx))*0.01) for k,v in p.items()}
+            return go
+        jax.value_and_grad=fake_vag
+        big={k:np.concatenate([v]*4,axis=0) for k,v in batch.items()}
+        idx=np.arange(16,dtype=np.int32)
+        with mock.patch.object(b.rt,'humanup_m1_rma_apply',
+                side_effect=lambda jx,jp,p,o:(np.full((len(o),23),.3,np.float32),np.zeros(len(o),np.float32),
+                    np.zeros((len(o),20),np.float32),np.zeros((len(o),20),np.float32))):
+            l1,p1,g1=b.rt.humanup_m1_rma_minibatch_grad(jax,np,{'std':src_std},big,idx,21,mode='ppo',microbatches=1)
+            l4,p4,g4=b.rt.humanup_m1_rma_minibatch_grad(jax,np,{'std':src_std},big,idx,21,mode='ppo',microbatches=4)
+            np.testing.assert_allclose(l1,l4,atol=1e-6)
+            for k in ('kl','kl_fallen','kl_standing','clip_frac','clip_frac_fallen','clip_frac_standing'):
+                np.testing.assert_allclose(p1[k],p4[k],atol=1e-6)
+            np.testing.assert_allclose(g1['std'],g4['std'],atol=1e-6)
+
+    def test_p2_decoupled_collector_no_unroll_reset_and_telemetry(self):
+        from dataclasses import dataclass, replace
+        from unittest import mock
+        jax=self._fake_jax()
+        @dataclass
+        class Data:
+            qpos:object;qvel:object;ctrl:object;time:object
+        @dataclass
+        class State:
+            data:object;obs:object;reward:object;done:object;info:object
+            def replace(self,**kw):return replace(self,**kw)
+        def make_tpl(idx,z):
+            obs=np.zeros(868,np.float32);obs[3]=0. if idx==4 else 1.5
+            w=dict(valid=np.asarray(True),unknown=np.asarray(0,np.int32),no_external=np.asarray(True),
+                force_excess=np.asarray(0.,np.float32),command_excess=np.asarray(0.,np.float32),
+                joint_excess=np.asarray(0.,np.float32),ground_gap=np.asarray(0.,np.float32),
+                guard_gap=np.asarray(.1,np.float32),root_speed=np.asarray(0.,np.float32),
+                root_height=np.asarray(z,np.float32),head=np.asarray([z,z+.05],np.float32),
+                up=np.asarray(1. if idx==4 else .45,np.float32),
+                foot_load=np.asarray([160.,160.] if idx==4 else [0.,0.],np.float32),
+                other_load=np.asarray(0. if idx==4 else 300.,np.float32),bw=np.asarray(327.,np.float32))
+            return State(Data(np.full(30,z,np.float32),np.zeros(29,np.float32),np.zeros(23,np.float32),np.float32(0.)),
+                obs,np.float32(0.),np.float32(0.),
+                dict(steps=np.float32(0.),m1_tick=np.int32(0),m1_index=np.int32(idx),
+                    m1_substeps=np.int32(20),m1_physical_fault=np.asarray(False),m1_source_fault=np.asarray(False),
+                    truncation=np.float32(0.),m1_chatter_peak=np.int32(0),m1_regularization=np.float32(1.),
+                    m1_last_torque=np.zeros(23,np.float32),m1_target_clamp=np.zeros(23,np.float32),m1_witness=w))
+        f_tpl=make_tpl(0,.06);s_tpl=make_tpl(4,.78)
+        n_envs=8;r_len=4;is_s=np.arange(n_envs)<2
+        init_env=jax.tree_util.tree_map(
+            lambda f,s:np.where(is_s.reshape((n_envs,)+(1,)*f.ndim),
+                np.broadcast_to(s[None],(n_envs,)+s.shape),np.broadcast_to(f[None],(n_envs,)+f.shape)),
+            f_tpl,s_tpl)
+        init_env=init_env.replace(info={**init_env.info,'m1_index':np.where(is_s,4,0).astype(np.int32)})
+        step_n=[0]
+        def step(st,raw):
+            step_n[0]+=1;ticks=st.info['m1_tick']+1
+            fault=np.zeros(n_envs,bool)
+            if step_n[0]==2:fault[3]=True  # Lane 3 fatal with huge overshoot root_z=.99 (must NOT count in nonfatal!)
+            n=np.where(fault,10,20).astype(np.int32)
+            w=dict(st.info['m1_witness'])
+            w['joint_excess']=np.where(fault,.001,0.).astype(np.float32)
+            rz=w['root_height'].copy();hz=w['head'].copy()
+            rz[3]=.99 if fault[3] else .06
+            # Lane 4 valid nonfatal early progress strictly on step 3
+            rz[4]=.10 if step_n[0]==3 else .06
+            hz[4,1]=.16 if step_n[0]==3 else .11
+            w['root_height']=rz;w['head']=hz
+            tclamp=np.zeros((n_envs,23),np.float32);tclamp[0,3]=.12
+            d=Data(st.data.qpos+.001,st.data.qvel,st.data.ctrl,st.data.time+n*.001)
+            info={**st.info,'steps':ticks.astype(np.float32),'m1_tick':ticks,'m1_substeps':n,
+                'm1_physical_fault':fault,'m1_source_fault':np.zeros(n_envs,bool),
+                'truncation':np.zeros(n_envs,np.float32),'m1_target_clamp':tclamp,'m1_witness':w}
+            return State(d,st.obs+.001,np.where(fault,-10.,.1).astype(np.float32),fault.astype(np.float32),info)
+        task=SimpleNamespace(step=step)
+        cstate=dict(env_state=init_env,obs_norm=np.zeros((n_envs,868),np.float32),
+            norm_mean=np.zeros(868,np.float32),norm_var=np.ones(868,np.float32),norm_count=np.float32(5251073.),
+            reg_scale=np.float32(1.),term_heights=np.zeros(n_envs,np.float32),
+            control_counter=np.int32(640),episode_ticks=np.zeros(n_envs,np.int32),
+            bilat_dwell=np.zeros(n_envs,np.int32),rng_key=jax.random.PRNGKey(9))
+        params=dict(std=np.ones(23,np.float32))
+        collector=b.rt.humanup_m1_production_collector(jax,np,task,f_tpl,s_tpl,np.zeros(23,np.float32),
+            b.HUMANUP_M1_R2_GATES,num_envs=n_envs,rollout_len=r_len,decoupled=True)
+        fake_apply=lambda jx,jp,p,o,uh:(np.zeros((len(o),23),np.float32),np.ones(len(o),np.float32),None,None)
+        with mock.patch.object(b.rt,'humanup_m1_rma_apply_flag',side_effect=fake_apply):
+            c1,ro1,tel1=collector(cstate,params,np.asarray(True),np.float32(.15),np.float32(.25))
+            c2,ro2,tel2=collector(c1,params,np.asarray(False),np.float32(.20),np.float32(.25))
+        # No unroll-boundary reset: survivor ticks continue 4 -> 8; failed lane 3 went 2 -> 6!
+        np.testing.assert_array_equal(c1['episode_ticks'],[4,4,4,2,4,4,4,4])
+        np.testing.assert_array_equal(c2['episode_ticks'],[8,8,8,6,8,8,8,8])
+        self.assertIn('condition_alpha_mean',ro1);self.assertIn('condition_alpha_std',ro1)
+        np.testing.assert_allclose(ro1['condition_alpha_std'][0,2:,0],.15,atol=1e-6)
+        np.testing.assert_allclose(ro1['condition_alpha_std'][0,:2,0],.25,atol=1e-6)
+        np.testing.assert_allclose(ro2['condition_alpha_std'][0,2:,0],.20,atol=1e-6)
+        s1=b.humanup_m1_summarize_unroll(tel1,np.ones((r_len,n_envs),np.float32),0,1.0,n_envs,r_len,
+            joints=list(b.tr.HUMANUP_JOINTS))
+        self.assertFalse(s1['technical_fault'])
+        self.assertAlmostEqual(s1['fallen']['mean_condition_alpha_std'],.15,places=5)
+        self.assertAlmostEqual(s1['standing']['mean_condition_alpha_std'],.25,places=5)
+        # Fault overshoot .99m MUST NOT leak into valid nonfatal max_root_z!
+        self.assertAlmostEqual(s1['fallen']['nonfatal']['max_root_z'],.10,places=5)
+        self.assertEqual(s1['fallen']['nonfatal']['early_progress_count'],1)
+        self.assertGreater(s1['standing']['target_clamp_any_rate'],0.)
+        self.assertEqual(s1['standing']['nonfatal']['max_bilat_dwell'],4)
+
+    def test_p2_early_hold_eval_gates_and_preflight_prior(self):
+        import io, tarfile
+        from dataclasses import dataclass, replace
+        from unittest import mock
+        # 1) Early HOLD rule: 2 consecutive high-fatal (>7.5%) & 0 early progress -> HOLD
+        u_bad=dict(fallen=dict(fatal=16000,transitions=209728,nonfatal=dict(early_progress_count=0)))
+        u_prog=dict(fallen=dict(fatal=16000,transitions=209728,nonfatal=dict(early_progress_count=1)))
+        c,info=b.humanup_m1_ppo_p2_early_hold_step(0,u_bad)
+        self.assertEqual(c,1);self.assertFalse(info['should_hold'])
+        c,info=b.humanup_m1_ppo_p2_early_hold_step(c,u_prog)
+        self.assertEqual(c,0);self.assertFalse(info['should_hold'])
+        c,_=b.humanup_m1_ppo_p2_early_hold_step(0,u_bad)
+        c,info=b.humanup_m1_ppo_p2_early_hold_step(c,u_bad)
+        self.assertEqual(c,2);self.assertTrue(info['should_hold'])
+        # 2) Evaluation gates: fault overshoot not credited; technical fault fails tech_ok; standing dwell tracked
+        jax=self._fake_jax()
+        @dataclass
+        class State:
+            obs:object;reward:object;done:object;info:object
+            def replace(self,**kw):return replace(self,**kw)
+        def tpl(z,hz,up,fl,ol):
+            obs=np.zeros(868,np.float32);obs[3]=0. if up>.9 else 1.5
+            w=dict(valid=np.asarray(True),unknown=np.asarray(0,np.int32),no_external=np.asarray(True),
+                force_excess=np.asarray(0.,np.float32),command_excess=np.asarray(0.,np.float32),
+                joint_excess=np.asarray(0.,np.float32),ground_gap=np.asarray(0.,np.float32),
+                guard_gap=np.asarray(.1,np.float32),root_speed=np.asarray(0.,np.float32),
+                root_height=np.asarray(z,np.float32),head=np.asarray([z,hz],np.float32),
+                up=np.asarray(up,np.float32),foot_load=np.asarray(fl,np.float32),
+                other_load=np.asarray(ol,np.float32),bw=np.asarray(327.,np.float32))
+            return State(obs,np.float32(0.),np.float32(0.),
+                dict(truncation=np.float32(0.),m1_physical_fault=np.asarray(False),
+                     m1_source_fault=np.asarray(False),m1_chatter_peak=np.int32(0),
+                     m1_substeps=np.int32(20),m1_witness=w))
+        f_tpl=tpl(.06,.09,.45,[0.,0.],300.);s_tpl=tpl(.78,1.22,1.,[160.,160.],0.)
+        t_step=[0]
+        def step(st,raw):
+            t_step[0]+=1;n=len(st.done);w={k:np.asarray(v).copy() for k,v in st.info['m1_witness'].items()}
+            # Lane 1 (fallen stoch 0): fatal collision overshoot root_z=.9 -> must NOT credit motion_discovery!
+            fault=np.zeros(n,bool);done=st.done.copy()
+            if t_step[0]==1:
+                fault[1]=True;done[1]=1.;w['joint_excess'][1]=.001;w['root_height'][1]=.9;w['head'][1,1]=1.2
+            # Lane 2 (fallen stoch 1): valid motion discovery root_z=.20, head_z=.30 for all steps!
+            w['root_height'][2]=.20;w['head'][2,1]=.30;w['up'][2]=.70
+            # Lane 3 (standing det): chatter technical fault on step 2 -> technical_ok=False!
+            chatter=np.zeros(n,np.int32)
+            if t_step[0]==2:chatter[3]=8
+            return State(st.obs,np.ones(n,np.float32),done,
+                {**st.info,'m1_physical_fault':fault,'m1_chatter_peak':chatter,'m1_witness':w})
+        task=SimpleNamespace(step=step);params=dict(std=np.ones(23,np.float32))
+        fake_apply=lambda jx,jp,p,o,uh:(np.zeros((len(o),23),np.float32),np.zeros(len(o),np.float32),None,None)
+        with mock.patch.object(b.rt,'humanup_m1_rma_apply_flag',side_effect=fake_apply):
+            t_step[0]=0
+            res=b.rt.humanup_m1_evaluate_policy(jax,np,task,f_tpl,s_tpl,np.zeros(23,np.float32),
+                params,np.zeros(868,np.float32),np.ones(868,np.float32),b.HUMANUP_M1_R2_GATES,
+                horizon=10,num_stochastic=2,fallen_std_scale=.25,standing_std_scale=.25)
+        ep=res['privileged']['episodes']
+        self.assertEqual(ep[1]['nf_max_root_z'],0.)       # fatal overshoot excluded
+        self.assertFalse(ep[1]['motion_discovery_hit'])
+        self.assertTrue(ep[2]['motion_discovery_hit'])     # valid 10-step >= 5 dwell
+        self.assertTrue(ep[2]['up_reached_065'])
+        self.assertFalse(ep[3]['technical_ok'])            # chatter=8 caught by full witness
+        self.assertEqual(ep[4]['final_bilateral_dwell'],10)
+        st_name,gs=b.humanup_m1_ppo_p2_eval_status(res)
+        self.assertEqual(st_name,'P2_COMPLETE_REVIEW_SCIENCE')
+        # Stuck-flat eval with 0 support -> HOLD_MOTION_DISCOVERY
+        flat_ep=dict(nf_max_root_z=.065,bilateral_controls=0,single_foot_controls=0,unsupported_fallen_to_standing=False)
+        flat_st=dict(nf_max_root_z=.065,bilateral_episode_count=0,single_foot_episode_count=0,unsupported_getup_count=0)
+        flat_g=dict(motion_discovery_seeds_ge5=0,motion_discovery_progress_met=False,
+            standing_det_ge100=False,standing_stoch_ge100_count=0,standing_progress_met=False,first_actual_getup_met=False)
+        flat_ev={k:dict(fallen_det=flat_ep,fallen_stoch=flat_st,decision_gates=flat_g) for k in ('privileged','history')}
+        self.assertEqual(b.humanup_m1_ppo_p2_eval_status(flat_ev)[0],'HOLD_MOTION_DISCOVERY')
+        # 3) P2 preflight archive prior auth + tamper checks
+        with tempfile.TemporaryDirectory() as tmp:
+            def make_pf(name,*,opt=0,psha=b.HUMANUP_M1_PPO_P2_CP4_PARAM_SHA,rerr=0.,merr=0.):
+                plan=dict(schema='IARL_HUMANUP_M1_PPO_P2_PREFLIGHT_1',source='abc',
+                    prior_m1_p1_run=dict(archive=dict(sha256='p1sha')),
+                    prior_m1_r5=dict(archive=dict(sha256='r5sha')))
+                pb=b.rt.canonical(plan);ps=b.rt.sha(pb);mb=b'{"m":1}';sb=b'{"s":1}'
+                rep=dict(valid=True,finite=True,params_unchanged=True,parameter_sha256=psha,
+                    optimizer_updates=opt,technical_fault=False,same_history_ratio_abs_error=rerr,
+                    det_mean_parity_abs_error=merr,num_envs=8192,rollout_len=32,sps=950.,
+                    unroll_wall_s=270.,estimated_20_unroll_s=5500.)
+                comp=dict(status='GO_REVIEW_M1_PPO_P2_TRAINING',plan_sha256=ps,optimizer_updates=opt,training_authorized=False)
+                p=Path(tmp)/name;slot='iarl_humanup_m1_ppo_p2_check_'+ps
+                with tarfile.open(p,'w:gz') as tf:
+                    for fn,raw in (('plan.json',pb),('model.json',mb),('source_contract.json',sb),
+                                   ('preflight_report.json',b.rt.canonical(rep)),('complete.json',b.rt.canonical(comp))):
+                        ti=tarfile.TarInfo(slot+'/'+fn);ti.size=len(raw);tf.addfile(ti,io.BytesIO(raw))
+                return p,b.rt.sha(mb),b.rt.sha(sb)
+            ok,ms,ss=make_pf('ok.tar.gz')
+            ev=b.humanup_m1_ppo_p2_preflight_prior(ok,'p1sha','r5sha',ms,ss)
+            self.assertEqual(ev['optimizer_updates'],0)
+            for kw in (dict(opt=1),dict(psha='0'*64),dict(rerr=1e-3),dict(merr=1e-3)):
+                bad,_,_=make_pf('bad.tar.gz',**kw)
+                with self.assertRaisesRegex(RuntimeError,'M1_PPO_P2_PREFLIGHT_CONTRACT'):
+                    b.humanup_m1_ppo_p2_preflight_prior(bad,'p1sha','r5sha',ms,ss)
+
+
 if __name__=='__main__':unittest.main()

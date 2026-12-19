@@ -5753,6 +5753,31 @@ def humanup_m1_flatten_pytree(prefix,tree,out):
         out[prefix]=np.asarray(tree)
 
 
+def humanup_m1_unflatten_pytree(prefix,template,arrays,*,xp=np):
+    """Exact inverse of humanup_m1_flatten_pytree with strict key, shape, dtype and finiteness checks."""
+    used=set()
+    def build(pfx,tpl):
+        if isinstance(tpl,dict):
+            return {k:build(f'{pfx}__{k}',tpl[k]) for k in sorted(tpl)}
+        if isinstance(tpl,tuple):
+            return tuple(build(f'{pfx}__{i}',v) for i,v in enumerate(tpl))
+        if isinstance(tpl,list):
+            return [build(f'{pfx}__{i}',v) for i,v in enumerate(tpl)]
+        need(pfx in arrays,f'M1_UNFLATTEN_MISSING:{pfx}')
+        used.add(pfx)
+        arr=np.asarray(arrays[pfx])
+        exp=np.asarray(tpl)
+        need(arr.shape==exp.shape,f'M1_UNFLATTEN_SHAPE:{pfx}')
+        need(arr.dtype==exp.dtype,f'M1_UNFLATTEN_DTYPE:{pfx}')
+        if np.issubdtype(arr.dtype,np.number):
+            need(bool(np.isfinite(arr).all()),f'M1_UNFLATTEN_FINITE:{pfx}')
+        return xp.asarray(arr)
+    out=build(prefix,template)
+    extra=[k for k in arrays if (k==prefix or k.startswith(prefix+'__')) and k not in used]
+    need(not extra,f'M1_UNFLATTEN_EXTRA:{extra[:3]}')
+    return out
+
+
 def humanup_m1_save_checkpoint(slot,name,arrays):
     """Atomic collision-checked NPZ checkpoint writer. Fail closed on existing target."""
     target=Path(slot)/name
@@ -5769,20 +5794,22 @@ def humanup_m1_save_checkpoint(slot,name,arrays):
     return pin(raw)
 
 
-def humanup_m1_summarize_unroll(telem,raw_adv,unroll_idx,wall_s,num_envs,rollout_len):
+def humanup_m1_summarize_unroll(telem,raw_adv,unroll_idx,wall_s,num_envs,rollout_len,*,joints=None):
     """Aggregate on-device per-step telemetry into stratum-split JSON summary."""
     f_mask=np.asarray(telem['fallen_mask'],bool)
     adv=np.asarray(raw_adv,np.float32)
     def agg_stratum(s,mask):
         cnt=float(np.sum(s['count']))
         done=float(np.sum(s['done']))
+        fatal=float(np.sum(s['fatal']))
         nonterm=max(cnt-done,0.)
         sub_adv=adv[mask]
-        return dict(
+        out=dict(
             transitions=int(round(cnt)),
             actual_mjx_substeps=int(np.sum(s['substeps'])),
             done=int(round(done)),
-            fatal=int(round(float(np.sum(s['fatal'])))),
+            fatal=int(round(fatal)),
+            fatal_rate=float(fatal/cnt) if cnt>0 else 0.,
             timeout=int(round(float(np.sum(s['timeout'])))),
             joint_fault=int(round(float(np.sum(s['joint_fault'])))),
             pen_fault=int(round(float(np.sum(s['pen_fault'])))),
@@ -5804,6 +5831,43 @@ def humanup_m1_summarize_unroll(telem,raw_adv,unroll_idx,wall_s,num_envs,rollout
             mean_raw_adv=float(np.mean(sub_adv)) if sub_adv.size else None,
             std_raw_adv=float(np.std(sub_adv)) if sub_adv.size else None,
             pos_adv_fraction=float(np.mean(sub_adv>0.)) if sub_adv.size else None)
+        if 'alpha_std_sum' in s:
+            nf_c=float(np.sum(s['nf_count']))
+            j_hits=np.sum(np.asarray(s['target_clamp_joint_hits'],np.float64),axis=0)
+            j_max=np.max(np.asarray(s['target_clamp_joint_max'],np.float64),axis=0)
+            j_rates=(j_hits/cnt).tolist() if cnt>0 else [0.]*len(j_hits)
+            j_max_l=j_max.tolist()
+            out.update(
+                mean_condition_alpha_mean=out['mean_condition_alpha'],
+                mean_condition_alpha_std=float(np.sum(s['alpha_std_sum'])/cnt) if cnt>0 else None,
+                mean_eff_mean_rms=float(np.sum(s['eff_mean_rms_sum'])/cnt) if cnt>0 else None,
+                mean_eff_std_mean=float(np.sum(s['eff_std_mean_sum'])/cnt) if cnt>0 else None,
+                raw_clip_rate=float(np.sum(s['raw_clip_sum'])/cnt) if cnt>0 else None,
+                torque_sat_rate=float(np.sum(s['tau_sat_sum'])/cnt) if cnt>0 else None,
+                target_clamp_any_rate=float(np.sum(s['target_clamp_any_sum'])/cnt) if cnt>0 else None,
+                target_clamp_joint_rates=j_rates,
+                target_clamp_joint_max_rad=j_max_l,
+                nonfatal=dict(
+                    count=int(round(nf_c)),
+                    mean_root_z=float(np.sum(s['nf_root_z_sum'])/nf_c) if nf_c>0 else None,
+                    max_root_z=float(np.max(s['nf_root_z_max'])) if nf_c>0 else None,
+                    mean_head_z=float(np.sum(s['nf_head_z_sum'])/nf_c) if nf_c>0 else None,
+                    max_head_z=float(np.max(s['nf_head_z_max'])) if nf_c>0 else None,
+                    mean_up=float(np.sum(s['nf_up_sum'])/nf_c) if nf_c>0 else None,
+                    max_up=float(np.max(s['nf_up_max'])) if nf_c>0 else None,
+                    early_progress_count=int(round(float(np.sum(s['nf_early_progress_sum'])))),
+                    motion_milestone_count=int(round(float(np.sum(s['nf_motion_milestone_sum'])))),
+                    up_ge_065_count=int(round(float(np.sum(s['nf_up_065_sum'])))),
+                    up_ge_090_count=int(round(float(np.sum(s['nf_up_090_sum'])))),
+                    bilateral_support_rate=float(np.sum(s['nf_bilat_sum'])/nf_c) if nf_c>0 else None,
+                    single_foot_support_rate=float(np.sum(s['nf_single_foot_sum'])/nf_c) if nf_c>0 else None,
+                    any_foot_loaded_rate=float(np.sum(s['nf_any_foot_sum'])/nf_c) if nf_c>0 else None,
+                    other_ground_rate=float(np.sum(s['nf_other_c_sum'])/nf_c) if nf_c>0 else None,
+                    max_bilat_dwell=int(np.max(s['max_bilat_dwell'])) if cnt>0 else 0))
+            if joints is not None and len(joints)==len(j_rates):
+                top=sorted(range(len(j_rates)),key=lambda i:(-j_rates[i],-j_max_l[i]))[:5]
+                out['top_target_clamp_joints']=[dict(joint=joints[i],rate=j_rates[i],max_rad=j_max_l[i]) for i in top if j_rates[i]>0]
+        return out
     transitions=num_envs*rollout_len
     return dict(
         unroll=unroll_idx,transitions=transitions,wall_s=float(wall_s),
@@ -6151,8 +6215,626 @@ def humanup_m1_ppo_p1(args,*,mode='plan'):
             training_authorized=(mode=='run'),scientific_recovery=False,warning_count=len(warn_records)))
         raise
 
+
+HUMANUP_M1_PPO_P2_PARENT='52a75abfc1a8b1c240a6178bb722cb169c08c0e2'
+HUMANUP_M1_PPO_P2_P1_RUN_SIZE=61800256
+HUMANUP_M1_PPO_P2_P1_RUN_SHA='206ea00c94fe343eb04bf96a1ca6a0ba8d08d6d131351d6946f13300e1b93495'
+HUMANUP_M1_PPO_P2_P1_RUN_DIGEST='06ea59a24f08540c81c352922356b0505c414c49cc59021657bb9e757a5ce0e0'
+HUMANUP_M1_PPO_P2_P1_CHECK_SHA='9beacc5dbb8e2d8d1a0860e8ba2b3807556625ca08bfe4162994f651957f7337'
+HUMANUP_M1_PPO_P2_P1_CHECK_DIGEST='37ae81c4514b33576e1399a6ccba0fbb278db0694138231f7620c72decab8234'
+HUMANUP_M1_PPO_P2_CP4_SHA='ee70255edb65273ee152590b98c6072bd67816db4536c650e09a9550ce00aa9c'
+HUMANUP_M1_PPO_P2_CP4_PARAM_SHA='a54964b6f57786c7443e0c3436dc690a0440167ade53d6900a57f012b882460c'
+HUMANUP_M1_PPO_P2_CSR_SHA='e1221a58053ddc448f7ecf081530f2f6ec4969bade4613be000bf83017f65965'
+
+
+def humanup_m1_ppo_p2_prior(path):
+    """Authenticate exact completed M1-PPO-P1 run archive and extract CP4 + collector curriculum state."""
+    path=Path(path)
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size==HUMANUP_M1_PPO_P2_P1_RUN_SIZE,'M1_PPO_P2_P1_FILE')
+    raw=path.read_bytes();need(rt.sha(raw)==HUMANUP_M1_PPO_P2_P1_RUN_SHA,'M1_PPO_P2_P1_HASH')
+    prefix='iarl_humanup_m1_ppo_p1_run_'+HUMANUP_M1_PPO_P2_P1_RUN_DIGEST
+    logs='iarl_humanup_m1_ppo_p1_run_MeXSBz9D'
+    dirs={prefix,logs}
+    files={};seen=set()
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        for member in tf:
+            need(not member.name.startswith('/') and '..' not in member.name.split('/')
+                 and not member.issym() and not member.islnk(),'M1_PPO_P2_P1_UNSAFE')
+            if member.isdir():
+                need(member.name in dirs and member.name not in seen,'M1_PPO_P2_P1_DIR');seen.add(member.name);continue
+            need(member.isfile() and member.name not in files and member.size<64*1024**2,'M1_PPO_P2_P1_MEMBER')
+            files[member.name]=tf.extractfile(member).read()
+    need(seen==dirs and len(files)==17,'M1_PPO_P2_P1_COUNT')
+    pins={
+        'plan.json':HUMANUP_M1_PPO_P2_P1_RUN_DIGEST,
+        'model.json':HUMANUP_M1_PPO_P1_R5_PINS['model.json'],
+        'source_contract.json':HUMANUP_M1_PPO_P1_R5_PINS['source_contract.json'],
+        'teacher_reset_bank.npz':HUMANUP_M1_PPO_P1_R5_PINS['teacher_reset_bank.npz'],
+        'cp4_0640_5242880.npz':HUMANUP_M1_PPO_P2_CP4_SHA,
+        'collector_state_resume.npz':HUMANUP_M1_PPO_P2_CSR_SHA,
+    }
+    for k,exp in pins.items():
+        full=prefix+'/'+k
+        need(full in files and rt.sha(files[full])==exp,'M1_PPO_P2_P1_PIN:'+k)
+    need(files[logs+'/source_head.txt'].decode().strip()==HUMANUP_M1_PPO_P2_PARENT,'M1_PPO_P2_P1_HEAD')
+    need(files[logs+'/status.txt'].decode().splitlines()==['EXIT_CODE=0','MODE=run','DIGEST='+HUMANUP_M1_PPO_P2_P1_RUN_DIGEST],'M1_PPO_P2_P1_STATUS')
+    plan=json.loads(files[prefix+'/plan.json'])
+    complete=json.loads(files[prefix+'/complete.json'])
+    model=json.loads(files[prefix+'/model.json'])
+    source=json.loads(files[prefix+'/source_contract.json'])
+    treatment=json.loads(files[prefix+'/control_treatment.json'])
+    need(plan['schema']=='IARL_HUMANUP_M1_PPO_P1_TRAIN_1'
+         and plan['source']==HUMANUP_M1_PPO_P2_PARENT
+         and plan['prior_preflight']['archive']['sha256']==HUMANUP_M1_PPO_P2_P1_CHECK_SHA
+         and plan['prior_preflight']['plan_sha256']==HUMANUP_M1_PPO_P2_P1_CHECK_DIGEST
+         and plan['prior_m1_r5']['archive']['sha256']==HUMANUP_M1_PPO_P1_R5_SHA
+         and complete['status']=='PILOT_COMPLETE_REVIEW_SCIENCE'
+         and complete['plan_sha256']==HUMANUP_M1_PPO_P2_P1_RUN_DIGEST
+         and not complete['scientific_recovery']
+         and complete['transitions']==5242880
+         and complete['ppo_updates']==400 and complete['history_updates']==20
+         and complete['optimizer_updates']==420 and complete['rma_counter']==21
+         and complete['checkpoints']['CP4']['param_sha256']==HUMANUP_M1_PPO_P2_CP4_PARAM_SHA
+         and complete['checkpoints']['CP4']['receipt']['sha256']==HUMANUP_M1_PPO_P2_CP4_SHA
+         and complete['collector_resume']['sha256']==HUMANUP_M1_PPO_P2_CSR_SHA,'M1_PPO_P2_P1_CONTRACT')
+    with np.load(io.BytesIO(files[prefix+'/cp4_0640_5242880.npz']),allow_pickle=False) as z:
+        cp4={k:z[k].copy() for k in z.files}
+    with np.load(io.BytesIO(files[prefix+'/collector_state_resume.npz']),allow_pickle=False) as z:
+        csr={k:z[k].copy() for k in z.files}
+    with np.load(io.BytesIO(files[prefix+'/teacher_reset_bank.npz']),allow_pickle=False) as z:
+        bank={k:z[k].copy() for k in ('qpos','qvel','ctrl')}
+    for tag,arrs in (('cp4',cp4),('csr',csr),('bank',bank)):
+        need(all(np.isfinite(v).all() for v in arrs.values() if np.issubdtype(v.dtype,np.number)),'M1_PPO_P2_FINITE:'+tag)
+    need(len(cp4)==102 and len(csr)==20,'M1_PPO_P2_NPZ_KEYS')
+    evidence=dict(archive=pin(raw),source=HUMANUP_M1_PPO_P2_PARENT,plan_sha256=HUMANUP_M1_PPO_P2_P1_RUN_DIGEST,
+        prior_preflight_sha256=HUMANUP_M1_PPO_P2_P1_CHECK_SHA,prior_preflight_plan_sha256=HUMANUP_M1_PPO_P2_P1_CHECK_DIGEST,
+        cp4_sha256=HUMANUP_M1_PPO_P2_CP4_SHA,cp4_param_sha256=HUMANUP_M1_PPO_P2_CP4_PARAM_SHA,
+        collector_snapshot_sha256=HUMANUP_M1_PPO_P2_CSR_SHA,
+        transitions=5242880,ppo_updates=400,history_updates=20,optimizer_updates=420,
+        rma_counter=21,status=complete['status'],scientific_recovery=False)
+    return evidence,cp4,csr,bank,treatment,model,source,plan
+
+
+def humanup_m1_ppo_p2_load_cp4(cp4_arrays,csr_arrays,jax,jp):
+    """Restore CP4 weights, PPO/DAgger Adam optimizers, normalizer and curriculum state with exact pin checks."""
+    tpl_params=rt.humanup_m1_rma_init(jax,jp,jax.random.PRNGKey(rt.HUMANUP_M1_SEED+1))
+    tpl_ppo=rt.humanup_m1_adam_init(jax,jp,tpl_params,rt.HUMANUP_M1_PPO_GROUPS,rt.HUMANUP_M1_PPO_LR)
+    tpl_hist=rt.humanup_m1_adam_init(jax,jp,tpl_params,rt.HUMANUP_M1_HIST_GROUPS,rt.HUMANUP_M1_PPO_LR)
+    params=humanup_m1_unflatten_pytree('params',tpl_params,cp4_arrays,xp=jp)
+    ppo_opt=humanup_m1_unflatten_pytree('ppo_opt',tpl_ppo,cp4_arrays,xp=jp)
+    hist_opt=humanup_m1_unflatten_pytree('hist_opt',tpl_hist,cp4_arrays,xp=jp)
+    param_sha=rt.sha(b''.join(np.asarray(x).tobytes() for x in jax.tree_util.tree_leaves(params)))
+    need(param_sha==HUMANUP_M1_PPO_P2_CP4_PARAM_SHA,'M1_PPO_P2_CP4_PARAM_HASH')
+    for k in ('norm_mean','norm_var','norm_count','reg_scale','control_counter','rma_counter',
+              'rng_key','opt_key','unroll','ppo_updates','hist_updates'):
+        need(k in cp4_arrays,f'M1_PPO_P2_CP4_KEY:{k}')
+    nm=np.asarray(cp4_arrays['norm_mean']);nv=np.asarray(cp4_arrays['norm_var'])
+    nc=np.asarray(cp4_arrays['norm_count']);reg=np.asarray(cp4_arrays['reg_scale'])
+    ctrl_cnt=np.asarray(cp4_arrays['control_counter']);rma_cnt=np.asarray(cp4_arrays['rma_counter'])
+    rng_k=np.asarray(cp4_arrays['rng_key']);opt_k=np.asarray(cp4_arrays['opt_key'])
+    unroll=int(cp4_arrays['unroll']);ppo_u=int(cp4_arrays['ppo_updates']);hist_u=int(cp4_arrays['hist_updates'])
+    need(nm.shape==(868,) and nm.dtype==np.float32 and np.isfinite(nm).all(),'M1_PPO_P2_NORM_MEAN')
+    need(nv.shape==(868,) and nv.dtype==np.float32 and np.isfinite(nv).all() and bool(np.all(nv>0.)),'M1_PPO_P2_NORM_VAR')
+    need(nc.shape==() and nc.dtype==np.float32 and float(nc)==5251073.0,'M1_PPO_P2_NORM_COUNT')
+    need(reg.shape==() and reg.dtype==np.float32 and np.isfinite(reg) and .8<=float(reg)<=2.,'M1_PPO_P2_REG_SCALE')
+    need(int(ppo_opt['step'])==400 and ppo_u==400,'M1_PPO_P2_PPO_STEP')
+    need(int(hist_opt['step'])==20 and hist_u==20,'M1_PPO_P2_HIST_STEP')
+    need(unroll==20 and int(ctrl_cnt)==640 and int(rma_cnt)==21,'M1_PPO_P2_COUNTERS')
+    need(rng_k.shape==(2,) and rng_k.dtype==np.uint32 and opt_k.shape==(2,) and opt_k.dtype==np.uint32,'M1_PPO_P2_KEYS')
+    # Cross-check curriculum snapshot parity with CP4; restore term_heights for regularization continuity.
+    need('term_heights' in csr_arrays and 'control_counter' in csr_arrays and 'reg_scale' in csr_arrays and 'rng_key' in csr_arrays,'M1_PPO_P2_CSR_KEYS')
+    th=np.asarray(csr_arrays['term_heights'])
+    need(th.shape==(rt.HUMANUP_M1_PPO_ENVS,) and th.dtype==np.float32 and np.isfinite(th).all(),'M1_PPO_P2_TERM_HEIGHTS')
+    need(int(csr_arrays['control_counter'])==int(ctrl_cnt) and np.array_equal(np.asarray(csr_arrays['reg_scale']),reg)
+         and np.array_equal(np.asarray(csr_arrays['rng_key']),rng_k),'M1_PPO_P2_CSR_PARITY')
+    return dict(params=params,ppo_opt=ppo_opt,hist_opt=hist_opt,
+        norm_mean=jp.asarray(nm,jp.float32),norm_var=jp.asarray(nv,jp.float32),norm_count=jp.asarray(nc,jp.float32),
+        reg_scale=jp.asarray(reg,jp.float32),term_heights=jp.asarray(th,jp.float32),
+        control_counter=jp.asarray(int(ctrl_cnt),jp.int32),rma_counter=jp.asarray(int(rma_cnt),jp.int32),
+        rng_key=jp.asarray(rng_k,jp.uint32),opt_key=jp.asarray(opt_k,jp.uint32),
+        global_iter_start=unroll,ppo_updates_start=ppo_u,hist_updates_start=hist_u,param_sha256=param_sha)
+
+
+def humanup_m1_ppo_p2_preflight_prior(path,expected_p1_run_sha,expected_r5_sha,expected_model_sha,expected_source_sha):
+    """Authenticate a completed P2 8192x32 CP4 warm-start zero-optimizer preflight archive."""
+    path=Path(path)
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size<64*1024**2,'M1_PPO_P2_PREFLIGHT_FILE')
+    raw=path.read_bytes();files={}
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        for member in tf:
+            need(not member.name.startswith('/') and '..' not in member.name.split('/')
+                 and not member.issym() and not member.islnk(),'M1_PPO_P2_PREFLIGHT_UNSAFE')
+            if member.isfile():
+                need(member.size<32*1024**2,'M1_PPO_P2_PREFLIGHT_SIZE')
+                files[member.name]=tf.extractfile(member).read()
+    comp_keys=[k for k in files if k.endswith('/complete.json') and 'iarl_humanup_m1_ppo_p2_check_' in k]
+    need(len(comp_keys)==1,'M1_PPO_P2_PREFLIGHT_SLOT')
+    prefix=comp_keys[0].rsplit('/',1)[0]
+    for req in ('plan.json','complete.json','preflight_report.json','model.json','source_contract.json'):
+        need(prefix+'/'+req in files,'M1_PPO_P2_PREFLIGHT_MISSING:'+req)
+    plan=json.loads(files[prefix+'/plan.json'])
+    complete=json.loads(files[prefix+'/complete.json'])
+    report=json.loads(files[prefix+'/preflight_report.json'])
+    plan_sha=rt.sha(files[prefix+'/plan.json'])
+    need(plan['schema']=='IARL_HUMANUP_M1_PPO_P2_PREFLIGHT_1'
+         and complete['plan_sha256']==plan_sha
+         and complete['status']=='GO_REVIEW_M1_PPO_P2_TRAINING'
+         and complete['optimizer_updates']==0 and not complete['training_authorized']
+         and plan['prior_m1_p1_run']['archive']['sha256']==expected_p1_run_sha
+         and plan['prior_m1_r5']['archive']['sha256']==expected_r5_sha
+         and rt.sha(files[prefix+'/model.json'])==expected_model_sha
+         and rt.sha(files[prefix+'/source_contract.json'])==expected_source_sha
+         and report['valid'] and report['finite'] and report['params_unchanged']
+         and report['parameter_sha256']==HUMANUP_M1_PPO_P2_CP4_PARAM_SHA
+         and report['optimizer_updates']==0 and not report['technical_fault']
+         and report['same_history_ratio_abs_error']<=1e-5
+         and report['det_mean_parity_abs_error']<=1e-6
+         and report['num_envs']==rt.HUMANUP_M1_PPO_ENVS and report['rollout_len']==rt.HUMANUP_M1_PPO_ROLLOUT,
+         'M1_PPO_P2_PREFLIGHT_CONTRACT')
+    return dict(archive=pin(raw),plan_sha256=plan_sha,complete_sha256=rt.sha(files[prefix+'/complete.json']),
+        preflight_report_sha256=rt.sha(files[prefix+'/preflight_report.json']),
+        source=plan['source'],sps=report.get('sps'),unroll_wall_s=report.get('unroll_wall_s'),
+        estimated_20_unroll_s=report.get('estimated_20_unroll_s'),optimizer_updates=0)
+
+
+def humanup_m1_ppo_p2_early_hold_step(consecutive,u_sum):
+    """Pre-declared P2 scientific early-HOLD rule: 2 consecutive unrolls with
+    fallen fatal rate > 7.5% AND zero valid nonfatal early progress (root_z>=0.08 & head_z>=0.13).
+    """
+    f=u_sum['fallen']
+    fatal_rate=float(f['fatal'])/max(int(f['transitions']),1)
+    nf=f.get('nonfatal',{})
+    early_cnt=int(nf.get('early_progress_count',0))
+    triggered=(fatal_rate>rt.HUMANUP_M1_P2_EARLY_FATAL_RATE) and (early_cnt==0)
+    nxt=(consecutive+1) if triggered else 0
+    return nxt,dict(fallen_fatal_rate=fatal_rate,early_progress_count=early_cnt,
+        triggered_this_unroll=triggered,consecutive_high_fatal=nxt,
+        should_hold=(nxt>=rt.HUMANUP_M1_P2_EARLY_CONSECUTIVE))
+
+
+def humanup_m1_ppo_p2_eval_status(eval_report):
+    """Classify end-of-P2 independent evaluation against frozen decision gates.
+    Never promotes scientific_recovery automatically; separates technical/milestone/recovery claims.
+    """
+    priv=eval_report['privileged'];hist=eval_report['history']
+    pg=priv['decision_gates'];hg=hist['decision_gates']
+    first_getup=bool(pg['first_actual_getup_met'] or hg['first_actual_getup_met'])
+    motion_prog=bool(pg['motion_discovery_progress_met'])
+    stand_prog=bool(pg['standing_progress_met'])
+    f_nf_max=max(float(priv['fallen_det']['nf_max_root_z']),float(priv['fallen_stoch']['nf_max_root_z']))
+    f_support=int(priv['fallen_det']['bilateral_controls'])+int(priv['fallen_det']['single_foot_controls'])+int(
+        priv['fallen_stoch']['bilateral_episode_count'])+int(priv['fallen_stoch']['single_foot_episode_count'])
+    stuck_flat=(f_nf_max<rt.HUMANUP_M1_P2_EARLY_ROOT_Z) and (f_support==0)
+    if first_getup:status='P2_COMPLETE_REVIEW_FIRST_GETUP'
+    elif motion_prog or stand_prog or not stuck_flat:status='P2_COMPLETE_REVIEW_SCIENCE'
+    else:status='HOLD_MOTION_DISCOVERY'
+    return status,dict(privileged=pg,history=hg,first_actual_getup_witness=first_getup,
+        motion_discovery_progress=motion_prog,standing_progress=stand_prog,
+        fallen_nf_max_root_z=f_nf_max,fallen_support_witnesses=f_support,stuck_flat=stuck_flat)
+
+
+def humanup_m1_ppo_p2(args,*,mode='plan'):
+    """M1-PPO-P2 CP4 warm-start + posture-decoupled exploration preflight (--plan/--check, 0 updates)
+    and separately authorized pilot (--run-plan/--run, 8192x640, +400 PPO / +20 DAgger Adam updates).
+    """
+    import time, warnings
+    need(mode in ('plan','check','run-plan','run'),'M1_PPO_P2_MODE')
+    expected_len=dict(plan=5,check=6,**{'run-plan':6,'run':7})[mode]
+    need(len(args)==expected_len,
+         'M1_PPO_P2_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT M1_R5_ARCHIVE M1_P1_RUN_ARCHIVE [P2_PREFLIGHT_ARCHIVE] [DIGEST]')
+    r5_ev,bank_r5,anchor,treatment_r5,r5_model,r5_source,r5_plan=humanup_m1_ppo_p1_prior(args[3])
+    p1_ev,cp4_raw,csr_raw,bank_p1,treatment_p1,p1_model,p1_source,p1_plan=humanup_m1_ppo_p2_prior(args[4])
+    need(all(np.array_equal(bank_r5[k],bank_p1[k]) for k in bank_r5)
+         and treatment_r5==treatment_p1
+         and rt.canonical(r5_model)==rt.canonical(p1_model)
+         and rt.canonical(r5_source)==rt.canonical(p1_source),'M1_PPO_P2_R5_P1_DRIFT')
+    evidence,_,old_model=humanup_m1_m0_evidence(*args[:2])
+    old,*_=humanup_r3_archive(args[1])
+    checkout=Path(args[2]).resolve()
+    def git(*a):return subprocess.check_output(['git','-C',str(checkout),*a],timeout=30)
+    need(git('rev-parse',HUMANUP_COMMIT+'^{commit}').decode().strip()==HUMANUP_COMMIT,'M1_PPO_P2_UPSTREAM')
+    read=lambda path:git('show',HUMANUP_COMMIT+':'+path)
+    source=humanup_m1_binding_source(read,old_model)
+    source['fallen_reset']=humanup_m1_r2_source_reset(read)
+    source['status']='R2_SOURCE_RESET_NATIVE_CANDIDATE_RUNTIME_UNVERIFIED'
+    need(rt.canonical(source)==rt.canonical(r5_source),'M1_PPO_P2_SOURCE_DRIFT')
+    head=rt.git('rev-parse','HEAD')
+    need(rt.git('symbolic-ref','--short','HEAD')==rt.BRANCH and
+         not rt.git('status','--porcelain','--untracked-files=no') and
+         subprocess.run(['git','merge-base','--is-ancestor',HUMANUP_M1_PPO_P2_PARENT,head],cwd=rt.ROOT).returncode==0,
+         'M1_PPO_P2_TREE')
+    launcher=os.environ.get('IARL_HUMANUP_M1_LAUNCHER_SHA256','')
+    need(len(launcher)==64 and all(c in '0123456789abcdef' for c in launcher),'M1_PPO_P2_LAUNCHER')
+    native,jax,jp,mjx,episode,vmap=humanup_m1_native_import(old)
+    mj,m,binding=load_model(old,old['cp3_pd'],apply_nvcc=False,m1_spec=source)
+    need(rt.canonical(binding)==rt.canonical(r5_model) and
+         rt.canonical(native)==rt.canonical(r5_plan['native']),'M1_PPO_P2_MODEL_DRIFT')
+    active_binding,active_treatment=humanup_m1_r43_treatment(binding)
+    need(active_treatment==treatment_r5,'M1_PPO_P2_TREATMENT_DRIFT')
+    model_raw=rt.canonical(binding);source_raw=rt.canonical(source)
+    print('IARL_HUMANUP_M1_MODEL_RECEIPT_OK '+rt.sha(model_raw),flush=True)
+    # Validate CP4 pytree + parameter SHA even in --plan/--run-plan (pure CPU/host verification, 0 physics).
+    cp4_state=humanup_m1_ppo_p2_load_cp4(cp4_raw,csr_raw,jax,jp)
+    schedule_spec=[dict(local_unrolls=[lo+1,hi+1],global_iterations=[20+lo,20+hi],
+        fallen_std_scale=fs,standing_std_scale=rt.HUMANUP_M1_P2_STANDING_STD_SCALE,phase=ph)
+        for lo,hi,fs,ph in rt.HUMANUP_M1_P2_FALLEN_STD_SCHEDULE]
+    resume_contract=dict(
+        mode='warm_start_learner_and_curriculum_from_cp4_with_fresh_canonical_bank_episode_boundary',
+        full_physical_state_resume=False,
+        reason='collector_state_resume.npz lacks full MJX Data and obs_norm cache for bit-exact physics resume',
+        cp4_sha256=HUMANUP_M1_PPO_P2_CP4_SHA,cp4_param_sha256=HUMANUP_M1_PPO_P2_CP4_PARAM_SHA,
+        collector_snapshot_sha256=HUMANUP_M1_PPO_P2_CSR_SHA,
+        ppo_adam_step_start=400,hist_adam_step_start=20,
+        ppo_lr_start=float(cp4_state['ppo_opt']['lr']),hist_lr_start=float(cp4_state['hist_opt']['lr']),
+        control_counter_start=640,rma_counter_start=21,global_iteration_start=20,
+        reg_scale_start=float(cp4_state['reg_scale']),term_heights_restored=True,
+        normalizer_resume_mode='continue_cp4_stats_no_startup_double_count',
+        normalizer_count_start=5251073.0,startup_normalizer_samples=0,
+        expected_normalizer_count_end=10493953.0)
+    conditioning_contract=dict(
+        mean_conditioning='preserved_exact_P1: alpha_mean=0.10+0.90*clip((up-0.65)/0.25,0,1); effective_mean=(1-alpha_mean)*anchor+alpha_mean*source_mean',
+        std_conditioning='posture_decoupled: alpha_std=(1-b)*fallen_std_scale+b*0.25; effective_std=alpha_std*source_std',
+        anchor_source='R43 admitted legal anchor (unchanged across strata, no hidden lane ID)',
+        schedule_frozen_pre_run=schedule_spec,
+        schedule_update_boundary='between unrolls only, never between collect and optimizer update')
+    source_pins={f:rt.receipt(rt.ROOT/f) for f in ('research/active_recovery/stage_b_contact.py',
+        'research/active_recovery/terrain_recovery.py','research/active_recovery/terrain_runtime.py')}
+    common=dict(source=head,launcher_sha256=launcher,prior_m1_r5=r5_ev,prior_m1_p1_run=p1_ev,evidence=evidence,
+        native=native,model_receipt_sha256=rt.sha(model_raw),source_contract_sha256=rt.sha(source_raw),
+        treatment=active_treatment,clock=binding['physics_clock'],gates=HUMANUP_M1_R2_GATES,
+        seed=rt.HUMANUP_M1_SEED,num_envs=rt.HUMANUP_M1_PPO_ENVS,rollout_len=rt.HUMANUP_M1_PPO_ROLLOUT,
+        episode_horizon=rt.HUMANUP_M1_TIMEOUT,epochs=rt.HUMANUP_M1_PPO_EPOCHS,
+        minibatches=rt.HUMANUP_M1_PPO_MINIBATCHES,microbatches=rt.HUMANUP_M1_PPO_MICROBATCHES,
+        desired_kl=rt.HUMANUP_M1_PPO_KL_TARGET,max_grad_norm=rt.HUMANUP_M1_PPO_MAX_GRAD_NORM,
+        dagger_update_freq=rt.HUMANUP_M1_PPO_DAGGER_FREQ,
+        resume_contract=resume_contract,conditioning_contract=conditioning_contract,
+        early_hold=dict(fallen_fatal_rate_gt=rt.HUMANUP_M1_P2_EARLY_FATAL_RATE,
+            consecutive_unrolls=rt.HUMANUP_M1_P2_EARLY_CONSECUTIVE,
+            early_progress_root_z_m=rt.HUMANUP_M1_P2_EARLY_ROOT_Z,
+            early_progress_head_z_m=rt.HUMANUP_M1_P2_EARLY_HEAD_Z),
+        source_pins=source_pins)
+    if mode in ('plan','check'):
+        plan=dict(schema='IARL_HUMANUP_M1_PPO_P2_PREFLIGHT_1',**common,
+            unrolls=1,transitions=rt.HUMANUP_M1_PPO_ENVS*rt.HUMANUP_M1_PPO_ROLLOUT,
+            preflight_phase=schedule_spec[0],optimizer_updates=0,ppo_updates=0,history_updates=0,
+            training_authorized=False,scientific_recovery=False,
+            scope='P2 bounded 8192x32 CP4 warm-start collector (phase U1_U2_015) + GAE + ratio/mean parity + 1 PPO & 1 DAgger minibatch grad; ZERO optimizer updates')
+        digest=rt.sha(rt.canonical(plan))
+        print('IARL_HUMANUP_M1_P2_PLAN_SHA256='+digest,flush=True)
+        print('IARL_HUMANUP_M1_SCOPE=PPO_P2_PREFLIGHT_CP4_WARMSTART_8192X32_ZERO_OPTIMIZER',flush=True)
+        if mode=='plan':return
+        need(args[5]==digest,'M1_PPO_P2_CHECK_DIGEST')
+        slot=rt.STORAGE/('iarl_humanup_m1_ppo_p2_check_'+digest);slot.mkdir(mode=0o700)
+        rt.record(slot/'plan.json',plan);rt.write(slot/'source_contract.json',source_raw);rt.write(slot/'model.json',model_raw)
+        rt.record(slot/'control_treatment.json',active_treatment);save_npz(slot,'teacher_reset_bank.npz',bank_r5)
+    else:
+        preflight_ev=humanup_m1_ppo_p2_preflight_prior(
+            args[5],p1_ev['archive']['sha256'],r5_ev['archive']['sha256'],rt.sha(model_raw),rt.sha(source_raw))
+        plan=dict(schema='IARL_HUMANUP_M1_PPO_P2_TRAIN_1',**common,
+            prior_preflight=preflight_ev,
+            unrolls=rt.HUMANUP_M1_PPO_UNROLLS,
+            controls_per_lane=rt.HUMANUP_M1_PPO_UNROLLS*rt.HUMANUP_M1_PPO_ROLLOUT,
+            additional_transitions=rt.HUMANUP_M1_PPO_ENVS*rt.HUMANUP_M1_PPO_UNROLLS*rt.HUMANUP_M1_PPO_ROLLOUT,
+            cumulative_transitions=5242880+rt.HUMANUP_M1_PPO_ENVS*rt.HUMANUP_M1_PPO_UNROLLS*rt.HUMANUP_M1_PPO_ROLLOUT,
+            checkpoints=list(rt.HUMANUP_M1_PPO_CHECKPOINTS),
+            additional_ppo_updates=400,additional_history_updates=20,additional_optimizer_updates=420,
+            cumulative_ppo_updates=800,cumulative_history_updates=40,cumulative_optimizer_updates=840,
+            rma_counter_end=42,global_iteration_range=[20,39],
+            optimizer_accounting='CP4 warm-start (400 PPO/20 hist/counter 21) + 20 unrolls (global 20=history+DAgger, 21..39=privileged): +400 PPO / +20 hist = +420 updates -> cumulative 800/40/840, counter 21->42',
+            training_authorized=True,scientific_recovery=False,
+            eval_scope='primary P2 final distribution (fallen 0.25 / standing 0.25) + conditional P1 std comparison (fallen 0.10 / standing 1.0) on same final checkpoint if walltime < 6900s; det + 16 stoch x fallen/standing x privileged/history, 500 controls, 0 optimizer, 0 assistance')
+        digest=rt.sha(rt.canonical(plan))
+        print('IARL_HUMANUP_M1_P2_RUN_SHA256='+digest,flush=True)
+        print('IARL_HUMANUP_M1_SCOPE=PPO_P2_PILOT_CP4_WARMSTART_8192X640_400_PPO_20_HIST_UPDATES',flush=True)
+        if mode=='run-plan':return
+        need(args[6]==digest,'M1_PPO_P2_RUN_DIGEST')
+        slot=rt.STORAGE/('iarl_humanup_m1_ppo_p2_run_'+digest);slot.mkdir(mode=0o700)
+        rt.record(slot/'plan.json',plan);rt.write(slot/'source_contract.json',source_raw);rt.write(slot/'model.json',model_raw)
+        rt.record(slot/'control_treatment.json',active_treatment);save_npz(slot,'teacher_reset_bank.npz',bank_r5)
+
+    status='HOLD_TECHNICAL';warn_records=[]
+    def record_warnings(stage,caught):
+        for w in caught:
+            warn_records.append(dict(stage=stage,category=w.category.__name__,
+                message=str(w.message),filename=str(w.filename),lineno=int(w.lineno)))
+    try:
+        gates_run={**HUMANUP_M1_R2_GATES,'cap_vec':active_binding['caps']}
+        env,_=rt.humanup_m1_native_environment(jax,jp,mjx,m,bank_r5,active_binding,humanup_m1_world_contact,
+            HUMANUP_M1_R2_GATES,r5=True)
+        task=episode(vmap(env),episode_length=rt.HUMANUP_M1_TIMEOUT,action_repeat=1)
+        keys5=humanup_m1_key_bank(jax,jp)
+        with warnings.catch_warnings(record=True) as cw:
+            warnings.simplefilter('always')
+            tpl5=jax.jit(task.reset)(keys5)
+        record_warnings('template_reset',cw)
+        need(np.array_equal(np.asarray(tpl5.info['m1_index']),np.arange(5)),'M1_PPO_P2_TEMPLATE_IDX')
+        fallen_tpl=jax.tree_util.tree_map(lambda x:x[0] if x.ndim and x.shape[0]==5 else x,tpl5)
+        standing_tpl=jax.tree_util.tree_map(lambda x:x[4] if x.ndim and x.shape[0]==5 else x,tpl5)
+        del tpl5;jax.clear_caches()
+
+        # Fresh canonical bank episode boundary at P2 start; curriculum & normalizer warm-started from CP4.
+        n_envs=rt.HUMANUP_M1_PPO_ENVS;r_len=rt.HUMANUP_M1_PPO_ROLLOUT
+        lane_ids=jp.arange(n_envs,dtype=jp.int32)
+        rng_key=cp4_state['rng_key']
+        rng_key,k_init=jax.random.split(rng_key,2)
+        _,init_stand_frac=tr.humanup_m1_curriculum(jp,cp4_state['reg_scale'],cp4_state['term_heights'],cp4_state['control_counter'])
+        init_fallen_draws=jax.random.randint(k_init,(n_envs,),0,4,dtype=jp.int32)
+        init_idx=rt.humanup_m1_reset_indices(jp,lane_ids,init_stand_frac,n_envs,init_fallen_draws)
+        init_stand=init_idx==4
+        init_env=jax.tree_util.tree_map(
+            lambda f,s:jp.where(init_stand.reshape((n_envs,)+(1,)*f.ndim),
+                jp.broadcast_to(s[None],(n_envs,)+s.shape),
+                jp.broadcast_to(f[None],(n_envs,)+f.shape)) if hasattr(f,'ndim') else f,
+            fallen_tpl,standing_tpl)
+        init_env=init_env.replace(info={**init_env.info,'m1_index':init_idx})
+        # Normalize startup obs with restored CP4 stats (0 startup double-count samples).
+        obs_n=tr.humanup_m1_normalize(jp,init_env.obs,cp4_state['norm_mean'],cp4_state['norm_var'])
+        cstate=dict(env_state=init_env,obs_norm=obs_n,
+            norm_mean=cp4_state['norm_mean'],norm_var=cp4_state['norm_var'],norm_count=cp4_state['norm_count'],
+            reg_scale=cp4_state['reg_scale'],term_heights=cp4_state['term_heights'],
+            control_counter=cp4_state['control_counter'],episode_ticks=jp.zeros((n_envs,),jp.int32),
+            bilat_dwell=jp.zeros((n_envs,),jp.int32),rng_key=rng_key)
+        params=cp4_state['params']
+        def param_digest(p):
+            return rt.sha(b''.join(np.asarray(x).tobytes() for x in jax.tree_util.tree_leaves(p)))
+        init_param_sha=param_digest(params)
+        need(init_param_sha==HUMANUP_M1_PPO_P2_CP4_PARAM_SHA,'M1_PPO_P2_RESTORE_PARAM_PARITY')
+        collector=rt.humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,gates_run,
+            num_envs=n_envs,rollout_len=r_len,decoupled=True)
+
+        def build_flat(rollout):
+            valid=jp.ones((r_len,n_envs),jp.bool_)
+            ret,adv,raw_adv=rt.humanup_m1_gae(jp,rollout['reward'],rollout['value'],rollout['next_value'],
+                rollout['done'],rollout['timeout'],valid)
+            flat={k:v.reshape((-1,)+v.shape[2:]) for k,v in rollout.items()}
+            flat.update(returns=ret.reshape(-1),adv=adv.reshape(-1),valid=valid.reshape(-1))
+            return flat,raw_adv
+
+        if mode=='check':
+            status='HOLD_P2_PREFLIGHT_COLLECT'
+            f_s,s_s,ph=rt.humanup_m1_p2_std_scales(0)
+            # Verify deterministic mean equivalence P2 vs P1 at CP4 startup.
+            sm0,_,_,_=rt.humanup_m1_rma_apply_flag(jax,jp,params,obs_n[:64],jp.asarray(False))
+            b1,a1=rt.humanup_m1_condition(jp,init_env.obs[:64],jp.asarray(anchor,jp.float32))
+            b2,am2,_=rt.humanup_m1_condition_decoupled(jp,init_env.obs[:64],jp.asarray(anchor,jp.float32),f_s,s_s)
+            det_mean_err=float(np.max(np.abs(np.asarray((b2+am2*sm0)-(b1+a1*sm0)))))
+            t0=time.monotonic()
+            with warnings.catch_warnings(record=True) as cw:
+                warnings.simplefilter('always')
+                cstate,rollout,telem=collector(cstate,params,jp.asarray(True),
+                    jp.asarray(f_s,jp.float32),jp.asarray(s_s,jp.float32))
+                jax.block_until_ready(rollout['reward'])
+            t_collect=time.monotonic()-t0
+            record_warnings('preflight_collect',cw)
+            flat,raw_adv=build_flat(rollout)
+            del rollout
+            unroll_summary=humanup_m1_summarize_unroll(telem,raw_adv,0,t_collect,n_envs,r_len,joints=active_binding['joints'])
+            # Verify same-actor (history=True) recomputed logp/ratio==1 under decoupled (alpha_mean, alpha_std).
+            h_mean,_,_,_=rt.humanup_m1_rma_apply_flag(jax,jp,params,flat['obs'][:2048],jp.asarray(True))
+            eff_m=flat['condition_bias'][:2048]+flat['condition_alpha_mean'][:2048]*h_mean
+            eff_s=flat['condition_alpha_std'][:2048]*params['std']
+            re_lp,_=rt.humanup_m1_gaussian(jp,eff_m,eff_s,flat['raw'][:2048])
+            same_ratio_err=float(np.max(np.abs(np.exp(np.asarray(re_lp-flat['logp'][:2048]))-1.)))
+            mb_size=(n_envs*r_len)//rt.HUMANUP_M1_PPO_MINIBATCHES
+            idx0=jp.arange(mb_size,dtype=jp.int32)
+            t1=time.monotonic()
+            with warnings.catch_warnings(record=True) as cw:
+                warnings.simplefilter('always')
+                ppo_grad_fn=jax.jit(lambda p,fb,ix:rt.humanup_m1_rma_minibatch_grad(
+                    jax,jp,p,fb,ix,cp4_state['rma_counter'],mode='ppo',microbatches=rt.HUMANUP_M1_PPO_MICROBATCHES))
+                hist_grad_fn=jax.jit(lambda p,fb,ix:rt.humanup_m1_rma_minibatch_grad(
+                    jax,jp,p,fb,ix,cp4_state['rma_counter'],mode='history',microbatches=rt.HUMANUP_M1_PPO_MICROBATCHES))
+                p_loss,p_parts,p_g=ppo_grad_fn(params,flat,idx0)
+                h_loss,h_parts,h_g=hist_grad_fn(params,flat,idx0)
+                jax.block_until_ready(h_loss)
+            t_grad=time.monotonic()-t1
+            record_warnings('preflight_grad',cw)
+            def gnorm(tree):
+                return float(np.sqrt(sum(np.sum(np.asarray(x,dtype=np.float64)**2) for x in jax.tree_util.tree_leaves(tree))))
+            pnorm={k:gnorm(v) for k,v in p_g.items()};hnorm={k:gnorm(v) for k,v in h_g.items()}
+            finite=all(np.isfinite(np.asarray(x)).all() for x in [p_loss,h_loss,
+                *jax.tree_util.tree_leaves(p_g),*jax.tree_util.tree_leaves(h_g),
+                *p_parts.values(),*h_parts.values(),raw_adv])
+            unchanged=(param_digest(params)==init_param_sha)
+            tech=unroll_summary['technical_fault']
+            good=bool(finite and unchanged and not tech and det_mean_err<=1e-6 and same_ratio_err<=1e-5
+                and pnorm['actor']>0 and pnorm['critic']>0 and pnorm['std']>0
+                and pnorm['history']==0 and hnorm['history']>0 and all(hnorm[k]==0 for k in hnorm if k!='history'))
+            est_20=float(rt.HUMANUP_M1_PPO_UNROLLS*(t_collect+10.*t_grad))
+            preflight_report=dict(valid=good,finite=finite,params_unchanged=unchanged,
+                parameter_sha256=init_param_sha,technical_fault=tech,optimizer_updates=0,
+                phase=ph,fallen_std_scale=f_s,standing_std_scale=s_s,
+                det_mean_parity_abs_error=det_mean_err,same_history_ratio_abs_error=same_ratio_err,
+                normalizer_count_start=float(cp4_state['norm_count']),normalizer_count_after=float(cstate['norm_count']),
+                num_envs=n_envs,rollout_len=r_len,transitions=n_envs*r_len,minibatch_size=mb_size,
+                microbatches=rt.HUMANUP_M1_PPO_MICROBATCHES,
+                unroll_wall_s=float(t_collect),grad_wall_s=float(t_grad),
+                sps=float((n_envs*r_len)/max(t_collect,1e-6)),estimated_20_unroll_s=est_20,
+                ppo_loss=float(p_loss) if finite else None,history_loss=float(h_loss) if finite else None,
+                parts={k:float(v) for k,v in p_parts.items()} if finite else {},
+                ppo_grad_norm=pnorm,history_grad_norm=hnorm,
+                unroll_summary=unroll_summary,warning_count=len(warn_records),warning_origins=warn_records[:32])
+            rt.record(slot/'preflight_report.json',preflight_report)
+            status='GO_REVIEW_M1_PPO_P2_TRAINING' if good else ('HOLD_PREFLIGHT_TECHNICAL' if tech else 'HOLD_PREFLIGHT_GRADIENT')
+            rt.record(slot/'complete.json',dict(status=status,plan_sha256=digest,optimizer_updates=0,
+                training_authorized=False,scientific_recovery=False,preflight=preflight_report))
+            print('IARL_HUMANUP_M1_STATUS='+status,flush=True)
+            return
+
+        # mode == 'run': Separately authorized M1-PPO-P2 8192x640 pilot warm-started from CP4.
+        ppo_opt=cp4_state['ppo_opt']
+        hist_opt=cp4_state['hist_opt']
+        rma_counter=cp4_state['rma_counter']
+        opt_key=cp4_state['opt_key']
+        ppo_updates_cum=cp4_state['ppo_updates_start']
+        hist_updates_cum=cp4_state['hist_updates_start']
+        global_start=cp4_state['global_iter_start']
+        ppo_step_jit=jax.jit(lambda p,o,fb,k,c:rt.humanup_m1_ppo_update(jax,jp,p,o,fb,k,c))
+        dag_step_jit=jax.jit(lambda p,o,fb,k,c:rt.humanup_m1_dagger_update(jax,jp,p,o,fb,k,c))
+        unroll_logs=[];checkpoints={};status='HOLD_P2_RUNNING';consec_high_fatal=0
+        t_start=time.monotonic()
+        def pack_checkpoint(u1,name):
+            arrays={}
+            humanup_m1_flatten_pytree('params',params,arrays)
+            humanup_m1_flatten_pytree('ppo_opt',ppo_opt,arrays)
+            humanup_m1_flatten_pytree('hist_opt',hist_opt,arrays)
+            arrays.update(norm_mean=np.asarray(cstate['norm_mean']),norm_var=np.asarray(cstate['norm_var']),
+                norm_count=np.asarray(cstate['norm_count']),reg_scale=np.asarray(cstate['reg_scale']),
+                control_counter=np.asarray(cstate['control_counter']),rma_counter=np.asarray(rma_counter),
+                rng_key=np.asarray(cstate['rng_key']),opt_key=np.asarray(opt_key),
+                unroll=np.asarray(global_start+u1,np.int32),local_unroll=np.asarray(u1,np.int32),
+                ppo_updates=np.asarray(ppo_updates_cum,np.int32),hist_updates=np.asarray(hist_updates_cum,np.int32))
+            return humanup_m1_save_checkpoint(slot,name,arrays)
+
+        for u in range(rt.HUMANUP_M1_PPO_UNROLLS):
+            global_it=global_start+u
+            use_hist=(global_it%rt.HUMANUP_M1_PPO_DAGGER_FREQ==0)
+            f_s,s_s,phase=rt.humanup_m1_p2_std_scales(u)
+            tu0=time.monotonic()
+            with warnings.catch_warnings(record=True) as cw:
+                warnings.simplefilter('always')
+                cstate,rollout,telem=collector(cstate,params,jp.asarray(use_hist),
+                    jp.asarray(f_s,jp.float32),jp.asarray(s_s,jp.float32))
+                jax.block_until_ready(rollout['reward'])
+            t_col=time.monotonic()-tu0
+            record_warnings(f'unroll_{u}_collect',cw)
+            flat,raw_adv=build_flat(rollout)
+            del rollout
+            u_sum=humanup_m1_summarize_unroll(telem,raw_adv,u,t_col,n_envs,r_len,joints=active_binding['joints'])
+            u_sum.update(global_iteration=global_it,phase=phase,fallen_std_scale=f_s,standing_std_scale=s_s)
+            if u_sum['technical_fault'] or not bool(np.isfinite(np.asarray(raw_adv)).all()):
+                unroll_logs.append(u_sum);status='HOLD_PPO_TECHNICAL';break
+            opt_key,k_ppo,k_dag=jax.random.split(opt_key,3)
+            tu1=time.monotonic()
+            with warnings.catch_warnings(record=True) as cw:
+                warnings.simplefilter('always')
+                params,ppo_opt,rma_counter,pm=ppo_step_jit(params,ppo_opt,flat,k_ppo,rma_counter)
+                jax.block_until_ready(pm['loss'])
+                ppo_updates_cum+=int(pm['updates'])
+                hm=None
+                if use_hist:
+                    params,hist_opt,rma_counter,hm=dag_step_jit(params,hist_opt,flat,k_dag,rma_counter)
+                    jax.block_until_ready(hm['hist_loss'])
+                    hist_updates_cum+=int(hm['updates'])
+            t_upd=time.monotonic()-tu1
+            record_warnings(f'unroll_{u}_update',cw)
+            del flat
+            p_finite=all(np.isfinite(np.asarray(x)).all() for x in jax.tree_util.tree_leaves(params))
+            m_finite=all(np.isfinite(np.asarray(v)).all() for v in pm.values()) and (
+                hm is None or all(np.isfinite(np.asarray(v)).all() for v in hm.values()))
+            std_np=np.asarray(params['std'])
+            consec_high_fatal,eh_info=humanup_m1_ppo_p2_early_hold_step(consec_high_fatal,u_sum)
+            u_sum.update(
+                history_actor=use_hist,update_wall_s=float(t_upd),
+                ppo_updates_cum=ppo_updates_cum,hist_updates_cum=hist_updates_cum,
+                rma_counter=int(rma_counter),early_hold=eh_info,
+                ppo_metrics={k:float(v) for k,v in pm.items()},
+                hist_metrics={k:float(v) for k,v in hm.items()} if hm is not None else None,
+                action_std=dict(min=float(std_np.min()),mean=float(std_np.mean()),max=float(std_np.max())),
+                normalizer_count=float(cstate['norm_count']),
+                regularization_scale=float(cstate['reg_scale']),
+                param_sha256=param_digest(params),finite=bool(p_finite and m_finite))
+            unroll_logs.append(u_sum)
+            nf_f=u_sum['fallen']['nonfatal'];nf_s=u_sum['standing']['nonfatal']
+            print(f'IARL_M1_P2_UNROLL {u+1}/{rt.HUMANUP_M1_PPO_UNROLLS} g={global_it} ph={phase} '
+                  f'ppo={ppo_updates_cum} hist={hist_updates_cum} sps={u_sum["sps"]:.0f} '
+                  f'f_fat={u_sum["fallen"]["fatal_rate"]*100:.2f}% f_nfrz={nf_f["max_root_z"]:.3f} '
+                  f's_len={u_sum["standing"]["mean_done_ep_len"] or 0:.1f} '
+                  f'lr={float(pm["lr_after"]):.2e} kl={float(pm["kl_mean"]):.4f}',flush=True)
+            if not (p_finite and m_finite):
+                status='HOLD_PPO_NONFINITE';break
+            u1=u+1
+            if u1 in rt.HUMANUP_M1_PPO_CHECKPOINTS:
+                cp_idx=rt.HUMANUP_M1_PPO_CHECKPOINTS.index(u1)+1
+                cum_ctrl=640+u1*r_len;cum_trans=5242880+u1*r_len*n_envs
+                cp_name=f'p2_cp{cp_idx}_{cum_ctrl:04d}_{cum_trans}.npz'
+                checkpoints[f'P2_CP{cp_idx}']=dict(file=cp_name,local_unroll=u1,global_unroll=global_start+u1,
+                    controls_per_lane_cum=cum_ctrl,transitions_cum=cum_trans,
+                    ppo_updates_cum=ppo_updates_cum,hist_updates_cum=hist_updates_cum,
+                    param_sha256=u_sum['param_sha256'],receipt=pack_checkpoint(u1,cp_name))
+            if eh_info['should_hold']:
+                if u1 not in rt.HUMANUP_M1_PPO_CHECKPOINTS:
+                    eh_name=f'p2_early_hold_u{u1:02d}.npz'
+                    checkpoints['P2_EARLY_HOLD']=dict(file=eh_name,local_unroll=u1,global_unroll=global_start+u1,
+                        param_sha256=u_sum['param_sha256'],receipt=pack_checkpoint(u1,eh_name))
+                status='HOLD_P2_EARLY_HIGH_FATAL_NO_PROGRESS';break
+        else:
+            es=cstate['env_state']
+            resume_arrays=dict(
+                qpos=np.asarray(es.data.qpos),qvel=np.asarray(es.data.qvel),ctrl=np.asarray(es.data.ctrl),
+                time=np.asarray(es.data.time),m1_tick=np.asarray(es.info['m1_tick']),
+                m1_index=np.asarray(es.info['m1_index']),m1_history=np.asarray(es.info['m1_history']),
+                m1_raw=np.asarray(es.info['m1_raw']),m1_clipped=np.asarray(es.info['m1_clipped']),
+                m1_last_qd=np.asarray(es.info['m1_last_qd']),m1_last_force=np.asarray(es.info['m1_last_force']),
+                m1_last_height=np.asarray(es.info['m1_last_height']),m1_last_torque=np.asarray(es.info['m1_last_torque']),
+                m1_chatter_run=np.asarray(es.info['m1_chatter_run']),episode_steps=np.asarray(es.info['steps']),
+                episode_ticks=np.asarray(cstate['episode_ticks']),bilat_dwell=np.asarray(cstate['bilat_dwell']),
+                term_heights=np.asarray(cstate['term_heights']),
+                control_counter=np.asarray(cstate['control_counter']),reg_scale=np.asarray(cstate['reg_scale']),
+                rng_key=np.asarray(cstate['rng_key']))
+            resume_receipt=humanup_m1_save_checkpoint(slot,'p2_collector_state_resume.npz',resume_arrays)
+            del collector;jax.clear_caches()
+            # Primary independent evaluation under final P2 distribution (0.25 / 0.25).
+            eval_p2=rt.humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params,
+                cstate['norm_mean'],cstate['norm_var'],HUMANUP_M1_R2_GATES,
+                fallen_std_scale=.25,standing_std_scale=rt.HUMANUP_M1_P2_STANDING_STD_SCALE)
+            rt.record(slot/'eval_report.json',eval_p2)
+            # Conditional secondary comparison under P1 std conditioning (0.10 / 1.0) on same checkpoint.
+            eval_p1_std=None
+            if (time.monotonic()-t_start)<6900.:
+                jax.clear_caches()
+                eval_p1_std=rt.humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params,
+                    cstate['norm_mean'],cstate['norm_var'],HUMANUP_M1_R2_GATES)
+                rt.record(slot/'eval_report_p1_std.json',eval_p1_std)
+            status,gate_summary=humanup_m1_ppo_p2_eval_status(eval_p2)
+            rt.record(slot/'training_metrics.json',dict(unrolls=unroll_logs,checkpoints=checkpoints,
+                collector_resume=resume_receipt,decision_gates=gate_summary,
+                normalizer_count_start=float(cp4_state['norm_count']),normalizer_count_end=float(cstate['norm_count']),
+                total_wall_s=float(time.monotonic()-t_start),
+                warning_count=len(warn_records),warning_origins=warn_records[:64]))
+            rt.record(slot/'complete.json',dict(status=status,plan_sha256=digest,
+                additional_ppo_updates=ppo_updates_cum-cp4_state['ppo_updates_start'],
+                additional_history_updates=hist_updates_cum-cp4_state['hist_updates_start'],
+                additional_optimizer_updates=(ppo_updates_cum-cp4_state['ppo_updates_start'])+(hist_updates_cum-cp4_state['hist_updates_start']),
+                cumulative_ppo_updates=ppo_updates_cum,cumulative_history_updates=hist_updates_cum,
+                cumulative_optimizer_updates=ppo_updates_cum+hist_updates_cum,
+                rma_counter=int(rma_counter),
+                additional_transitions=len(unroll_logs)*n_envs*r_len,
+                cumulative_transitions=5242880+len(unroll_logs)*n_envs*r_len,
+                normalizer_count_start=float(cp4_state['norm_count']),normalizer_count_end=float(cstate['norm_count']),
+                checkpoints=checkpoints,collector_resume=resume_receipt,decision_gates=gate_summary,
+                eval_summary={k:{kk:vv for kk,vv in v.items() if kk!='episodes'} for k,v in eval_p2.items()},
+                eval_p1_std_summary=({k:{kk:vv for kk,vv in v.items() if kk!='episodes'} for k,v in eval_p1_std.items()} if eval_p1_std is not None else None),
+                training_authorized=True,scientific_recovery=False,
+                unique_reset_states=2,warning_count=len(warn_records)))
+            print('IARL_HUMANUP_M1_STATUS='+status,flush=True)
+            return
+        # Early HOLD or technical stop inside training loop
+        rt.record(slot/'training_metrics.json',dict(unrolls=unroll_logs,checkpoints=checkpoints,
+            normalizer_count_start=float(cp4_state['norm_count']),normalizer_count_end=float(cstate['norm_count']),
+            total_wall_s=float(time.monotonic()-t_start),warning_count=len(warn_records),warning_origins=warn_records[:64]))
+        rt.record(slot/'complete.json',dict(status=status,plan_sha256=digest,
+            additional_ppo_updates=ppo_updates_cum-cp4_state['ppo_updates_start'],
+            additional_history_updates=hist_updates_cum-cp4_state['hist_updates_start'],
+            additional_optimizer_updates=(ppo_updates_cum-cp4_state['ppo_updates_start'])+(hist_updates_cum-cp4_state['hist_updates_start']),
+            cumulative_ppo_updates=ppo_updates_cum,cumulative_history_updates=hist_updates_cum,
+            cumulative_optimizer_updates=ppo_updates_cum+hist_updates_cum,
+            rma_counter=int(rma_counter),
+            additional_transitions=len(unroll_logs)*n_envs*r_len,
+            cumulative_transitions=5242880+len(unroll_logs)*n_envs*r_len,
+            normalizer_count_start=float(cp4_state['norm_count']),normalizer_count_end=float(cstate['norm_count']),
+            checkpoints=checkpoints,training_authorized=True,scientific_recovery=False,warning_count=len(warn_records)))
+        print('IARL_HUMANUP_M1_STATUS='+status,flush=True)
+    except Exception as exc:
+        rt.record(slot/'complete.json',dict(status='HOLD_TECHNICAL',stage=status,error=type(exc).__name__,
+            detail=str(exc)[:512],plan_sha256=digest,optimizer_updates=0,
+            training_authorized=(mode=='run'),scientific_recovery=False,warning_count=len(warn_records)))
+        raise
+
 if __name__=='__main__':
     if len(sys.argv)>1 and sys.argv[1]=='--humanup-m1-review':humanup_m1_review(sys.argv[2:])
+    elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-ppo-p2-plan','--humanup-m1-ppo-p2-check','--humanup-m1-ppo-p2-run-plan','--humanup-m1-ppo-p2-run'):
+        humanup_m1_ppo_p2(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-ppo-p2-',''))
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-ppo-p1-plan','--humanup-m1-ppo-p1-check','--humanup-m1-ppo-p1-run-plan','--humanup-m1-ppo-p1-run'):
         humanup_m1_ppo_p1(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-ppo-p1-',''))
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-r5-plan','--humanup-m1-r5-check'):humanup_m1_native(sys.argv[2:],check=sys.argv[1]=='--humanup-m1-r5-check',r5=True)
