@@ -1861,3 +1861,7 @@ P0: retained R42 baseline and action pins; 122 local regression tests discovered
 
 ## IARL MASTER DIRECTIVE v2.6.23-V1 — Source-backed full recovery (2026-12-19 ICT; Owner direction)
 P0: static check implementation + host tests complete; actual CP3 model receipt and official reference pending. P1: source-faithful isolated teacher training (published reference or HumanUP Stage I fallback); pending P0, no SGD. P2: teacher qualification and Berkeley DAgger; pending P1, no SGD. No repeated B3 controller experiments; edit-first and minimal admission. Roll back opt-in CLI and new policy by reverting this change series; preserve earlier history.
+
+
+## HumanUP P0 lab receipt review — 2026-12-19 ICT
+P0 actual lab model static receipt received, reviewed and accepted for static geometry/ABI only. Joint-frame and torque-limit reconciliation offline complete (five matching compiled-array SHA256s). Official motion reference and source order pending; no separate model reruns. P1 training HOLD until reference admission and owner scope; P2 pending. No changes to implementation, model or prior evidence.
