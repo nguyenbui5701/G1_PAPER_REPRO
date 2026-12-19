@@ -2400,7 +2400,56 @@ def humanup_p1_retained(slot):
     return plan,admission,payload
 
 
-def humanup_ppo(args,*,run=False):
+HUMANUP_FAILED_PPO_DIGEST='6dc50516c8deadd21a2f2f5610728c4aa5fd1200142484da544a394fdcf41abc'
+HUMANUP_FAILED_PPO_ARCHIVE='cf24ab370bbeea23fe6945c4773f4f28731794b57d633d3c3477719d18a4ea49'
+
+
+def humanup_ppo_retained(slot):
+    """Read only the two durable milestones; the third progress is not a checkpoint."""
+    pins={
+        'plan.json':(21700,HUMANUP_FAILED_PPO_DIGEST),
+        'checkpoint_001310720.json':(519,'6afa0965c88a623d9443ec686b61bebd2dce1b980afd498ccb7da098d61ed316'),
+        'checkpoint_002621440.json':(519,'2432be8c289e366e3d13352f26b7370b4e86c062658eab385ffb4571980b2a2a'),
+        'training_progress_000000000.json':(9060,'f8c5c5bc41a4572a7a7726d727402e214fda1527cbf5e2d9920ebec6932f4b88'),
+        'training_progress_001310720.json':(10579,'78a0fc0e38ea462a04f4f14881e39de8aff5a582f3ca45c02db2d58d43ceea45'),
+        'training_progress_002621440.json':(10635,'89b700d6dac162dd7d9f26c02ba1c46780747016d4760f8a6e7c260f356f167f'),
+        'training_progress_003932160.json':(10671,'228b3ccef3f26b1a437369a5f9ad721f88cb36539fc552971a6061266eeb866b'),
+        'humanup_learning_curve_001310720.json':(2304,'522fcb6d403d38d28dfb367ae514fc5fb3863e24b32bf98fe69937f583d3331e'),
+        'humanup_learning_curve_002621440.json':(4643,'886c3bc0f6e316cf713181fb2d8e2087110cf8a8d0cacf5e40fffe9b3d263549'),
+        'humanup_learning_curve.json':(4643,'886c3bc0f6e316cf713181fb2d8e2087110cf8a8d0cacf5e40fffe9b3d263549'),
+    }
+    pins={n:dict(bytes=z[0],sha256=z[1]) for n,z in pins.items()}
+    payload={n:rt.read_pinned(slot/n,pin) for n,pin in pins.items()}
+    old=json.loads(payload.pop('plan.json'))
+    failed=payload.pop('training_progress_003932160.json')
+    rows=[]
+    for i,step in enumerate((1310720,2621440),1):
+        row=json.loads(payload['checkpoint_%09d.json'%step])
+        need(row['steps']==row['new_training_steps']==step and row['adam']==200*i and
+             row['normalizer_count']==float(old['recovery_parent']['normalizer_count'])+step and
+             not row['reset_boundary'] and not row['exact_resume_supported'] and
+             row['checkpoint_kind']=='policy_optimizer_rng_snapshot_without_collector',
+             'HUMANUP_RETAINED_PPO_COUNTER')
+        for key in ('policy','fullstate'):
+            pin=row[key];name=key+'_%09d.msgpack'%step
+            need(pin['name']==name,'HUMANUP_RETAINED_PPO_NAME')
+            payload[name]=rt.read_pinned(slot/name,pin)
+        rows.append(row)
+    curve=json.loads(payload['humanup_learning_curve.json'])
+    need([r['steps'] for r in curve]==[1310720,2621440] and
+         [r['adam'] for r in curve]==[200,400] and
+         json.loads(failed)['step']==3932160 and
+         not (slot/'fullstate_003932160.msgpack').exists() and
+         not (slot/'checkpoint_003932160.json').exists(),'HUMANUP_RETAINED_PPO_BOUNDARY')
+    # The colliding path must still be the immutable original locomotion parent.
+    parent=old['recovery_parent']['policy']
+    need(parent['name']=='policy_003932160.msgpack','HUMANUP_RETAINED_COLLISION_NAME')
+    rt.read_pinned(slot/parent['name'],parent)
+    payload['prior_failed_progress_003932160.json']=failed
+    return old,rows,payload,pins
+
+
+def humanup_ppo(args,*,run=False,resume=False):
     """Single owner-digest bounded PPO, using the existing recovery trainer."""
     from m463_push_ppo_train import ssrpc_bootstrap_identity
     need(len(args)==(2 if run else 1),'HUMANUP_PPO_USAGE: REFERENCE.json [OWNER_DIGEST]')
@@ -2430,29 +2479,49 @@ def humanup_ppo(args,*,run=False):
         optimizer_initialization='fresh Adam; exact CP3 actor, critic and observation normalizer',
         evaluation_scope='development only; same four supine poses, fresh randomization; independent evaluation after pilot',
         reward_scope='same native-admitted HumanUP P1; no new reward or head termination')
+    if resume:
+        old,rows,resume_payload,pins=humanup_ppo_retained(rt.STORAGE/('iarl_humanup_ppo_'+HUMANUP_FAILED_PPO_DIGEST))
+        # Compare all physical, reward and model/config contracts (only the schedule changes).
+        for key in ('bootstrap','reference','humanup_admission','humanup_training_generator',
+                    'cp3_pd','recovery_parent','parent_config','train_seed','entropy_cost','episode_length'):
+            need(old[key]==plan[key],'HUMANUP_RESUME_CONTRACT_'+key)
+        plan.update(humanup_resume=dict(prior_plan_sha256=HUMANUP_FAILED_PPO_DIGEST,
+            prior_archive_sha256=HUMANUP_FAILED_PPO_ARCHIVE,
+            checkpoint=rows[-1],retained_checkpoints=rows,retained_receipts=pins,
+            segment_controls_per_lane=640,segment_steps=5242880,segment_adam_updates=800,
+            collector_restart_count=1,exact_resume_supported=False,
+            discarded_steps=1310720,discarded_adam_updates=200),
+            optimizer_initialization='restore CP2 policy, critic, normalizer, Adam and RNG; collector resets once',
+            checkpoint_rollouts=[5,10,15,20,25,30],expected_adam_updates=1200)
+        plan['task'].update(proposed_rollouts_per_stage=30,proposed_steps_per_stage=7864320)
     digest=rt.sha(rt.canonical(plan))
     print('IARL_HUMANUP_PPO_PLAN_SHA256='+digest,flush=True)
-    print('IARL_HUMANUP_PPO_SCOPE=8192x32x20=5242880_TRANSITIONS_800_ADAM_500_EPISODE_CONTROLS',flush=True)
+    print('IARL_HUMANUP_PPO_SCOPE=8192x32x20=5242880_NEW_TRANSITIONS_800_NEW_ADAM_500_EPISODE_CONTROLS',flush=True)
+    if resume:print('IARL_HUMANUP_PPO_RESUME=2621440_RETAINED_400_ADAM_7864320_FINAL_1200_ADAM_COLLECTOR_RESTART',flush=True)
     if not run:return
     need(args[1]==digest,'HUMANUP_PPO_OWNER_DIGEST')
     need(shutil.disk_usage(rt.STORAGE).free>=plan['resource_reserve_bytes'],'HUMANUP_PPO_FREE_SPACE')
     slot=rt.STORAGE/('iarl_humanup_ppo_'+digest);slot.mkdir(mode=0o700)
     rt.record(slot/'plan.json',plan)
     rt.record(slot/'worker.json',dict(digest=digest,training_authorized=True,pid=os.getpid(),
-        new_training_steps_cap=5242880,expected_adam_updates=800))
+        new_training_steps_cap=5242880,new_adam_updates_cap=800,expected_adam_updates=plan['expected_adam_updates']))
     print('IARL_HUMANUP_PPO_SLOT='+str(slot),flush=True)
     rt.write(slot/'humanup_p1_check.json',rt.read_pinned(retained/'humanup_p1_check.json',HUMANUP_P1_REPORT))
     rt.write(slot/'supine_bank.json',payload['supine_bank.json'])
     rt.write(slot/'humanup_reference.json',raw)
     name=admission['parent']['name']
-    rt.write(slot/name,payload[name])
+    parent=slot/'parent';parent.mkdir(mode=0o700)
+    rt.write(parent/name,payload[name])
+    if resume:
+        for filename,data in resume_payload.items():rt.write(slot/filename,data)
+    rt.humanup_checkpoint_namespace(slot,parent/name,plan)
     api=rt.prepare_native(plan)
-    rt.train_recovery(api,slot,dict(plan,humanup_owner_authorized=True,recovery_parent_slot=str(slot)))
+    rt.train_recovery(api,slot,dict(plan,humanup_owner_authorized=True,recovery_parent_slot=str(parent)))
 
 
 if __name__=='__main__':
     if len(sys.argv)>1 and sys.argv[1] in ('--humanup-p1-plan','--humanup-p1-check'):humanup_p1(sys.argv[2:],check=sys.argv[1]=='--humanup-p1-check')
-    elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-ppo-plan','--humanup-ppo-run'):humanup_ppo(sys.argv[2:],run=sys.argv[1]=='--humanup-ppo-run')
+    elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-ppo-plan','--humanup-ppo-run','--humanup-ppo-resume-plan','--humanup-ppo-resume-run'):humanup_ppo(sys.argv[2:],run=sys.argv[1].endswith('-run'),resume='-resume-' in sys.argv[1])
     elif len(sys.argv)>1 and sys.argv[1]=='--humanup-reference':humanup_reference_export(sys.argv[2:])
     elif len(sys.argv)>1 and sys.argv[1]=='--humanup-p0':humanup_p0(sys.argv[2:])
     elif len(sys.argv)>1 and sys.argv[1] in ('--plan-r4','--check-r4','--plan-r4-r2','--check-r4-r2','--plan-r5','--check-r5','--plan-r4-r3','--check-r4-r3'):r4_main(sys.argv[1:])
