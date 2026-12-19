@@ -1908,4 +1908,73 @@ class HumanUPM1R42AdmissionTest(unittest.TestCase):
             self.assertEqual(steps,[])
 
 
+class HumanUPM1R43AdmissionTest(unittest.TestCase):
+    prior=HumanUPM1R42AdmissionTest.prior
+    def retained(self):
+        paths,r,c,e,seed,a=self.prior()
+        f=os.environ.get('HUMANUP_M1_R42_ARCHIVE')
+        if not f:self.skipTest('exact M1-R4-R2 archive required')
+        return f,r,c,e,seed,a
+
+    def test_r43_exact_warmup_fork_and_source_treatment(self):
+        f,r,c,e,seed,a=self.retained()
+        ev,bank,start,anchor,action=b.humanup_m1_r43_prior(f,r,c,e,seed,a)
+        self.assertEqual(len(ev['members']),19)
+        self.assertEqual(len(start),105)
+        self.assertEqual(ev['prior_chatter_peak'],8)
+        np.testing.assert_array_equal(anchor,a.astype(np.float32))
+        self.assertFalse(np.array_equal(action,anchor))
+        m=r[2];effective,treatment=b.humanup_m1_r43_treatment(m)
+        self.assertEqual(treatment['indices'],[17,21])
+        self.assertEqual([i for i,(x,y) in enumerate(zip(m['kd'],effective['kd'])) if x!=y],[17,21])
+        self.assertEqual([effective['kd'][i] for i in (17,21)],[5.,5.])
+        self.assertEqual([m['kd'][i] for i in (17,21)],[10.,10.])
+        self.assertEqual({k:v for k,v in m.items() if k!='kd'},{k:v for k,v in effective.items() if k!='kd'})
+        with tempfile.TemporaryDirectory() as tmp:
+            altered=bytearray(Path(f).read_bytes());altered[-10]^=1
+            p=Path(tmp)/'changed.tar.gz';p.write_bytes(altered)
+            with self.assertRaisesRegex(RuntimeError,'M1_R43_PRIOR_HASH'):b.humanup_m1_r43_prior(p,r,c,e,seed,a)
+        with self.assertRaisesRegex(RuntimeError,'M1_R43_SOURCE_GAINS'):
+            b.humanup_m1_r43_treatment(effective)
+
+    def test_r43_proxy_and_conditional_cpu_clock(self):
+        from unittest import mock
+        f,r,c,e,seed,a=self.retained();_,_,start,_,action=b.humanup_m1_r43_prior(f,r,c,e,seed,a)
+        m=r[2];eff,_=b.humanup_m1_r43_treatment(m);model=SimpleNamespace(nv=29,opt=SimpleNamespace(timestep=.001),dof_damping=np.zeros(29))
+        mj=SimpleNamespace(mj_fullM=lambda _,mass,qM:mass.__setitem__(slice(None),np.diag(np.ones(29)*.004)))
+        proxy=b.humanup_m1_damping_proxy(mj,model,SimpleNamespace(qM=None),m,details=True)
+        corrected=b.humanup_m1_damping_proxy(mj,model,SimpleNamespace(qM=None),eff,details=True)
+        joint='right_shoulder_yaw_joint'
+        self.assertAlmostEqual(proxy['actuators'][joint]['dt_damping_over_inertia'],2.5)
+        self.assertAlmostEqual(corrected['actuators'][joint]['dt_damping_over_inertia'],1.25)
+        clocks=[]
+        def data(_):return SimpleNamespace(qpos=np.zeros(30),qvel=np.zeros(29),ctrl=np.zeros(23),qacc=np.zeros(29),time=0.)
+        def step(model,d):clocks.append(model.opt.timestep);d.time+=model.opt.timestep
+        def measure(*args,**kwargs):return dict(strict=True,finite=True,root_speed=0.,ground_gap_m=0.,joint_excess_rad=0.)
+        mj=SimpleNamespace(MjData=data,mj_forward=lambda *_:None,mj_step=step)
+        for chatter in (False,True):
+            clocks.clear()
+            def run(*args):return np.full(23,8 if chatter and model.opt.timestep==.001 else 0)
+            with tempfile.TemporaryDirectory() as tmp,mock.patch.object(b,'humanup_m1_cpu_measure',side_effect=measure),mock.patch.object(b.tr,'humanup_m1_chatter_update',side_effect=run):
+                report=b.humanup_m1_r43_cpu_clock_probe(mj,model,m,start,action,Path(tmp))
+                self.assertFalse(report['admission']);self.assertEqual(report['optimizer_updates'],0)
+                self.assertEqual(clocks,[.001]+[.0005]*40 if chatter else [.001]*20)
+                self.assertEqual(report['arms'][0]['outcome'],'CHATTER' if chatter else 'PASS')
+                self.assertEqual(model.opt.timestep,.001)
+        with tempfile.TemporaryDirectory() as tmp,mock.patch.object(b,'humanup_m1_cpu_measure',side_effect=RuntimeError('mock')):
+            with self.assertRaisesRegex(RuntimeError,'mock'):b.humanup_m1_r43_cpu_clock_probe(mj,model,m,start,action,Path(tmp))
+            self.assertEqual(model.opt.timestep,.001)
+
+    def test_r43_matched_reset_rejects_before_step(self):
+        from unittest import mock
+        f,r,c,e,seed,a=self.retained();_,bank,start,anchor,action=b.humanup_m1_r43_prior(f,r,c,e,seed,a)
+        changed={**start,'qvel':start['qvel']+1.}
+        jax=SimpleNamespace(jit=lambda fn:fn)
+        task=SimpleNamespace(reset=lambda _:None,step=mock.Mock())
+        with tempfile.TemporaryDirectory() as tmp,mock.patch.object(b,'humanup_m1_key_bank',return_value=np.zeros((5,2))),mock.patch.object(b,'humanup_m1_state_trace',return_value=changed):
+            with self.assertRaisesRegex(RuntimeError,'M1_R43_MATCHED_RESET_DRIFT'):
+                b.humanup_m1_r3_probe(jax,np,task,bank,anchor,r[-1],r[2],Path(tmp),r4=True,expected_start=start,expected_c=action)
+            task.step.assert_not_called()
+
+
 if __name__=='__main__':unittest.main()
