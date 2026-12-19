@@ -1782,3 +1782,7 @@ Extend existing r2_run/r4_main and authenticated reader, opt-in CLI only. Preser
 
 ## IARL MASTER DIRECTIVE v2.6.23-V1 — Source-backed full recovery (2026-12-19 ICT; Owner direction)
 Owner-approved directive changes active research route to HumanUP source-backed teacher and Berkeley DAgger, replaces next B3 hand-designed controller work; edit-first and decision-changing checks only. New opt-in `--humanup-p0` route in existing stage_b_contact.py, mapping tests in test_stage_b_contact.py. Original routes, model, reward, PD, physics, checkpoint, and runtime authorization ABI unchanged. Source 5aa50b74cc7f20f9178b08646a1bb1dd1198ef2e; tests 13eecb7e079d62526052ba561e07ef24b5bb400d.
+
+
+## HumanUP P0 lab receipt review — 2026-12-19 ICT
+Retained HumanUP P0 lab result and independently reconciled exact pinned URDF/MJCF frames, force ranges and compiled array hashes. Documentation only; no source/reward/PD/physics changes, no new runtime authority. Static model admission accepted; reference payload pending.
