@@ -1530,5 +1530,113 @@ class TerrainRecoveryTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'R4_TEMPLATE_BINDING'):directional_report(a,horizon=h,spec=spec)
 
 
+
+class HumanUPM1KernelsTest(unittest.TestCase):
+    def setUp(self):
+        from . import terrain_recovery as tr
+        self.tr=tr
+        self.names=tr.HUMANUP_JOINTS[:19]+tr.HUMANUP_WRISTS[:3]+tr.HUMANUP_JOINTS[19:]+tr.HUMANUP_WRISTS[3:]
+        self.bounds=np.tile([-7.,7.],(29,1))
+        self.abi=tr.humanup_m1_actuator_contract(self.names,self.bounds,self.bounds)
+
+    def test_action_scale_clip_and_wrist(self):
+        tr=self.tr;a=np.zeros(23);a[[0,19,22]]=[20,-20,6]
+        d=tr.humanup_m1_action(np,a,**{k:self.abi[k] for k in ('default','ids','low','high')})
+        np.testing.assert_array_equal(d['raw'],a)
+        np.testing.assert_array_equal(d['clipped'][[0,19,22]],[10,-10,6])
+        np.testing.assert_allclose(d['target'][self.abi['ids']][[0,19,22]],[4.9,-5,3],atol=1e-7)
+        np.testing.assert_array_equal(d['target'][self.abi['wrists']],0.)
+        self.assertEqual(np.max(d['clamp_excess']),0.)
+        limits=np.tile([-1.,1.],(29,1))
+        abi=tr.humanup_m1_actuator_contract(self.names,self.bounds,limits)
+        bounded=tr.humanup_m1_action(np,a,**{k:abi[k] for k in ('default','ids','low','high')})
+        self.assertAlmostEqual(float(bounded['clamp_excess'][abi['ids'][19]]),4.)
+        with self.assertRaisesRegex(ValueError,'M1_JOINT_NAMES'):
+            tr.humanup_m1_actuator_contract(self.names[:-1]+(self.names[0],),self.bounds,self.bounds)
+
+    def test_source_pd_substep_oracle(self):
+        q=np.zeros(23);target=np.full(23,1.);qd=np.full(23,.5)
+        kp=np.full(23,150.);kd=np.full(23,5.);cap=np.full(23,70.4)
+        tau,raw=self.tr.humanup_m1_pd_torque(np,target,q,qd,kp,kd,cap)
+        np.testing.assert_array_equal(raw,147.5)
+        np.testing.assert_array_equal(tau,70.4)
+        tau,_=self.tr.humanup_m1_pd_torque(np,-target,q,qd,kp,kd,cap)
+        np.testing.assert_array_equal(tau,-70.4)
+
+    def test_old_history_and_nominal_observation(self):
+        tr=self.tr;d=self.abi['default'];ids=self.abi['ids']
+        args=dict(gyro=np.asarray([4.,-8.,12.]),quaternion_wxyz=np.array([np.sqrt(.5),np.sqrt(.5),0.,0.]),
+                  q=d+np.arange(29),qd=np.full(29,20.),default=d,ids=ids,raw_action=np.full(23,21.))
+        h=np.zeros((10,74))
+        obs,h0=tr.humanup_m1_observation(np,**args,history=h,tick=0)
+        self.assertEqual(obs.shape,(868,));np.testing.assert_allclose(obs[:5],[1,-2,3,np.pi/2,0])
+        np.testing.assert_array_equal(obs[5:28],ids);np.testing.assert_array_equal(obs[28:51],1.)
+        np.testing.assert_array_equal(obs[51:74],21.);np.testing.assert_array_equal(obs[74:],0.)
+        np.testing.assert_array_equal(h0,np.tile(obs[:74],(10,1)))
+        args['raw_action']=np.full(23,111.)
+        obs1,h1=tr.humanup_m1_observation(np,**args,history=h0,tick=1)
+        np.testing.assert_array_equal(obs1[51:74],100.);np.testing.assert_array_equal(obs1[128:],h0.ravel())
+        np.testing.assert_array_equal(h1[:,51:],111.)
+        args['raw_action']=np.full(23,9.)
+        obs2,h2=tr.humanup_m1_observation(np,**args,history=h1,tick=2)
+        np.testing.assert_array_equal(obs2[128:].reshape(10,74)[:,51:],100.)
+        np.testing.assert_array_equal(h2[:-1],h1[1:]);np.testing.assert_array_equal(h2[-1,51:],9.)
+
+    def test_source_running_moments(self):
+        tr=self.tr;a=np.stack((np.ones(868),np.full(868,3.)))
+        mean,var,count=tr.humanup_m1_moments(np,np.zeros(868),np.ones(868),1.,a)
+        self.assertEqual(count,3.);np.testing.assert_allclose(mean,4/3)
+        # Batch variance=2 (unbiased), source count starts at one, mean=0 var=1
+        np.testing.assert_allclose(var,(1+4+8/3)/3)
+        np.testing.assert_array_equal(tr.humanup_m1_normalize(np,np.full(868,100.),mean,var),5.)
+        with self.assertRaisesRegex(ValueError,'M1_MOMENT_ABI'):
+            tr.humanup_m1_moments(np,mean,var,count,a[:1])
+
+    def reward_args(self):
+        q=np.asarray(self.tr.HUMANUP_M1_DEFAULT)
+        return dict(q=q,qd=np.zeros(23),last_qd=np.zeros(23),tau=np.zeros(23),
+            limits=np.tile([-2.,2.],(23,1)),torque_limits=np.full(23,100.),default=q.copy(),
+            action=np.zeros(23),last_action=np.zeros(23),base_z=.728,last_base_z=.7,head_z=1.3,
+            gravity=np.array([0.,0.,-1.]),base_linear=np.zeros(3),base_angular=np.zeros(3),
+            feet_xyz=np.array([[0.,0.,.05],[0.,.3,.05]]),feet_gravity=np.array([[0,0,-1.],[0,0,-1.]]),
+            feet_velocity=np.zeros((2,3)),feet_force=np.array([[0,0,100.],[0,0,100.]]),
+            last_feet_force=np.zeros((2,3)),regularization=1.,fatal=False)
+
+    def test_reward_standing_formula_and_terminal(self):
+        tr=self.tr;args=self.reward_args()
+        r,raw,w=tr.humanup_m1_reward(np,**args)
+        expected=.02*(5*np.expm1(.728)+5*np.expm1(1.3)+1+1+2.5+.25*np.e+2.5*np.exp(-.5)+2)
+        self.assertEqual(len(raw),24);self.assertAlmostEqual(r,expected);self.assertAlmostEqual(sum(w.values()),r)
+        args['fatal']=True
+        rr,_,ww=tr.humanup_m1_reward(np,**args)
+        self.assertAlmostEqual(rr-r,-10.);self.assertEqual(ww['termination'],-10.)
+
+    def test_reward_source_terms_not_joint_tracking(self):
+        tr=self.tr;args=self.reward_args();args['head_z']=.8
+        args['q']=args['q'].copy();args['q'][0]=2.1;args['qd'][0]=1.;args['tau'][0]=100.
+        args['action'][1]=2.;args['action'][7]=-2.
+        args['feet_velocity'][0,:2]=[3.,4.];args['feet_force'][1]=[0.,0.,0.]
+        args['regularization']=1.5
+        _,raw,w=tr.humanup_m1_reward(np,**args)
+        self.assertEqual(raw['dof_error'],0.);self.assertEqual(raw['soft_symmetry_body'],0.)
+        self.assertEqual(raw['stand_on_feet'],0.);self.assertAlmostEqual(raw['foot_slip'],np.sqrt(5.))
+        self.assertAlmostEqual(raw['dof_pos_limits'],.2);self.assertAlmostEqual(raw['dof_torque_limits'],.05)
+        self.assertEqual(raw['dof_acc'],2500.);self.assertAlmostEqual(w['dof_vel'],-.000003)
+        self.assertAlmostEqual(w['dof_acc'],-.000005);self.assertAlmostEqual(w['energy'],-.0002)
+        args['action'][12]=1.;args['head_z']=1.2
+        _,raw,_=tr.humanup_m1_reward(np,**args)
+        self.assertEqual(raw['soft_symmetry_waist'],0.);self.assertGreater(raw['dof_error'],0.)
+
+    def test_clock_and_curriculum(self):
+        tr=self.tr
+        for tick,physical,done,timeout in [(499,False,False,False),(500,False,True,True),(500,True,True,False)]:
+            result=tr.humanup_m1_terminal(np,root_height=.3,root_linear=np.zeros(3),tick=tick,physical_fault=physical)
+            self.assertEqual(bool(result['done']),done);self.assertEqual(bool(result['timeout']),timeout)
+        self.assertTrue(tr.humanup_m1_terminal(np,root_height=.3,root_linear=np.array([2.51,0,0]),tick=1,physical_fault=False)['fatal'])
+        self.assertEqual(tr.humanup_m1_curriculum(np,1.,np.zeros(4),0),(.9999,.2))
+        self.assertEqual(tr.humanup_m1_curriculum(np,2.,np.ones(4),0),(2.,.2))
+        self.assertAlmostEqual(tr.humanup_m1_curriculum(np,1.,np.full(4,.4),24*25000)[1],.1+.1/np.sqrt(2))
+
+
 if __name__=="__main__":
     unittest.main()

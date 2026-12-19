@@ -1389,6 +1389,190 @@ def humanup_getup_reward(xp,*,q,qd,tau,limits,torque_limits,action,previous_acti
 
 
 
+# HumanUP-R3 M1: pinned Stage I source contract (held, no native dispatch).
+# HumanUP 7516e0f: g1waist_up_config.py, g1waist_up.py, humanoid.py,
+# humanoid_config.py, legged_robot.py, running_mean_std.py. Source equations
+# are expressed independently below. Do not route Stage II through these.
+HUMANUP_M1_DEFAULT=(-.1,0.,0.,.3,-.2,0.)*2+(0.,)*11
+HUMANUP_M1_STD=(.3,.3,.3,.4,.2,.2)*2+(.1,)*3+(.2,)*8
+HUMANUP_M1_WEIGHTS=dict(base_height_exp=5.,head_height_exp=5.,delta_base_height=1.,
+    feet_contact_forces_increase=1.,stand_on_feet=2.5,orientation=-1.,body_up_exp=.25,
+    feet_height=2.5,feet_distance=2.,soft_symmetry_body=-1.,soft_symmetry_waist=-1.,
+    feet_orientation=-.5,foot_slip=-1.,termination=-500.,dof_error=-.03,
+    base_lin_vel=-.1,ang_vel=-.1,dof_vel=-.0001,action_rate=-.1,torques=-.000001,
+    dof_pos_limits=-5.,dof_torque_limits=-.1,energy=-.0001,dof_acc=-.0000001)
+HUMANUP_M1_REGULARIZED=frozenset(('stand_on_feet','orientation','feet_height','dof_error',
+    'dof_vel','dof_pos_limits','dof_torque_limits'))
+
+
+def humanup_m1_actuator_contract(names,joint_limits,control_limits):
+    """One-time host validation. Named source order, no implicit permutation.
+
+    Neutral wrist target and physical target limits are explicit adaptations.
+    Native fixed-wrist equivalence, axes, transmissions and contact model
+    are separate requirements, not certified by this function.
+    """
+    import numpy as np
+    names=tuple(names)
+    if len(names)!=29 or set(names)!=set(HUMANUP_JOINTS+HUMANUP_WRISTS):
+        raise ValueError('M1_JOINT_NAMES')
+    ids=np.asarray([names.index(k) for k in HUMANUP_JOINTS],np.int32)
+    wrists=np.asarray([names.index(k) for k in HUMANUP_WRISTS],np.int32)
+    jl=np.asarray(joint_limits);cl=np.asarray(control_limits)
+    if jl.shape!=(29,2) or cl.shape!=(29,2) or not np.isfinite(jl).all() or not np.isfinite(cl).all():
+        raise ValueError('M1_LIMIT_ABI')
+    low=np.maximum(jl[:,0],cl[:,0]);high=np.minimum(jl[:,1],cl[:,1])
+    default=np.zeros(29,np.float32);default[ids]=HUMANUP_M1_DEFAULT
+    if np.any(low>=high) or np.any(default<low) or np.any(default>high):
+        raise ValueError('M1_DEFAULT_OR_LIMIT')
+    return dict(ids=ids,wrists=wrists,default=default,low=low,high=high)
+
+
+def humanup_m1_action(xp,raw,default,ids,low,high):
+    """Humanoid.step clips raw +/-10, then P-control multiplies by .5.
+
+    Keep raw for source observation, clipped action for reward and PD.
+    Return the pre-bound target and excess to expose the local safety
+    adaptation rather than silently equating bounded target with source PD.
+    """
+    raw=xp.asarray(raw);default=xp.asarray(default);ids=xp.asarray(ids)
+    if raw.shape!=(23,) or default.shape!=(29,) or ids.shape!=(23,):
+        raise ValueError('M1_ACTION_ABI')
+    clipped=xp.clip(raw,-10.,10.)
+    projection=(xp.arange(29)[:,None]==ids[None,:]).astype(default.dtype)
+    unbounded=default+.5*(projection@clipped)
+    target=xp.clip(unbounded,low,high)
+    return dict(raw=raw,clipped=clipped,source_target=unbounded,target=target,
+                clamp_excess=xp.abs(unbounded-target))
+
+
+def humanup_m1_pd_torque(xp,target,q,qd,kp,kd,cap):
+    """Source P-control substep oracle for 23 active physical joints.
+    Feed verified source gains and effort*0.8 caps (or recorded lower local
+    safety caps), not the old 29-axis R2/M0 PD. No wrist approximation here.
+    """
+    if any(x.shape!=(23,) for x in (target,q,qd,kp,kd,cap)):
+        raise ValueError('M1_PD_ABI')
+    raw=kp*(target-q)-kd*qd
+    return xp.clip(raw,-cap,cap),raw
+
+
+def humanup_m1_observation(xp,*,gyro,quaternion_wxyz,q,qd,default,ids,raw_action,history,tick):
+    """Source physical 74 + nominal latent 54 + OLD history 740.
+
+    Caller supplies body-frame gyro and physical (not qpos0-offset) joints.
+    Reset history is initially zero; output precedes history update. Keep
+    unclipped proprio in the FIFO, exactly as source compute_observations.
+    """
+    if (gyro.shape!=(3,) or quaternion_wxyz.shape!=(4,) or q.shape!=(29,) or
+            qd.shape!=(29,) or default.shape!=(29,) or ids.shape!=(23,) or
+            raw_action.shape!=(23,) or history.shape!=(10,74)):
+        raise ValueError('M1_OBSERVATION_ABI')
+    w,x,y,z=quaternion_wxyz
+    roll=xp.arctan2(2*(w*x+y*z),1-2*(x*x+y*y))
+    pitch=xp.arcsin(xp.clip(2*(w*y-z*x),-1.,1.))
+    proprio=xp.concatenate((.25*gyro,xp.stack((roll,pitch)),(q-default)[ids],
+                            .05*qd[ids],raw_action))
+    obs=xp.concatenate((proprio,xp.zeros(54,dtype=proprio.dtype),history.reshape(-1)))
+    next_history=xp.where(tick<=1,xp.broadcast_to(proprio,(10,74)),
+                           xp.concatenate((history[1:],proprio[None,:]),axis=0))
+    return xp.clip(obs,-100.,100.),next_history
+
+
+def humanup_m1_normalize(xp,obs,mean,var):
+    """RunningMeanStd.forward (frozen stats), source eps=1e-5, clip +/-5."""
+    if obs.shape[-1]!=868 or mean.shape!=(868,) or var.shape!=(868,):
+        raise ValueError('M1_NORMALIZER_ABI')
+    return xp.clip((obs-mean.astype(obs.dtype))/xp.sqrt(var.astype(obs.dtype)+1e-5),-5.,5.)
+
+
+def humanup_m1_moments(xp,mean,var,count,batch):
+    """Source parallel moments; sample variance uses ddof=1 (torch default).
+    Source accumulation fp64; fp32 deployment needs separately measured parity.
+    No single-sample training update (source variance is undefined there).
+    """
+    if batch.ndim!=2 or batch.shape[0]<2 or batch.shape[1]!=868 or mean.shape!=(868,) or var.shape!=(868,):
+        raise ValueError('M1_MOMENT_ABI')
+    n=batch.shape[0];total=count+n
+    delta=xp.mean(batch,axis=0)-mean
+    return (mean+delta*n/total,
+            (var*count+xp.var(batch,axis=0,ddof=1)*n+delta**2*count*n/total)/total,total)
+
+
+def humanup_m1_curriculum(xp,scale,termination_heights,control_counter):
+    """Global batch schedule, not per-lane or per-update regularization.
+    Standing fraction applies only at legitimate episode reset, to fixed
+    env indices. Termination heights persist until that lane next ends.
+    """
+    avg=xp.mean(termination_heights)
+    scale=xp.clip(scale*xp.where(avg>.65,1.0001,xp.where(avg<.1,.9999,1.)),.8,2.)
+    cycle=(control_counter//24)%50000
+    standing=.1+.1*xp.cos(cycle/50000.*(math.pi/2))
+    return scale,standing
+
+
+def humanup_m1_terminal(xp,*,root_height,root_linear,tick,physical_fault):
+    """Source checks (empty termination_contact_names) plus local safety.
+    Source timeout is >500; existing target EpisodeWrapper ends at 500.
+    Never hide physical fault as time-limit truncation at the boundary.
+    """
+    source_fault=(xp.linalg.norm(root_linear)>2.5)|(root_height<0.)|(root_height>1.2)
+    fatal=source_fault|physical_fault
+    timeout=(tick>=500)&~fatal
+    return dict(source_fault=source_fault,physical_fault=physical_fault,
+                fatal=fatal,timeout=timeout,done=fatal|timeout)
+
+
+def humanup_m1_reward(xp,*,q,qd,last_qd,tau,limits,torque_limits,default,
+        action,last_action,base_z,last_base_z,head_z,gravity,base_linear,base_angular,
+        feet_xyz,feet_gravity,feet_velocity,feet_force,last_feet_force,regularization,fatal):
+    """Stage I on the 23 source DOFs, real body-frame and net force inputs.
+
+    Foot forces are world-frame NET 3-vectors (N), not scalar normal load/BW.
+    Caller must reject unmeasured contact, NaN, penetration/interleg/control
+    violations; reward alone is not a physical witness. Terminal is fatal,
+    not wrapper truncation. No reference, phase, external assistance or
+    recovery credit term. All source scales multiply policy dt=.02.
+    """
+    if (any(v.shape!=(23,) for v in (q,qd,last_qd,tau,torque_limits,default,action,last_action)) or
+            limits.shape!=(23,2) or any(v.shape!=(3,) for v in (gravity,base_linear,base_angular)) or
+            any(v.shape!=(2,3) for v in (feet_xyz,feet_gravity,feet_velocity,feet_force,last_feet_force))):
+        raise ValueError('M1_REWARD_ABI')
+    norm=xp.linalg.norm
+    dtype=q.dtype
+    standing=head_z>1.1
+    feet_dist=norm(feet_xyz[0,:2]-feet_xyz[1,:2])
+    mid=xp.mean(limits,axis=1);half=.475*(limits[:,1]-limits[:,0])
+    left=xp.asarray([0,1,2,3,4,5,15,16,17,18],dtype=xp.int32)
+    right=xp.asarray([6,7,8,9,10,11,19,20,21,22],dtype=xp.int32)
+    sign=xp.asarray([1,-1,-1,1,1,-1,1,-1,-1,1],dtype=dtype)
+    raw=dict(
+        base_height_exp=xp.exp(xp.clip(base_z,0.,.728))-1.,
+        head_height_exp=xp.exp(xp.clip(head_z,0.,1.3))-1.,
+        delta_base_height=xp.asarray(base_z>last_base_z,dtype=dtype),
+        feet_contact_forces_increase=xp.asarray(norm(feet_force[:,2])>norm(last_feet_force[:,2]),dtype=dtype),
+        stand_on_feet=xp.asarray(xp.all(norm(feet_force,axis=1)>2.)&xp.all(feet_xyz[:,2]<.1),dtype=dtype),
+        orientation=xp.sum(gravity[:2]**2),
+        body_up_exp=xp.exp(-gravity[2]),
+        feet_height=xp.exp(-10.*xp.mean(feet_xyz[:,2])),
+        feet_distance=.5*(xp.exp(-100.*xp.abs(xp.clip(feet_dist-.25,-.5,0.)))+
+                          xp.exp(-100.*xp.abs(xp.clip(feet_dist-1.,0.,1.)))),
+        soft_symmetry_body=xp.where(standing,0.,norm(action[left]*sign-action[right])),
+        soft_symmetry_waist=xp.where(standing,0.,norm(action[12:14])),
+        feet_orientation=xp.sum(norm(feet_gravity[:,:2],axis=1)),
+        foot_slip=xp.sum(xp.where(feet_force[:,2]>5.,xp.sqrt(norm(feet_velocity[:,:2],axis=1)),0.)),
+        termination=xp.asarray(fatal,dtype=dtype),
+        dof_error=xp.where(standing,xp.sum((q-default)**2),0.),
+        base_lin_vel=norm(base_linear),ang_vel=xp.sum(base_angular**2),
+        dof_vel=xp.sum(qd**2),action_rate=norm(last_action-action),torques=norm(tau),
+        dof_pos_limits=xp.sum(xp.maximum(xp.abs(q-mid)-half,0.)),
+        dof_torque_limits=xp.sum(xp.maximum(xp.abs(tau)/torque_limits-.95,0.)),
+        energy=norm(xp.abs(tau*qd)),dof_acc=xp.sum(((last_qd-qd)/.02)**2))
+    weighted={k:raw[k]*(.02*w)*(regularization if k in HUMANUP_M1_REGULARIZED else 1.)
+              for k,w in HUMANUP_M1_WEIGHTS.items()}
+    return sum(weighted.values()),raw,weighted
+
+
 def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False,b3_limit_guard=False,b3_transfer_guard=False,b_consolidated=False,b_consolidated_authority=False,b_consolidated_failure=False,redesign_gain=None,redesign_legacy_bank=False,redesign_b1=False,redesign_b2=False,redesign_b2_handoff=False,redesign_a5_retry=False,redesign_a5_dual_probe=False,redesign_r4_reward=None,cp3_pd=None,cp3_transfer=False,transfer_reward=False,humanup_reference=None):
     """Original V1 call chain with isolated, reversible slope task projection.
 

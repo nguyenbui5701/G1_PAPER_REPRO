@@ -1335,4 +1335,69 @@ class HumanUPR3Test(unittest.TestCase):
             q=Path(tmp)/'bad.tar.gz';q.write_bytes(p.read_bytes()+b'!')
             with self.assertRaisesRegex(RuntimeError,'ARCHIVE_SHA'):b.humanup_r3_archive(q)
 
+
+class HumanUPM1EvidenceTest(unittest.TestCase):
+    def test_native_contact_contract_no_masked_zero(self):
+        # geom 0 floor, geom 1 left foot, geom 2 right foot
+        args=dict(force=np.array([12.,5.,1.,3.,2.,2.]),
+            geom=np.array([[0,1],[0,2],[1,2],[0,1]]),dim=np.array([1,3,3,1]),
+            address=np.array([0,1,-1,-1]),dist=np.array([-.001,-.002,-.001,.1]),
+            margin=np.zeros(4),frame=np.tile([[0.,0.,1.],[1.,0.,0.],[0.,1.,0.]],(4,1,1)),
+            friction=np.tile([.5,.25],(4,1)),geom_body=np.array([0,1,2]),nbody=3)
+        r=b.humanup_m1_world_contact(np,**args)
+        np.testing.assert_array_equal(r['valid'],[True,True,False,False])
+        np.testing.assert_array_equal(r['unknown_active'],[False,False,True,False])
+        np.testing.assert_allclose(r['body_net'],[[-2.,-.25,-23.],[0.,0.,12.],[2.,.25,11.]])
+        np.testing.assert_allclose(r['body_net'].sum(0),0.)
+        args['dim'][0]=4
+        self.assertTrue(b.humanup_m1_world_contact(np,**args)['unknown_active'][0])
+        args['dim'][0]=1;args['frame'][0]=0.
+        self.assertTrue(b.humanup_m1_world_contact(np,**args)['unknown_active'][0])
+
+    def test_actual_pinned_archive_and_source(self):
+        a=os.environ.get('HUMANUP_M1_R3_ARCHIVE');r=os.environ.get('HUMANUP_R2_ARCHIVE')
+        if not a or not r:self.skipTest('owner R2/R3 archives required')
+        evidence,reset,model=b.humanup_m1_m0_evidence(a,r)
+        self.assertEqual(len(evidence['members']),9);self.assertEqual(len(evidence['retained_r2']),9)
+        self.assertEqual(reset['qpos'].shape,(4,36))
+        self.assertEqual(sum(x['strict_geometry'] for x in evidence['lanes']),0)
+        self.assertAlmostEqual(np.mean([x['hip_bw'] for x in evidence['lanes']]),0.)
+        self.assertAlmostEqual(np.mean([x['foot_bw'] for x in evidence['lanes']]),.12836162388093797)
+        self.assertEqual(len(model['joints']),29);b.rt.canonical(evidence)
+
+    def test_source_blob_tamper_rejected(self):
+        with self.assertRaisesRegex(RuntimeError,'M1_SOURCE_BLOB'):
+            b.humanup_m1_source_contract(lambda _:b'bad')
+
+    def test_actual_upstream_source(self):
+        # Retrieved exact files from pinned commit. No imports or code execution.
+        root=os.environ.get('HUMANUP_M1_SOURCE_SNAPSHOT')
+        if not root:self.skipTest('pinned upstream source snapshot required')
+        c=b.humanup_m1_source_contract(lambda k:Path(root,Path(k).name).read_bytes())
+        self.assertEqual(len(c['files']),12);self.assertEqual(len(c['reward_weights']),24)
+        self.assertEqual(c['observations']['total'],868)
+        self.assertFalse(c['assistance']);self.assertTrue(c['source_mechanical']['fixed_wrists'])
+        self.assertTrue(c['source_mechanical']['imported_geometry_intent']['replace_cylinder_with_capsule'])
+        self.assertEqual(c['source_mechanical']['torque_limit_multiplier'],.8)
+        self.assertEqual(sum(len(v) for v in c['source_mechanical']['active_collision'].values()),15)
+        self.assertTrue(c['status'].endswith('PENDING'));b.rt.canonical(c)
+        a=os.environ.get('HUMANUP_M1_R3_ARCHIVE');r=os.environ.get('HUMANUP_R2_ARCHIVE')
+        if a and r:
+            from unittest import mock
+            import contextlib,io,json
+            def git(a,**kwargs):
+                if a[-2]=='rev-parse':return b.HUMANUP_COMMIT.encode()+b'\n'
+                return Path(root,Path(a[-1].split(':',1)[1]).name).read_bytes()
+            output=io.StringIO()
+            with mock.patch.object(b.subprocess,'check_output',side_effect=git),contextlib.redirect_stdout(output):
+                b.humanup_m1_review([a,r,root])
+            receipt=json.loads(output.getvalue())
+            self.assertFalse(receipt['native_authorized']);self.assertFalse(receipt['training_authorized'])
+            rows={k['name']:k for k in receipt['mechanical_comparison']['joints']}
+            self.assertEqual(rows['left_hip_roll_joint']['archive_cap_nm'],139.)
+            self.assertEqual(rows['left_hip_roll_joint']['source_derived_cap_nm'],70.4)
+            self.assertAlmostEqual(rows['left_hip_roll_joint']['archive_to_source_ratio'],139/70.4)
+            self.assertIsNone(rows['left_wrist_roll_joint']['proposed_isolated_cap_nm'])
+
+
 if __name__=='__main__':unittest.main()

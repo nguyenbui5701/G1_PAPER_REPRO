@@ -1846,3 +1846,7 @@ Correct R3 bootstrap bypass by reusing existing pinned nvcc_compat import path b
 
 ## HumanUP-R3 M0 — RECEIPT-R3 native model receipt correction (2026-12-19 ICT)
 R3 M0 V4 receipt repair: explicit Python scalar conversion; pre-digest compiled model receipt and SHA binding; unchanged strict shared canonical serializer and v2.6.23-V1 governance. No additional physics/SGD authorization.
+
+
+## HumanUP-R3 M0 RESULT / M1 held source implementation (2026-12-19 ICT)
+M0 native V4 closed as consumed evidence (not strict-admitted or scientific recovery). Add opt-in M1 source kernels and review entrypoint; do not modify consumed R3 helper clipping, prior Stage II PPO, CP3, original model or runtime/launcher. Found actual raw +/-10, inactive assistance, source net force/observation history, 0.8 imported effort and cylinder-to-capsule loader setting. Model and learning binding explicitly pending; unchanged master directive v2.6.23-V1 and root legacy ABI. No physics/SGD grant.

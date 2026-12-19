@@ -3284,8 +3284,257 @@ def humanup_r3(args,*,check=False):
                   scientific_recovery=False,stage1_status='HELD_SOURCE_CONTRACT_ONLY',plan_sha256=digest))
     print('IARL_HUMANUP_R3_STATUS='+status,flush=True)
 
+# M1 consumes M0 and R2 as immutable evidence; no replay or native import.
+HUMANUP_M1_M0_SHA='a2bd77ed6621c763fd724dfdee0ea21a4890dfbf0814d654abf5e78aeb82eca0'
+HUMANUP_M1_M0_DIGEST='0ff4321d5990d175e879c5bb2fd18b6d035c87e4d1cbc08c0bf9ad57d6600426'
+HUMANUP_M1_M0_HEAD='6dc2d3ec739715840cbadbe750029799b71b3233'
+HUMANUP_M1_M0_MODEL='1db1f733b97e0b977a09cbe8c7570a409115953877f4a7c7c23972807810db28'
+HUMANUP_M1_M0_COMPLETE='299020edf37794f6b31fc7ae98d685f198b5780edad937c8f1b9004fc353da01'
+HUMANUP_M1_M0_LAUNCHER='3339e2ab176b250a62363fa3898bc87f8e19e2f4c362dd82aa1c01b8739d00dd'
+HUMANUP_M1_BASE='simulation/legged_gym/legged_gym/envs/'
+HUMANUP_M1_RSL='simulation/rsl_rl/rsl_rl/'
+HUMANUP_M1_SOURCE_PINS={
+    HUMANUP_M1_BASE+'g1waist/g1waist_up.py':'8afe410d4454fdef19e603e9d9aabe7b733b0d43',
+    HUMANUP_R3_STAGE1_CONFIG:HUMANUP_PINS[HUMANUP_R3_STAGE1_CONFIG],
+    HUMANUP_URDF:HUMANUP_PINS[HUMANUP_URDF],
+    HUMANUP_M1_BASE+'base/humanoid.py':'4f5d7ee0f580fd5a00861d882caa0d0d8f3a3c28',
+    HUMANUP_M1_BASE+'base/humanoid_config.py':'d0ff846f7a319e9573c447916ae51bd3c14bb7bc',
+    HUMANUP_M1_BASE+'base/legged_robot.py':'923c0680dd47ba0ec14dd9577b2ad4b52fcd6de8',
+    HUMANUP_M1_BASE+'base/legged_robot_config.py':'7ddc82c19c47e1eed77326906da753335609b54d',
+    HUMANUP_M1_RSL+'algorithms/ppo_rma.py':'024db6e35b6cacaa3100c4277b8ddc16946e490a',
+    HUMANUP_M1_RSL+'modules/actor_critic_rma.py':'37cc4339810a879d26332b793362271757802c5f',
+    HUMANUP_M1_RSL+'runners/on_policy_runner.py':'f676e13d16865e948c12d22f8777e97508553145',
+    HUMANUP_M1_RSL+'storage/rollout_storage.py':'6f7a20a7caced279d8a44fdcc50ab024bb678a49',
+    HUMANUP_M1_RSL+'utils/running_mean_std.py':'de7af9177d6916c2803b4aabb6f3f4e0d9011e7f'}
+
+
+def humanup_m1_m0_evidence(r3,r2):
+    """Validate exact M0 receipts, matched targets, raw control/substep grids.
+    Return authenticated reset bank and model ABI, not a physics admission.
+    Never extract archives to paths or run retained target streams.
+    """
+    rp,initial,old,old_model,retained_pins=humanup_r3_archive(r2)
+    path=Path(r3)
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size<8*1024**2,'M1_M0_ARCHIVE')
+    raw=path.read_bytes();need(pin(raw)['sha256']==HUMANUP_M1_M0_SHA,'M1_M0_HASH')
+    prefix='iarl_humanup_r3_'+HUMANUP_M1_M0_DIGEST+'/'
+    wanted={'plan.json','model.json','complete.json','static_baseline.json','static_candidate.json',
+            *[f'candidate_{i}.npz' for i in range(4)]}
+    files={}
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        for member in tf:
+            if not member.name.startswith(prefix):continue
+            key=member.name[len(prefix):]
+            need(key in wanted and key not in files and member.isfile() and member.size<4*1024**2,'M1_M0_MEMBER')
+            files[key]=tf.extractfile(member).read()
+    need(set(files)==wanted,'M1_M0_COVERAGE')
+    p,m,c=[json.loads(files[k]) for k in ('plan.json','model.json','complete.json')]
+    need(rt.sha(rt.canonical(p))==HUMANUP_M1_M0_DIGEST==c['plan_sha256'] and
+         p['source']==HUMANUP_M1_M0_HEAD and p['schema']=='IARL_HUMANUP_R3_M0_CYLINDER_ONLY_CPU_V4' and
+         rt.sha(files['model.json'])==p['model_receipt_sha256']==HUMANUP_M1_M0_MODEL and
+         rt.sha(files['complete.json'])==HUMANUP_M1_M0_COMPLETE and
+         p['launcher_sha256']==HUMANUP_M1_M0_LAUNCHER and p['archive_members']==retained_pins and
+         p['archive_sha256']==HUMANUP_R3_ARCHIVE_SHA and p['prior_plan']==HUMANUP_R3_R2_DIGEST and
+         p['cp3_model']==tr.CP3_PD_SHA and p['upstream']['commit']==HUMANUP_COMMIT,'M1_M0_BINDING')
+    need(c['status']=='REVIEW_MATCHED_GEOMETRY_EVIDENCE' and c['reset_eligible'] and
+         not c['scientific_recovery'] and not c['training_authorized'] and not p['training_authorized'] and
+         c['optimizer_updates']==0 and c['baseline_replay_controls']==0 and
+         c['candidate_controls']==600 and c['candidate_substeps']==6000 and len(c['lanes'])==4,'M1_M0_STATUS')
+    for k in ('static_baseline.json','static_candidate.json'):
+        static=json.loads(files[k]);rows=static['rows']
+        need(len(rows)==20 and len(static['contacts'])>0,'M1_M0_STATIC')
+        for row,(lane,tick) in zip(rows,((i,t) for i in range(4) for t in HUMANUP_R3_STATIC_TICKS)):
+            expected=initial['qpos'][lane] if tick==0 else old[lane]['qpos'][tick-1]
+            need(row['pose']==lane and row['control']==tick and np.array_equal(row['qpos'],expected),'M1_M0_STATIC_STATE')
+    results=[]
+    for i,lane in enumerate(c['lanes']):
+        key=f'candidate_{i}.npz';need(lane['pose']==i and lane['trace']==pin(files[key]) and
+              lane['controls']==150 and lane['attempted_substeps']==1500 and lane['stop'] is None,'M1_M0_TRACE_PIN')
+        with np.load(io.BytesIO(files[key]),allow_pickle=False) as z:
+            a={k:z[k] for k in z.files}
+        need(all(np.isfinite(v).all() for v in a.values()) and
+             a['qpos'].shape==(150,36) and a['qvel'].shape==(150,35) and a['ctrl'].shape==(150,29) and
+             a['substeps'].shape==(1500,15) and a['joint_torque'].shape==(150,29) and
+             a['contacts'].ndim==2 and a['contacts'].shape[1]==13 and
+             np.array_equal(a['ctrl'],old[i]['ctrl'][:150]) and
+             np.array_equal(a['substeps'][:,0],np.repeat(np.arange(1,151),10)) and
+             np.array_equal(a['substeps'][:,1],np.tile(np.arange(1,11),150)),'M1_M0_TRACE_ABI')
+        s=a['substeps'];window=(s[:,0]>=118)&(s[:,0]<=130)
+        strict=bool(np.all(s[:,2]>=-GATES['contact_penetration_m']) and
+                    np.all(s[:,3]<=GATES['joint_rad']) and np.all(s[:,4]<=GATES['force_nm']) and
+                    np.all(s[:,5]<=GATES['joint_rad']) and np.all(s[:,6]>=0.))
+        need(strict==lane['candidate']['strict_geometry'] and not strict,'M1_M0_STRICT')
+        results.append(dict(pose=i,strict_geometry=strict,max_pelvis_m=float(a['qpos'][:,2].max()),
+            final_pelvis_m=float(a['qpos'][-1,2]),max_up=float(a['up'].max()),
+            hip_bw=float(s[window,9].mean()),foot_bw=float(s[window,10:12].sum(1).mean()),
+            worst_ground_gap_m=float(s[:,2].min()),joint_excess_rad=float(s[:,3].max()),
+            excess_penetration_substeps=int(np.sum(s[:,2]<-GATES['contact_penetration_m'])),
+            baseline=lane['baseline']))
+    return dict(archive=pin(raw),members={k:pin(v) for k,v in files.items()},
+                retained_r2=retained_pins,lanes=results,source=p['source'],
+                model_pinned_but_not_admitted=True),initial,old_model
+
+
+def humanup_m1_world_contact(xp,force,geom,dim,address,dist,margin,frame,friction,geom_body,nbody):
+    """New held MJX pyramidal world-net contact decoder.
+
+    Contact frame rows are normal/tangent vectors. Positive force acts on
+    geom2, negative on geom1. Decode tangential edges using the two friction
+    coefficients; do not equate sum of normal forces with net foot force.
+    Invalid active constraints invalidate the sample, never zero-as-evidence.
+    Only dim1/3 pyramid is supported; caller checks actual cone/model ABI.
+    """
+    n=geom.shape[0]
+    if (geom.shape!=(n,2) or frame.shape!=(n,3,3) or friction.ndim!=2 or
+            friction.shape[0]!=n or friction.shape[1]<2 or geom_body.ndim!=1 or len(geom_body)<1 or nbody<1):
+        raise ValueError('M1_CONTACT_ABI')
+    z=humanup_r3_normal_edges(xp,force,geom,dim,address,dist,margin)
+    active=xp.all(geom>=0,axis=1)&(dist<=margin)
+    # Address -1 for active geometry is unknown force, not measured zero.
+    mu=friction[:,:2];e=z['edges']
+    orth=xp.matmul(frame,xp.swapaxes(frame,-1,-2))
+    good=z['valid']&xp.all(geom<len(geom_body),axis=1)&xp.all(xp.isfinite(frame),axis=(1,2))&(
+        xp.max(xp.abs(orth-xp.eye(3,dtype=frame.dtype)),axis=(1,2))<1e-4)&(
+        (dim==1)|xp.all(xp.isfinite(mu)&(mu>=0.),axis=1))
+    ids=geom_body[xp.clip(geom,0,len(geom_body)-1)]
+    good=good&xp.all((ids>=0)&(ids<nbody),axis=1)
+    tangent=xp.where((good&(dim==3))[:,None],
+        xp.stack((e[:,0]-e[:,1],e[:,2]-e[:,3]),axis=1)*mu,0.)
+    local=xp.concatenate((z['normal'][:,None],tangent),axis=1)
+    world=xp.where(good[:,None],xp.sum(local[:,:,None]*frame,axis=1),0.)
+    sign=(xp.arange(nbody)[:,None]==ids[None,:,1]).astype(world.dtype)-(
+          xp.arange(nbody)[:,None]==ids[None,:,0]).astype(world.dtype)
+    return dict(valid=good,unknown_active=active&~good,normal=xp.where(good,z['normal'],0.),
+                contact_world=world,body_net=sign@world,edges=e)
+
+
+def humanup_m1_source_contract(read):
+    """Read pinned blobs via supplied read(path)->bytes; never import upstream.
+    Check the implemented literal components against actual source AST.
+    """
+    import ast
+    receipts={}
+    for path,expected in HUMANUP_M1_SOURCE_PINS.items():
+        raw=read(path)
+        blob=hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+        need(blob==expected,'M1_SOURCE_BLOB_'+path)
+        receipts[path]=dict(git_blob=blob,**pin(raw))
+    cfg=ast.parse(read(HUMANUP_R3_STAGE1_CONFIG).decode())
+    def section(node,name):
+        return next(n for n in node.body if isinstance(n,ast.ClassDef) and n.name==name)
+    root=section(cfg,'G1WaistHumanUPCfg')
+    def values(node):
+        return {n.targets[0].id:ast.literal_eval(n.value) for n in node.body if isinstance(n,ast.Assign)
+                and len(n.targets)==1 and isinstance(n.targets[0],ast.Name) and
+                isinstance(n.value,(ast.Constant,ast.Dict,ast.List,ast.Tuple,ast.UnaryOp))}
+    rewards=section(root,'rewards');scales=values(section(rewards,'scales'))
+    need(scales==tr.HUMANUP_M1_WEIGHTS and
+         set(scales)&set(values(rewards)['regularization_names'])==tr.HUMANUP_M1_REGULARIZED,'M1_SOURCE_REWARD')
+    defaults=values(section(root,'init_state'))['default_joint_angles']
+    need(tuple(defaults)==tr.HUMANUP_JOINTS and tuple(defaults.values())==tr.HUMANUP_M1_DEFAULT,'M1_SOURCE_DEFAULT')
+    need(values(section(root,'control'))['action_scale']==.5 and values(section(root,'control'))['decimation']==20
+         and values(section(root,'sim'))['dt']==.001 and values(section(root,'normalization'))['clip_actions']==5 and
+         not values(section(root,'domain_rand'))['drag_robot_up'] and not values(section(root,'domain_rand'))['domain_rand_general'],
+         'M1_SOURCE_SETTINGS')
+    import xml.etree.ElementTree as ET
+    urdf=ET.fromstring(read(HUMANUP_URDF))
+    joints={j.attrib['name']:j for j in urdf.findall('joint')}
+    dynamic={n for n,j in joints.items() if j.get('type')=='revolute'}
+    need(dynamic==set(tr.HUMANUP_JOINTS) and
+         all(joints[n].get('type')=='fixed' for n in tr.HUMANUP_WRISTS),'M1_SOURCE_URDF_DOF')
+    mechanism={}
+    for n in tr.HUMANUP_JOINTS+tr.HUMANUP_WRISTS:
+        j=joints[n];limit=j.find('limit');axis=j.find('axis');origin=j.find('origin')
+        mechanism[n]=dict(type=j.get('type'),parent=j.find('parent').get('link'),
+                          child=j.find('child').get('link'),origin=dict(origin.attrib) if origin is not None else {},
+                          axis=None if axis is None else list(map(float,axis.get('xyz').split())),
+                          limit=None if limit is None else {k:float(v) for k,v in limit.attrib.items()})
+    # Actual inherited asset loader requests cylinder-to-capsule conversion,
+    # and the parent controller uses 80% of imported URDF effort. These are
+    # runtime source intentions; the Isaac Gym compiled geometry/efforts
+    # themselves have not been measured in the target lab.
+    parent=section(ast.parse(read(HUMANUP_M1_BASE+'base/humanoid_config.py').decode()),'HumanoidCfg')
+    asset=values(section(parent,'asset'));terrain=values(section(parent,'terrain'))
+    need(asset['collapse_fixed_joints'] and asset['replace_cylinder_with_capsule'] and
+         asset['self_collisions']==0 and terrain['static_friction']==terrain['dynamic_friction']==1.,
+         'M1_SOURCE_ASSET_SETTINGS')
+    collisions={}
+    for link in urdf.findall('link'):
+        rows=[]
+        for c in link.findall('collision'):
+            geom=c.find('geometry');origin=c.find('origin')
+            need(geom is not None and len(geom)==1,'M1_SOURCE_COLLISION')
+            rows.append(dict(type=geom[0].tag,parameters=dict(geom[0].attrib),
+                             origin=dict(origin.attrib) if origin is not None else {}))
+        if rows:collisions[link.get('name')]=rows
+    need(all(n in {x.get('name') for x in urdf.findall('link')} for n in
+             ('head_link','left_ankle_roll_link','right_ankle_roll_link')),'M1_SOURCE_BODY')
+    return dict(commit=HUMANUP_COMMIT,files=receipts,action=dict(size=23,raw_clip=10.,scale=.5,
+        target_bound_adaptation=True,wrist_neutral_not_fixed=True,default=defaults),observations=dict(
+        proprio=74,latent=54,history=[10,74],total=868,clip=100.,normalizer_clip=5.,normalizer_eps=1e-5,
+        source_accumulation='float64'),reward_weights=scales,assistance=False,
+        source_mechanical=dict(joints=mechanism,active_collision=collisions,
+            foot_bodies=['left_ankle_roll_link','right_ankle_roll_link'],head_body='head_link',
+            fixed_wrists=True,source_pd=values(section(root,'control')),
+            imported_geometry_intent=dict(collapse_fixed_joints=True,replace_cylinder_with_capsule=True,
+                self_collisions=0,static_friction=1.,dynamic_friction=1.,restitution=terrain['restitution']),
+            torque_limit_multiplier=.8),
+        source_clock=dict(sim_dt=.001,decimation=20,control_dt=.02,timeout_gt=500),
+        target_clock=dict(sim_dt=.002,decimation=10,control_dt=.02,wrapper_timeout_at=500),
+        source_learner=dict(network='ActorCriticRMA',algorithm='PPORMA',hidden=[512,256,128],
+          privileged_encoder=[64,20],dagger_every=20,rollout=24,action_std=list(tr.HUMANUP_M1_STD)),
+        status='HELD_SOURCE_KERNELS_NATIVE_BINDING_AND_LEARNER_PENDING')
+
+
+def humanup_m1_mechanical_comparison(source,model):
+    """Compare source effort*0.8 to historical R2/M0 force caps.
+    This does not mutate either model; proposed cap never exceeds CP3.
+    Real effective gear, axis and imported effort remain native gates.
+    """
+    mech=source['source_mechanical'];source_joints=mech['joints']
+    rows=[]
+    for name,kp,kd,limits in zip(model['joints'],model['kp'],model['kd'],model['force_range']):
+        target=min(-float(limits[0]),float(limits[1]))
+        need(target>0 and name in source_joints,'M1_FORCE_RANGE')
+        row=dict(name=name,archived_kp=float(kp),archived_kd=float(kd),archive_cap_nm=target)
+        j=source_joints[name]
+        if j['type']=='revolute':
+            effort=float(j['limit']['effort']);cap=effort*mech['torque_limit_multiplier']
+            need(cap>0,'M1_SOURCE_CAP')
+            groups=mech['source_pd']['stiffness']
+            matches=[k for k in groups if k in name]
+            need(len(matches)==1,'M1_SOURCE_GAIN_GROUP')
+            group=matches[0]
+            row.update(source_kp=float(groups[group]),source_kd=float(mech['source_pd']['damping'][group]),
+                       source_urdf_effort_nm=effort,source_derived_cap_nm=cap,
+                       archive_to_source_ratio=target/cap,proposed_isolated_cap_nm=min(target,cap))
+        else:row.update(source_joint_fixed=True,proposed_isolated_cap_nm=None)
+        rows.append(row)
+    need(len(rows)==29,'M1_COMPARE_ABI')
+    return dict(joints=rows,archive_model_changed=False,source_compiled_isaac_measured=False,
+                candidate_requires_native_gate=True)
+
+
+def humanup_m1_review(args):
+    """Owner-usable read-only receipt, never a --plan or runtime digest."""
+    need(len(args)==3,'M1_USAGE: --humanup-m1-review R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT')
+    evidence,initial,model=humanup_m1_m0_evidence(*args[:2])
+    checkout=Path(args[2]).resolve()
+    def git(*a):return subprocess.check_output(['git','-C',str(checkout),*a],timeout=30)
+    need(git('rev-parse',HUMANUP_COMMIT+'^{commit}').decode().strip()==HUMANUP_COMMIT,'M1_UPSTREAM_COMMIT')
+    source=humanup_m1_source_contract(lambda path:git('show',HUMANUP_COMMIT+':'+path))
+    contract=tr.humanup_m1_actuator_contract(model['joints'],model['ctrl_range'],model['ctrl_range'])
+    # Historical control range is not proof of current physical joint limits.
+    receipt=dict(schema='IARL_HUMANUP_M1_HELD_SOURCE_REVIEW_1',evidence=evidence,source=source,
+        archived_action_name_map={k:v.tolist() for k,v in contract.items()},reset_rows=int(len(initial['qpos'])),
+        mechanical_comparison=humanup_m1_mechanical_comparison(source,model),
+        model_and_learner_admitted=False,native_authorized=False,training_authorized=False,optimizer_updates=0)
+    print(rt.canonical(receipt).decode(),flush=True)
+
+
 if __name__=='__main__':
-    if len(sys.argv)>1 and sys.argv[1] in ('--humanup-r3-plan','--humanup-r3-check'):humanup_r3(sys.argv[2:],check=sys.argv[1]=='--humanup-r3-check')
+    if len(sys.argv)>1 and sys.argv[1]=='--humanup-m1-review':humanup_m1_review(sys.argv[2:])
+    elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-r3-plan','--humanup-r3-check'):humanup_r3(sys.argv[2:],check=sys.argv[1]=='--humanup-r3-check')
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-r2-plan','--humanup-r2-check'):humanup_r2(sys.argv[2:],check=sys.argv[1]=='--humanup-r2-check')
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-p1-plan','--humanup-p1-check'):humanup_p1(sys.argv[2:],check=sys.argv[1]=='--humanup-p1-check')
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-ppo-plan','--humanup-ppo-run','--humanup-ppo-resume-plan','--humanup-ppo-resume-run'):humanup_ppo(sys.argv[2:],run=sys.argv[1].endswith('-run'),resume='-resume-' in sys.argv[1])
