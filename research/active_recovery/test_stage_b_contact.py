@@ -3406,5 +3406,36 @@ class HumanUPM1PPOP3Test(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'M1_PPO_P3_PREV_CHECK_HASH'):
                     b.humanup_m1_ppo_p3_prior_check_evidence(bp,msha,ssha)
 
+    def test_p3_no_undefined_names_in_stage_b_and_runtime(self):
+        import ast, builtins
+        for rel in ('research/active_recovery/stage_b_contact.py','research/active_recovery/terrain_runtime.py'):
+            src=(b.rt.ROOT/rel).read_text(encoding='utf-8')
+            tree=ast.parse(src,rel)
+            top=set(dir(builtins))
+            for node in tree.body:
+                if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):top.add(node.name)
+                elif isinstance(node,ast.Import):
+                    for a in node.names:top.add(a.asname or a.name.split('.')[0])
+                elif isinstance(node,ast.ImportFrom):
+                    for a in node.names:top.add(a.asname or a.name)
+                elif isinstance(node,ast.Assign):
+                    for t in node.targets:
+                        if isinstance(t,ast.Name):top.add(t.id)
+            for node in tree.body:
+                if isinstance(node,ast.FunctionDef) and 'p3' in node.name:
+                    defined=set(top)
+                    for n in ast.walk(node):
+                        if isinstance(n,ast.arg):defined.add(n.arg)
+                        elif isinstance(n,(ast.FunctionDef,ast.ClassDef)):defined.add(n.name)
+                        elif isinstance(n,ast.Import):
+                            for a in n.names:defined.add(a.asname or a.name.split('.')[0])
+                        elif isinstance(n,ast.ImportFrom):
+                            for a in n.names:defined.add(a.asname or a.name)
+                        elif isinstance(n,ast.Name) and isinstance(n.ctx,ast.Store):defined.add(n.id)
+                        elif isinstance(n,ast.ExceptHandler) and n.name:defined.add(n.name)
+                    undef=sorted({(n.lineno,n.id) for n in ast.walk(node)
+                                  if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Load) and n.id not in defined})
+                    self.assertEqual(undef,[],f'{rel}:{node.name} has undefined names: {undef}')
+
 
 if __name__=='__main__':unittest.main()

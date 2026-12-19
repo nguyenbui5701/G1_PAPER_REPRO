@@ -7181,7 +7181,7 @@ def humanup_m1_ppo_p3(args,*,mode='plan'):
     --plan/--check: authenticates consumed AlFvzL5z + Block 1 corrected B (5,120) + Block 2 (8192x32, 0 updates).
     --run-plan/--run: separately authorized continuous 8192x640 pilot for corrected B.
     """
-    import time, warnings
+    import math, time, warnings
     need(mode in ('plan','check','run-plan','run'),'M1_PPO_P3_MODE')
     expected_len=dict(plan=5,check=6,**{'run-plan':6,'run':7})[mode]
     need(len(args)==expected_len,
