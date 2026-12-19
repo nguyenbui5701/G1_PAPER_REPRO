@@ -1913,3 +1913,7 @@ R5 owner archive ac295ba59629f052b9655d563bba4e024594179feb971220a367592ba754230
 
 ## B3-CONTACT-R4-R3 — matched touchdown continuation (2026-12-19 ICT)
 R5-R2 owner outer 78f04f0b7e23a8e10e26c8ad55079d03245813b552cb4a283f3be17ee14867b1, source ebd44e73e62df5ce68249868de0d97d0f93a1024: 70 main controls vs 61 R4-R2, 0/4 recovery, unchanged phases, no peer foot load in pose4. Rebase R4-R2 objectives; targeted pose4 control14 archived candidate comparison only. No new controller, pose, PD, physics or PPO; native pending.
+
+
+## IARL MASTER DIRECTIVE v2.6.23-V1 — Source-backed full recovery (2026-12-19 ICT; Owner direction)
+Owner redirects active work from incremental B3-CONTACT to published HumanUP recovery teacher. Preserve R4-R2/R5/R43 historical evidence; no new outcome inferred. P0 static ABI implementation in `research/active_recovery/stage_b_contact.py` (--humanup-p0 CHECKOUT REPORT.json); code commit 5aa50b74cc7f20f9178b08646a1bb1dd1198ef2e, targeted test commit 13eecb7e079d62526052ba561e07ef24b5bb400d. Host regression 125 run / 118 pass / 7 skips (archive/native prerequisites); three added tests pass. Actual source URDF parsed 23 active plus six fixed wrists, synthetic target only. P0 lab compiled-model receipt and official motion data/name-order/frame admission pending. No MuJoCo integration, native MJX or SGD performed. CP3 and original locomotion unchanged; P1/P2 not admitted.
