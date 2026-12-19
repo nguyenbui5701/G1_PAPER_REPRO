@@ -3968,7 +3968,7 @@ def humanup_m1_save_raw(slot,name,arrays):
     return rt.write(slot/name,blob.getvalue())
 
 
-def humanup_m1_clock(state,tick,*,boundary=False):
+def humanup_m1_clock(state,tick,*,boundary=False,previous_time=None):
     """Check wrapped clock, real physics clock and physical-fault precedence."""
     i=state.info;fault=np.asarray(i['m1_physical_fault'],bool)
     source=np.asarray(i['m1_source_fault'],bool);done=np.asarray(state.done,bool)
@@ -3976,10 +3976,17 @@ def humanup_m1_clock(state,tick,*,boundary=False):
     sub=np.asarray(i['m1_substeps'])
     expected_timeout=boundary&~(fault|source)
     actual_time=np.asarray(state.data.time)
+    if previous_time is not None:
+        # Each active lane has its own episode clock. A partial physical terminal
+        # consumes only its actual integrated substeps, never a synthetic 20.
+        elapsed=actual_time-np.asarray(previous_time)
+        if not (np.all(np.isfinite(actual_time)) and np.all((sub>=1)&(sub<=20)) and
+                np.all(abs(elapsed-sub*.001)<=2e-6)):return False
     return bool(np.all(np.asarray(i['steps'])==tick) and np.all(np.asarray(i['m1_tick'])==tick)
         and np.all(done==(fault|source|expected_timeout)) and np.all(trunc==expected_timeout)
-        and np.all(timeout==expected_timeout) and np.all(sub[~fault]==(tr.HUMANUP_M1_DECIMATION if tick else 0))
-        and np.all(abs(actual_time[~fault]-.02*tick)<=max(2e-6,tick*2e-6)))
+        and np.all(timeout==expected_timeout) and np.all(sub[~fault]==np.where(np.broadcast_to(tick,actual_time.shape)[~fault]>0,tr.HUMANUP_M1_DECIMATION,0))
+        and np.all(abs(actual_time[~fault]-.02*np.broadcast_to(tick,actual_time.shape)[~fault])<=
+                np.maximum(2e-6,np.broadcast_to(tick,actual_time.shape)[~fault]*2e-6)))
 
 
 def humanup_m1_key_bank(jax,jp,*,seed=rt.HUMANUP_M1_SEED):
@@ -4007,10 +4014,54 @@ def humanup_m1_state_trace(state):
     return {k:np.asarray(v) for k,v in out.items()}
 
 
-def humanup_m1_native_rollout(jax,jp,task,keys,bank,slot,*,anchor=None):
+def humanup_m1_r5_outcome(w,gates):
+    """Global technical errors vs finite episode failure; never relax a physical gate."""
+    finite=all(np.isfinite(x).all() for x in w.values())
+    n=np.asarray(w['substeps'])
+    technical=(not finite or not np.all(w['w_valid']) or np.any(w['w_unknown']) or
+        not np.all(w['w_no_external']) or np.any(w['w_force_excess']>gates['force_nm']) or
+        np.any(w['w_command_excess']>gates['force_nm']) or
+        np.any(w['chatter_peak']>=tr.HUMANUP_M1_CHATTER_EDGES) or np.any((n<1)|(n>20)))
+    geometric=(w['w_joint_excess']>gates['joint_rad'])|(w['w_ground_gap'] < -gates['contact_penetration_m'])|(
+        w['w_guard_gap']<gates['forbidden_gap_m'])
+    envelope=(w['w_root_speed']>2.5)|(w['w_root_height']<0.)|(w['w_root_height']>1.2)
+    witnessed=geometric|envelope
+    physical=np.asarray(w['physical_fault'],bool)
+    source=np.asarray(w['source_fault'],bool)
+    technical=bool(technical or np.any(physical&~witnessed) or np.any(witnessed&~physical)
+        or np.any((n<20)&~physical) or np.any((physical|source)&~np.asarray(w['done'],bool))
+        or np.any((physical|source)&np.asarray(w['truncation'],bool)))
+    return technical,physical|source
+
+
+def humanup_m1_r5_merge_reset(jax,jp,initial,terminal,mask):
+    """Re-use the actual deterministic bank reset, only at true terminal boundaries.
+    Vmapped dynamic leaves have a lane axis. Static/non-batched leaves may not drift.
+    """
+    n=mask.shape[0]
+    def merge(a,b):
+        if a.ndim and a.shape[0]==n:
+            return jp.where(mask.reshape((n,)+(1,)*(a.ndim-1)),a,b)
+        return b
+    return jax.tree_util.tree_map(merge,initial,terminal)
+
+
+def humanup_m1_r5_verify_reset(jax,initial,terminal,merged,mask):
+    n=len(mask);a,b,c=[jax.tree_util.tree_leaves(x) for x in (initial,terminal,merged)]
+    if not (len(a)==len(b)==len(c)):return False
+    for x,y,z in zip(a,b,c):
+        x,y,z=map(np.asarray,(x,y,z))
+        if x.shape!=y.shape or y.shape!=z.shape:return False
+        if x.ndim and x.shape[0]==n:
+            if not (np.array_equal(x[mask],z[mask]) and np.array_equal(y[~mask],z[~mask])):return False
+        elif not (np.array_equal(x,y) and np.array_equal(y,z)):return False
+    return True
+
+
+def humanup_m1_native_rollout(jax,jp,task,keys,bank,slot,*,anchor=None,lane_local=False,expected_attempts=None):
     """Source PPORMA iteration-0 collection (history actor) and two gradient
-    paths on genuinely integrated observations. Stop the batch on first done;
-    never pad with synthetic transitions or reset in the middle.
+    paths on genuinely integrated observations. Legacy stops at first done;
+    R5 uses deterministic bank reset on true per-lane terminal only.
     """
     reset=jax.jit(task.reset);step=jax.jit(task.step)
     params=rt.humanup_m1_rma_init(jax,jp,jax.random.PRNGKey(rt.HUMANUP_M1_SEED+1))
@@ -4019,6 +4070,12 @@ def humanup_m1_native_rollout(jax,jp,task,keys,bank,slot,*,anchor=None):
     before=param_digest()
     apply=jax.jit(lambda o:rt.humanup_m1_rma_apply(jax,jp,params,o,history=True))
     state=reset(keys);trace=[humanup_m1_state_trace(state)]
+    initial=state
+    episode_ticks=np.zeros(5,np.int32);episode_ids=np.zeros(5,np.int32)
+    lifecycle=[];reset_count=0;terminal_count=0;actual_substeps=0;continued_after_reset=0;survivor_witness=0
+    previous_reset=np.zeros(5,bool);failure=None
+    if lane_local:
+        merge=jax.jit(lambda s,mask:humanup_m1_r5_merge_reset(jax,jp,initial,s,mask))
     indices=np.asarray(state.info['m1_index'])
     reset_error=max(float(np.max(abs(np.asarray(getattr(state.data,k))-bank[k]))) for k in ('qpos','qvel','ctrl'))
     ready=bool(np.array_equal(indices,np.arange(5)) and reset_error<=2e-6 and
@@ -4046,7 +4103,8 @@ def humanup_m1_native_rollout(jax,jp,task,keys,bank,slot,*,anchor=None):
     status='HOLD_RESET_MJX'
     if ready:
         obs=normalize(state.obs)
-        for tick in range(1,rt.HUMANUP_M1_CHECK_HORIZON+1):
+        horizon=rt.HUMANUP_M1_CHECK_HORIZON*(2 if lane_local else 1)
+        for tick in range(1,horizon+1):
             mean,value,_,_=apply(obs);key,subkey=jax.random.split(key)
             source_mean=mean;std=jp.broadcast_to(params['std'],mean.shape);context={}
             if anchor is not None:
@@ -4073,42 +4131,82 @@ def humanup_m1_native_rollout(jax,jp,task,keys,bank,slot,*,anchor=None):
                     std=np.asarray(std),raw=np.asarray(raw),eps=np.asarray(eps),logp=np.asarray(logp),
                     obs=np.asarray(obs),accepted=np.asarray(False)))
             if tick==1:first_actions=np.asarray(raw).copy()
+            if lane_local and expected_attempts is not None and tick<=len(expected_attempts):
+                if not np.allclose(np.asarray(raw),expected_attempts[tick-1],atol=3e-5,rtol=0.):
+                    status='HOLD_R5_POLICY_PREFIX_DRIFT';break
             max_logp_error=max(max_logp_error,float(np.max(abs(np.asarray(logp)-ref_lp))))
             state=state.replace(info={**state.info,'m1_regularization':jp.full((5,),float(scale),jp.float32)})
+            pre_time=np.asarray(state.data.time).copy()
             state=step(state,raw);w=humanup_m1_state_trace(state);trace.append(w)
-            if not humanup_m1_clock(state,tick):
+            if lane_local:actual_substeps+=int(np.sum(w['substeps']));episode_ticks+=1
+            clock_tick=episode_ticks if lane_local else tick
+            if not humanup_m1_clock(state,clock_tick,**(dict(previous_time=pre_time,boundary=episode_ticks==500) if lane_local else {})):
                 status='HOLD_WRAPPER_CLOCK';break
-            if np.any(w['physical_fault']):
+            if lane_local:
+                technical,fatal=humanup_m1_r5_outcome(w,HUMANUP_M1_R2_GATES)
+                if technical:status='HOLD_NATIVE_TECHNICAL';failure='numeric/decoder/external/actuator/chatter or unwitnessed fault';break
+                # Known R43 prefixes include a loser and survivors. Never require perfect survival.
+                done=np.asarray(w['done'],bool)
+                terminal_count+=int(fatal.sum());continued_after_reset+=int(previous_reset.sum())
+                survivor_witness+=int(np.any(done) and np.any(~done))
+            elif np.any(w['physical_fault']):
                 status='HOLD_NATIVE_PHYSICAL';break
             if not all(np.isfinite(x).all() for x in (w['obs'],w['reward'],w['qpos'],w['qvel'])):
                 status='HOLD_NATIVE_NUMERIC';break
             max_reward_error=max(max_reward_error,float(np.max(abs(w['reward']-
                 sum(w['weighted_'+k] for k in tr.HUMANUP_M1_WEIGHTS)))))
-            next_obs=normalize(state.obs);_,next_value,_,_=apply(next_obs)
             if not np.array_equal(np.asarray(raw),w['raw_action']):
                 status='HOLD_POLICY_ACTION_PARITY';break
+            delivered=state
+            if lane_local:
+                if np.any(done):
+                    state=merge(delivered,jp.asarray(done))
+                    if not humanup_m1_r5_verify_reset(jax,initial,delivered,state,done):
+                        status='HOLD_R5_RESET_PARITY';break
+                    reset_count+=int(done.sum())
+                lifecycle.append(dict(episode_id=episode_ids.copy(),episode_tick=episode_ticks.copy(),
+                    pre_time=pre_time,post_time=np.asarray(delivered.data.time),done=done.copy(),
+                    timeout=np.asarray(w['truncation']),fatal=fatal.copy(),reset=done.copy(),
+                    actual_substeps=np.asarray(w['substeps']),next_time=np.asarray(state.data.time),
+                    next_qpos=np.asarray(state.data.qpos),next_qvel=np.asarray(state.data.qvel),
+                    next_ctrl=np.asarray(state.data.ctrl),next_raw_obs=np.asarray(state.obs)))
+                previous_reset=done.copy();episode_ids+=done.astype(np.int32);episode_ticks=np.where(done,0,episode_ticks)
+                if not humanup_m1_clock(state,episode_ticks,boundary=False) or np.any(np.asarray(state.done)):
+                    status='HOLD_R5_RESET_CLOCK';break
+            next_obs=normalize(state.obs);_,next_value,_,_=apply(next_obs)
+            if lane_local:next_value=jp.where(jp.asarray(done),0.,next_value)
             rows.append(dict(obs=obs,raw=raw,mean=mean,std=std,
-                logp=logp,value=value,next_value=next_value,reward=state.reward,
-                done=state.done,timeout=jp.asarray(state.info['truncation']),valid=jp.ones((5,),bool),**context))
+                logp=logp,value=value,next_value=next_value,reward=delivered.reward,
+                done=delivered.done,timeout=jp.asarray(delivered.info['truncation']),valid=jp.ones((5,),bool),**context,
+                **(dict(episode_id=lifecycle[-1]['episode_id'],actual_substeps=w['substeps']) if lane_local else {})))
             if anchor is not None:attempts[-1]['accepted']=np.asarray(True)
             obs=next_obs
             heights=np.where(w['done']!=0,w['qpos'][:,2],heights)
             scale,standing=tr.humanup_m1_curriculum(np,scale,heights,tick)
-            if np.any(w['done']):
+            if not lane_local and np.any(w['done']):
                 status='HOLD_SHORT_SOURCE_TERMINAL';break
         else:status='REVIEW_ROLLOUT'
+        if lane_local and status=='REVIEW_ROLLOUT' and not (terminal_count>0 and reset_count>0 and
+                continued_after_reset>0 and survivor_witness>0 and len(rows)==horizon):
+            status='HOLD_R5_LIFECYCLE_WITNESS'
     humanup_m1_save_raw(slot,'rollout.npz',{k:np.stack([r[k] for r in trace]) for k in trace[0]})
     if attempts:humanup_m1_save_raw(slot,'policy_attempts.npz',{k:np.stack([r[k] for r in attempts]) for k in attempts[0]})
     if norms:humanup_m1_save_raw(slot,'normalizer.npz',{k:np.stack([r[k] for r in norms]) for k in norms[0]})
+    if lifecycle:humanup_m1_save_raw(slot,'lifecycle.npz',{k:np.stack([r[k] for r in lifecycle]) for k in lifecycle[0]})
     grad_report=None
-    if len(rows)>=2:
+    if len(rows)>=2 and (not lane_local or status=='REVIEW_ROLLOUT'):
         batch={k:jp.stack([r[k] for r in rows]) for k in rows[0]}
-        ret,adv,unscaled=rt.humanup_m1_gae(jp,batch['reward'],batch['value'],batch['next_value'],
-            batch['done'],batch['timeout'],batch['valid'])
+        def gae(xp):
+            keys=('reward','value','next_value','done','timeout','valid')
+            data=[xp.asarray(batch[k]) for k in keys]
+            if not lane_local:return rt.humanup_m1_gae(xp,*data)
+            # GAE independently at each actual 32-control unroll; continuing state is never reset at the cut.
+            chunks=[rt.humanup_m1_gae(xp,*[v[i:i+32] for v in data]) for i in (0,32)]
+            return tuple(xp.concatenate([v[j] for v in chunks],axis=0) for j in range(3))
+        ret,adv,unscaled=gae(jp)
         humanup_m1_save_raw(slot,'learner_batch.npz',{**{k:np.asarray(v) for k,v in batch.items()},
             'returns':np.asarray(ret),'adv':np.asarray(adv),'unscaled_adv':np.asarray(unscaled)})
-        ref_ret,ref_adv,_=rt.humanup_m1_gae(np,*[np.asarray(batch[k]) for k in (
-            'reward','value','next_value','done','timeout','valid')])
+        ref_ret,ref_adv,_=gae(np)
         gae_error=max(float(np.max(abs(np.asarray(ret)-ref_ret))),float(np.max(abs(np.asarray(adv)-ref_adv))))
         b={k:v.reshape((-1,)+v.shape[2:]) for k,v in batch.items()}
         b.update(returns=ret.reshape(-1),adv=adv.reshape(-1))
@@ -4139,6 +4237,14 @@ def humanup_m1_native_rollout(jax,jp,task,keys,bank,slot,*,anchor=None):
     if status=='REVIEW_ROLLOUT' and grad_report is None:status='HOLD_LEARNER_MISSING'
     result=dict(status=status,accepted_controls=len(rows)*5,attempted_controls=(len(trace)-1)*5,
         reset_error=reset_error,optimizer_updates=0,learner=grad_report)
+    if lane_local:
+        result.update(actual_mjx_substeps=actual_substeps,terminal_controls=terminal_count,
+            reset_count=reset_count,continued_after_reset=continued_after_reset,survivor_witness_controls=survivor_witness,
+            accepted_terminal_controls=sum(int(np.asarray(r['done']).sum()) for r in rows),
+            full_controls=sum(int(np.sum(r['actual_substeps']==20)) for r in rows),
+            unroll_lengths=[min(32,max(0,len(rows)-i)) for i in (0,32)],
+            failure=failure,terminal_reward_scope='unchanged control reward; partial failure is absorbing, no terminal bootstrap; actual substeps recorded',
+            reset_scope='cached actual deterministic bank reset only on done; survivor full-state exact; no get-up credit')
     if status=='REVIEW_ROLLOUT' and anchor is not None:
         result['admitted_first_actions']=first_actions.tolist()
     rt.record(slot/'rollout_report.json',result)
@@ -5069,13 +5175,171 @@ def humanup_m1_r43_cpu_clock_probe(mj,m,binding,start,raw,slot):
         same_chatter_edge_gate=True,admission=False,optimizer_updates=0)
 
 
-def humanup_m1_native(args,*,check=False,r3=False,r4=False,r42=False,r43=False):
-    need(sum((r3,r4,r42,r43))<=1 and len(args)==(5 if check else 4)+int(r3)+2*int(r4)+3*int(r42)+4*int(r43),
-        'M1_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT M1_R1_ARCHIVE [M1_R2_ARCHIVE] [M1_R3_ARCHIVE] [M1_R4_ARCHIVE] [M1_R42_ARCHIVE] [DIGEST]')
+HUMANUP_M1_R5_PARENT='0dc6184c1c648e5e8a4068c80738aa0e37c86ebe'
+HUMANUP_M1_R5_SHA='2056d9199a6cc4314a3967839576d859dafe9b7e60578781dd01c6b730d04a08'
+HUMANUP_M1_R5_DIGEST='d6cbb4d8a2324883335fb16f68ee8a0c44d5679b596e920f1f354e7505c7edac'
+HUMANUP_M1_R5_REPLAY_TOL=dict(qpos=2e-5,qvel=2e-3,ctrl=.05)
+
+
+def humanup_m1_r5_prior(path,retained,consumed_r42,bank,start,anchor,action):
+    """Authenticate R43's consumed A/C pass and actual stochastic failure; never rebuild its reset."""
+    path=Path(path)
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size==434173,'M1_R5_PRIOR_FILE')
+    raw=path.read_bytes();need(rt.sha(raw)==HUMANUP_M1_R5_SHA,'M1_R5_PRIOR_HASH')
+    prefix='iarl_humanup_m1_r4_r3_'+HUMANUP_M1_R5_DIGEST;logs='iarl_humanup_m1_r4_r3_check_hQl1FWF4'
+    dirs={prefix,logs,prefix+'/candidate_0'}
+    stems=('A_WARMUP_HOLD','C_ANCHORED_R2_LANE0','matched_reset')
+    names={'plan.json','model.json','source_contract.json','complete.json','control_treatment.json',
+        'rollout_report.json','rollout.npz','policy_attempts.npz','normalizer.npz'}|{
+        'candidate_0/'+k+'.'+ext for k in stems for ext in ('json','npz')}|{
+        'candidate_0/'+k for k in ('teacher_reset_bank.npz','contact_reset_0.npz','contact_parity.json')}
+    wanted={prefix+'/'+k for k in names}|{logs+'/'+k for k in ('status.txt','source_head.txt','runtime.log','resources.log')}
+    files={};seen=set()
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        for member in tf:
+            if member.isdir():
+                need(member.name in dirs and member.name not in seen,'M1_R5_PRIOR_DIRECTORY');seen.add(member.name);continue
+            need(member.isfile() and member.name in wanted and member.name not in files and member.size<2*1024**2,'M1_R5_PRIOR_MEMBER')
+            files[member.name]=tf.extractfile(member).read()
+    need(set(files)==wanted and seen==dirs,'M1_R5_PRIOR_COVERAGE')
+    f={k:files[prefix+'/'+k] for k in names}
+    p,m,s,c=[json.loads(f[k+'.json']) for k in ('plan','model','source_contract','complete')]
+    rr,rp,rm,rs,*_=retained
+    _,treatment=humanup_m1_r43_treatment(m)
+    need(rt.sha(f['plan.json'])==c['plan_sha256']==HUMANUP_M1_R5_DIGEST and p['source']==HUMANUP_M1_R5_PARENT
+         and p['schema']=='IARL_HUMANUP_M1_R4_R3_DISCRETE_DAMPING_ADMISSION_1'
+         and p['prior_m1_r2']==rr and p['prior_m1_r4_r2']==consumed_r42 and p['native']==rp['native']
+         and p['gates']==HUMANUP_M1_R2_GATES and p['clock']==m['physics_clock'] and p['treatment']==treatment
+         and m==rm and s==rs and rt.sha(f['model.json'])==p['model_receipt_sha256']
+         and rt.sha(f['source_contract.json'])==p['source_contract_sha256']
+         and files[logs+'/source_head.txt'].decode().strip()==HUMANUP_M1_R5_PARENT
+         and files[logs+'/status.txt'].decode().splitlines()==['EXIT_CODE=0','MODE=check','DIGEST='+HUMANUP_M1_R5_DIGEST]
+         and c['status']=='HOLD_NATIVE_PHYSICAL' and c['optimizer_updates']==0 and c['ppo_admission']=='NO_GO'
+         and not c['training_authorized'] and not c['scientific_recovery'],'M1_R5_PRIOR_BINDING')
+    row=c['results']['candidates'][0];probe=row['probe'];r=json.loads(f['rollout_report.json'])
+    need(len(c['results']['candidates'])==1 and row['warmup_reused'] and row['cpu_substeps']==0
+         and probe['status']=='REVIEW_CONDITIONED_ROLLOUT' and probe['actual_mjx_substeps']==60
+         and r==c['results']['rollout'] and r['status']=='HOLD_NATIVE_PHYSICAL'
+         and r['accepted_controls']==5 and r['attempted_controls']==10 and r['learner'] is None
+         and r['optimizer_updates']==0 and np.array_equal(np.asarray(c['results']['condition_anchor'],np.float32),anchor),
+         'M1_R5_PRIOR_SCOPE')
+    arrays={}
+    for k in names:
+        if k.endswith('.npz'):
+            with np.load(io.BytesIO(f[k]),allow_pickle=False) as z:arrays[k.rsplit('/',1)[-1][:-4]]={n:z[n] for n in z.files}
+    need(all(np.isfinite(v).all() for x in arrays.values() for v in x.values()),'M1_R5_PRIOR_FINITE')
+    for key,n,act in ((stems[0],40,anchor),(stems[1],20,action)):
+        a=arrays[key];r0=json.loads(f['candidate_0/'+key+'.json'])
+        need(r0==probe['arms'][key] and r0['outcome']=='PASS' and r0['delivered_substeps']==n
+             and r0['max_chatter_peak']==0 and not r0['witness_fault'] and not r0['source_fault']
+             and r0['trace']==pin(f['candidate_0/'+key+'.npz']) and np.array_equal(a['diagnostic_raw'],act)
+             and all(np.array_equal(a[k][0],v) for k,v in start.items()),'M1_R5_PRIOR_MATCHED_PASS')
+    reset=json.loads(f['candidate_0/matched_reset.json'])
+    parity=json.loads(f['candidate_0/contact_parity.json'])
+    need(reset['valid'] and reset['trace']==pin(f['candidate_0/matched_reset.npz'])
+         and reset['full_state_sha256']==consumed_r42['matched_reset_sha256']
+         and parity['valid'] and parity['lanes'][0]['trace']==pin(f['candidate_0/contact_reset_0.npz'])
+         and all(np.array_equal(arrays['matched_reset'][k],v) for k,v in start.items())
+         and all(np.array_equal(arrays['teacher_reset_bank'][k],v) for k,v in bank.items()),'M1_R5_PRIOR_RESET')
+    w=arrays['rollout'];a=arrays['policy_attempts'];fault=np.zeros((3,5),bool);fault[2,2]=True
+    n=np.array([[0]*5,[20]*5,[20,20,13,20,20]])
+    need(a['raw'].shape==(2,5,23) and np.array_equal(a['accepted'],[True,False])
+         and np.array_equal(a['raw'],w['raw_action'][1:]) and np.array_equal(w['physical_fault'],fault)
+         and np.array_equal(w['w_fault'],fault) and np.array_equal(w['done'].astype(bool),fault)
+         and not np.any(w['source_fault']) and not np.any(w['chatter_peak'])
+         and np.all(w['w_valid']) and not np.any(w['w_unknown'])
+         and np.array_equal(w['substeps'],n) and np.allclose(w['time'],np.cumsum(n,axis=0)*.001,atol=2e-6,rtol=0)
+         and all(np.max(abs(w[k][0]-bank[k]))<=2e-6 for k in bank)
+         and np.allclose(a['raw'],a['mean']+a['std']*a['eps'],atol=2e-6,rtol=0)
+         and np.allclose(a['logp'],np.sum(-.5*((a['raw']-a['mean'])/a['std'])**2-np.log(a['std'])-.5*np.log(2*np.pi),axis=-1),atol=2e-5,rtol=0)
+         and np.array_equal(a['raw_obs'],w['obs'][:-1]),'M1_R5_PRIOR_ROLLOUT')
+    waist=m['joints'].index('waist_pitch_joint')
+    need(np.flatnonzero(np.maximum(np.asarray(m['limits'])[:,0]-w['qpos'][-1,2,7:],
+         w['qpos'][-1,2,7:]-np.asarray(m['limits'])[:,1])>HUMANUP_M1_R2_GATES['joint_rad']).tolist()==[waist]
+         and np.all(w['ctrl'][1:,2,waist]==m['caps'][waist])
+         and w['w_joint_excess'][-1,2]>.00025 and w['qvel'][-1,2,6+waist]<0
+         and not humanup_m1_r5_outcome({k:v[-1] for k,v in w.items()},HUMANUP_M1_R2_GATES)[0],
+         'M1_R5_PRIOR_FAILURE')
+    evidence=dict(archive=pin(raw),members={k:pin(v) for k,v in sorted(files.items())},source=p['source'],
+        plan_sha256=HUMANUP_M1_R5_DIGEST,prior_substeps=int(n.sum()),prior_accepted_controls=5,
+        prior_full_controls=9,failed_lane=2,failed_elapsed_ms=33,failed_joint=m['joints'][waist],
+        matched_A_C_pass=True,treatment=treatment,optimizer_updates=0)
+    return evidence,w,a['raw']
+
+
+def humanup_m1_r5_contrast(jax,jp,task,keys,bank,reference,actions,binding,slot):
+    """Same batch shape, same RNG/reset as R43; lane3 replaces only leg actions
+    in lane2 by lane0's actual requests. All other lanes are retained controls.
+    No search, replay/contrast never enters learner.
+    """
+    reset=jax.jit(task.reset);step=jax.jit(task.step)
+    state=reset(keys);start=humanup_m1_state_trace(state);trace=[start];samples=[]
+    need(humanup_m1_clock(state,0) and not np.any(start['done']) and
+         np.array_equal(np.asarray(state.info['m1_index']),np.arange(5)) and
+         all(np.array_equal(start[k],reference[k][0]) for k in ('qpos','qvel','ctrl')) and
+         all(np.max(abs(start[k][0]-start[k][i]))==0. for k in ('qpos','qvel','ctrl') for i in (2,3)),
+         'M1_R5_CONTRAST_RESET')
+    leg=[i for i,name in enumerate(binding['joints']) if any(x in name for x in ('hip_','knee_','ankle_'))]
+    need(leg==list(range(12)),'M1_R5_LEG_ABI')
+    raw=actions.copy();raw[:,3]=raw[:,2];raw[:,3,leg]=raw[:,0,leg]
+    count=0;active=np.ones(5,bool);status='REVIEW_CONTRAST';parity=[]
+    for tick in (1,2):
+        prev=trace[-1];state=step(state,jp.asarray(raw[tick-1],jp.float32))
+        w=humanup_m1_state_trace(state);trace.append(w)
+        sub={k:np.asarray(v).copy() for k,v in state.info['m1_diagnostic'].items()}
+        valid=sub['valid_step']&active[:,None];sub['valid_step']=valid;samples.append(sub)
+        n=np.sum(valid,axis=1);count+=int(n.sum())
+        pick=lambda x:x[active] if x.ndim and x.shape[0]==5 else x
+        technical,_=humanup_m1_r5_outcome({k:pick(v) for k,v in w.items()},HUMANUP_M1_R2_GATES)
+        # No integration after a stopped lane; ignore stale diagnostic padding.
+        clock=bool(np.array_equal(n[active],w['substeps'][active]) and
+            np.array_equal(valid,active[:,None]&(np.arange(20)[None,:]<n[:,None])) and
+            np.allclose(w['time']-prev['time'],n*.001,atol=2e-6,rtol=0) and
+            np.all(w['steps'][active]==tick) and np.all(np.asarray(state.info['m1_tick'])[active]==tick) and
+            not np.any(w['timeout'][active]) and np.array_equal(w['raw_action'][active],raw[tick-1,active]) and
+            all(np.array_equal(w[k][~active],prev[k][~active]) for k in ('qpos','qvel','ctrl','time')))
+        for lane in np.flatnonzero(active):
+            clock=clock and n[lane]>0 and np.allclose(sub['time'][lane,valid[lane]],
+                prev['time'][lane]+np.arange(1,n[lane]+1)*.001,atol=2e-6,rtol=0)
+            clock=clock and all(np.array_equal(sub[k][lane,n[lane]-1],w[k][lane]) for k in ('qpos','qvel','ctrl','time'))
+            clock=clock and not np.any(sub['physical_stop'][lane,:max(0,n[lane]-1)]) and bool(sub['physical_stop'][lane,n[lane]-1])==bool(w['physical_fault'][lane])
+        finite=all(np.isfinite(v).all() for v in w.values()) and all(np.isfinite(v[valid]).all() for v in sub.values())
+        # Actual original endpoints, same substep counts and fault flags, within declared numerical tolerance.
+        errors={k:float(np.max(abs(w[k][[0,2]]-reference[k][tick,[0,2]]))) for k in HUMANUP_M1_R5_REPLAY_TOL}
+        same=bool(all(errors[k]<=v for k,v in HUMANUP_M1_R5_REPLAY_TOL.items()) and
+            np.array_equal(w['physical_fault'][[0,2]],reference['physical_fault'][tick,[0,2]]) and
+            np.array_equal(n[[0,2]],reference['substeps'][tick,[0,2]]))
+        parity.append(dict(control=tick,errors=errors,matched=same))
+        if technical or not finite or not clock:status='HOLD_R5_CONTRAST_TECHNICAL';break
+        if not same:status='HOLD_R5_CONTRAST_REPLAY_DRIFT';break
+        active=active&~np.asarray(w['done'],bool)
+    out={**{k:np.stack([x[k] for x in trace]) for k in start},
+        **{'sub_'+k:np.stack([x[k] for x in samples]) for k in samples[0]},'requested_raw':raw}
+    receipt=humanup_m1_save_raw(slot,'matched_action_contrast.npz',out)
+    waist=binding['joints'].index('waist_pitch_joint')
+    report=dict(status=status,trace=receipt,actual_mjx_substeps=count,attempted_lane_controls=5*len(samples),
+        replay_parity=parity,optimizer_updates=0,leg_indices=leg,intervention_lane=3,
+        original_success_lane=0,original_failed_lane=2,not_learning_actions=True,replay_tolerances=HUMANUP_M1_R5_REPLAY_TOL)
+    if status=='REVIEW_CONTRAST':
+        last=trace[-1]
+        report['endpoints']=[dict(lane=i,elapsed_s=float(last['time'][i]),waist_q=float(last['qpos'][i,7+waist]),
+            waist_qd=float(last['qvel'][i,6+waist]),waist_tau=float(last['ctrl'][i,waist]),
+            joint_excess=float(last['w_joint_excess'][i]),physical=bool(last['physical_fault'][i])) for i in (0,2,3)]
+        # The contrast can support or falsify leg coupling; no admission conditioned on a manual action improving.
+        report['leg_swap_avoids_original_failure']=not bool(last['done'][3])
+    rt.record(slot/'matched_action_contrast.json',report)
+    return report
+
+
+def humanup_m1_native(args,*,check=False,r3=False,r4=False,r42=False,r43=False,r5=False):
+    need(sum((r3,r4,r42,r43,r5))<=1 and len(args)==(5 if check else 4)+int(r3)+2*int(r4)+3*int(r42)+4*int(r43)+5*int(r5),
+        'M1_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT M1_R1_ARCHIVE [M1_R2_ARCHIVE] [M1_R3_ARCHIVE] [M1_R4_ARCHIVE] [M1_R42_ARCHIVE] [M1_R43_ARCHIVE] [DIGEST]')
+    r43=r43 or r5
     retained=humanup_m1_r3_prior(args[4]) if r3 or r4 or r42 or r43 else None
     consumed_r3=humanup_m1_r4_prior(args[5],retained) if r4 or r42 or r43 else None
     consumed_r4,retained_seed,retained_anchor=humanup_m1_r42_prior(args[6],retained,consumed_r3) if r42 or r43 else (None,None,None)
     if r43:consumed_r42,bank43,start43,anchor43,action43=humanup_m1_r43_prior(args[7],retained,consumed_r3,consumed_r4,retained_seed,retained_anchor)
+    if r5:consumed_r43,reference43,actions43=humanup_m1_r5_prior(args[8],retained,consumed_r42,bank43,start43,anchor43,action43)
     prior,prior_model,prior_plan,prior_source,stand,hold=humanup_m1_r2_prior(args[3])
     evidence,_,old_model=humanup_m1_m0_evidence(*args[:2])
     old,*_=humanup_r3_archive(args[1])
@@ -5181,15 +5445,63 @@ def humanup_m1_native(args,*,check=False,r3=False,r4=False,r42=False,r43=False):
             max_mjx_substeps=(3+5*32+500+128+8192)*20,
             cpu_clock_contrast='only C chatter without physical witness/source fault; original Kd CPU 1ms, then .5ms only if CPU chatter reproduces; no admission')
         plan.pop('bounded_action')
+    if r5:
+        plan.update(schema='IARL_HUMANUP_M1_R5_WHOLE_BODY_LANE_LOCAL_ADMISSION_1',prior_m1_r4_r3=consumed_r43,
+            candidate_order='retained R43 A/C pass; no new warmup or replay of A/C',
+            matched_contrast=dict(controls=2,lanes=5,retained_action_lanes=[0,1,2,4],
+                hybrid_lane=3,source_action_lane=2,replaced_leg_action_lane=0, replay_tolerances=HUMANUP_M1_R5_REPLAY_TOL,
+                no_action_selection_for_learner=True),
+            rollout_horizon=64,continuous_unrolls=[32,32],max_cpu_substeps=0,
+            collector_reset='cached deterministic reset; merge terminal lanes only, no reset at unroll cut',
+            max_mjx_controls=10+5*64+500+128+8192,max_mjx_substeps=(10+5*64+500+128+8192)*20,
+            learning_scope='finite witnessed physical terminals only; stop affected lane, keep unchanged control reward, no bootstrap at fatal; true deterministic bank reset; exact survivor tree; 2 independent GAE unrolls; no SGD',
+            terminal_timing='actual substeps 1..20; absorbing failure at control boundary, original reward dt; never integrate extra time',
+            technical_stop='nonfinite/decoder/external/cap/chatter/unwitnessed fault, wrapper clock, policy/reset drift',
+            proposed_ppo=dict(environments=8192,controls_per_lane=640,rollout=32,transitions=5242880,
+                source_ppo_minibatch_updates=400,optimizer_updates='reconcile PPORMA history schedule separately; no authority'))
+        plan.pop('cpu_clock_contrast');plan.pop('candidate_controls')
     digest=rt.sha(rt.canonical(plan))
     print('IARL_HUMANUP_M1_PLAN_SHA256='+digest,flush=True)
-    print('IARL_HUMANUP_M1_SCOPE='+('R43_RETAINED_WARMED_RESET_8983_MJX_CONTROLS_MAX_60_CPU_SUBSTEPS_ZERO_OPTIMIZER' if r43 else 'R42_RETAINED_CANDIDATE_MAX_TWO_WARMUPS_8986_MJX_CONTROLS_ZERO_OPTIMIZER' if r42 else 'R4_TWO_CPU_WARMUP_SUBSTEPS_8986_MJX_CONTROLS_MAX_ZERO_OPTIMIZER' if r4 else 'R3_ZERO_CPU_SUBSTEPS_4_MJX_CONTROLS_MAX_ZERO_OPTIMIZER' if r3 else '1_CPU_WARMUP_SUBSTEP_80_STATIC_EVALS_8980_MJX_CONTROLS_MAX_ZERO_OPTIMIZER'),flush=True)
+    print('IARL_HUMANUP_M1_SCOPE='+('R5_RETAINED_AC_9150_MJX_LANE_CONTROLS_MAX_ZERO_CPU_STEPS_ZERO_OPTIMIZER' if r5 else 'R43_RETAINED_WARMED_RESET_8983_MJX_CONTROLS_MAX_60_CPU_SUBSTEPS_ZERO_OPTIMIZER' if r43 else 'R42_RETAINED_CANDIDATE_MAX_TWO_WARMUPS_8986_MJX_CONTROLS_ZERO_OPTIMIZER' if r42 else 'R4_TWO_CPU_WARMUP_SUBSTEPS_8986_MJX_CONTROLS_MAX_ZERO_OPTIMIZER' if r4 else 'R3_ZERO_CPU_SUBSTEPS_4_MJX_CONTROLS_MAX_ZERO_OPTIMIZER' if r3 else '1_CPU_WARMUP_SUBSTEP_80_STATIC_EVALS_8980_MJX_CONTROLS_MAX_ZERO_OPTIMIZER'),flush=True)
     if not check:return
     need(args[-1]==digest,'M1_OWNER_DIGEST')
-    slot=rt.STORAGE/(('iarl_humanup_m1_r4_r3_' if r43 else 'iarl_humanup_m1_r4_r2_' if r42 else 'iarl_humanup_m1_r4_' if r4 else 'iarl_humanup_m1_r3_' if r3 else 'iarl_humanup_m1_r2_')+digest);slot.mkdir(mode=0o700)
+    slot=rt.STORAGE/(('iarl_humanup_m1_r5_' if r5 else 'iarl_humanup_m1_r4_r3_' if r43 else 'iarl_humanup_m1_r4_r2_' if r42 else 'iarl_humanup_m1_r4_' if r4 else 'iarl_humanup_m1_r3_' if r3 else 'iarl_humanup_m1_r2_')+digest);slot.mkdir(mode=0o700)
     rt.record(slot/'plan.json',plan);rt.write(slot/'source_contract.json',source_raw);rt.write(slot/'model.json',model_raw)
     status='HOLD_TECHNICAL';result={}
     try:
+        if r5:
+            status='HOLD_R5_CONTRAST';save_npz(slot,'teacher_reset_bank.npz',bank43)
+            rt.record(slot/'control_treatment.json',treatment)
+            keys=humanup_m1_key_bank(jax,jp)
+            env,_=rt.humanup_m1_native_environment(jax,jp,mjx,m,bank43,active_binding,humanup_m1_world_contact,
+                HUMANUP_M1_R2_GATES,diagnostic=True,r5=True)
+            task=episode(vmap(env),episode_length=500,action_repeat=1)
+            result['contrast']=humanup_m1_r5_contrast(jax,jp,task,keys,bank43,reference43,actions43,active_binding,slot)
+            status=result['contrast']['status']
+            if status=='REVIEW_CONTRAST':
+                del task,env;jax.clear_caches()
+                env,_=rt.humanup_m1_native_environment(jax,jp,mjx,m,bank43,active_binding,humanup_m1_world_contact,
+                    HUMANUP_M1_R2_GATES,r5=True)
+                task=episode(vmap(env),episode_length=500,action_repeat=1)
+                result['rollout']=humanup_m1_native_rollout(jax,jp,task,keys,bank43,slot,anchor=anchor43,
+                    lane_local=True,expected_attempts=actions43)
+                status=result['rollout']['status']
+                if status=='REVIEW_ROLLOUT':
+                    result['timeout']=humanup_m1_timeout_probe(jax,jp,task,keys,slot,hold)
+                    status=result['timeout']['status']
+                    if status=='REVIEW_TIMEOUT':
+                        status='HOLD_CAPACITY'
+                        for lanes in (128,8192):
+                            jax.clear_caches()
+                            result[f'capacity_{lanes}']=humanup_m1_capacity(jax,jp,task,keys,slot,lanes,
+                                admitted_actions=result['rollout']['admitted_first_actions'])
+                            if not result[f'capacity_{lanes}']['valid']:break
+                        else:status='GO_REVIEW_PPORMA_TRAINING_PLAN'
+            rt.record(slot/'complete.json',dict(status=status,results=result,plan_sha256=digest,optimizer_updates=0,
+                training_authorized=False,scientific_recovery=False,
+                ppo_admission='GO_TO_REVIEW_FRESH_PPORMA_PLAN_ONLY' if status.startswith('GO_') else 'NO_GO'))
+            print('IARL_HUMANUP_M1_STATUS='+status,flush=True)
+            return
         if r4 or r42 or r43:
             status='HOLD_DYNAMIC_RESET';result['candidates']=[]
             if r43:
@@ -5317,6 +5629,7 @@ def humanup_m1_native(args,*,check=False,r3=False,r4=False,r42=False,r43=False):
 
 if __name__=='__main__':
     if len(sys.argv)>1 and sys.argv[1]=='--humanup-m1-review':humanup_m1_review(sys.argv[2:])
+    elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-r5-plan','--humanup-m1-r5-check'):humanup_m1_native(sys.argv[2:],check=sys.argv[1]=='--humanup-m1-r5-check',r5=True)
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-r4-r3-plan','--humanup-m1-r4-r3-check'):humanup_m1_native(sys.argv[2:],check=sys.argv[1]=='--humanup-m1-r4-r3-check',r43=True)
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-r4-r2-plan','--humanup-m1-r4-r2-check'):humanup_m1_native(sys.argv[2:],check=sys.argv[1]=='--humanup-m1-r4-r2-check',r42=True)
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-r4-plan','--humanup-m1-r4-check'):humanup_m1_native(sys.argv[2:],check=sys.argv[1]=='--humanup-m1-r4-check',r4=True)

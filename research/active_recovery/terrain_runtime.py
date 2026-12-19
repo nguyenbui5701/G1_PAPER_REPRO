@@ -4217,7 +4217,7 @@ def humanup_m1_reset_indices(xp,lane_ids,standing_fraction,num_envs,fallen_draws
     return xp.where(lane_ids<xp.floor(num_envs*standing_fraction),4,fallen_draws)
 
 
-def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False):
+def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False):
     """MJX-native 23 motor, 50Hz task. No hidden pushes, reset or reference.
     Caller wraps with the pinned EpisodeWrapper(VmapWrapper) at 500 controls.
     State is a Playground State; finished lanes are not re-integrated.
@@ -4261,6 +4261,10 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
         valid=jp.all(jp.isfinite(d.qpos))&jp.all(jp.isfinite(d.qvel))&jp.all(jp.isfinite(force))&jp.all(
             jp.isfinite(gap))&jp.all(jp.isfinite(d.ctrl))&jp.all(jp.isfinite(z['body_net']))&~jp.any(z['unknown_active'])
         valid=valid&jp.all(jp.isfinite(c.dist))&jp.all(jp.isfinite(d.efc_force))
+        if r5:
+            # R5 classifies numeric/decoder errors as technical, never a teachable terminal.
+            for x in (d.qacc,d.qfrc_bias,d.qfrc_passive,d.qfrc_constraint,d.qfrc_smooth,d.subtree_com):
+                valid=valid&jp.all(jp.isfinite(x))
         no_external=jp.all(d.qfrc_applied==0)&jp.all(d.xfrc_applied==0)
         fault=(~valid)|(~no_external)|(jp.min(gap)<-gates['contact_penetration_m'])|(
             guard_gap<gates['forbidden_gap_m'])|(joint>gates['joint_rad'])|(
@@ -4297,8 +4301,12 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
     def diagnostic_sample(d,valid,predicted,bad,chatter,peak):
         # Fixed-size scan telemetry; only valid=True entries are actual integration.
         c=d.contact
+        extra=dict(qacc=d.qacc,qfrc_bias=d.qfrc_bias,qfrc_passive=d.qfrc_passive,
+            qfrc_constraint=d.qfrc_constraint,qfrc_smooth=d.qfrc_smooth,qM=d.qM,qacc_smooth=d.qacc_smooth,
+            efc_type=jp.asarray(d.efc_type),efc_J=d.efc_J,contact_pos=c.pos,
+            subtree_com=d.subtree_com,robot_com=d.subtree_com[root_ids[pelvis]]) if r5 else {}
         return dict(valid_step=valid,physical_stop=bad,time=d.time,qpos=d.qpos,qvel=d.qvel,
-            ctrl=d.ctrl,predicted_unclipped_tau=predicted,qfrc_actuator=d.qfrc_actuator,
+            ctrl=d.ctrl,predicted_unclipped_tau=predicted,qfrc_actuator=d.qfrc_actuator,**extra,
             contact_geom=c.geom,contact_dim=c.dim,contact_address=c.efc_address,
             contact_dist=c.dist,contact_margin=c.includemargin,contact_frame=c.frame,
             contact_friction=c.friction,efc_force=d.efc_force,chatter_run=chatter,chatter_peak=peak,

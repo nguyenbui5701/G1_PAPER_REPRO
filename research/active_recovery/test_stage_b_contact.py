@@ -1977,4 +1977,199 @@ class HumanUPM1R43AdmissionTest(unittest.TestCase):
             task.step.assert_not_called()
 
 
+class HumanUPM1R5AdmissionTest(unittest.TestCase):
+    prior=HumanUPM1R42AdmissionTest.prior
+    retained=HumanUPM1R43AdmissionTest.retained
+    def archive(self):
+        f,r,c,e,seed,a=self.retained()
+        v=b.humanup_m1_r43_prior(f,r,c,e,seed,a)
+        path=os.environ.get('HUMANUP_M1_R43_ARCHIVE')
+        if not path:self.skipTest('exact R43 archive required')
+        return path,r,v,b.humanup_m1_r5_prior(path,r,*v)
+
+    def test_archive_and_action_condition(self):
+        path,r,v,(ev,w,act)=self.archive()
+        self.assertEqual(len(ev['members']),22)
+        self.assertEqual(ev['failed_elapsed_ms'],33)
+        self.assertEqual(ev['prior_substeps'],193)
+        self.assertEqual(ev['prior_full_controls'],9)
+        self.assertEqual(act.shape,(2,5,23))
+        self.assertTrue(ev['matched_A_C_pass'])
+        with tempfile.TemporaryDirectory() as tmp:
+            data=bytearray(Path(path).read_bytes());data[-10]^=1
+            p=Path(tmp)/'tampered.tar.gz';p.write_bytes(data)
+            with self.assertRaisesRegex(RuntimeError,'M1_R5_PRIOR_HASH'):b.humanup_m1_r5_prior(p,r,*v)
+
+    def test_failure_classification_from_actual_evidence(self):
+        _,_,_,(_,w,_)=self.archive()
+        end={k:v[-1].copy() for k,v in w.items()}
+        technical,terminal=b.humanup_m1_r5_outcome(end,b.HUMANUP_M1_R2_GATES)
+        self.assertFalse(technical)
+        np.testing.assert_array_equal(terminal,[0,0,1,0,0])
+        for field,value in (('w_valid',False),('w_unknown',1),('w_no_external',False),
+                ('w_force_excess',.1),('w_command_excess',.1),('chatter_peak',8),('w_root_speed',np.nan),
+                ('substeps',0),('truncation',True),('w_joint_excess',0.)):
+            altered={k:v.copy() for k,v in end.items()};altered[field][2]=value
+            self.assertTrue(b.humanup_m1_r5_outcome(altered,b.HUMANUP_M1_R2_GATES)[0],field)
+
+    def test_lane_clock_and_partial_terminal(self):
+        _,_,_,(_,w,_)=self.archive()
+        def state(t):
+            return SimpleNamespace(data=SimpleNamespace(time=w['time'][t].copy()),done=w['done'][t],
+                info=dict(steps=w['steps'][t],m1_tick=w['steps'][t],m1_physical_fault=w['physical_fault'][t],
+                m1_source_fault=w['source_fault'][t],truncation=w['truncation'][t],
+                m1_timeout=w['timeout'][t],m1_substeps=w['substeps'][t]))
+        s=state(2)
+        self.assertTrue(b.humanup_m1_clock(s,np.full(5,2),previous_time=w['time'][1]))
+        s.data.time[2]=.04
+        self.assertFalse(b.humanup_m1_clock(s,np.full(5,2),previous_time=w['time'][1]))
+        # Mixed per-lane clocks after a real terminal reset.
+        s=state(2);s.data.time[2]=0.
+        s.done=s.done.copy();s.done[2]=0.
+        for k in s.info:s.info[k]=s.info[k].copy();s.info[k][2]=0
+        self.assertTrue(b.humanup_m1_clock(s,np.array([2,2,0,2,2])))
+
+    def test_lane_merge_and_gae_no_leak(self):
+        tree=SimpleNamespace(tree_map=lambda f,a,b:{k:f(a[k],b[k]) for k in a},
+            tree_leaves=lambda t:list(t.values()))
+        jax=SimpleNamespace(tree_util=tree)
+        a=dict(data=np.zeros((5,3)),history=np.zeros((5,4)),static=np.array(42))
+        c=dict(data=np.arange(15).reshape(5,3),history=np.ones((5,4)),static=np.array(42))
+        mask=np.array([False,False,True,False,False])
+        merged=b.humanup_m1_r5_merge_reset(jax,np,a,c,mask)
+        self.assertTrue(b.humanup_m1_r5_verify_reset(jax,a,c,merged,mask))
+        np.testing.assert_array_equal(merged['data'][2],a['data'][2])
+        np.testing.assert_array_equal(merged['history'][~mask],c['history'][~mask])
+        merged['data'][0,0]=999
+        self.assertFalse(b.humanup_m1_r5_verify_reset(jax,a,c,merged,mask))
+        r=np.array([[0.,0.],[0.,-10.],[1.,100.]],np.float32)
+        v=np.ones_like(r)*2;nv=np.ones_like(r)*3
+        done=np.array([[0,0],[0,1],[0,0]],bool);timeouts=np.zeros_like(done)
+        ret,adv,unscaled=b.rt.humanup_m1_gae(np,r,v,nv,done,timeouts,np.ones_like(done))
+        self.assertAlmostEqual(float(ret[1,1]),-10.)
+        # Changing reset episode reward cannot change the preceding failure advantage.
+        r[-1,1]=999.
+        _,_,changed=b.rt.humanup_m1_gae(np,r,v,nv,done,timeouts,np.ones_like(done))
+        np.testing.assert_array_equal(changed[:2,1],unscaled[:2,1])
+
+    def test_mock_contrast_exact_legs_only(self):
+        from unittest import mock
+        _,r,v,(_,ref,actions)=self.archive()
+        bank=v[1];rec=r[2];called=[]
+        def state_at(t,w,sub=None):
+            return SimpleNamespace(data=SimpleNamespace(time=w['time']),done=w['done'],trace=w,
+                info=dict(steps=w['steps'],m1_tick=w['steps'],m1_index=np.arange(5),
+                    m1_physical_fault=w['physical_fault'],m1_source_fault=w['source_fault'],
+                    truncation=w['truncation'],m1_timeout=w['timeout'],m1_substeps=w['substeps'],m1_diagnostic=sub))
+        initial={k:x[0].copy() for k,x in ref.items()}
+        def step(state,raw):
+            called.append(raw.copy());t=len(called)
+            w={k:x[t].copy() for k,x in ref.items()}
+            # Synthetic hybrid response, not actual native physics.
+            w['raw_action']=raw.copy()
+            n=w['substeps'];valid=np.arange(20)[None,:]<n[:,None]
+            sub={k:np.repeat(w[k][:,None,...],20,axis=1) for k in ('qpos','qvel','ctrl','time')}
+            sub['time']=state.data.time[:,None]+np.minimum(np.arange(1,21)[None,:],n[:,None])*.001
+            sub['time'][:,-1]=w['time']
+            for i in range(5):sub['time'][i,n[i]-1]=w['time'][i]
+            sub['valid_step']=valid;sub['physical_stop']=w['physical_fault'][:,None]&(np.arange(20)[None,:]>=n[:,None]-1)
+            return state_at(t,w,sub)
+        task=SimpleNamespace(reset=lambda _:state_at(0,initial),step=step)
+        with tempfile.TemporaryDirectory() as tmp,mock.patch.object(b,'humanup_m1_state_trace',side_effect=lambda s:s.trace):
+            res=b.humanup_m1_r5_contrast(SimpleNamespace(jit=lambda f:f),np,task,np.zeros((5,2)),bank,ref,actions,rec,Path(tmp))
+        self.assertEqual(res['status'],'REVIEW_CONTRAST')
+        self.assertEqual(res['actual_mjx_substeps'],193)
+        x=np.stack(called)
+        np.testing.assert_array_equal(x[:,3,:12],actions[:,0,:12])
+        np.testing.assert_array_equal(x[:,3,12:],actions[:,2,12:])
+        np.testing.assert_array_equal(x[:,[0,1,2,4]],actions[:,[0,1,2,4]])
+
+
+    def test_mock_two_unroll_collector_preserves_survivors_and_terminal(self):
+        # No physics or actual gradients: execute collector, actual NumPy GAE,
+        # and verify reset/elapsed/action and 32-control boundary wiring.
+        from unittest import mock
+        from dataclasses import dataclass,replace
+        _,r,v,(_,ref,_)=self.archive();bank=v[1];anchor=v[3]
+        @dataclass
+        class State:
+            data:dict
+            info:dict
+            obs:object
+            done:object
+            reward:object
+            trace:dict
+            def replace(self,**kw):return replace(self,**kw)
+        @dataclass
+        class Data:
+            qpos:object
+            qvel:object
+            ctrl:object
+            time:object
+        def map_tree(fn,a,c):
+            if isinstance(a,dict):return {k:map_tree(fn,a[k],c[k]) for k in a}
+            if isinstance(a,(State,Data)):return type(a)(**{k:map_tree(fn,x,getattr(c,k)) for k,x in vars(a).items()})
+            return fn(a,c)
+        def leaves(a):
+            if isinstance(a,(State,Data)):a=vars(a)
+            return [x for v in a.values() for x in leaves(v)] if isinstance(a,dict) else [a]
+        tree=SimpleNamespace(tree_map=map_tree,tree_leaves=leaves)
+        start={k:x[0].copy() for k,x in ref.items()}
+        def make(w):
+            return State(Data(**{k:w[k] for k in ('qpos','qvel','ctrl','time')}),
+                dict(steps=w['steps'],m1_tick=w['steps'],m1_index=np.arange(5),m1_physical_fault=w['physical_fault'],
+                    m1_source_fault=w['source_fault'],truncation=w['truncation'],m1_timeout=w['timeout'],
+                    m1_substeps=w['substeps'],m1_regularization=w['regularization']),w['obs'],w['done'],w['reward'],w)
+        calls=[]
+        def step(st,raw):
+            calls.append((st.info['steps'].copy(),st.data.time.copy()))
+            w={k:x.copy() for k,x in st.trace.items()};ticks=st.info['steps']+1
+            fault=np.zeros(5,bool)
+            if len(calls)==2:fault[2]=True
+            n=np.where(fault,13,20)
+            w.update(steps=ticks,physical_fault=fault,source_fault=np.zeros(5,bool),done=fault.astype(np.float32),
+                timeout=np.zeros(5,bool),truncation=np.zeros(5,bool),w_fault=fault,w_joint_excess=np.where(fault,.00057,0.),
+                substeps=n,time=st.data.time+n*.001,raw_action=raw.copy())
+            w['qpos'][:,0]+=np.float32(.0001)
+            w['obs'][:,0]+=np.float32(.001)
+            w['reward']=np.where(fault,-10.,.01).astype(np.float32)
+            for k in b.tr.HUMANUP_M1_WEIGHTS:w['weighted_'+k]=np.zeros(5,np.float32)
+            w['weighted_termination']=w['reward'].copy()
+            return make(w)
+        params={k:np.ones(23,np.float32) for k in ('actor','critic','std','history','priv')}
+        grad_calls=[]
+        def value_and_grad(fn):
+            def go(p):
+                grad_calls.append(1);first=len(grad_calls)==1
+                g={k:np.ones_like(x) if (k in ('actor','critic','std') if first else k=='history') else np.zeros_like(x)
+                   for k,x in p.items()}
+                return fn(p),g
+            return go
+        jax=SimpleNamespace(jit=lambda f:f,tree_util=tree,value_and_grad=value_and_grad,
+            random=SimpleNamespace(PRNGKey=lambda s:s,split=lambda k:(k+1,k+2),normal=lambda _,shape,dtype:np.zeros(shape,dtype)))
+        def actor(jax,jp,params,obs,**kw):
+            return np.zeros((len(obs),23),np.float32),np.ones(len(obs),np.float32),None,None
+        task=SimpleNamespace(reset=lambda _:make(start),step=step)
+        with tempfile.TemporaryDirectory() as tmp,mock.patch.object(b,'humanup_m1_state_trace',side_effect=lambda s:s.trace),              mock.patch.object(b.rt,'humanup_m1_rma_init',return_value=params),              mock.patch.object(b.rt,'humanup_m1_rma_apply',side_effect=actor),              mock.patch.object(b.rt,'humanup_m1_rma_losses',return_value=(np.float32(0),np.float32(0),{})):
+            report=b.humanup_m1_native_rollout(jax,np,task,np.zeros((5,2)),bank,Path(tmp),anchor=anchor,lane_local=True)
+            self.assertEqual(report['status'],'REVIEW_ROLLOUT')
+            self.assertEqual(report['accepted_controls'],320);self.assertEqual(report['accepted_terminal_controls'],1)
+            self.assertEqual(report['actual_mjx_substeps'],6393);self.assertEqual(report['reset_count'],1)
+            self.assertEqual(report['unroll_lengths'],[32,32]);self.assertEqual(report['optimizer_updates'],0)
+            self.assertEqual(len(grad_calls),2)
+            with np.load(Path(tmp)/'learner_batch.npz',allow_pickle=False) as z:
+                self.assertTrue(z['done'][1,2]);self.assertFalse(z['timeout'][1,2])
+                self.assertEqual(z['actual_substeps'][1,2],13);self.assertEqual(z['next_value'][1,2],0.)
+                self.assertAlmostEqual(z['returns'][1,2],-10.)
+                self.assertEqual(z['episode_id'][2,2],1)
+                self.assertTrue(z['valid'].all())
+            # lane2 only reset; control 33 preserves real live clock of every lane.
+            np.testing.assert_array_equal(calls[2][0],[2,2,0,2,2])
+            np.testing.assert_array_equal(calls[32][0],[32,32,30,32,32])
+            with np.load(Path(tmp)/'lifecycle.npz',allow_pickle=False) as z:
+                np.testing.assert_array_equal(z['reset'][1],[False,False,True,False,False])
+                np.testing.assert_allclose(z['post_time'][1],[.04,.04,.033,.04,.04])
+                np.testing.assert_allclose(z['next_time'][1],[.04,.04,0.,.04,.04])
+
+
 if __name__=='__main__':unittest.main()
