@@ -1766,3 +1766,6 @@ Fix R3 optional LP tie-break numerical false infeasible, not physical gate failu
 
 ### B3-CONTACT-R4 — Phase-Conditioned Recovery Continuation & Contact Viability (2026-12-19 ICT)
 R4 opt-in retained-prefix continuation, shadow legacy center-drift gate and limited pose3 diagnostic contact-point test; phase-aware landing/near-crouch guidance, pose1 early brake and support readback. Original R1/R2/R3 CLI and production policy/model/reward/PD preserve semantics. No governance version, legacy marker, physics or training changes. Separate fresh owner digest.
+
+## B3-CONTACT-R4-R2 — numerical certificate & natural seed scope (2026-12-19 ICT)
+Patch existing stage_b_contact/terrain_recovery/test_stage_b_contact. Repair LP certificate handling, log tier attempts, isolate uncertified lane, extend raw contact kinematics with shin orientation. Reuse FK/static seed helpers with opt-in geometry bounds, native settle and continuous full-state start; legacy generator defaults unchanged. No physics, PD, reward or training change.

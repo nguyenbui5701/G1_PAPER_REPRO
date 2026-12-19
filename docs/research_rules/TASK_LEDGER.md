@@ -1845,3 +1845,6 @@ Independent R2/R3 raw rehash/readback and reproduced false final L1 infeasibilit
 
 ### B3-CONTACT-R4 — Phase-Conditioned Recovery Continuation & Contact Viability (2026-12-19 ICT)
 R4 Owner GO; edited existing stage_b_contact.py and test_stage_b_contact.py, reused R3 solver and launcher bootstrap/supervision, new R4 namespace. 111 local tests discovered, 109 PASS/2 SKIP, including actual corrected archive pin, legacy fail vs conditional point-slip gate, ordered phases, substep bilateral refusal, retained prefix and tamper mock, LP regression. Python compilation. No local native MuJoCo/Playground or GPU; no proof of continuation. Rollback reviewed revert of R4 patch commit.
+
+## B3-CONTACT-R4-R2 (2026-12-19 ICT)
+P0: failed R4 archive review and LP certificate correction; 127 retained matrices offline, 115 tests discovered (113 passed, 2 skipped). P1: natural half-kneel seed generation with native settle admission, no production reset change; owner runtime pending. P2: original R4 retained prefix continuation and optional natural starts, independent receipt; owner check pending. No local MuJoCo, native GPU, SGD or scientific promotion. Rollback by reverting reviewed R4-R2 child.

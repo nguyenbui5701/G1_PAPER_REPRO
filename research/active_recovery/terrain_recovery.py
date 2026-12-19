@@ -2142,7 +2142,41 @@ def b3_bridge_order(sides):
     return [a[0],b[0],a[1],b[1]]
 
 
-def b3_balanced_bridge_seed(mujoco,model,d,q,lo,hi,feet,shins,plant,rng):
+# Diagnostic half-kneel priors: reference geometry, not production limits.
+# Use sagittal/lateral pelvis heading, independent of initial world translation.
+def b3_natural_bridge_geometry(model,d,feet,shins,plant):
+    import numpy as np
+    p=plant;f=1-p
+    root=int(model.jnt_bodyid[0]);R=d.xmat[root].reshape(3,3)
+    heading=R[:2,0];heading=heading/max(np.linalg.norm(heading),1e-12)
+    lat=np.array([-heading[1],heading[0]])
+    delta=d.geom_xpos[feet[p],:2]-d.geom_xpos[feet[f],:2]
+    axis=d.geom_xmat[shins[f]].reshape(3,3)[:,2]
+    rear_bottom=d.geom_xpos[feet[f],2]-abs(d.geom_xmat[feet[f]].reshape(3,3)[2])@model.geom_size[feet[f]]
+    shin_bottom=d.geom_xpos[shins[f],2]-model.geom_size[shins[f],0]-abs(axis[2])*model.geom_size[shins[f],1]
+    return dict(step_m=float(heading@delta),width_m=float((1 if p==0 else -1)*(lat@delta)),
+                rear_foot_above_shin_m=float(rear_bottom-shin_bottom),rear_shin_vertical=float(abs(axis[2])))
+
+
+def b3_natural_bridge_residual(model,d,feet,shins,plant):
+    import numpy as np
+    g=b3_natural_bridge_geometry(model,d,feet,shins,plant)
+    return np.asarray([(g['step_m']-.55)/.12,(g['width_m']-.22)/.08,
+        (g['rear_foot_above_shin_m']-.035)/.025,g['rear_shin_vertical']/.15])
+
+
+def b3_natural_bridge_bounds(np,low,high,plant):
+    # Seed bounds only. Both sides use identical magnitude limits.
+    low=low.copy();high=high.copy()
+    for j in (1,2,7,8):
+        low[j]=max(low[j],-.40);high[j]=min(high[j],.40)
+    j=6*(1-plant)+3
+    low[j]=max(low[j],1.20);high[j]=min(high[j],2.05)
+    if np.any(low>=high):raise RuntimeError('B3_NATURAL_BRIDGE_BOUNDS')
+    return low,high
+
+
+def b3_balanced_bridge_seed(mujoco,model,d,q,lo,hi,feet,shins,plant,rng,*,natural=False):
     """Bounded CPU FK fit, not a dynamic equilibrium or admission proof.
 
     Fit the planted sole and opposite shin to a common support plane and
@@ -2153,6 +2187,7 @@ def b3_balanced_bridge_seed(mujoco,model,d,q,lo,hi,feet,shins,plant,rng):
     import numpy as np
     from scipy.optimize import least_squares
     low,high=b3_seed_bounds(np,lo,hi)
+    if natural:low,high=b3_natural_bridge_bounds(np,low,high,plant)
     q=q.copy();q[7:]=np.clip(q[7:],low,high)
     sides=('left','right')
     names=[s+'_'+j+'_joint' for s in sides for j in
@@ -2174,6 +2209,15 @@ def b3_balanced_bridge_seed(mujoco,model,d,q,lo,hi,feet,shins,plant,rng):
     q[ids[6*other]]=rng.uniform(-.40,.15)
     q[ids[6*other+3]]=rng.uniform(1.45,2.20)
     q[ids[6*other+4]]=rng.uniform(-.20,.40)
+    if natural:
+        # Deterministic-seeded lunge family, not wide side split.
+        q[ids[6*plant]]=rng.uniform(-1.25,-.95)
+        q[ids[6*plant+3]]=rng.uniform(1.45,1.75)
+        q[ids[6*plant+4]]=rng.uniform(-.40,-.20)
+        q[ids[6*other]]=rng.uniform(-.10,.15)
+        q[ids[6*other+3]]=rng.uniform(1.45,1.80)
+        q[ids[6*other+4]]=rng.uniform(.10,.35)
+        q[ids[[1,2,7,8]]]=0.
     q[7:]=np.clip(q[7:],low,high)
     lb=np.r_[[-.25,-.30],low[ids-7]]
     ub=np.r_[[.25,.30],high[ids-7]]
@@ -2205,10 +2249,12 @@ def b3_balanced_bridge_seed(mujoco,model,d,q,lo,hi,feet,shins,plant,rng):
     def residual(x):
         fl,sl,normal,com,unwanted,height=geometry(x)
         # SI-scaled soft geometric objectives, not new physical pass gates.
-        return np.r_[(fl-sl)/.015,normal[:2]/.10,max(0.,.95-normal[2])/.10,
+        residual=np.r_[(fl-sl)/.015,normal[:2]/.10,max(0.,.95-normal[2])/.10,
                      com/.025,np.maximum(.015-unwanted,0.)/.015,
                      max(0.,.32-height)/.04,max(0.,height-.52)/.04,
                      .08*(x-x0)]
+        if natural:residual=np.r_[residual,b3_natural_bridge_residual(model,d,feet,shins,plant)]
+        return residual
     fit=least_squares(residual,x0,bounds=(lb,ub),max_nfev=32,
                       ftol=1e-5,xtol=1e-5,gtol=1e-5)
     fl,sl,normal,com,unwanted,height=geometry(fit.x)
@@ -2253,7 +2299,7 @@ def b3_static_actuator_abi(mujoco,model):
             model.actuator_biasprm[:,:3].copy())
 
 
-def b3_static_bridge_seed(mujoco,model,d,lo,hi,feet,shins,plant,actuator,*,height_target=None,height_sigma=.006,height_weight=1.5,load_target=None,foot_delta_target=None,com_target=None):
+def b3_static_bridge_seed(mujoco,model,d,lo,hi,feet,shins,plant,actuator,*,height_target=None,height_sigma=.006,height_weight=1.5,load_target=None,foot_delta_target=None,com_target=None,natural=False):
     """Fit a contact-aware approximate static equilibrium at the FK seed.
 
     Inverse dynamics requests zero acceleration; unactuated root wrench and
@@ -2265,6 +2311,9 @@ def b3_static_bridge_seed(mujoco,model,d,lo,hi,feet,shins,plant,actuator,*,heigh
     from scipy.optimize import least_squares
     gear,gain,bias=actuator
     low,high=b3_seed_bounds(np,lo,hi)
+    if natural:
+        if plant not in (0,1):raise ValueError("B3_NATURAL_BRIDGE_SIDE")
+        low,high=b3_natural_bridge_bounds(np,low,high,plant)
     q0=d.qpos.copy()
     # Start near the actual contact plane, not above it. Bounded seed-only
     # displacement; the unchanged forward settle determines admissibility.
@@ -2325,6 +2374,7 @@ def b3_static_bridge_seed(mujoco,model,d,lo,hi,feet,shins,plant,actuator,*,heigh
                 4.*loads[2]/bw,normal[:2]/.15,max(0.,.95-normal[2])/.1,
                 max(0.,.32-x[0])/.04,max(0.,x[0]-.52)/.04,
                 .10*(x-x0)/np.r_[.025,.12,.12,np.full(n,.18)]]
+        if natural:r=np.r_[r,b3_natural_bridge_residual(model,d,feet,shins,plant)]
         if height_target is not None:r=np.r_[r,height_weight*(x[0]-height_target)/height_sigma]
         if load_target is not None:
             # Actual inverse-contact load and support geometry; COM goal is only a soft guide.

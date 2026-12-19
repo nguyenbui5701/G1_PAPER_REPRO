@@ -328,7 +328,7 @@ class ContactHierarchyTest(unittest.TestCase):
         from unittest.mock import patch
         from scipy.optimize import linprog
         def fail_final(c,*args,**kwargs):
-            if len(c)==2 and kwargs.get('options')=={'presolve':False}:
+            if len(c)==2 and kwargs.get('options',{}).get('presolve') is False:
                 return SimpleNamespace(success=False,status=2,message='injected false infeasible',x=None)
             return linprog(c,*args,**kwargs)
         with patch('scipy.optimize.linprog',side_effect=fail_final):
@@ -348,6 +348,40 @@ class ContactHierarchyTest(unittest.TestCase):
                 np.zeros(1),np.ones(1),np.zeros(1),np.ones(1),np.zeros(1))
         self.assertFalse(info['solver_success'])
         self.assertEqual(info['failed_level'],0)
+
+    def test_primary_success_with_bad_bound_is_retried_and_certified(self):
+        from unittest.mock import patch
+        from scipy.optimize import linprog
+        calls=[]
+        def inaccurate_once(c,*args,**kwargs):
+            result=linprog(c,*args,**kwargs);calls.append(kwargs.get('options'))
+            if len(calls)==1:result.x[0]=.100001
+            return result
+        with patch('scipy.optimize.linprog',side_effect=inaccurate_once):
+            x,info=b.r3_solve_linear(np.array([.08,0.]),np.array([[-1.],[1.]]),
+                np.array([0.]),np.array([.10]),np.zeros(2),np.ones(2),np.arange(2))
+        self.assertTrue(info['solver_success'])
+        self.assertFalse(info['solver_attempts'][0]['certified'])
+        self.assertTrue(info['solver_attempts'][1]['certified'])
+        self.assertEqual(calls[1]['primal_feasibility_tolerance'],1e-9)
+        self.assertLessEqual(x[0],.10)
+
+    def test_bad_lock_success_is_lane_hold_not_exception(self):
+        from unittest.mock import patch
+        from scipy.optimize import linprog
+        calls=[]
+        def bad_lower(c,*args,**kwargs):
+            result=linprog(c,*args,**kwargs);calls.append(1)
+            if len(calls)>1:
+                result.x[0]=0.;result.success=True
+            return result
+        with patch('scipy.optimize.linprog',side_effect=bad_lower):
+            x,info=b.r3_solve_linear(np.array([.08,0.]),np.array([[-1.],[1.]]),
+                np.array([0.]),np.array([.10]),np.zeros(2),np.ones(2),np.arange(2))
+        self.assertFalse(info['solver_success'])
+        self.assertEqual(info['failed_level'],1)
+        self.assertGreater(info['solver_attempts'][-1]['lock_excess'],.01)
+        self.assertGreaterEqual(x[0],.079999)
 
     def test_real_r3_failure_archive(self):
         # The old archive did not persist the exact ctrlrange values.
@@ -508,5 +542,30 @@ class ContactR4Test(unittest.TestCase):
             self.assertTrue(np.isfinite(vals).all())
             self.assertTrue(np.all(scales>0))
             self.assertGreater(sum(groups==0),0)
+
+class ContactR42Test(unittest.TestCase):
+    def test_natural_seed_bounds_symmetric_and_original_unchanged(self):
+        lo=np.full(29,-2.5);hi=np.full(29,2.5)
+        a,c=b.tr.b3_natural_bridge_bounds(np,lo,hi,0)
+        d,e=b.tr.b3_natural_bridge_bounds(np,lo,hi,1)
+        self.assertEqual(a[9],1.2);self.assertEqual(c[9],2.05)
+        self.assertEqual(d[3],1.2);self.assertEqual(e[3],2.05)
+        np.testing.assert_array_equal(a[[1,2,7,8]],-.4)
+        np.testing.assert_array_equal(c[[1,2,7,8]],.4)
+        np.testing.assert_array_equal(lo,-2.5)
+
+    def test_natural_admission_rejects_high_rear_foot_and_split(self):
+        q=np.zeros(36);q[2]=.43;q[7+9]=1.57
+        row=dict(qpos=q,qvel=np.zeros(35),loads=np.array([.65,0.,0.,.35,0.]),
+                 clean=True,pelvis_up=1.,foot_rot=np.stack([np.eye(3)]*2),foot_gap=np.array([0.,.035]))
+        g=dict(step_m=.55,width_m=.22,rear_shin_vertical=.1)
+        self.assertTrue(all(b.r42_natural_admission(row,g,0).values()))
+        row['foot_gap'][1]=.388
+        self.assertFalse(b.r42_natural_admission(row,g,0)['rear_shin'])
+        row['foot_gap'][1]=.035;q[7+7]=-1.33
+        self.assertFalse(b.r42_natural_admission(row,g,0)['no_split'])
+        self.assertFalse(b.r42_natural_admission(row,dict(g,step_m=.78),0)['no_split'])
+        row['loads'][0]=0.
+        self.assertFalse(b.r42_natural_admission(row,g,0)['physical'])
 
 if __name__=='__main__':unittest.main()

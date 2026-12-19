@@ -993,51 +993,72 @@ def r3_features(origin,current,plant,phase,rows,limits,r4=None):
 
 
 def r3_solve_linear(base,jac,lo,hi,goals,scales,groups):
-    """Lexicographic LP with per-row locks, not weighted goal swapping.
-    An achieved upper-bound violation is locked before a lower tier can
-    act; satisfied constraints remain satisfied. Last LP minimizes L1
-    target motion without worsening any previous tier."""
+    """Lexicographic LP with independently certified per-tier incumbents.
+
+    HiGHS' success flag does not certify our tighter bound/lock ABI.
+    Retry one questionable solve with explicit tolerances; never loosen
+    any original row lock, and return a lane-local HOLD when uncertified.
+    """
     from scipy.optimize import linprog
     J=jac/scales[:,None];b=(base-goals)/scales;n=len(lo)
-    z=np.clip(np.zeros(n),lo,hi);A=[];B=[];stages=[]
+    z=np.clip(np.zeros(n),lo,hi);A=[];B=[];stages=[];attempts=[]
     need(np.isfinite(J).all() and np.isfinite(b).all(),'R3_LP_FINITE')
     bounds=list(zip(lo,hi))
+    def excess(x):
+        if x is None or not np.isfinite(x).all():return None,None
+        bound=float(max(0.,np.max(lo-x),np.max(x-hi)))
+        lock=float(max(0.,np.max(np.asarray(A)@x-np.asarray(B)))) if A else 0.
+        return bound,lock
+    def certified(x):
+        be,le=excess(x)
+        return be is not None and be<=1e-8 and le<=1e-7
+    def solve(c,matrix,rhs,box,level,*,final=False):
+        settings=[{'presolve':False}] if final else [{}]
+        settings.append({'presolve':False,'primal_feasibility_tolerance':1e-9,
+                         'dual_feasibility_tolerance':1e-9})
+        for options in settings:
+            res=linprog(c,A_ub=matrix,b_ub=rhs,bounds=box,method='highs',options=options)
+            x=None if res.x is None else np.asarray(res.x,float)
+            be,le=excess(None if x is None else x[:n])
+            matrix_excess=None if x is None or not np.isfinite(x).all() else float(max(0.,np.max(matrix@x-rhs)))
+            ok=bool(res.success and x is not None and certified(x[:n]) and matrix_excess is not None and matrix_excess<=1e-7)
+            if ok:
+                # Clip only the already-certified sub-10nrad bound residue,
+                # then recheck the original (unscaled) lock and LP rows.
+                x=x.copy();x[:n]=np.clip(x[:n],lo,hi)
+                ok=bool(certified(x[:n]) and np.max(matrix@x-rhs)<=1e-7 and np.all(x[n:]>=-1e-8))
+            attempts.append(dict(level=level,options=options,success=bool(res.success),certified=ok,
+                status=int(res.status),message=str(res.message),bound_excess_rad=be,
+                lock_excess=le,lp_row_excess=matrix_excess))
+            if ok:return x,res
+        return None,res
     for level in range(4):
         ix=np.flatnonzero(groups==level)
         if not len(ix):continue
         mat=np.c_[J[ix],-np.ones(len(ix))]
         if A:mat=np.vstack([np.c_[np.asarray(A),np.zeros(len(A))],mat])
         rhs=np.r_[B,-b[ix]]
-        res=linprog(np.r_[np.zeros(n),1.],A_ub=mat,b_ub=rhs,bounds=bounds+[(0,None)],method='highs')
-        if not res.success:
+        x,res=solve(np.r_[np.zeros(n),1.],mat,rhs,bounds+[(0,None)],level)
+        if x is None:
             return z,dict(solver_success=False,failed_level=level,solver_status=int(res.status),
-                          solver_message=str(res.message),stages=stages)
-        z=res.x[:n];r=b[ix]+J[ix]@z
-        # Keep each row's attained upper-bound, not only sum/max slack.
+                solver_message=str(res.message),stages=stages,solver_attempts=attempts)
+        z=x[:n];r=b[ix]+J[ix]@z
         A.extend(J[ix]);B.extend(np.maximum(r,0.)-b[ix]+R3_LEX_TOL)
         stages.append(dict(level=level,max_violation=float(np.maximum(r,0).max()),
             sum_violation=float(np.maximum(r,0).sum())))
-    # Minimal target motion within all lexicographic locks.
+        if not certified(z):
+            return z,dict(solver_success=False,failed_level=level,solver_status=int(res.status),
+                solver_message='LOCK_CERTIFICATE_FAILED_AFTER_APPEND',stages=stages,solver_attempts=attempts)
+    if not A:return z,dict(solver_success=False,failed_level=-1,solver_message='NO_ACTIVE_TIER',stages=stages,solver_attempts=attempts)
     eye=np.eye(n);mat=np.vstack([np.c_[np.asarray(A),np.zeros((len(A),n))],
         np.c_[eye,-eye],np.c_[-eye,-eye]])
-    # The L1 tie-break is not a physical feasibility level. Retain the
-    # last hierarchical solution, independently certified against every
-    # bound and row lock. R3 native receipts reproduced false infeasibility
-    # of HiGHS presolve at this final LP on all four poses.
-    A=np.asarray(A);B=np.asarray(B)
-    def certified(x):
-        return bool(np.isfinite(x).all() and np.all(x>=lo-1e-8) and np.all(x<=hi+1e-8)
-                    and np.all(A@x<=B+1e-7))
-    need(certified(z),'R3_LP_LOCK')
-    res=linprog(np.r_[np.zeros(n),np.ones(n)],A_ub=mat,b_ub=np.r_[B,np.zeros(2*n)],
-        bounds=bounds+[(0,None)]*n,method='highs',options={'presolve':False})
-    used=bool(res.success and res.x is not None and certified(res.x[:n])
-              and np.linalg.norm(res.x[:n],ord=1)<=np.linalg.norm(z,ord=1)+1e-8)
-    if used:z=res.x[:n]
-    need(certified(z),'R3_LP_LOCK')
-    return z,dict(solver_success=True,stages=stages,tie_break_used=used,
-                  tie_break_status=int(res.status),tie_break_message=str(res.message),
-                  max_lock_excess=float(max(0.,np.max(A@z-B))))
+    x,res=solve(np.r_[np.zeros(n),np.ones(n)],mat,np.r_[B,np.zeros(2*n)],bounds+[(0,None)]*n,4,final=True)
+    used=bool(x is not None and np.linalg.norm(x[:n],ord=1)<=np.linalg.norm(z,ord=1)+1e-8)
+    if used:z=x[:n]
+    be,le=excess(z)
+    return z,dict(solver_success=certified(z),stages=stages,tie_break_used=used,
+        tie_break_status=int(res.status),tie_break_message=str(res.message),
+        max_lock_excess=le,max_bound_excess_rad=be,solver_attempts=attempts)
 
 
 def r3_proposal(cm,d,scratch,snapshot,origin,plant,phase,anchor):
@@ -1135,15 +1156,19 @@ def r3_better(candidate,incumbent):
     return False
 
 
-def r2_run(cm,state,plant,*,reference_initial=None,r3=False,retained=None):
-    d,first=cm.initial(state);origin=r2_readback(cm,d)
+def r2_run(cm,state,plant,*,reference_initial=None,r3=False,retained=None,initial_data=None):
+    if initial_data is None:d,first=cm.initial(state)
+    else:
+        d=initial_data
+        need(all(np.array_equal(x,y) for x,y in zip(state,(d.qpos,d.qvel,d.ctrl))),'R42_SETTLED_STATE')
+    origin=r2_readback(cm,d)
     if reference_initial is not None:
         for k in ('qpos','qvel','ctrl','com','loads','gap','foot','foot_gap'):
             need(np.array_equal(origin[k],reference_initial[k]),'R2_CPU_START_PARITY_'+k)
     cfg=getattr(cm,'r4',None)
     if cfg:
         origin['legacy_clean']=r2_safe(origin,origin,plant)
-        need(retained is not None and r3,'R4_RETAINED_REQUIRED')
+        need((retained is not None or cfg['prefix']==0) and r3,'R4_RETAINED_REQUIRED')
     p=plant;f=1-p;ld=origin['loads']
     admitted=r2_safe(origin,origin,p) and ld[p]>=.1 and ld[2+f]>.01 and ld[f]<.1 and ld[2+p]<=.01
     rows=[origin];subs=[];previews=[];decisions=[];linear=[];fork=None
@@ -1245,13 +1270,14 @@ def r2_run(cm,state,plant,*,reference_initial=None,r3=False,retained=None):
             status='REVIEW_NEAR_CROUCH_GEOMETRY' if cfg else 'REVIEW_TRANSFER_CLEARANCE';break
     trace=r2_trace(rows,subs)
     phase,gate=r4_phase(trace,p,cfg) if cfg else r2_phase(trace,p)
+    observed_phase=phase
     if status=='HOLD_MAIN_PREVIEW_PARITY' or (r3 and status in ('HOLD_LINEAR_NULL','HOLD_RESPONSE_UNOBSERVABLE','HOLD_HIERARCHICAL_SOLVER')):phase=0
     if cfg and fork is not None:
         trace['fork_state']=fork[1]
         trace['fork_state_signature']=np.asarray(fork[0])
         trace['fork_control']=np.asarray(cfg['prefix'])
     if not cfg and 'sub_foot' in trace and gate['max_slip_m']>GATES['stance_slip_m']:phase=0
-    return trace,previews,linear,dict(status=status,phase=phase,gate=gate,counts=counts,decisions=decisions)
+    return trace,previews,linear,dict(status=status,phase=phase,gate=gate,counts=counts,decisions=decisions,**({'observed_phase':observed_phase} if cfg else {}))
 
 
 def r3_attribution(trace,p):
@@ -1501,6 +1527,7 @@ def r4_contact_kinematics(cm,d):
     cop=np.divide(cop,force[:,None],out=np.zeros_like(cop),where=force[:,None]>0)
     return dict(point_slip_mps=slip,foot_contact_count=n,foot_cop_xy=cop,
                 foot_rot=d.geom_xmat[cm.feet].reshape(2,3,3).copy(),
+                shin_rot=d.geom_xmat[cm.shins].reshape(2,3,3).copy(),
                 pelvis_up=float(1-2*(d.qpos[4]**2+d.qpos[5]**2)))
 
 
@@ -1601,8 +1628,96 @@ def r4_read_r3(storage):
                 source_pins=plan['source_pins']),traces
 
 
+# Two independently settled diagnostic poses (one per stance side); no
+# modification of the historical reset bank or production environment.
+R42_SCHEMA='B3_CONTACT_CPU_R4_R2'
+R42_SOURCE='3d994f7db33e0f01046032f02efb44452f920491'
+R42_FAILED_OUTER='iarl_v1_b3_contact_r4_outer_check_vXqswE3D.tar.gz'
+R42_FAILED_SHA='e5769fa3f8d67dec81923c81daead51b97b2954d3bc8ce7e0249e62f26269a05'
+R42_NATURAL_ATTEMPTS=3
+R42_SETTLE_CONTROLS=40
+R42_MAX_SETTLE=2*R42_NATURAL_ATTEMPTS*R42_SETTLE_CONTROLS
+R42_NATURAL_HORIZON=135
+R42_MAX_MAIN=R4_MAX_MAIN+2*R42_NATURAL_HORIZON
+R42_MAX_PREVIEW=3*R42_MAX_MAIN
+R42_MAX_LINEAR=60*R42_MAX_MAIN
+
+
+def r42_natural_admission(row,g,p):
+    f=1-p;q=row['qpos'];v=row['qvel'];loads=row['loads']
+    return dict(
+        physical=bool(row['clean'] and .85<=loads[:4].sum()<=1.15 and loads[p]>=.25 and
+            loads[2+f]>=.10 and loads[f]<.10 and loads[2+p]<=.01),
+        posture=bool(.30<=q[2]<=.53 and row['pelvis_up']>=.90 and row['foot_rot'][p,2,2]>=.95),
+        no_split=bool(np.max(abs(q[7+np.array([1,2,7,8])]))<=.45 and .25<=g['step_m']<=.70 and
+            .08<=g['width_m']<=.40),
+        rear_shin=bool(g['rear_shin_vertical']<=.30 and -.003<=row['foot_gap'][f]<=.10 and
+            1.15<=q[7+6*f+3]<=2.10),
+        quiet=bool(np.linalg.norm(v[:3])<=.10 and np.linalg.norm(v[3:6])<=.30 and np.max(abs(v[6:]))<=.50))
+
+
+def r42_natural_starts(cm,slot,pins):
+    """Existing FK+inverse-static seed fit, then native contact settling.
+    Save rejected seed summaries and all actual settling rows. Never inject a
+    generated pose into a running recovery or modify the old reset bank.
+    """
+    out={};reports=[];settle_controls=0
+    cm.r4={'center_cap':GATES['stance_slip_m']}
+    for p in (0,1):
+        rng=np.random.default_rng(26121970+p)
+        for attempt in range(R42_NATURAL_ATTEMPTS):
+            label=f'natural_{p}_{attempt}'
+            q=cm.m.keyframe('knees_bent').qpos.copy()
+            q[cm.m.joint('waist_pitch_joint').qposadr[0]]+=.12
+            for side in ('left','right'):
+                q[cm.m.joint(side+'_shoulder_pitch_joint').qposadr[0]]-=.50
+            d=cm.data(q);row=dict(plant=p,attempt=attempt,accepted=False,settle_controls=0)
+            try:
+                row['fk']=tr.b3_balanced_bridge_seed(cm.mj,cm.m,d,q,cm.lo,cm.hi,cm.feet,cm.shins,p,rng,natural=True)
+                # Contact-plane projection is seed geometry ONLY, before
+                # inverse-static fit and actual settling.
+                d.qpos[2]+=.002-min(cm.gap(d,cm.feet)[p],cm.gap(d,cm.shins)[1-p])
+                row['static']=tr.b3_static_bridge_seed(cm.mj,cm.m,d,cm.lo,cm.hi,cm.feet,cm.shins,p,
+                    (cm.gear,cm.gain,cm.bias),natural=True)
+            except (RuntimeError,ValueError,FloatingPointError) as exc:
+                row['reason']='SEED_FIT_REJECT:'+str(exc);reports.append(row);continue
+            start=r2_readback(cm,d);start['legacy_clean']=r2_safe(start,start,p)
+            controls=[start];subs=[];checks=[]
+            anchor=d.ctrl.copy()
+            for t in range(R42_SETTLE_CONTROLS):
+                # At most 5mm per control during settling; total drift
+                # independently limited to 20mm before candidate admission.
+                if not controls[-1]['clean']:break
+                real=r2_interval(cm,d,anchor,controls[-1],p)
+                settle_controls+=1;row['settle_controls']+=1
+                subs.extend(dict(r,control=t+1) for r in real)
+                controls.append({k:real[-1][k] for k in start})
+                g=tr.b3_natural_bridge_geometry(cm.m,d,cm.feet,cm.shins,p)
+                checks.append(r42_natural_admission(controls[-1],g,p))
+                if len(real)!=SUBSTEPS or not all(r['clean'] for r in real):break
+            trace=r2_trace(controls,subs);row['geometry']=tr.b3_natural_bridge_geometry(cm.m,d,cm.feet,cm.shins,p)
+            row['checks']=checks[-1] if checks else r42_natural_admission(start,row['geometry'],p)
+            row['max_stance_drift_m']=float(max(np.linalg.norm(r['foot'][p,:2]-start['foot'][p,:2]) for r in [start]+subs))
+            row['min_joint_margin_rad']=float(min(np.min(controls[-1]['joint_margin_low']),np.min(controls[-1]['joint_margin_high'])))
+            row['accepted']=bool(row['settle_controls']==R42_SETTLE_CONTROLS and len(subs)==R42_SETTLE_CONTROLS*SUBSTEPS
+                and all(r['clean'] for r in subs) and len(checks)>=10 and all(all(c.values()) for c in checks[-10:])
+                and row['max_stance_drift_m']<=.02 and row['min_joint_margin_rad']>=.05)
+            if row['accepted']:
+                sig,x=r2_snapshot(cm,d)
+                trace['settled_state']=x;trace['settled_signature']=np.asarray(sig)
+                out[16+p]=d
+            pins[label+'.npz']=save_npz(slot,label+'.npz',trace)
+            row['trace']=label+'.npz';reports.append(row)
+            print('B3_CONTACT_R42_NATURAL',p,attempt,row['accepted'],row['checks'],flush=True)
+            if row['accepted']:break
+    need(settle_controls<=R42_MAX_SETTLE,'R42_SETTLE_BUDGET')
+    return out,reports,settle_controls
+
+
 def r4_main(argv):
-    need(argv==['--plan-r4'] or (len(argv)==2 and argv[0]=='--check-r4' and len(argv[1])==64),'R4_CLI')
+    r42=argv[0] in ('--plan-r4-r2','--check-r4-r2')
+    rev='r4-r2' if r42 else 'r4';tag='R4_R2' if r42 else 'R4'
+    need(argv==['--plan-'+rev] or (len(argv)==2 and argv[0]=='--check-'+rev and len(argv[1])==64),'R4_CLI')
     need(Path.cwd()==rt.ROOT and rt.git('branch','--show-current')==rt.BRANCH and
          rt.git('rev-parse','HEAD')==rt.git('rev-parse','refs/remotes/origin/'+rt.BRANCH) and
          not rt.git('status','--porcelain','--untracked-files=no'),'R4_SOURCE')
@@ -1611,20 +1726,31 @@ def r4_main(argv):
     spec=make_plan(ctx,boot,os.environ.get('IARL_CONTACT_LAUNCHER_SHA256',''))
     need(pd==prior['model'] and boot==prior['bootstrap'] and spec['parent']==prior['parent']
          and all(spec['source_pins'][k]==v for k,v in prior['source_pins'].items()
-             if k!='research/active_recovery/stage_b_contact.py'),'R4_FROZEN_ANCESTRY')
+             if k!='research/active_recovery/stage_b_contact.py' and not (r42 and k=='research/active_recovery/terrain_recovery.py')),'R4_FROZEN_ANCESTRY')
+    if r42:
+        need(rt.git('rev-parse',R42_SOURCE+':research/active_recovery/terrain_recovery.py')=='f3bd82ea6ef24701709e6464bc83ca20c9a890fc','R42_GENERATOR_BASE')
     spec.update(schema=R4_SCHEMA,prior_r3=prior,retained_prefix=R4_PREFIX,
          controls=R4_HORIZON,max_main=R4_MAX_MAIN,max_preview=R4_MAX_PREVIEW,
          max_linear_controls=R4_MAX_LINEAR,max_linear_substeps=R4_MAX_LINEAR*SUBSTEPS,
          max_controls=R4_MAX_MAIN+R4_MAX_PREVIEW,max_substeps=(R4_MAX_MAIN+R4_MAX_PREVIEW)*SUBSTEPS,
          diagnostic_center_cap_m=R4_CENTER_CAP,diagnostic_point_slip_mps=R4_POINT_SLIP,
          pose1_brake_seconds=.08,scope='CPU only retained prefix then closed loop landing/near-crouch geometry; no Actor or training')
+    if r42:
+        spec.update(schema=R42_SCHEMA,failed_r4_outer_sha256=R42_FAILED_SHA,natural_seed=26121970,
+             natural_attempts_per_side=R42_NATURAL_ATTEMPTS,natural_settle_controls=R42_SETTLE_CONTROLS,
+             max_settle_controls=R42_MAX_SETTLE,max_main=R42_MAX_MAIN,max_preview=R42_MAX_PREVIEW,
+             max_linear_controls=R42_MAX_LINEAR,max_linear_substeps=R42_MAX_LINEAR*SUBSTEPS,
+             max_controls=R42_MAX_MAIN+R42_MAX_PREVIEW+R42_MAX_SETTLE,
+             max_substeps=(R42_MAX_MAIN+R42_MAX_PREVIEW+R42_MAX_SETTLE)*SUBSTEPS,
+             natural_scope='separate diagnostic starts only; frozen original bank; native settled full state',
+             solver_retry='explicit primal/dual 1e-9 and presolve=False; original per-row cert; lane HOLD if uncertified')
     raw=rt.canonical(spec);key=hashlib.sha256(raw).hexdigest()
-    if argv==['--plan-r4']:
-        print('B3_CONTACT_R4_PLAN='+raw.decode().strip(),flush=True)
-        print('B3_CONTACT_R4_PLAN_SHA256='+key,flush=True);return
+    if argv==['--plan-'+rev]:
+        print('B3_CONTACT_'+tag+'_PLAN='+raw.decode().strip(),flush=True)
+        print('B3_CONTACT_'+tag+'_PLAN_SHA256='+key,flush=True);return
     need(argv[1]==key,'R4_PLAN_DRIFT')
     need(shutil.disk_usage(rt.STORAGE).free>=2*1024**3,'R4_DISK_RESERVE')
-    slot=rt.STORAGE/('b3_contact_cpu_r4_'+key);slot.mkdir(mode=0o700)
+    slot=rt.STORAGE/('b3_contact_cpu_'+rev.replace('-','_')+'_'+key);slot.mkdir(mode=0o700)
     rt.write(slot/'plan.json',raw)
     mj,m=load_model(plan,pd);cm=ContactModel(mj,m)
     pins={'model.json':rt.record(slot/'model.json',pd),
@@ -1633,45 +1759,59 @@ def r4_main(argv):
               joint_names=[mj.mj_id2name(m,mj.mjtObj.mjOBJ_JOINT,j) for j in range(1,m.njnt)]))}
     counts=dict(main_controls=0,main_substeps=0,preview_controls=0,preview_substeps=0,
                 linear_forward=0,linear_controls=0,linear_substeps=0)
-    rows=[]
-    # Pose2 continuation first; pose3/4/1 diagnose their failure states.
-    for i in (4,8,12,0):
-        p=int(z['initial_plant'][i]);f=1-p;state=run_start(z,i);old=traces[i]
-        need(all(np.array_equal(state[j],old[k][0]) for j,k in enumerate(('qpos','qvel','ctrl'))),'R4_START')
+    rows=[];natural={};settle_reports=[];settle_controls=0
+    if r42:
+        natural,settle_reports,settle_controls=r42_natural_starts(cm,slot,pins)
+        pins['natural_seed_report.json']=rt.record(slot/'natural_seed_report.json',dict(rows=settle_reports,
+            settle_controls=settle_controls,accepted_lanes=sorted(natural)))
+    # Preserve pose2 continuation; then independently admitted new starts;
+    # other original retained poses remain matched diagnostics.
+    for i in (4,*sorted(natural),8,12,0):
+        fresh=i in natural;d=natural.get(i)
+        if fresh:
+            p=i-16;state=tuple(x.copy() for x in (d.qpos,d.qvel,d.ctrl));old=None
+        else:
+            p=int(z['initial_plant'][i]);state=run_start(z,i);old=traces[i]
+            need(all(np.array_equal(state[j],old[k][0]) for j,k in enumerate(('qpos','qvel','ctrl'))),'R4_START')
+        f=1-p;prefix=0 if fresh else R4_PREFIX[i]
         # Use original R1 same-side CP3 geometry guide convention.
         guide_idx=min(range(8,12) if p==0 else range(12,16),key=lambda j:np.linalg.norm(bank[j,7:22]-state[0][7:22]))
         guide=bank[guide_idx];fkdata=cm.data(state[0]);start=cm.fk(fkdata,state[0]);g=cm.fk(fkdata,guide)
         landing=start['foot'][p,:2]+yaw_frame(start['rot'][p])@yaw_frame(g['rot'][p]).T@(g['foot'][f,:2]-g['foot'][p,:2])
-        cm.r4=dict(prefix=R4_PREFIX[i],horizon=R4_HORIZON if i==4 else R4_PREFIX[i]+45,guide=guide,
+        cm.r4=dict(prefix=prefix,horizon=R42_NATURAL_HORIZON if fresh else R4_HORIZON if i==4 else prefix+45,guide=guide,
                    landing_xy=landing,center_cap=R4_CENTER_CAP if i==8 else GATES['stance_slip_m'],
                    brake_seconds=.08 if i==0 else R3_BRAKE_SECONDS)
-        trace,pre,linear,run=r2_run(cm,state,p,r3=True,retained=old,
-            reference_initial={k:v[0] for k,v in old.items() if not k.startswith('sub_')})
+        trace,pre,linear,run=r2_run(cm,state,p,r3=True,retained=old,initial_data=d,
+            reference_initial=None if fresh else {k:v[0] for k,v in old.items() if not k.startswith('sub_')})
         name=f'lane{i}_online'
         pins[name+'.npz']=save_npz(slot,name+'.npz',trace)
         if pre:pins[name+'_preview.npz']=save_npz(slot,name+'_preview.npz',r2_trace(pre,[]))
         if linear:pins[name+'_linear.npz']=save_npz(slot,name+'_linear.npz',{k:np.asarray([r[k] for r in linear]) for k in linear[0]})
         decisions=run.pop('decisions');pins[name+'_decisions.json']=rt.record(slot/(name+'_decisions.json'),decisions)
-        need(sum(d.get('retained_prefix_exact',False) for d in decisions)==R4_PREFIX[i],'R4_PREFIX_INCOMPLETE')
+        need(sum(d.get('retained_prefix_exact',False) for d in decisions)==prefix,'R4_PREFIX_INCOMPLETE')
         for k,v in run['counts'].items():counts[k]+=v
-        need(counts['main_controls']<=R4_MAX_MAIN and counts['preview_controls']<=R4_MAX_PREVIEW
-             and counts['linear_controls']<=R4_MAX_LINEAR and counts['linear_substeps']<=R4_MAX_LINEAR*SUBSTEPS
+        cap=R42_MAX_MAIN if r42 else R4_MAX_MAIN
+        need(counts['main_controls']<=cap and counts['preview_controls']<=3*cap
+             and counts['linear_controls']<=60*cap and counts['linear_substeps']<=60*cap*SUBSTEPS
              and counts['linear_forward']==counts['linear_substeps'],'R4_BUDGET')
         mapping=[d['mapping_envelope_excess_rad'] for d in decisions if d.get('mapping_envelope_excess_rad') is not None]
-        run.update(lane=i,pose=i//4+1,plant=p,guide_index=int(guide_idx),guide=guide.tolist(),
-                   landing_xy=landing.tolist(),prefix=R4_PREFIX[i],center_cap_m=cm.r4['center_cap'],
+        run.update(lane=i,pose=None if fresh else i//4+1,plant=p,start_family='natural' if fresh else 'retained',guide_index=int(guide_idx),guide=guide.tolist(),
+                   landing_xy=landing.tolist(),prefix=prefix,center_cap_m=cm.r4['center_cap'],
                    brake_seconds=cm.r4['brake_seconds'],mapping_low_height_controls=len(mapping),
                    mapping_peak_excess_rad=max(mapping,default=None),decision_pin=pins[name+'_decisions.json'])
         rows.append(run);print('B3_CONTACT_R4_LANE',i,run['status'],'phase',run['phase'],flush=True)
     status='REVIEW_CPU_NEAR_CROUCH_GEOMETRY' if any(r['phase']==4 and r['gate']['passed'] for r in rows) else 'HOLD_CPU_CONTINUATION'
     result=dict(status=status,rows=rows,raw=pins,counts=counts,training_authorized=False,optimizer_updates=0,
         native_mjx_controls=0,new_training_steps=0,full_recovery=False,curriculum_installed=False)
+    if r42:
+        result.update(natural_admitted_lanes=sorted(natural),natural_settle_controls=settle_controls,
+                      natural_recovery_witnesses=[r['lane'] for r in rows if r['start_family']=='natural' and r['phase']==4])
     receipt=rt.record(slot/'contact_report.json',result)
     rt.record(slot/'complete.json',dict(status=status,report=receipt,counts=counts,optimizer_updates=0,training_authorized=False))
-    print('B3_CONTACT_R4_STATUS='+status+' ZERO_SGD',flush=True)
+    print('B3_CONTACT_'+tag+'_STATUS='+status+' ZERO_SGD',flush=True)
 
 
 if __name__=='__main__':
-    if len(sys.argv)>1 and sys.argv[1] in ('--plan-r4','--check-r4'):r4_main(sys.argv[1:])
+    if len(sys.argv)>1 and sys.argv[1] in ('--plan-r4','--check-r4','--plan-r4-r2','--check-r4-r2'):r4_main(sys.argv[1:])
     elif len(sys.argv)>1 and sys.argv[1] in ('--plan-r2','--check-r2','--plan-r3','--check-r3'):r2_main(sys.argv[1:])
     else:main(sys.argv[1:])
