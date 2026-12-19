@@ -2172,4 +2172,313 @@ class HumanUPM1R5AdmissionTest(unittest.TestCase):
                 np.testing.assert_allclose(z['next_time'][1],[.04,.04,0.,.04,.04])
 
 
+class HumanUPM1PPOP1Test(unittest.TestCase):
+    """Targeted offline tests for M1-PPO-P1 Source-Conditioned PPORMA (no native sim/GPU)."""
+
+    @staticmethod
+    def _fake_jax():
+        from dataclasses import dataclass, replace
+        def tree_map(fn,*trees):
+            a=trees[0]
+            if isinstance(a,dict):return {k:tree_map(fn,*[t[k] for t in trees]) for k in a}
+            if isinstance(a,tuple):return tuple(tree_map(fn,*[t[i] for t in trees]) for i in range(len(a)))
+            if isinstance(a,list):return [tree_map(fn,*[t[i] for t in trees]) for i in range(len(a))]
+            if hasattr(a,'__dataclass_fields__'):
+                return type(a)(**{k:tree_map(fn,*[getattr(t,k) for t in trees]) for k in a.__dataclass_fields__})
+            return fn(*trees)
+        def tree_leaves(a):
+            if isinstance(a,dict):return [x for k in sorted(a) for x in tree_leaves(a[k])]
+            if isinstance(a,(tuple,list)):return [x for v in a for x in tree_leaves(v)]
+            if hasattr(a,'__dataclass_fields__'):return [x for k in a.__dataclass_fields__ for x in tree_leaves(getattr(a,k))]
+            return [a]
+        def scan(fn,init,xs,length=None):
+            carry=init;outs=[]
+            n=length if xs is None else len(xs)
+            for i in range(n):
+                x=None if xs is None else xs[i]
+                carry,y=fn(carry,x)
+                outs.append(y)
+            if outs and outs[0] is not None:
+                stacked=tree_map(lambda *vs:np.stack(vs,axis=0),*outs)
+            else:
+                stacked=None
+            return carry,stacked
+        def split(key,num=2):
+            base=int(np.asarray(key).flat[0])
+            return tuple(np.array([(base*31+i+1)%1000000007],np.int32) for i in range(num))
+        def normal(key,shape,dtype=np.float32):
+            rng=np.random.default_rng(int(np.asarray(key).flat[0]))
+            return rng.standard_normal(shape).astype(dtype)
+        def randint(key,shape,lo,hi,dtype=np.int32):
+            rng=np.random.default_rng(int(np.asarray(key).flat[0]))
+            return rng.integers(lo,hi,size=shape,dtype=dtype)
+        def permutation(key,n):
+            rng=np.random.default_rng(int(np.asarray(key).flat[0]))
+            return rng.permutation(n).astype(np.int32)
+        return SimpleNamespace(
+            jit=lambda f:f,
+            lax=SimpleNamespace(scan=scan,stop_gradient=lambda x:x),
+            tree_util=SimpleNamespace(tree_map=tree_map,tree_leaves=tree_leaves),
+            random=SimpleNamespace(PRNGKey=lambda s:np.array([s],np.int32),split=split,
+                normal=normal,randint=randint,permutation=permutation))
+
+    def test_r5_prior_archive_and_tamper(self):
+        p=os.environ.get('HUMANUP_M1_R5_ARCHIVE')
+        if not p:self.skipTest('exact M1-R5 archive required')
+        ev,bank,anchor,treatment,model,source,plan=b.humanup_m1_ppo_p1_prior(p)
+        self.assertEqual(ev['plan_sha256'],b.HUMANUP_M1_PPO_P1_R5_DIGEST)
+        self.assertEqual(ev['status'],'GO_REVIEW_PPORMA_TRAINING_PLAN')
+        self.assertEqual(ev['optimizer_updates'],0)
+        self.assertEqual(ev['file_count'],25);self.assertEqual(ev['npz_count'],10)
+        self.assertEqual(bank['qpos'].shape,(5,30))
+        self.assertEqual(anchor.shape,(23,))
+        self.assertEqual([treatment['effective_kd'][i] for i in treatment['indices']],[5.0,5.0])
+        self.assertEqual(plan['source'],b.HUMANUP_M1_PPO_P1_PARENT)
+        with tempfile.TemporaryDirectory() as tmp:
+            bad=Path(tmp,'bad.tar.gz');bad.write_bytes(b'x'*b.HUMANUP_M1_PPO_P1_R5_SIZE)
+            with self.assertRaisesRegex(RuntimeError,'M1_PPO_P1_R5_HASH'):
+                b.humanup_m1_ppo_p1_prior(bad)
+
+    def test_adam_ownership_clipping_and_adaptive_lr(self):
+        jax=self._fake_jax()
+        params=dict(actor=(dict(w=np.ones((2,2),np.float32),b=np.zeros(2,np.float32)),),
+            critic=(dict(w=np.ones((2,1),np.float32),b=np.zeros(1,np.float32)),),
+            priv=(dict(w=np.ones((2,2),np.float32),b=np.zeros(2,np.float32)),),
+            history=(dict(w=np.full((2,2),3.,np.float32),b=np.ones(2,np.float32)),),
+            std=np.ones(23,np.float32))
+        grads=jax.tree_util.tree_map(lambda x:np.full_like(x,2.0),params)
+        ppo_opt=b.rt.humanup_m1_adam_init(jax,np,params,b.rt.HUMANUP_M1_PPO_GROUPS,2e-4)
+        hist_opt=b.rt.humanup_m1_adam_init(jax,np,params,b.rt.HUMANUP_M1_HIST_GROUPS,2e-4)
+        p2,ppo_opt2,gn=b.rt.humanup_m1_adam_step(jax,np,params,grads,ppo_opt,b.rt.HUMANUP_M1_PPO_GROUPS,max_grad_norm=1.0)
+        self.assertEqual(int(ppo_opt2['step']),1)
+        self.assertGreater(float(gn),1.0)
+        # History untouched bit-exact by PPO step; PPO groups changed.
+        np.testing.assert_array_equal(p2['history'][0]['w'],params['history'][0]['w'])
+        self.assertFalse(np.array_equal(p2['actor'][0]['w'],params['actor'][0]['w']))
+        self.assertFalse(np.array_equal(p2['std'],params['std']))
+        # History step mutates ONLY history.
+        p3,hist_opt2,_=b.rt.humanup_m1_adam_step(jax,np,p2,grads,hist_opt,b.rt.HUMANUP_M1_HIST_GROUPS,max_grad_norm=1.0)
+        self.assertEqual(int(hist_opt2['step']),1)
+        np.testing.assert_array_equal(p3['actor'][0]['w'],p2['actor'][0]['w'])
+        np.testing.assert_array_equal(p3['std'],p2['std'])
+        self.assertFalse(np.array_equal(p3['history'][0]['w'],p2['history'][0]['w']))
+        # Adaptive KL LR schedule (ppo_rma.py:277-280)
+        self.assertAlmostEqual(float(b.rt.humanup_m1_adaptive_lr(np,np.float32(2e-4),np.float32(.02),.008)),2e-4/1.5,places=7)
+        self.assertAlmostEqual(float(b.rt.humanup_m1_adaptive_lr(np,np.float32(2e-4),np.float32(.002),.008)),2e-4*1.5,places=7)
+        self.assertAlmostEqual(float(b.rt.humanup_m1_adaptive_lr(np,np.float32(2e-4),np.float32(.008),.008)),2e-4,places=7)
+        self.assertAlmostEqual(float(b.rt.humanup_m1_adaptive_lr(np,np.float32(2e-4),np.float32(0.),.008)),2e-4,places=7)
+        self.assertAlmostEqual(float(b.rt.humanup_m1_adaptive_lr(np,np.float32(1.2e-5),np.float32(.05),.008)),1e-5,places=7)
+        self.assertAlmostEqual(float(b.rt.humanup_m1_adaptive_lr(np,np.float32(9e-3),np.float32(.001),.008)),1e-2,places=7)
+
+    def test_microbatch_grad_matches_full_minibatch(self):
+        from unittest import mock
+        jax=self._fake_jax()
+        # Analytic quadratic surrogate so we can verify exact gradient accumulation without JAX runtime.
+        def fake_vag(fn,has_aux=False):
+            def go(p,idx):
+                val,aux=fn(p,idx)
+                # Analytic grad of mean((p['actor'] - x)^2) / mean((p['history'] - x)^2)
+                g={k:np.full_like(v,float(np.mean(idx))*0.01) for k,v in p.items()}
+                return (val,aux),g
+            return go
+        jax.value_and_grad=fake_vag
+        params=dict(actor=np.ones(4,np.float32),critic=np.ones(4,np.float32),
+            priv=np.ones(4,np.float32),history=np.ones(4,np.float32),std=np.ones(23,np.float32))
+        flat=dict(obs=np.arange(16,dtype=np.float32)[:,None])
+        def fake_loss(jx,jp,p,sub,c):
+            m=float(np.mean(sub['obs']))
+            parts=dict(surrogate=np.float32(m),value=np.float32(2*m),entropy=np.float32(-m),
+                priv=np.float32(.5*m),hist=np.float32(.25*m),kl=np.float32(.01*m),priv_coef=np.float32(0.))
+            return np.float32(3*m),np.float32(.25*m),parts
+        idx=np.arange(16,dtype=np.int32)
+        with mock.patch.object(b.rt,'humanup_m1_rma_losses',side_effect=fake_loss):
+            l1,p1,g1=b.rt.humanup_m1_rma_minibatch_grad(jax,np,params,flat,idx,0,mode='ppo',microbatches=1)
+            l4,p4,g4=b.rt.humanup_m1_rma_minibatch_grad(jax,np,params,flat,idx,0,mode='ppo',microbatches=4)
+            np.testing.assert_allclose(l1,l4,atol=1e-6)
+            for k in p1:np.testing.assert_allclose(p1[k],p4[k],atol=1e-6)
+            for k in g1:np.testing.assert_allclose(g1[k],g4[k],atol=1e-6)
+
+    def test_ppo_and_dagger_schedule_and_counter_accounting(self):
+        from unittest import mock
+        jax=self._fake_jax()
+        params=dict(actor=np.ones(4,np.float32),critic=np.ones(4,np.float32),
+            priv=np.ones(4,np.float32),history=np.ones(4,np.float32),std=np.ones(23,np.float32))
+        ppo_opt=b.rt.humanup_m1_adam_init(jax,np,params,b.rt.HUMANUP_M1_PPO_GROUPS,2e-4)
+        hist_opt=b.rt.humanup_m1_adam_init(jax,np,params,b.rt.HUMANUP_M1_HIST_GROUPS,2e-4)
+        flat=dict(obs=np.zeros((16,868),np.float32))
+        def fake_mb(jx,jp,p,fb,idx,c,*,mode,microbatches):
+            g={k:np.full_like(v,0.1 if (k!='history' if mode=='ppo' else k=='history') else 0.) for k,v in p.items()}
+            parts=dict(surrogate=np.float32(.1),value=np.float32(.2),entropy=np.float32(1.),
+                priv=np.float32(.3),hist=np.float32(.4),kl=np.float32(.008),priv_coef=np.float32(0.))
+            return np.float32(.3 if mode=='ppo' else .4),parts,g
+        counter=np.int32(0);ppo_tot=0;hist_tot=0
+        with mock.patch.object(b.rt,'humanup_m1_rma_minibatch_grad',side_effect=fake_mb):
+            for u in range(20):
+                k=jax.random.PRNGKey(u+1)
+                params,ppo_opt,counter,pm=b.rt.humanup_m1_ppo_update(
+                    jax,np,params,ppo_opt,flat,k,counter,epochs=5,minibatches=4,microbatches=1)
+                ppo_tot+=int(pm['updates'])
+                if u%b.rt.HUMANUP_M1_PPO_DAGGER_FREQ==0:
+                    params,hist_opt,counter,hm=b.rt.humanup_m1_dagger_update(
+                        jax,np,params,hist_opt,flat,k,counter,epochs=5,minibatches=4,microbatches=1)
+                    hist_tot+=int(hm['updates'])
+        self.assertEqual(ppo_tot,400);self.assertEqual(hist_tot,20)
+        self.assertEqual(int(ppo_opt['step']),400);self.assertEqual(int(hist_opt['step']),20)
+        self.assertEqual(int(counter),21)
+
+    def test_two_template_merge_and_continuous_collector(self):
+        from dataclasses import dataclass, replace
+        from unittest import mock
+        jax=self._fake_jax()
+        @dataclass
+        class Data:
+            qpos:object;qvel:object;ctrl:object;time:object
+        @dataclass
+        class State:
+            data:object;obs:object;reward:object;done:object;info:object
+            def replace(self,**kw):return replace(self,**kw)
+        def make_tpl(idx,z):
+            obs=np.zeros(868,np.float32);obs[3]=0. if idx==4 else 1.5
+            w=dict(valid=np.asarray(True),unknown=np.asarray(0,np.int32),no_external=np.asarray(True),
+                force_excess=np.asarray(0.,np.float32),command_excess=np.asarray(0.,np.float32),
+                joint_excess=np.asarray(0.,np.float32),ground_gap=np.asarray(0.,np.float32),
+                guard_gap=np.asarray(.1,np.float32),root_speed=np.asarray(0.,np.float32),
+                root_height=np.asarray(z,np.float32),head=np.asarray([z,z+.2],np.float32),
+                up=np.asarray(1. if idx==4 else 0.,np.float32),
+                foot_load=np.asarray([160.,160.] if idx==4 else [0.,0.],np.float32),
+                other_load=np.asarray(0. if idx==4 else 300.,np.float32),bw=np.asarray(327.,np.float32))
+            return State(Data(np.full(30,z,np.float32),np.zeros(29,np.float32),np.zeros(23,np.float32),np.float32(0.)),
+                obs,np.float32(0.),np.float32(0.),
+                dict(steps=np.float32(0.),m1_tick=np.int32(0),m1_index=np.int32(idx),
+                    m1_substeps=np.int32(20),m1_physical_fault=np.asarray(False),m1_source_fault=np.asarray(False),
+                    truncation=np.float32(0.),m1_chatter_peak=np.int32(0),m1_regularization=np.float32(1.),
+                    m1_last_torque=np.zeros(23,np.float32),m1_witness=w))
+        f_tpl=make_tpl(0,.06);s_tpl=make_tpl(4,.78)
+        n_envs=8;r_len=4
+        is_s=np.arange(n_envs)<2
+        init_env=jax.tree_util.tree_map(
+            lambda f,s:np.where(is_s.reshape((n_envs,)+(1,)*f.ndim),
+                np.broadcast_to(s[None],(n_envs,)+s.shape),np.broadcast_to(f[None],(n_envs,)+f.shape)),
+            f_tpl,s_tpl)
+        init_env=init_env.replace(info={**init_env.info,'m1_index':np.where(is_s,4,0).astype(np.int32)})
+        step_counter=[0]
+        def step(st,raw):
+            step_counter[0]+=1
+            ticks=st.info['m1_tick']+1
+            fault=np.zeros(n_envs,bool)
+            if step_counter[0]==2:fault[3]=True  # Lane 3 fails on step 2 (fallen stratum)
+            n=np.where(fault,12,20).astype(np.int32)
+            w=dict(st.info['m1_witness'])
+            w['joint_excess']=np.where(fault,.001,0.).astype(np.float32)
+            d=Data(st.data.qpos+.001,st.data.qvel,st.data.ctrl,st.data.time+n*.001)
+            info={**st.info,'steps':ticks.astype(np.float32),'m1_tick':ticks,'m1_substeps':n,
+                'm1_physical_fault':fault,'m1_source_fault':np.zeros(n_envs,bool),
+                'truncation':np.zeros(n_envs,np.float32),'m1_witness':w}
+            rew=np.where(fault,-10.,.1).astype(np.float32)
+            return State(d,st.obs+.001,rew,fault.astype(np.float32),info)
+        task=SimpleNamespace(step=step)
+        anchor=np.zeros(23,np.float32)
+        params=dict(std=np.ones(23,np.float32))
+        cstate=dict(env_state=init_env,obs_norm=np.zeros((n_envs,868),np.float32),
+            norm_mean=np.zeros(868,np.float32),norm_var=np.ones(868,np.float32),norm_count=np.float32(1.),
+            reg_scale=np.float32(1.),term_heights=np.zeros(n_envs,np.float32),
+            control_counter=np.int32(0),episode_ticks=np.zeros(n_envs,np.int32),rng_key=jax.random.PRNGKey(7))
+        def fake_apply(jx,jp,p,o,uh):
+            return np.zeros((len(o),23),np.float32),np.ones(len(o),np.float32),None,None
+        collector=b.rt.humanup_m1_production_collector(jax,np,task,f_tpl,s_tpl,anchor,b.HUMANUP_M1_R2_GATES,
+            num_envs=n_envs,rollout_len=r_len)
+        with mock.patch.object(b.rt,'humanup_m1_rma_apply_flag',side_effect=fake_apply):
+            c1,ro1,tel1=collector(cstate,params,np.asarray(True))
+            # After unroll 1 (4 steps): lane 3 failed at step 2 -> reset -> now at tick 2; survivors at tick 4!
+            np.testing.assert_array_equal(c1['episode_ticks'],[4,4,4,2,4,4,4,4])
+            self.assertFalse(bool(np.any(tel1['technical'])))
+            # Unroll 2 continues WITHOUT blanket reset!
+            c2,ro2,tel2=collector(c1,params,np.asarray(False))
+            np.testing.assert_array_equal(c2['episode_ticks'],[8,8,8,6,8,8,8,8])
+            self.assertEqual(int(c2['control_counter']),8)
+        summary=b.humanup_m1_summarize_unroll(tel1,np.ones((r_len,n_envs),np.float32),0,1.0,n_envs,r_len)
+        self.assertEqual(summary['fallen']['done'],1)
+        self.assertEqual(summary['standing']['done'],0)
+        self.assertEqual(summary['fallen']['transitions']+summary['standing']['transitions'],n_envs*r_len)
+
+    def test_atomic_checkpoint_collision_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rec=b.humanup_m1_save_checkpoint(tmp,'cp1_0160_1310720.npz',dict(a=np.arange(5,dtype=np.float32)))
+            self.assertEqual(len(rec['sha256']),64)
+            old_bytes=(Path(tmp)/'cp1_0160_1310720.npz').read_bytes()
+            with self.assertRaises(FileExistsError):
+                b.humanup_m1_save_checkpoint(tmp,'cp1_0160_1310720.npz',dict(a=np.zeros(5,dtype=np.float32)))
+            self.assertEqual((Path(tmp)/'cp1_0160_1310720.npz').read_bytes(),old_bytes)
+
+    def test_preflight_archive_authentication_and_tamper(self):
+        import io, tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            def make_archive(name,*,opt_updates=0,status='GO_REVIEW_M1_PPO_P1_TRAINING',unchanged=True):
+                plan=dict(schema='IARL_HUMANUP_M1_PPO_P1_PREFLIGHT_1',source='abc',
+                    prior_m1_r5=dict(archive=dict(sha256='r5sha')))
+                plan_b=b.rt.canonical(plan);plan_sha=b.rt.sha(plan_b)
+                model_b=b'{"m":1}';src_b=b'{"s":1}'
+                rep=dict(valid=True,finite=True,params_unchanged=unchanged,optimizer_updates=opt_updates,
+                    technical_fault=False,num_envs=8192,rollout_len=32,sps=1000.,unroll_wall_s=262.,estimated_20_unroll_s=5000.)
+                comp=dict(status=status,plan_sha256=plan_sha,optimizer_updates=opt_updates,training_authorized=False)
+                p=Path(tmp)/name;slot='iarl_humanup_m1_ppo_p1_check_'+plan_sha
+                with tarfile.open(p,'w:gz') as tf:
+                    for fn,raw in (('plan.json',plan_b),('model.json',model_b),('source_contract.json',src_b),
+                                   ('preflight_report.json',b.rt.canonical(rep)),('complete.json',b.rt.canonical(comp))):
+                        ti=tarfile.TarInfo(slot+'/'+fn);ti.size=len(raw);tf.addfile(ti,io.BytesIO(raw))
+                return p,b.rt.sha(model_b),b.rt.sha(src_b)
+            ok,msha,ssha=make_archive('ok.tar.gz')
+            ev=b.humanup_m1_ppo_p1_preflight_prior(ok,'r5sha',msha,ssha)
+            self.assertEqual(ev['optimizer_updates'],0)
+            bad1,_,_=make_archive('bad1.tar.gz',opt_updates=1)
+            with self.assertRaisesRegex(RuntimeError,'M1_PPO_P1_PREFLIGHT_CONTRACT'):
+                b.humanup_m1_ppo_p1_preflight_prior(bad1,'r5sha',msha,ssha)
+            bad2,_,_=make_archive('bad2.tar.gz',status='HOLD_PREFLIGHT_GRADIENT')
+            with self.assertRaisesRegex(RuntimeError,'M1_PPO_P1_PREFLIGHT_CONTRACT'):
+                b.humanup_m1_ppo_p1_preflight_prior(bad2,'r5sha',msha,ssha)
+            bad3,_,_=make_archive('bad3.tar.gz',unchanged=False)
+            with self.assertRaisesRegex(RuntimeError,'M1_PPO_P1_PREFLIGHT_CONTRACT'):
+                b.humanup_m1_ppo_p1_preflight_prior(bad3,'r5sha',msha,ssha)
+
+    def test_evaluate_policy_strict_unsupported_getup(self):
+        from dataclasses import dataclass, replace
+        from unittest import mock
+        jax=self._fake_jax()
+        @dataclass
+        class State:
+            obs:object;reward:object;done:object;info:object
+            def replace(self,**kw):return replace(self,**kw)
+        def tpl(z,up,fl,ol):
+            obs=np.zeros(868,np.float32);obs[3]=0. if up>.9 else 1.5
+            w=dict(valid=np.asarray(True),unknown=np.asarray(0,np.int32),no_external=np.asarray(True),
+                root_height=np.asarray(z,np.float32),head=np.asarray([z,z+.2],np.float32),
+                up=np.asarray(up,np.float32),foot_load=np.asarray(fl,np.float32),
+                other_load=np.asarray(ol,np.float32),bw=np.asarray(327.,np.float32))
+            return State(obs,np.float32(0.),np.float32(0.),
+                dict(truncation=np.float32(0.),m1_physical_fault=np.asarray(False),
+                     m1_source_fault=np.asarray(False),m1_witness=w))
+        f_tpl=tpl(.06,0.,[0.,0.],300.);s_tpl=tpl(.78,1.,[160.,160.],0.)
+        def step(st,raw):
+            # Lane 0 (fallen det) stands up; lane 1 (fallen stoch 0) stays down; lanes 2..3 (standing) stay upright.
+            n=len(st.done)
+            w=dict(st.info['m1_witness'])
+            rz=w['root_height'].copy();up=w['up'].copy()
+            fl=w['foot_load'].copy();ol=w['other_load'].copy()
+            rz[0]=.72;up[0]=.98;fl[0]=[160.,160.];ol[0]=0.
+            w.update(root_height=rz,up=up,foot_load=fl,other_load=ol)
+            return State(st.obs,np.ones(n,np.float32),np.zeros(n,np.float32),{**st.info,'m1_witness':w})
+        task=SimpleNamespace(step=step)
+        params=dict(std=np.ones(23,np.float32))
+        def fake_apply(jx,jp,p,o,uh):
+            return np.zeros((len(o),23),np.float32),np.zeros(len(o),np.float32),None,None
+        with mock.patch.object(b.rt,'humanup_m1_rma_apply_flag',side_effect=fake_apply):
+            res=b.rt.humanup_m1_evaluate_policy(jax,np,task,f_tpl,s_tpl,np.zeros(23,np.float32),
+                params,np.zeros(868,np.float32),np.ones(868,np.float32),b.HUMANUP_M1_R2_GATES,
+                horizon=30,num_stochastic=1)
+        self.assertTrue(res['privileged']['fallen_det']['unsupported_fallen_to_standing'])
+        self.assertEqual(res['privileged']['fallen_stoch']['unsupported_getup_count'],0)
+        self.assertTrue(res['privileged']['standing_det']['standing_retained'])
+        self.assertEqual(res['privileged']['standing_stoch']['standing_retained_count'],1)
+
+
 if __name__=='__main__':unittest.main()
