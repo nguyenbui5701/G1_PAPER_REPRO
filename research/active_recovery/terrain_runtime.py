@@ -46,6 +46,7 @@ B_SCHEMA='IARL_V1_STAGE_B_KNEEL_PPO_ONCE_1'
 B2_SCHEMA='IARL_V1_STAGE_B2_REACHABILITY_CONDITIONAL_PPO_1'
 B3_SCHEMA='IARL_V1_STAGE_B3_SUPPORT_TRANSFER_CONDITIONAL_PPO_1'
 CP3_SCHEMA='IARL_V1_CP3_BRIDGE_PILOT_1'
+HUMANUP_SCHEMA='IARL_V1_HUMANUP_GETUP_TEACHER_1'
 B4_SCHEMA='IARL_V1_STAGE_B4_BOUNDED_SUPPORT_TRANSFER_PPO_1'
 B4_REQUIRED_GATES=('valid_both','initial_continuity','no_worse_terminal','no_worse_excess','loaded_streak','support_retention')
 B4_SCIENCE_FIELDS=('height_m','support_bw','other_ground_bw','other_ground_active')
@@ -1669,7 +1670,7 @@ def prepare_native(plan):
                 raw=raw,add_fullstate_hooks=_add_m470_fullstate_hooks)
 
 
-def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learning=False,kneel_learning=False,b3_support=False,consolidated=False,transfer=False):
+def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learning=False,kneel_learning=False,b3_support=False,consolidated=False,transfer=False,humanup=False):
     # Reuse M470 exact reset-edge checkpoint hook and the pinned PPO algorithm.
     generated=add_fullstate_hooks(raw.decode())
     generated=h.once(generated,'    m470_state_checkpoint_fn: Callable[..., None] = lambda *args: None,',
@@ -1709,6 +1710,7 @@ def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learnin
         if kneel_learning:keys+=tuple('getup_'+k for k in tr.A5_EVENTS+tr.B_EVENTS+tr.B_VALUES)
         if b3_support:keys+=tuple('getup_'+k for k in tr.B3_EVENTS)
         if consolidated:keys+=tuple('getup_'+k for k in tr.BCL_EVENTS)
+        if humanup:keys+=tuple('getup_'+k for k in tr.HUMANUP_METRICS)
         if transfer:keys+=('getup_b3_transfer_bonus','getup_b3_retreat_cost')+tuple('getup_b3_'+k+'_bonus' for k in tr.B3_CREDIT_CAPS)
         fields=('truncation','terrain_valid')+keys+(('getup_b3_pose',) if transfer else ())
         generated=h.once(generated,"extra_fields=('truncation','terrain_valid'),",
@@ -1738,7 +1740,7 @@ def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learnin
     return generated
 
 
-def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None,cp3_pd=None):
+def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None,cp3_pd=None,humanup_reference=None):
     if cp3_pd is None:cp3_pd=plan.get('cp3_pd')
     locomotion=api['locomotion'];ENV=api['ENV']
     seen=[]
@@ -1768,7 +1770,8 @@ def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None,cp3_pd=None)
             cp3_transfer=bool(plan.get('cp3_transfer')),transfer_reward=bool(training_lifecycle and plan.get('cp3_transfer')),
             redesign_a5_retry=bool(training_lifecycle and plan.get('redesign_a5_retry',False)),
             redesign_a5_dual_probe=bool(plan.get('redesign_a5_dual_probe',False)),
-            redesign_r4_reward=plan.get('redesign_r4_reward') if training_lifecycle else None,cp3_pd=cp3_pd)
+            redesign_r4_reward=plan.get('redesign_r4_reward') if training_lifecycle else None,cp3_pd=cp3_pd,
+            humanup_reference=humanup_reference)
         need(seen[-1] is env,'ENVIRONMENT_ID')
         if fallen_bank is not None and 'recovery_check' in plan:
             expected=plan.get('redesign_model_sha256',plan['recovery_check']['model_sha256'])
@@ -1840,7 +1843,7 @@ def recovery_autoreset(api,wrapped):
 
 def training_wrapper(api,plan,environment,**kwargs):
     wrapped=api['wrapper'].wrap_for_brax_training(environment,**kwargs)
-    if plan['schema'] in (RECOVERY_SCHEMA,A3_SCHEMA,B_SCHEMA,B2_SCHEMA,B3_SCHEMA,B4_SCHEMA,CP3_SCHEMA):wrapped=recovery_autoreset(api,wrapped)
+    if plan['schema'] in (RECOVERY_SCHEMA,A3_SCHEMA,B_SCHEMA,B2_SCHEMA,B3_SCHEMA,B4_SCHEMA,CP3_SCHEMA,HUMANUP_SCHEMA):wrapped=recovery_autoreset(api,wrapped)
     return checked_reset(api,plan,wrapped)
 
 
