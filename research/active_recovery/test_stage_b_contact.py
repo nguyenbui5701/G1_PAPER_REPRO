@@ -636,6 +636,80 @@ class ContactR5Test(unittest.TestCase):
         self.assertEqual(b.R5_MAX_MAIN,540)
         for lane in trace:self.assertTrue(trace[lane]['sub_clean'].all())
 
+    def test_r5_entrypoint_with_actual_fork_metadata(self):
+        # Native simulation is mocked at its boundary, but the owner
+        # archives, plan construction, retained extraction and lane dispatch
+        # are real. The old index-everything expression fails this test.
+        from unittest.mock import patch
+        from contextlib import ExitStack,redirect_stdout
+        import io,json
+        storage=os.environ.get('B3_CONTACT_R4_DIR')
+        if not storage:self.skipTest('Owner R4-R2 and R3 archives required')
+        prior3,traces3=b.r4_read_r3(storage)
+        prior42,traces42=b.r5_read_r42(storage)
+        z={}
+        for key in ('qpos','qvel','ctrl'):
+            a=np.zeros((16,)+traces42[4][key][0].shape)
+            for i in b.DISCOVERY:a[i]=traces42[i][key][0]
+            z['initial_'+key]=a
+        z['initial_plant']=np.zeros(16,int);z['initial_plant'][[4,12]]=1
+        guide=np.zeros((16,36));spec=dict(parent=prior42['parent'],source_pins=prior42['source_pins'])
+        ctx=(None,prior42['model'],None,z,guide)
+        cm=SimpleNamespace(ground=np.array([0]),data=lambda q:None,
+            fk=lambda d,q:dict(foot=np.array([[0.,0.,0.],[.2,0.,.02]]),rot=np.stack([np.eye(3)]*2)))
+        mj=SimpleNamespace(mj_id2name=lambda *a:'dummy',
+            mjtObj=SimpleNamespace(mjOBJ_GEOM=0,mjOBJ_JOINT=1))
+        calls=[]
+        def run(model,state,p,*,reference_initial,r3,retained,initial_data):
+            i=next(i for i in b.DISCOVERY if retained is traces42[i])
+            self.assertEqual(set(reference_initial),set(b.R2_START_FIELDS))
+            for k in b.R2_START_FIELDS:np.testing.assert_array_equal(reference_initial[k],retained[k][0])
+            self.assertTrue(r3);self.assertIsNone(initial_data);self.assertEqual(p,int(z['initial_plant'][i]))
+            self.assertEqual(retained['fork_control'].ndim,0)
+            self.assertEqual(retained['fork_state_signature'].ndim,0)
+            for key,v in zip(('qpos','qvel','ctrl'),state):np.testing.assert_array_equal(v,reference_initial[key])
+            pref=b.R5_PREFIX[i];self.assertEqual(model.r4['prefix'],pref);self.assertEqual(model.r4['horizon'],135)
+            calls.append(i)
+            # Dispatch test only, no physical witness and no real native controls.
+            counts=dict(main_controls=0,main_substeps=0,preview_controls=0,preview_substeps=0,
+                        linear_forward=0,linear_controls=0,linear_substeps=0)
+            return {'qpos':retained['qpos'][:1]},[],[],dict(status='HOLD_MOCK_DISPATCH',phase=0,gate={'passed':False},
+                decisions=[dict(retained_prefix_exact=True) for _ in range(pref)],counts=counts)
+        with tempfile.TemporaryDirectory() as td,ExitStack() as stack:
+            st=Path(td)
+            def git(*args):
+                if args[0]=='branch':return b.rt.BRANCH
+                if args[0]=='status':return ''
+                return 'mock-head'
+            for obj,k,value in (
+                (b.rt,'ROOT',Path.cwd()),(b.rt,'STORAGE',st),(b.rt,'git',git),
+                (b,'bootstrap',lambda:prior42['bootstrap']),(b,'context',lambda _:ctx),
+                (b,'r4_read_r3',lambda _:(prior3,traces3)),(b,'r5_read_r42',lambda _:(prior42,traces42)),
+                (b,'make_plan',lambda *a:dict(spec)),(b,'load_model',lambda *a:(mj,SimpleNamespace(njnt=30))),
+                (b,'ContactModel',lambda *a:cm),(b,'r2_run',run),
+                (b.shutil,'disk_usage',lambda _:SimpleNamespace(free=3*1024**3)),
+            ):stack.enter_context(patch.object(obj,k,value))
+            cm.mj=mj;cm.m=SimpleNamespace(njnt=30)
+            natural=stack.enter_context(patch.object(b,'r42_natural_starts',side_effect=AssertionError('R5 must not generate seeds')))
+            out=io.StringIO()
+            with redirect_stdout(out):b.r4_main(['--plan-r5'])
+            digest=next(x.split('=',1)[1] for x in out.getvalue().splitlines() if x.startswith('B3_CONTACT_R5_PLAN_SHA256='))
+            plan=json.loads(next(x.split('=',1)[1] for x in out.getvalue().splitlines() if x.startswith('B3_CONTACT_R5_PLAN=')))
+            self.assertEqual(plan['reference_initial_fields'],list(b.R2_START_FIELDS))
+            with redirect_stdout(out):b.r4_main(['--check-r5',digest])
+            self.assertEqual(calls,[4,8,12,0]);natural.assert_not_called()
+            result=json.loads((st/('b3_contact_cpu_r5_'+digest)/'contact_report.json').read_text())
+            self.assertEqual(result['natural_settle_controls'],0)
+            self.assertFalse(result['training_authorized'])
+            self.assertEqual([x['lane'] for x in result['rows']],calls)
+            # PLAN must now refuse an absent/misaligned trajectory sample
+            # before any native call, rather than crash in CHECK.
+            remove=traces42[4].pop('foot_gap')
+            try:
+                with self.assertRaisesRegex(RuntimeError,'R4_REFERENCE_FIELD_foot_gap'):
+                    with redirect_stdout(io.StringIO()):b.r4_main(['--plan-r5'])
+            finally:traces42[4]['foot_gap']=remove
+
     def test_r5_missing_receipt_stop(self):
         with tempfile.TemporaryDirectory() as p:
             with self.assertRaisesRegex(RuntimeError,'R5_R42_OUTER'):

@@ -1195,6 +1195,11 @@ def r3_better(candidate,incumbent):
     return False
 
 
+# Time-indexed readback fields only. NPZ archives also contain scalar and
+# vector fork metadata; those are not initial-control samples.
+R2_START_FIELDS=('qpos','qvel','ctrl','com','loads','gap','foot','foot_gap')
+
+
 def r2_run(cm,state,plant,*,reference_initial=None,r3=False,retained=None,initial_data=None):
     if initial_data is None:d,first=cm.initial(state)
     else:
@@ -1202,7 +1207,7 @@ def r2_run(cm,state,plant,*,reference_initial=None,r3=False,retained=None,initia
         need(all(np.array_equal(x,y) for x,y in zip(state,(d.qpos,d.qvel,d.ctrl))),'R42_SETTLED_STATE')
     origin=r2_readback(cm,d)
     if reference_initial is not None:
-        for k in ('qpos','qvel','ctrl','com','loads','gap','foot','foot_gap'):
+        for k in R2_START_FIELDS:
             need(np.array_equal(origin[k],reference_initial[k]),'R2_CPU_START_PARITY_'+k)
     cfg=getattr(cm,'r4',None)
     if cfg:
@@ -1872,6 +1877,17 @@ def r4_main(argv):
                 stance_shin_clearance_m=.002,shin_load_bw=.01,descent_touch_mps=.06,
                 descent_max_mps=.55,descent_decel_mps2=.8,descent_brake_distance_m=.020),
             scope='old-pose native matched continuation; soft support viability and early descent braking; unchanged hard gates; ZERO SGD')
+    # Preflight the precise retained initial-sample ABI in both plan and
+    # check. Never index fork_state, fork_control or fork_state_signature.
+    reference_starts={}
+    for lane in DISCOVERY:
+        old=traces[lane]
+        need('qpos' in old and old['qpos'].ndim==2 and len(old['qpos'])>0,'R4_REFERENCE_QPOS')
+        n=len(old['qpos'])
+        for k in R2_START_FIELDS:
+            need(k in old and old[k].ndim>=1 and len(old[k])==n,'R4_REFERENCE_FIELD_'+k)
+        reference_starts[lane]={k:old[k][0] for k in R2_START_FIELDS}
+    if r5:spec['reference_initial_fields']=list(R2_START_FIELDS)
     raw=rt.canonical(spec);key=hashlib.sha256(raw).hexdigest()
     if argv==['--plan-'+rev]:
         print('B3_CONTACT_'+tag+'_PLAN='+raw.decode().strip(),flush=True)
@@ -1910,7 +1926,7 @@ def r4_main(argv):
                    landing_xy=landing,center_cap=R4_CENTER_CAP if i==8 else GATES['stance_slip_m'],
                    brake_seconds=.08 if i==0 else R3_BRAKE_SECONDS)
         trace,pre,linear,run=r2_run(cm,state,p,r3=True,retained=old,initial_data=d,
-            reference_initial=None if fresh else {k:v[0] for k,v in old.items() if not k.startswith('sub_')})
+            reference_initial=None if fresh else reference_starts[i])
         name=f'lane{i}_online'
         pins[name+'.npz']=save_npz(slot,name+'.npz',trace)
         if pre:pins[name+'_preview.npz']=save_npz(slot,name+'_preview.npz',r2_trace(pre,[]))

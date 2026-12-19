@@ -1851,3 +1851,6 @@ P0: failed R4 archive review and LP certificate correction; 127 retained matrice
 
 ## B3-CONTACT-R5 (2026-12-19 ICT)
 P0: exact R4-R2 receipt and old-pose early matched forks, defer natural geometry. P1: sustained support and early touchdown envelope in existing diagnostic hierarchy; offline matched preview attribution 33 states / 9 changed. P2: owner native check on four original poses; 120 local regression tests discovered, 118 PASS/2 SKIP; Python/Bash compile and independent reader positive fixture plus rehashed metric tamper rejection. Native R5 not executed locally, no PPO/SGD. Rollback reviewed revert of direct R5 child.
+
+## B3-CONTACT-R5-R2 (2026-12-19 ICT)
+Technical repair only: 121 regression tests discovered, 119 PASS/2 SKIP; actual retained archive entrypoint plan/check dispatch of four lanes with mocked native boundary, missing field refusal in plan, independent reader fixture positive and semantic tamper rejection. Actual R5 native check pending; zero new recovery controls or PPO. Revert direct repair child for rollback.

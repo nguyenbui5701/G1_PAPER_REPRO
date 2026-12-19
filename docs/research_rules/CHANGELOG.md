@@ -1772,3 +1772,6 @@ Patch existing stage_b_contact/terrain_recovery/test_stage_b_contact. Repair LP 
 
 ## B3-CONTACT-R5 — sustained support and early touchdown braking (2026-12-19 ICT)
 Opt-in R5 path in existing stage_b_contact.py and test_stage_b_contact.py. Preserve R1–R4-R2 behavior and terrain_recovery.py. Owner defers all natural seeds; R5 retains exact old poses and historical start states. Add phase-conditioned soft load/clearance and descent viability rows, actual preview telemetry, early matched forks. Reuse launcher bootstrap and hard native gates. No reward, PD, physics or training change.
+
+## B3-CONTACT-R5-R2 — technical hotfix (2026-12-19 ICT)
+Share exact eight-field initial readback ABI, preflight field alignment before plan approval, correct archive dispatch, and add real-archive plan/check host integration test with native boundary mocked. No R5 objectives, controller, PD, reward, contact, or budget changes.

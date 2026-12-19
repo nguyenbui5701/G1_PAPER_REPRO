@@ -1907,3 +1907,6 @@ R4 owner archive e5769fa3f8d67dec81923c81daead51b97b2954d3bc8ce7e0249e62f26269a0
 
 ## IARL V1 B3-CONTACT-R5 — original-pose support continuation (2026-12-19 ICT)
 R4-R2 owner native archive ecf16ede3ac9963fb02c8cd419960c0e4a213815e029250b8c86a461daca0aa5 completed rc0, raw25/25, finite18/18, matched R3 prefix40/40, main/preview61/61, three LP bound residue retries recovered. Natural seeds 0/6 admitted; Owner explicitly defers natural pose correction. R5 uses only original four poses, early matched forks before loss of stance and rapid descent. Same PD, model, physical gates, CP3 guide, no production reset/reward change. R5 native pending; PPO HOLD.
+
+## B3-CONTACT-R5-R2 — retained trajectory ABI repair (2026-12-19 ICT)
+R5 owner archive ac295ba59629f052b9655d563bba4e024594179feb971220a367592ba7542309 stopped rc1 before first native recovery lane, IndexError on scalar fork metadata. R5 scientific outcome NOT RUN. R5-R2 repairs initial-sample extraction only, retains old four poses and prior R5 objectives, all physical gates and PPO HOLD. Fresh source-bound plan required; do not reuse the consumed failed digest.
