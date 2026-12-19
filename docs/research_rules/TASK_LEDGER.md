@@ -1857,3 +1857,7 @@ Technical repair only: 121 regression tests discovered, 119 PASS/2 SKIP; actual 
 
 ## B3-CONTACT-R4-R3 — matched native continuation (2026-12-19 ICT)
 P0: retained R42 baseline and action pins; 122 local regression tests discovered, 119 PASS/3 SKIP; source and launcher compilation PASS, independent structural fixture plus 2 semantic tamper rejections (not native). P1: owner native CPU baseline/hold/half from exact replay prefix, compare load acceptance and ordered phases. P2: HOLD further controller changes and PPO until physical evidence. Revert this direct child to rollback.
+
+
+## IARL MASTER DIRECTIVE v2.6.23-V1 — Source-backed full recovery (2026-12-19 ICT; Owner direction)
+P0: static check implementation + host tests complete; actual CP3 model receipt and official reference pending. P1: source-faithful isolated teacher training (published reference or HumanUP Stage I fallback); pending P0, no SGD. P2: teacher qualification and Berkeley DAgger; pending P1, no SGD. No repeated B3 controller experiments; edit-first and minimal admission. Roll back opt-in CLI and new policy by reverting this change series; preserve earlier history.
