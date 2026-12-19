@@ -2592,9 +2592,78 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated,*,cp3_banks=None):
     jax.clear_caches()
 
 
+def humanup_training_projection(generated):
+    """Passive horizon counters and rejection of nonfinite actual PPO state.
+
+    The admitted collector, policy loss, PPO update and reward are unchanged.
+    Check the returned optimizer/params and all minibatch metrics before
+    permitting any subsequent rollout. No separate speculative native pass.
+    """
+    # Check the actual first shuffled minibatch, before its first Adam
+    # update. Reuse identical loss, normalizer, parameters and RNG; only
+    # one duplicate backward pass and no extra physics/optimizer steps.
+    anchor='    (_, metrics), params, optimizer_state = gradient_update_fn(\n'
+    gradient_gate="""    hu_adam = [v for v in jax.tree_util.tree_leaves(optimizer_state,
+        is_leaf=lambda v:isinstance(v,optax.ScaleByAdamState))
+        if isinstance(v,optax.ScaleByAdamState)]
+    assert len(hu_adam)==1
+    def hu_admit(p):
+      (hu_loss, hu_loss_metrics), hu_grad = jax.value_and_grad(loss_fn,has_aux=True)(
+          p,normalizer_params,data,key_loss)
+      hu_actor=optax.global_norm(hu_grad.policy)
+      hu_critic=optax.global_norm(hu_grad.value)
+      hu_ok=jnp.isfinite(hu_loss)&jnp.isfinite(hu_actor)&jnp.isfinite(hu_critic)&(hu_actor>0)&(hu_critic>0)
+      for leaf in jax.tree_util.tree_leaves((hu_grad,hu_loss_metrics)):
+        hu_ok=hu_ok&jnp.all(jnp.isfinite(leaf))
+      def hu_report(ok,actor,critic):
+        print('HUMANUP_FIRST_GRADIENT',bool(ok),float(actor),float(critic),flush=True)
+        if not bool(ok):
+          raise RuntimeError('HUMANUP_FIRST_GRADIENT_REJECTED_ZERO_ADAM')
+        return True
+      verified=jax.experimental.io_callback(hu_report,jax.ShapeDtypeStruct((),jnp.bool_),
+          hu_ok,hu_actor,hu_critic)
+      return jax.tree_util.tree_map(lambda x:jnp.where(verified,x,jnp.zeros_like(x)),p)
+    params=jax.lax.cond(hu_adam[0].count==0,hu_admit,lambda p:p,params)
+"""
+    generated=h.once(generated,anchor,gradient_gate+anchor)
+    line='    return (new_training_state, state, new_key), metrics'
+    replacement="""    hu = data.extras['state_extras']
+    hu_phase = hu['getup_humanup_phase']
+    metrics = {**metrics, 'humanup_phase_complete_rows': jnp.sum(hu_phase >= 1.),
+        'humanup_phase_max': jnp.max(hu_phase),
+        'humanup_timeout_rows': jnp.sum(hu['truncation']),
+        'humanup_rows': jnp.sum(hu['terrain_valid'])}
+    hu_ok = jnp.asarray(True)
+    for hu_leaf in jax.tree_util.tree_leaves((new_training_state, metrics)):
+      hu_ok = hu_ok & jnp.all(jnp.isfinite(hu_leaf))
+    def hu_reject(flag):
+      def fail(ok):
+        if not bool(ok):
+          raise RuntimeError('HUMANUP_NONFINITE_PPO_STATE_OR_LOSS')
+        return True
+      return jax.experimental.io_callback(fail,jax.ShapeDtypeStruct((),jnp.bool_),flag)
+    hu_ok = jax.lax.cond(hu_ok, lambda flag: flag, hu_reject, hu_ok)
+    new_training_state = jax.tree_util.tree_map(
+        lambda x: jnp.where(hu_ok,x,jnp.zeros_like(x)),new_training_state)
+"""
+    generated=h.once(generated,line,replacement+line)
+    compile(generated,'<HumanUP isolated PPO>','exec')
+    return generated
+
+
 def train_recovery(api,slot,plan):
     """Reuse the A3 PPO route for bounded Stage B; no second trainer."""
     recovery=True
+    humanup=plan['schema']==HUMANUP_SCHEMA
+    if humanup:
+        task=plan['task']
+        need(plan.get('humanup_owner_authorized') is True and
+            task==dict(envs=8192,unroll=32,minibatch_lanes=1024,minibatches=8,epochs=5,
+                steps_per_rollout=262144,updates_per_rollout=40,proposed_rollouts_per_stage=20,
+                proposed_steps_per_stage=5242880) and plan['episode_length']==500 and
+            plan['training_eval_count']==5 and plan['training_resets_per_eval']==0 and
+            plan['checkpoint_rollouts']==[5,10,15,20] and plan['expected_adam_updates']==800,
+            'HUMANUP_PPO_AUTHORITY')
     if plan.get('redesign_b1'):
         if plan.get('redesign_b2_full_horizon'):
             task=plan['task']
@@ -2611,7 +2680,13 @@ def train_recovery(api,slot,plan):
     orbax.save(str(staged),item=original)
     exact(jax,np,original,orbax.restore(str(staged),item=original),'ORIGINAL_ORBAX')
     generated=generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=recovery,
-        resume_learning=True,kneel_learning=True,b3_support=plan.get('b3_support',False),consolidated=plan.get('b_consolidated',False),transfer=bool(plan.get('cp3_transfer')))
+        resume_learning=not humanup,kneel_learning=not humanup,b3_support=plan.get('b3_support',False),consolidated=plan.get('b_consolidated',False),transfer=bool(plan.get('cp3_transfer')),humanup=humanup)
+    if humanup:
+        need(sha(generated.encode())==plan['humanup_admission']['generated_ppo']['sha256'],
+             'HUMANUP_ADMITTED_GENERATOR_DRIFT')
+        generated=humanup_training_projection(generated)
+        need(dict(bytes=len(generated.encode()),sha256=sha(generated.encode()))==plan['humanup_training_generator'],
+             'HUMANUP_TRAINING_GENERATOR_DRIFT')
     need(generated.count('env_state = reset_fn(key_envs) if num_resets_per_eval > 0 else env_state')==1,
          'B_CONTINUOUS_COLLECTOR_SOURCE')
     gen_path=slot/'terrain_brax_generated.py'
@@ -2623,18 +2698,32 @@ def train_recovery(api,slot,plan):
     spec=importlib.util.spec_from_file_location(module_name,gen_path)
     module=importlib.util.module_from_spec(spec);sys.modules[module_name]=module
     spec.loader.exec_module(module)
-    train_bank=b_mixed_bank(plan,slot=slot)
-    make_env=environment_factory(api,plan,slot,'worker.json',fallen_bank=train_bank)
-    b_native_smoke(api,slot,plan,make_env,original,generated)
-    if plan.get('redesign_b1') or plan.get('cp3_transfer'):
-        env=make_env(bounded_nominal=True,training_lifecycle=True)
+    if humanup:
+        train_bank=json.loads(read_pinned(slot/'supine_bank.json',plan['humanup_admission']['bank']))
+        for k in ('qpos','qvel'):train_bank[k]=np.asarray(train_bank[k],np.float32)
+        reference=json.loads(read_pinned(slot/'humanup_reference.json',plan['reference']))
+        make_env=environment_factory(api,plan,slot,'worker.json',fallen_bank=train_bank,humanup_reference=reference)
+        env=make_env(recovery_mode='supine',training_lifecycle=True)
+        eval_env=make_env(recovery_mode='supine',training_lifecycle=True)
+        floor=env._floor_geom_id
+        original_randomizer=registry.get_domain_randomizer(ENV)
+        need(original_randomizer is not None,'ORIGINAL_DOMAIN_RANDOMIZER')
+        def randomizer(model,rng):
+            return tr.slope_randomizer(jax,jp,original_randomizer,floor,recovery=True,
+                cp3_pd=plan['cp3_pd'],angles=jp.zeros(rng.shape[0],jp.float32))(model,rng)
     else:
-        env=make_env(bounded_nominal=True,training_lifecycle=bool(plan.get('b_consolidated_failure')))
-    eval_env=make_env(bounded_nominal=True)  # R4 failure termination disabled in all evaluators
-    floor=env._floor_geom_id
-    original_randomizer=registry.get_domain_randomizer(ENV)
-    need(original_randomizer is not None,'ORIGINAL_DOMAIN_RANDOMIZER')
-    randomizer=tr.slope_randomizer(jax,jp,original_randomizer,floor,recovery=recovery,cp3_pd=plan.get('cp3_pd'))
+        train_bank=b_mixed_bank(plan,slot=slot)
+        make_env=environment_factory(api,plan,slot,'worker.json',fallen_bank=train_bank)
+        b_native_smoke(api,slot,plan,make_env,original,generated)
+        if plan.get('redesign_b1') or plan.get('cp3_transfer'):
+            env=make_env(bounded_nominal=True,training_lifecycle=True)
+        else:
+            env=make_env(bounded_nominal=True,training_lifecycle=bool(plan.get('b_consolidated_failure')))
+        eval_env=make_env(bounded_nominal=True)  # R4 failure termination disabled in all evaluators
+        floor=env._floor_geom_id
+        original_randomizer=registry.get_domain_randomizer(ENV)
+        need(original_randomizer is not None,'ORIGINAL_DOMAIN_RANDOMIZER')
+        randomizer=tr.slope_randomizer(jax,jp,original_randomizer,floor,recovery=recovery,cp3_pd=plan.get('cp3_pd'))
     def wrap(environment,**kwargs):
         return training_wrapper(api,plan,environment,**kwargs)
     def adam_count(ts):
@@ -2655,7 +2744,11 @@ def train_recovery(api,slot,plan):
     def initial(ts):
         exact(jax,np,original,(ts.normalizer_params,ts.params),'ACTUAL_PPO_INITIAL')
         need(int(ts.env_steps)==0 and adam_count(ts)==0,'FRESH_OPTIMIZER')
-        need(json.loads((slot/'b_smoke.json').read_bytes())['projected_ppo_sha256']==sha(generated.encode()),'B_SMOKE_PPO_DRIFT')
+        if humanup:
+            need(receipt(slot/'humanup_p1_check.json')==plan['humanup_admission']['report'],
+                 'HUMANUP_NATIVE_ADMISSION_DRIFT')
+        else:
+            need(json.loads((slot/'b_smoke.json').read_bytes())['projected_ppo_sha256']==sha(generated.encode()),'B_SMOKE_PPO_DRIFT')
         record(slot/'initial.json',dict(policy_exact=True,steps=0,adam=0,
                                       normalizer_count=float(ts.normalizer_params.count)))
     def milestone_report(path,obj,step):
@@ -2692,7 +2785,25 @@ def train_recovery(api,slot,plan):
                   checkpoint_kind='policy_optimizer_rng_snapshot_without_collector',
                   historical_steps=historical_steps,new_training_steps=step)
         record(slot/('checkpoint_%09d.json'%step),info);checkpoints.append(info)
-        if plan.get('redesign_b2_full_horizon'):
+        if humanup:
+            rows=last_metrics['training/humanup_rows']
+            need(abs(rows-steps_per_rollout)<.1,'HUMANUP_PPO_ROW_CONSERVATION')
+            metrics={k:v for k,v in last_metrics.items() if k.startswith(('training/getup_humanup_','training/humanup_','eval/episode_getup_humanup_'))}
+            summary=dict(steps=step,controls_per_lane=step//task['envs'],adam=count,
+                interval_rollouts=5,rows_per_rollout=rows,metrics=metrics,
+                tracking_mean=last_metrics['training/getup_humanup_score_per_rollout']/rows,
+                regularization_mean=last_metrics['training/getup_humanup_regularization_per_rollout']/rows,
+                phase_complete_rows_per_rollout=last_metrics['training/humanup_phase_complete_rows'],
+                phase_max_mean_per_rollout=last_metrics['training/humanup_phase_max'],
+                timeout_rows_per_rollout=last_metrics['training/humanup_timeout_rows'],
+                native_terminal_rows_per_rollout=last_metrics['training/getup_humanup_terminal_per_rollout'],
+                stable_rows_per_rollout=last_metrics['training/getup_humanup_stable_per_rollout'],
+                scientific_acceptance=False)
+            curve_path=slot/'humanup_learning_curve.json'
+            curve=json.loads(curve_path.read_bytes()) if curve_path.exists() else []
+            need(len(curve)==len(checkpoints)-1,'HUMANUP_CURVE_ORDER')
+            curve.append(summary);milestone_report(curve_path,curve,step)
+        elif plan.get('redesign_b2_full_horizon'):
             need(consolidated and last_metrics.get('training/bcl_gae_nonfinite')==0,'B2_R3_GAE_AUDIT')
             groups=('bridge','kneel','original_crouch','deep_crouch','nominal')
             # Epoch means are float32. Use the original numerical tolerances.
@@ -2761,7 +2872,7 @@ def train_recovery(api,slot,plan):
             pilot_pair=None
     def progress(step,metrics):
         clean=numeric_json(np,metrics)
-        if consolidated:
+        if consolidated or humanup:
             last_metrics.clear();last_metrics.update(clean)
             record(slot/('training_progress_%09d.json'%int(step)),dict(step=int(step),metrics=clean))
         elapsed=max(time.monotonic()-started,1e-9)
@@ -2779,6 +2890,7 @@ def train_recovery(api,slot,plan):
                num_updates_per_batch=task['epochs'],num_evals=plan['training_eval_count'],
                num_eval_envs=plan['training_eval_envs'],num_resets_per_eval=plan['training_resets_per_eval'],
                seed=plan['train_seed'],max_devices_per_host=1)
+    if humanup:cfg['episode_length']=plan['episode_length']
     cfg.update(environment=env,eval_env=eval_env,wrap_env_fn=wrap,
                network_factory=functools.partial(networks.make_ppo_networks,**dict(paper.network_factory)),
                randomization_fn=randomizer,restore_checkpoint_path=str(staged),
@@ -2803,8 +2915,16 @@ def train_recovery(api,slot,plan):
                 checkpoints=checkpoints,generated=gen_receipt,elapsed_seconds=training_elapsed,
                 end_to_end_sps=actual_steps/training_elapsed,metrics=numeric_json(np,metrics),
                 scientific_acceptance=False,collector_continuous=True,
-                forced_epoch_resets=plan['training_resets_per_eval'],b_smoke=receipt(slot/'b_smoke.json'),
-                constraint_review=receipt(slot/'b_constraint_review.json'))
+                forced_epoch_resets=plan['training_resets_per_eval'])
+    if humanup:
+        report.update(schema='IARL_V1_HUMANUP_TEACHER_TRAIN_1',
+            native_admission=plan['humanup_admission'],reference=plan['reference'],
+            learning_curve=receipt(slot/'humanup_learning_curve.json'),episode_length=plan['episode_length'],
+            first_actual_minibatch_gradient_gate=True,optimizer_state_and_loss_finite_guard=True,independent_evaluation=False,
+            teacher_only=True,locomotion_replacement_authorized=False,exact_resume_supported=False)
+    else:
+        report.update(b_smoke=receipt(slot/'b_smoke.json'),
+                      constraint_review=receipt(slot/'b_constraint_review.json'))
     if plan.get('cp3_pd'):
         for label,old,new in (('actor',original[1].policy,candidate[1].policy),
                               ('critic',original[1].value,candidate[1].value)):
@@ -2816,6 +2936,12 @@ def train_recovery(api,slot,plan):
         report.update(consolidated=True,pilot_hold=pilot_hold,planned_step_cap=total_steps,pilot_decision=receipt(slot/'pilot_decision.json'),elapsed_includes_pilot_evaluation=not bool(plan.get('cp3_pd')),exact_resume_supported=False)
     record(slot/'training.json',report)
     jax.clear_caches()
+    if humanup:
+        record(slot/'worker_complete.json',dict(training=receipt(slot/'training.json'),
+              learning_curve=report['learning_curve'],status='TEACHER_PILOT_REVIEW_REQUIRED',
+              scientific_acceptance=False,independent_evaluation=False))
+        print('IARL_HUMANUP_PPO_COMPLETE TEACHER_PILOT_REVIEW_REQUIRED',flush=True)
+        return
     # Independent banks only after PPO; no evaluation feedback to trainer.
     if plan.get('cp3_pd'):
         held=crouch=b3_read_bank(Path(plan['cp3_bank_dir']),plan,'bridge_eval.json',
