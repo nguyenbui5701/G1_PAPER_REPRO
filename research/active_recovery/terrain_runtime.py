@@ -4209,6 +4209,10 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
     """
     from mujoco_playground._src import mjx_env
     from ml_collections import config_dict
+    clock=receipt['physics_clock']
+    need(model.opt.timestep==clock['sim_dt']==tr.HUMANUP_M1_PHYSICS_DT and
+         clock['decimation']==tr.HUMANUP_M1_DECIMATION and clock['control_dt']==tr.HUMANUP_M1_CONTROL_DT,
+         'M1_R1_CLOCK_BINDING')
     mm=mjx.put_model(model)
     lim=jp.asarray(receipt['limits'],jp.float32);source_lim=jp.asarray(receipt['source_reward_limits'],jp.float32)
     cap=jp.asarray(receipt['caps'],jp.float32);kp=jp.asarray(receipt['kp'],jp.float32);kd=jp.asarray(receipt['kd'],jp.float32)
@@ -4276,7 +4280,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
         return tr.humanup_m1_observation(jp,gyro=w['base_angular'],quaternion_wxyz=d.qpos[3:7],
             q=pad(d.qpos[7:]),qd=pad(d.qvel[6:]),default=qdefault,ids=ids,raw_action=action,history=hist,tick=tick)
     class Teacher(mjx_env.MjxEnv):
-        def __init__(self):super().__init__(config_dict.ConfigDict(dict(ctrl_dt=.02,sim_dt=.002)))
+        def __init__(self):super().__init__(config_dict.ConfigDict(dict(ctrl_dt=tr.HUMANUP_M1_CONTROL_DT,sim_dt=tr.HUMANUP_M1_PHYSICS_DT)))
         @property
         def xml_path(self):return 'isolated_in_memory_humanup_m1'
         @property
@@ -4300,6 +4304,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                 # Source reset explicitly zeros last velocities/forces/height.
                 m1_last_qd=jp.zeros(23,jp.float32),m1_last_force=jp.zeros((2,3),jp.float32),
                 m1_last_height=zero,m1_regularization=jp.asarray(1.,jp.float32),m1_substeps=tick,
+                m1_chatter_run=jp.zeros(23,jp.int32),m1_chatter_peak=tick,
                 m1_physical_fault=w['fault'],m1_source_fault=jp.asarray(False),m1_timeout=jp.asarray(False),
                 m1_witness=w,m1_last_torque=jp.zeros(23,jp.float32),m1_target=default,m1_source_target=default,m1_target_clamp=action,
                 m1_raw_reward={k:zero for k in tr.HUMANUP_M1_WEIGHTS},
@@ -4311,7 +4316,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                 target=mapping['target'][:23]
                 action_finite=jp.all(jp.isfinite(action))&jp.all(jp.isfinite(target))
                 def sub(carry,_):
-                    d,bad,count,tau,minimum,maximum=carry
+                    d,bad,count,tau,minimum,maximum,chatter,peak=carry
                     def advance(_):
                         torque,_=tr.humanup_m1_pd_torque(jp,target,d.qpos[7:],d.qvel[6:],kp,kd,cap)
                         nd=mjx.forward(mm,mjx.step(mm,d.replace(ctrl=torque)))
@@ -4319,12 +4324,15 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                         # Keep measured extrema across all actual substeps.
                         low=jp.minimum(minimum,jp.stack([w['ground_gap'],w['guard_gap']]))
                         high=jp.maximum(maximum,jp.stack([w['joint_excess'],w['force_excess'],w['command_excess']]))
-                        return nd,w['fault'],count+1,torque,low,high
+                        run=tr.humanup_m1_chatter_update(jp,tau,torque,d.qvel[6:],nd.qvel[6:],cap,chatter)
+                        top=jp.maximum(peak,jp.max(run))
+                        return nd,w['fault']|(top>=tr.HUMANUP_M1_CHATTER_EDGES),count+1,torque,low,high,run,top
                     return jax.lax.cond(bad,lambda _:carry,advance,operand=None),None
                 dtype=s.data.qpos.dtype
                 init=(s.data,~action_finite|prior['m1_physical_fault'],jp.asarray(0,jp.int32),
-                      prior['m1_last_torque'],jp.full((2,),1.,dtype),jp.zeros((3,),dtype))
-                (d,bad,substeps,tau,minimum,maximum),_=jax.lax.scan(sub,init,None,length=10)
+                      prior['m1_last_torque'],jp.full((2,),1.,dtype),jp.zeros((3,),dtype),
+                      prior['m1_chatter_run'],jp.asarray(0,jp.int32))
+                (d,bad,substeps,tau,minimum,maximum,chatter,peak),_=jax.lax.scan(sub,init,None,length=tr.HUMANUP_M1_DECIMATION)
                 w=measure(d);w={**w,'ground_gap':jp.minimum(w['ground_gap'],minimum[0]),
                     'guard_gap':jp.minimum(w['guard_gap'],minimum[1]),
                     'joint_excess':jp.maximum(w['joint_excess'],maximum[0]),
@@ -4332,7 +4340,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                     'command_excess':jp.maximum(w['command_excess'],maximum[2])}
                 tick=prior['m1_tick']+1
                 term=tr.humanup_m1_terminal(jp,root_height=d.qpos[2],root_linear=w['root_linear'],
-                    tick=tick,physical_fault=bad|w['fault']|(substeps!=10))
+                    tick=tick,physical_fault=bad|w['fault']|(substeps!=tr.HUMANUP_M1_DECIMATION))
                 reward,raw,weighted=tr.humanup_m1_reward(jp,q=d.qpos[7:],qd=d.qvel[6:],
                     last_qd=prior['m1_last_qd'],tau=tau,limits=source_lim,torque_limits=cap,default=default,
                     action=mapping['clipped'],last_action=prior['m1_clipped'],base_z=d.qpos[2],
@@ -4345,7 +4353,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                 # Timeout remains wrapper truncation; physical fault has priority.
                 info={**prior,'m1_tick':tick,'m1_history':hist,'m1_raw':action,'m1_clipped':mapping['clipped'],
                     'm1_last_qd':d.qvel[6:],'m1_last_force':w['foot_force'],'m1_last_height':d.qpos[2],
-                    'm1_substeps':substeps,'m1_physical_fault':bad,'m1_source_fault':term['source_fault'],
+                    'm1_substeps':substeps,'m1_chatter_run':chatter,'m1_chatter_peak':peak,'m1_physical_fault':bad,'m1_source_fault':term['source_fault'],
                     'm1_timeout':term['timeout']&~bad,'m1_witness':w,'m1_last_torque':tau,'m1_target':target,'m1_source_target':mapping['source_target'][:23],
                     'm1_target_clamp':mapping['clamp_excess'][:23],
                     'm1_raw_reward':raw,'m1_weighted_reward':weighted}

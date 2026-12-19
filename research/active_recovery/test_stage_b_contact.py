@@ -1412,6 +1412,9 @@ class HumanUPM1NativeBindingTests(unittest.TestCase):
         self.assertEqual(c['source_learner']['actual_initial_std'],[1.]*23)
         self.assertFalse(c['source_learner']['fixed_std']);self.assertFalse(c['source_learner']['std_curriculum'])
         self.assertEqual(c['source_learner']['source_rollout'],24)
+        self.assertEqual(c['target_clock']['sim_dt'],.001)
+        self.assertEqual(c['target_clock']['decimation'],20)
+        self.assertEqual(c['target_clock']['sim_dt']*c['target_clock']['decimation'],.02)
         tree=ET.parse(Path(root,'g1_mjx_feetonly.xml')).getroot()
         original=ET.tostring(tree)
         # The actual CP3 tree adds these two legacy shin guard geoms.
@@ -1442,7 +1445,7 @@ class HumanUPM1NativeBindingTests(unittest.TestCase):
         from types import SimpleNamespace as S
         def state(tick,physical=False,source=False,trunc=False):
             return S(info=dict(m1_physical_fault=np.array([physical]),m1_source_fault=np.array([source]),
-                truncation=np.array([trunc]),m1_timeout=np.array([trunc]),m1_substeps=np.array([0 if tick==0 else 10]),
+                truncation=np.array([trunc]),m1_timeout=np.array([trunc]),m1_substeps=np.array([0 if tick==0 else b.tr.HUMANUP_M1_DECIMATION]),
                 steps=np.array([tick]),m1_tick=np.array([tick])),data=S(time=np.array([.02*tick])),
                 done=np.array([physical or source or trunc]))
         self.assertTrue(b.humanup_m1_clock(state(0),0))
@@ -1452,6 +1455,54 @@ class HumanUPM1NativeBindingTests(unittest.TestCase):
         self.assertFalse(b.humanup_m1_clock(state(499,trunc=True),499))
         bad=state(1);bad.data.time[:]=.04
         self.assertFalse(b.humanup_m1_clock(bad,1))
+        old_clock=state(1);old_clock.info['m1_substeps'][:]=10
+        self.assertFalse(b.humanup_m1_clock(old_clock,1))
+
+    def test_r1_prior_archive(self):
+        a=os.environ.get('HUMANUP_M1_PRIOR_ARCHIVE')
+        if not a:self.skipTest('consumed M1 archive required')
+        prior,model,plan=b.humanup_m1_r1_prior(a)
+        self.assertEqual(prior['status'],'HOLD_RESET_QUALIFICATION')
+        self.assertEqual(sum(x['substeps'] for x in prior['lanes']),519)
+        self.assertEqual(plan['source'],b.HUMANUP_M1_PARENT)
+        self.assertEqual(len(model['joints']),23)
+
+    def test_r1_static_search_bounded(self):
+        def evaluate(x):
+            return np.array([(x[0]-.06)/.1,(x[1]-.0006)/.0005]),dict(point=x.tolist())
+        x,c,r=b.humanup_m1_equilibrium_search(evaluate)
+        np.testing.assert_allclose(x,[.06,.0006],atol=1e-6)
+        np.testing.assert_allclose(c['point'],x)
+        self.assertLessEqual(r['evaluations'],b.HUMANUP_M1_STATIC_EVAL_MAX)
+        self.assertLess(r['selected_score'],1e-8)
+        self.assertEqual(b.HUMANUP_M1_SETTLE_SUBSTEPS*b.tr.HUMANUP_M1_PHYSICS_DT,.8)
+        self.assertEqual(b.HUMANUP_M1_SETTLE_DWELL*b.tr.HUMANUP_M1_PHYSICS_DT,.05)
+
+    def test_r1_hold_legal_action_and_sagittal_sign(self):
+        tr=b.tr;lim=np.tile([-2.,2.],(23,1))
+        q=np.zeros(30);q[3]=1.;v=np.zeros(29);bias=np.zeros(23)
+        np.testing.assert_allclose(tr.humanup_m1_hold_action(np,q,v,bias,0.,5.,lim),bias)
+        q[3]=np.cos(.01/2.);q[5]=np.sin(.01/2.)
+        a=tr.humanup_m1_hold_action(np,q,v,bias,0.,5.,lim)
+        np.testing.assert_array_equal(np.flatnonzero(a),[4,10])
+        np.testing.assert_allclose(a[[4,10]],.1)
+        v[4]=10.;a=tr.humanup_m1_hold_action(np,q,v,bias,0.,5.,lim)
+        np.testing.assert_allclose(a[[4,10]],.36)
+        # Clamp by real ankle target limits, not a new actuator command.
+        lim[4,1]=-.15
+        a=tr.humanup_m1_hold_action(np,q,v,bias,0.,5.,lim)
+        self.assertAlmostEqual(a[4],.1)
+        np.testing.assert_allclose(tr.humanup_m1_hold_action(np,q[None,:],v[None,:],bias,0.,5.,lim)[0],a)
+
+    def test_r1_chatter_gate_only_sustained_reversal(self):
+        tr=b.tr;cap=np.full(23,20.);run=np.zeros(23,int);t=cap.copy();v=np.ones(23)
+        for n in range(tr.HUMANUP_M1_CHATTER_EDGES):
+            run=tr.humanup_m1_chatter_update(np,t,-t,v,-v,cap,run)
+            t=-t;v=-v
+            self.assertEqual(int(run.max()),n+1)
+        self.assertEqual(int(run.max()),8)
+        np.testing.assert_array_equal(tr.humanup_m1_chatter_update(np,t,-t,v,v,cap,run),0)
+        np.testing.assert_array_equal(tr.humanup_m1_chatter_update(np,t*.1,-t*.1,v,-v,cap,run),0)
 
     def test_gaussian_and_source_gae(self):
         mean=np.zeros((2,23));std=np.ones(23);raw=np.full((2,23),11.)

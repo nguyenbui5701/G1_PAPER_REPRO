@@ -717,7 +717,9 @@ def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec):
     robot,scene,receipt=humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps)
     new_assets=dict(assets);new_assets['g1_mjx_feetonly.xml']=robot
     m=mj.MjModel.from_xml_string(scene.decode(),assets=new_assets)
-    m.opt.timestep=base.opt.timestep
+    # R1: source clock on isolated derivative only (CP3 stays 2 ms).
+    need(base.opt.timestep==.002,'CP3_CLOCK')
+    m.opt.timestep=HUMANUP_M1_PHYSICS_DT
     need((m.nq,m.nv,m.nu,m.njnt)==(30,29,23,24) and m.nbody==base.nbody,'23_DOF')
     names=[mj.mj_id2name(m,mj.mjtObj.mjOBJ_JOINT,int(j)) for j in m.actuator_trnid[:,0]]
     need(tuple(names)==HUMANUP_JOINTS and np.array_equal(m.actuator_trnid[:,0],np.arange(1,24)) and
@@ -740,9 +742,9 @@ def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec):
         need(np.array_equal(getattr(m,k),getattr(base,k)),'INERTIA_'+k)
     for k in ('dof_armature','dof_damping','dof_frictionloss'):
         need(np.array_equal(getattr(m,k)[6:],getattr(base,k)[base.jnt_dofadr[ids]]),'DOF_'+k)
-    for k in ('timestep','gravity','cone','integrator','solver','iterations','ls_iterations','disableflags','enableflags'):
+    for k in ('gravity','cone','integrator','solver','iterations','ls_iterations','disableflags','enableflags'):
         need(np.array_equal(getattr(m.opt,k),getattr(base.opt,k)),'SOLVER_'+k)
-    need(m.opt.timestep==.002 and int(m.opt.cone)==0 and m.npair==15+len(receipt['self_pairs'])+3,'PAIR_COUNT')
+    need(m.opt.timestep==HUMANUP_M1_PHYSICS_DT and int(m.opt.cone)==0 and m.npair==15+len(receipt['self_pairs'])+3,'PAIR_COUNT')
     need(np.all(m.geom_contype==0) and np.all(m.geom_conaffinity==0),'NO_IMPLICIT_CONTACT')
     ground=[m.geom(x['name']).id for x in receipt['primitives']]
     floor=m.geom('floor').id
@@ -773,7 +775,9 @@ def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec):
         head_sites=[int(m.site(n).id) for n in ('m1_head_origin','m1_head_com')],
         foot_sites=[int(m.site('m1_'+s+'_foot_frame').id) for s in ('left','right')],
         foot_bodies=[int(m.body(s+'_ankle_roll_link').id) for s in ('left','right')],
-        pelvis_body=int(m.body('pelvis').id),model_arrays={})
+        pelvis_body=int(m.body('pelvis').id),model_arrays={},
+        physics_clock=dict(cp3_dt=float(base.opt.timestep),sim_dt=float(m.opt.timestep),
+            decimation=HUMANUP_M1_DECIMATION,control_dt=HUMANUP_M1_CONTROL_DT))
     for key in ('qpos0','body_mass','body_inertia','body_pos','body_quat','jnt_range','jnt_axis','jnt_qposadr',
                 'jnt_dofadr','actuator_gear','actuator_ctrlrange','actuator_forcerange','geom_pos','geom_quat',
                 'geom_size','geom_type','geom_bodyid','pair_geom1','pair_geom2','pair_dim','pair_friction',
@@ -1638,6 +1642,10 @@ def humanup_getup_reward(xp,*,q,qd,tau,limits,torque_limits,action,previous_acti
 # HumanUP 7516e0f: g1waist_up_config.py, g1waist_up.py, humanoid.py,
 # humanoid_config.py, legged_robot.py, running_mean_std.py. Source equations
 # are expressed independently below. Do not route Stage II through these.
+HUMANUP_M1_PHYSICS_DT=.001
+HUMANUP_M1_DECIMATION=20
+HUMANUP_M1_CONTROL_DT=.02
+HUMANUP_M1_CHATTER_EDGES=8
 HUMANUP_M1_DEFAULT=(-.1,0.,0.,.3,-.2,0.)*2+(0.,)*11
 HUMANUP_M1_STD=(.3,.3,.3,.4,.2,.2)*2+(.1,)*3+(.2,)*8
 HUMANUP_M1_WEIGHTS=dict(base_height_exp=5.,head_height_exp=5.,delta_base_height=1.,
@@ -1700,6 +1708,38 @@ def humanup_m1_pd_torque(xp,target,q,qd,kp,kd,cap):
         raise ValueError('M1_PD_ABI')
     raw=kp*(target-q)-kd*qd
     return xp.clip(raw,-cap,cap),raw
+
+
+def humanup_m1_chatter_update(xp,previous_tau,tau,previous_qd,qd,cap,run):
+    """Consecutive saturated sign changes AND velocity reversals at actual
+    substeps. Do not call ordinary saturation or a lone small reversal a fault.
+    R1 detects the reproduced numerical limit cycle, not recovery failure.
+    """
+    alternating=(xp.abs(previous_tau)>=.99*cap)&(xp.abs(tau)>=.99*cap)&(
+        previous_tau*tau<0)&(previous_qd*qd<0)
+    return xp.where(alternating,run+1,0)
+
+
+def humanup_m1_pitch(xp,qpos):
+    w,x,y,z=qpos[...,3],qpos[...,4],qpos[...,5],qpos[...,6]
+    return xp.arcsin(xp.clip(2.*(w*y-z*x),-1.,1.))
+
+
+def humanup_m1_hold_action(xp,qpos,qvel,reference_action,reference_pitch,pitch_gain,limits):
+    """Diagnostic-only sagittal hold through ordinary raw source action.
+    Inverse statics provides the bias action. Small ankle target feedback
+    from real root pitch/rate stabilizes the standing witness; no external
+    force, no state edits, never called by stochastic actor/learner.
+    """
+    pitch=humanup_m1_pitch(xp,qpos)
+    # Positive forward pitch => positive relative ankle target (restoring
+    # reaction moment on the body). Bound total extra target to +/- .18 rad.
+    correction=xp.clip(pitch_gain*(pitch-reference_pitch)+1.0*qvel[...,4],-.18,.18)
+    mask=xp.asarray([1. if i in (4,10) else 0. for i in range(23)],dtype=qpos.dtype)
+    raw=reference_action+2.*correction[...,None]*mask
+    default=xp.asarray(HUMANUP_M1_DEFAULT,dtype=qpos.dtype)
+    return xp.clip(raw,xp.maximum(-10.,2.*(limits[:,0]-default)),
+        xp.minimum(10.,2.*(limits[:,1]-default)))
 
 
 def humanup_m1_observation(xp,*,gyro,quaternion_wxyz,q,qd,default,ids,raw_action,history,tick):

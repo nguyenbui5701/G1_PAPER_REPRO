@@ -1853,3 +1853,6 @@ M0 native V4 closed as consumed evidence (not strict-admitted or scientific reco
 
 ## 2026-12-19 ICT — HumanUP-R3 M1 native teacher source/admission (governance v2.6.23-V1 unchanged)
 Owner GO four-part source integration after 0409c3c5f8673dcb9762725c835cbe5d2f4dadd0. Three existing source modules extended only on new M1 route, targeted tests added, new one-use launcher derived from R3/B2. Source/mechanical/learner adaptations and bounded zero-optimizer admission documented; no native execution by SA, no alter CP3 baseline, no PPO grant, runtime evidence pending.
+
+## 2026-12-19 ICT — M1-R1 source-clock and equilibrium (governance v2.6.23-V1 unchanged)
+Owner GO after prior M1 reset HOLD. Reuse M1 route and existing launcher with distinct R1 slot; only isolated source clock, equilibrium/diagnostic hold, chatter and scoped numerical comparison adjustments; retain legacy model, physical gates, source gains/caps, learner/reward and consumed results. 18 focused offline fixtures pass, no SA native/training.

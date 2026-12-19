@@ -3537,9 +3537,9 @@ def humanup_m1_review(args):
 
 # Native teacher admission. This entry point authorizes only its own new
 # consumed digest; no PPO dispatch, optimizer, historical controller replay.
-HUMANUP_M1_PARENT='0409c3c5f8673dcb9762725c835cbe5d2f4dadd0'
-HUMANUP_M1_SETTLE_SUBSTEPS=400
-HUMANUP_M1_SETTLE_DWELL=25
+HUMANUP_M1_PARENT='9402aed1eb6c6f10c499a90c3e0820f56036af3b'
+HUMANUP_M1_SETTLE_SUBSTEPS=800
+HUMANUP_M1_SETTLE_DWELL=50
 
 
 def humanup_m1_binding_source(read,old_model):
@@ -3566,7 +3566,9 @@ def humanup_m1_binding_source(read,old_model):
            max_grad_norm=1.,priv_reg_coef_schedual=[0,.1,2000,3000]).items()),'M1_RMA_SOURCE_CONFIG')
     source['action']['wrist_neutral_not_fixed']=False
     source['action']['wrist_fixed_native_candidate']=True
-    source['status']='NATIVE_TEACHER_CANDIDATE_RUNTIME_UNVERIFIED'
+    source['status']='R1_SOURCE_CLOCK_NATIVE_CANDIDATE_RUNTIME_UNVERIFIED'
+    source['target_clock']=dict(sim_dt=tr.HUMANUP_M1_PHYSICS_DT,decimation=tr.HUMANUP_M1_DECIMATION,
+        control_dt=tr.HUMANUP_M1_CONTROL_DT,wrapper_timeout_at=500)
     u=ET.fromstring(read(HUMANUP_URDF))
     j=u.find("./joint[@name='head_joint']");h=u.find("./link[@name='head_link']/inertial/origin")
     need(j is not None and j.get('type')=='fixed' and h is not None,'M1_HEAD')
@@ -3663,6 +3665,122 @@ def humanup_m1_cpu_measure(mj,m,d,binding):
         foot_rmat=d.site_xmat[binding['foot_sites']].reshape(2,3,3).copy(),foot_velocity=np.asarray(foot_velocity))
 
 
+# Bounded static pose solve: no physics integration, no policy optimizer.
+# Retain original physical 0.8s settle and 50ms final dwell at source clock.
+HUMANUP_M1_STATIC_EVAL_MAX=80
+HUMANUP_M1_STATIC_NFEV=24
+
+
+def humanup_m1_equilibrium_search(evaluate):
+    """Two-dimensional deterministic statics, with a hard evaluation cap.
+    No retries or simulation steps. Keep the best finite residual even if
+    SciPy's numerical convergence flag is false; actual settle is the gate.
+    evaluate returns (finite residual vector, candidate payload).
+    """
+    from scipy.optimize import least_squares
+    rows=[];best=None
+    def residual(x):
+        nonlocal best
+        need(len(rows)<HUMANUP_M1_STATIC_EVAL_MAX,'M1_R1_STATIC_BUDGET')
+        r,candidate=evaluate(np.asarray(x,float))
+        r=np.asarray(r,float)
+        need(r.ndim==1 and np.isfinite(r).all(),'M1_R1_STATIC_RESIDUAL')
+        score=float(r@r)
+        rows.append(dict(pitch=float(x[0]),depth_m=float(x[1]),residual=r.tolist(),score=score))
+        if best is None or score<best[0]:
+            best=(score,np.asarray(x,float).copy(),candidate)
+        return r
+    result=least_squares(residual,[0.,.00045],bounds=([-.20,.00005],[.20,.0028]),
+        x_scale=[.10,.0005],diff_step=.002,max_nfev=HUMANUP_M1_STATIC_NFEV,
+        ftol=1e-5,xtol=1e-5,gtol=1e-5)
+    need(best is not None,'M1_R1_STATIC_EMPTY')
+    return best[1],best[2],dict(evaluations=len(rows),solver_nfev=int(result.nfev),
+        solver_converged=bool(result.success),selected_score=best[0],rows=rows)
+
+
+def humanup_m1_standing_equilibrium(mj,m,binding,slot):
+    """Find one independent near-source standing seed. Flat-foot sagittal
+    parameterization (root pitch + opposite ankle pitch) and contact depth.
+    Real MuJoCo inverse at qvel=qacc=0 estimates required physical torques.
+    Free-root residual drives the bounded static solve; no root wrench is
+    applied. Source action inverse maps the estimated joint torque via PD.
+    A small sagittal feedback is a diagnostic HOLD ONLY, not a learner.
+    """
+    default=np.asarray(tr.HUMANUP_M1_DEFAULT,float)
+    kp=np.asarray(binding['kp']);kd=np.asarray(binding['kd'])
+    cap=np.asarray(binding['caps']);lim=np.asarray(binding['limits'])
+    bw=binding['bodyweight_n'];floor=binding['floor_id']
+    ground=np.asarray(binding['ground_ids']);foot_ids=np.asarray([g for g in ground
+        if m.geom_bodyid[g] in binding['foot_bodies']],int)
+    need(len(foot_ids)==4 and list(binding['joints'])==list(tr.HUMANUP_JOINTS),'M1_R1_STANDING_GEOMETRY')
+    def evaluate(x):
+        theta,depth=x
+        q=np.r_[0.,0.,.8,np.cos(theta/2.),0.,np.sin(theta/2.),0.,default]
+        q[7+4]-=theta;q[7+10]-=theta
+        d=mj.MjData(m);d.qpos[:]=q
+        mj.mj_forward(m,d)
+        size=m.geom_size[foot_ids];axis=d.geom_xmat[foot_ids].reshape(-1,3,3)[:,2,2]
+        gap=d.geom_xpos[foot_ids,2]-m.geom_pos[floor,2]-size[:,0]-size[:,1]*abs(axis)
+        q[2]+=-depth-float(gap.min())
+        d.qpos[:]=q;d.qvel[:]=0.;d.ctrl[:]=0.;mj.mj_forward(m,d)
+        com=d.subtree_com[binding['pelvis_body']].copy()
+        support=d.geom_xpos[foot_ids,:2].mean(axis=0)
+        d.qacc[:]=0.;mj.mj_inverse(m,d)
+        inv=d.qfrc_inverse.copy()
+        tau=inv[6:].copy();target=q[7:]+tau/kp
+        # Residual in bodyweight-scaled units. Small regularizers discourage
+        # excessive pose changes and unreachable holding torque/action.
+        force=inv[:3]/bw;moment=inv[3:6]/(.5*bw)
+        cap_bad=np.maximum(abs(tau)-cap,0.)/cap
+        target_bad=np.maximum(np.maximum(lim[:,0]-target,target-lim[:,1]),0.)
+        pose_bad=np.maximum(np.maximum(lim[:,0]-q[7:],q[7:]-lim[:,1]),0.)
+        raw=2.*(target-default)
+        res=np.r_[force,moment,.02*(com[:2]-support)/.1,cap_bad,target_bad,pose_bad,
+                  np.maximum(abs(raw)-10.,0.),.001*theta]
+        candidate=dict(qpos=q.copy(),inverse=inv,target=target,action=raw,com=com,support=support)
+        return res,candidate
+    point,c,report=humanup_m1_equilibrium_search(evaluate)
+    q=c['qpos'];target=c['target'];raw=c['action'];inv=c['inverse']
+    # Only a reachable legal action is used. Tiny rounding discrepancies at
+    # a hard bound are clipped and explicitly reported; estimated static
+    # reachability permits .005 rad/.1 Nm before actual clipped integration.
+    # These are NOT additional actual command/actuator safety tolerances.
+    mapped=np.clip(target,lim[:,0],lim[:,1])
+    action=np.clip(2.*(mapped-default),-10.,10.)
+    t=default+.5*action
+    reachable=bool(np.isfinite(q).all() and np.isfinite(inv).all() and
+        np.max(np.maximum(np.maximum(lim[:,0]-q[7:],q[7:]-lim[:,1]),0.))<=GATES['joint_rad'] and
+        np.max(abs(t-target))<=.005 and np.max(abs(inv[6:])-cap)<=.1 and
+        abs(q[2]-.8)<=.10)
+    hold=dict(reference_action=action.tolist(),reference_pitch=float(point[0]),
+        pitch_gain=float(1.5*bw*max(float(c['com'][2])-float(m.geom_pos[floor,2]),.1)/(kp[4]+kp[10])),
+        limits=lim.tolist(),controller='diagnostic sagittal ankle feedback; ordinary source raw action only',
+        pitch_rate_gain=1.,extra_target_cap_rad=.18)
+    d=mj.MjData(m);d.qpos[:]=q;d.qvel[:]=0.
+    d.ctrl[:]=tr.humanup_m1_pd_torque(np,t,q[7:],d.qvel[6:],kp,kd,cap)[0]
+    mj.mj_forward(m,d);meas=humanup_m1_cpu_measure(mj,m,d,binding)
+    rt.record(slot/'standing_equilibrium.json',dict(solver=report,selected_pitch_rad=float(point[0]),
+        selected_depth_m=float(point[1]),qpos=q.tolist(),inverse_generalized_force=inv.tolist(),
+        inverse_root_residual=inv[:6].tolist(),com_xyz=c['com'].tolist(),foot_center_xy=c['support'].tolist(),
+        target_before_clip=target.tolist(),target=t.tolist(),raw_action_before_clip=raw.tolist(),
+        target_projection_rad=float(np.max(abs(t-target))),reachable=reachable,hold=hold,
+        actual_forward_qacc=d.qacc.tolist(),actual_ground_n=meas['ground_load'],
+        actual_foot_n=meas['foot_load'].tolist(),actual_ground_gap_m=meas['ground_gap_m'],
+        actual_strict=meas['strict'],physics_substeps=0,optimizer_updates=0))
+    return q,hold,reachable
+
+
+def humanup_m1_damping_proxy(mj,m,d,binding):
+    """Frozen-pose mass-matrix proxy (not contact/closed-loop stability proof).
+    Expose whether source clock reduces explicit damping stiffness ratio.
+    """
+    from scipy.linalg import eigh
+    mass=np.empty((m.nv,m.nv));mj.mj_fullM(m,mass,d.qM)
+    diag=np.asarray(m.dof_damping).copy();diag[6:]+=np.asarray(binding['kd'])
+    eigen=eigh(np.diag(diag),mass,eigvals_only=True)
+    return dict(max_damping_rate_per_s=float(eigen[-1]),source_dt_ratio=float(eigen[-1]*m.opt.timestep),
+        old_2ms_ratio=float(eigen[-1]*.002),note='frozen unconstrained mass matrix; proxy, not a gate')
+
 def humanup_m1_settle_bank(mj,m,initial,binding,slot):
     """Requalify projected seeds, never rewrite an accepted integrated pose.
     Four authenticated fallen lanes and one independent source-default stand.
@@ -3672,19 +3790,30 @@ def humanup_m1_settle_bank(mj,m,initial,binding,slot):
     qids=np.asarray(binding['archived_qpos_addresses']);vids=np.asarray(binding['archived_qvel_addresses'])
     lim=np.array(binding['limits']);cap=np.array(binding['caps']);kp=np.array(binding['kp']);kd=np.array(binding['kd'])
     ground_ids=binding['ground_ids'];bw=binding['bodyweight_n']
-    rows=[];bank=[];traces=[]
+    rows=[];bank=[];hold=None
     for lane in range(5):
         standing=lane==4
         q=np.r_[0.,0.,.8,1.,0.,0.,0.,tr.HUMANUP_M1_DEFAULT] if standing else np.r_[
             initial['qpos'][lane,:7],initial['qpos'][lane,qids]].astype(float)
         v=np.zeros(29) if standing else np.r_[initial['qvel'][lane,:6],initial['qvel'][lane,vids]].astype(float)
         old_q=q.copy();old_v=v.copy()
+        reachable=True
+        if standing:
+            q,hold,reachable=humanup_m1_standing_equilibrium(mj,m,binding,slot)
         # Explicit, reported initialization only. Source fixed wrist removal
         # changes this SEED, never claim archival state is the new bank.
         q[3:7]/=np.linalg.norm(q[3:7]);q[7:]=np.clip(q[7:],lim[:,0],lim[:,1])
-        projection=float(np.max(abs(q[7:]-old_q[7:])))
-        target=q[7:].copy()
+        projection=float(np.max(abs(q[7:]-old_q[7:]))) if not standing else 0.
+        target=q[7:].copy();default=np.asarray(tr.HUMANUP_M1_DEFAULT)
+        action=2.*(target-default)
         d=mj.MjData(m);d.qpos[:]=q;d.qvel[:]=v
+        def update_hold():
+            nonlocal action,target
+            if standing:
+                action=tr.humanup_m1_hold_action(np,d.qpos,d.qvel,np.asarray(hold['reference_action']),
+                    hold['reference_pitch'],hold['pitch_gain'],lim)
+                target=np.clip(default+.5*action,lim[:,0],lim[:,1])
+        update_hold()
         def torque():
             return tr.humanup_m1_pd_torque(np,target,d.qpos[7:],d.qvel[6:],kp,kd,cap)[0]
         d.ctrl[:]=torque();mj.mj_forward(m,d)
@@ -3692,20 +3821,28 @@ def humanup_m1_settle_bank(mj,m,initial,binding,slot):
         # recovery result. Bound the difference; no adjustment during settle.
         size=m.geom_size[ground_ids];axis=d.geom_xmat[ground_ids].reshape(-1,3,3)[:,2,2]
         g=float(np.min(d.geom_xpos[ground_ids,2]-m.geom_pos[binding['floor_id'],2]-size[:,0]-size[:,1]*abs(axis)))
-        shift=.001-g if standing else max(.001-g,0.)
+        # Standing statics already chose the contact-compression height.
+        # Never lift it back into free flight after solving equilibrium.
+        shift=float(q[2]-.8) if standing else max(.001-g,0.)
         allowed=abs(shift)<=.10 if standing else abs(shift)<=.05
         reason=None
-        if not allowed or projection>.03:reason='SEED_PROJECTION_LIMIT'
-        if reason is None:
+        if not reachable:reason='STANDING_ACTION_UNREACHABLE'
+        elif not allowed or projection>.03:reason='SEED_PROJECTION_LIMIT'
+        if reason is None and not standing:
             d.qpos[2]+=shift;d.ctrl[:]=torque();mj.mj_forward(m,d)
+        proxy=humanup_m1_damping_proxy(mj,m,d,binding) if reason is None else None
         # Normalize absolute times only by starting from fresh MjData.
-        x=[];contacts=[];quality=[]
+        x=[];contacts=[];quality=[];actions=[];chatter=np.zeros(23,np.int32);peak=0
         for sub in range(HUMANUP_M1_SETTLE_SUBSTEPS+1):
             if reason is not None:break
             if sub:
+                if standing and (sub-1)%tr.HUMANUP_M1_DECIMATION==0:update_hold()
+                prev_tau=d.ctrl.copy();prev_qd=d.qvel[6:].copy()
                 d.ctrl[:]=torque();mj.mj_step(m,d);mj.mj_forward(m,d)
+                chatter=tr.humanup_m1_chatter_update(np,prev_tau,d.ctrl,prev_qd,d.qvel[6:],cap,chatter)
+                peak=max(peak,int(chatter.max()))
             w=humanup_m1_cpu_measure(mj,m,d,binding)
-            okay=w['strict'] and 0<=d.qpos[2]<=1.2 and w['root_speed']<=2.5
+            okay=w['strict'] and 0<=d.qpos[2]<=1.2 and w['root_speed']<=2.5 and peak<tr.HUMANUP_M1_CHATTER_EDGES
             supported=w['ground_load']>=GATES['support_bw']*bw
             quiet=w['root_speed']<=GATES['terminal_lin_mps'] and w['root_angular']<=GATES['terminal_ang_radps'] and np.max(abs(d.qvel[6:]))<=.5
             pose=bool(d.qpos[2]>=.55 and w['up']>=.9 and w['head_z'][1]>1.1 and
@@ -3715,19 +3852,22 @@ def humanup_m1_settle_bank(mj,m,initial,binding,slot):
                       w['joint_excess_rad'],w['force_excess_nm'],w['command_excess_nm'],w['root_speed'],
                       w['root_angular'],w['up'],*w['head_z'],*w['foot_load'],w['ground_load'],w['other_load'],
                       w['unknown_active'],w['warning_count'],int(okay)])
+            actions.append([sub,*action,*target,*chatter])
             contacts.extend([[sub,*r] for r in w['contacts']])
-            if not okay:reason='STRICT_PHYSICAL_STOP'
+            if not okay:reason='SATURATED_PD_CHATTER' if peak>=tr.HUMANUP_M1_CHATTER_EDGES else 'STRICT_PHYSICAL_STOP'
         if reason is None and (len(quality)!=HUMANUP_M1_SETTLE_SUBSTEPS+1 or not all(quality[-HUMANUP_M1_SETTLE_DWELL:])):
             reason='RESET_DWELL_NOT_QUALIFIED'
         rec=humanup_m1_save_raw(slot,f'settle_{lane}.npz',dict(seed_qpos=old_q,seed_qvel=old_v,
             projected_qpos=q,archived_qpos=initial['qpos'][lane] if not standing else old_q,
-            archived_qvel=initial['qvel'][lane] if not standing else old_v,trace=np.asarray(x,float),contacts=np.asarray(contacts,float).reshape(-1,16),
+            archived_qvel=initial['qvel'][lane] if not standing else old_v,trace=np.asarray(x,float),
+            action_target_chatter=np.asarray(actions,float).reshape(-1,70),contacts=np.asarray(contacts,float).reshape(-1,16),
             final_qpos=d.qpos.copy(),final_qvel=d.qvel.copy(),final_ctrl=d.ctrl.copy()))
         accepted=reason is None
         rows.append(dict(lane=lane,standing=standing,accepted=accepted,reason=reason,
             seed_joint_projection_rad=projection,seed_vertical_adjustment_m=float(shift) if allowed else None,
             substeps=max(0,len(x)-1),settled_height_m=float(d.qpos[2]),settled_time_s=float(d.time),
-            qualified_dwell_substeps=int(sum(quality[-HUMANUP_M1_SETTLE_DWELL:])),trace=rec))
+            qualified_dwell_substeps=int(sum(quality[-HUMANUP_M1_SETTLE_DWELL:])),trace=rec,
+            saturated_reversal_peak=peak,damping_proxy=proxy))
         if accepted:bank.append(dict(qpos=d.qpos.copy(),qvel=d.qvel.copy(),ctrl=d.ctrl.copy()))
     rt.record(slot/'reset_report.json',dict(lanes=rows,accepted=len(bank),optimizer_updates=0,
         scope='independent physical reset qualification, no get-up witness',
@@ -3735,13 +3875,15 @@ def humanup_m1_settle_bank(mj,m,initial,binding,slot):
             *[f'ctrl_{i}' for i in range(23)],'time','ground_gap_m','guard_gap_m','joint_excess_rad',
             'force_excess_nm','command_excess_nm','root_speed','root_angular','up','head_origin_z','head_com_z',
             'left_foot_n','right_foot_n','ground_n','other_n','unknown_active','warning_count','strict'],
+        action_target_chatter_columns=['substep',*[f'raw_action_{i}' for i in range(23)],
+            *[f'target_{i}' for i in range(23)],*[f'consecutive_saturated_reversal_{i}' for i in range(23)]],
         contact_columns=['substep','geom1','geom2','dim','efc_address','dist','margin',
             'normal','tangent1','tangent2','torque_normal','torque_tangent1','torque_tangent2',
             'world_fx','world_fy','world_fz']))
-    if len(bank)!=5:return None,rows
+    if len(bank)!=5:return None,rows,hold
     bank={k:np.stack([r[k] for r in bank]) for k in ('qpos','qvel','ctrl')}
     save_npz(slot,'teacher_reset_bank.npz',bank)
-    return bank,rows
+    return bank,rows,hold
 
 
 def humanup_m1_compare_reset(mj,m,jax,jp,env,measure,bank,slot):
@@ -3771,6 +3913,7 @@ def humanup_m1_compare_reset(mj,m,jax,jp,env,measure,bank,slot):
         for k in np.flatnonzero(active):
             official[k]=np.asarray(support.contact_force(env.mjx_model,md,int(k),to_world_frame=True))[:3]
         error=float(np.max(np.abs(official-decoded['contact_world'])))
+        decoder_bound=max(.001,1e-5*float(np.max(abs(official))))
         force_error=np.linalg.norm(np.asarray(w['body_net'])-c['body_net'],axis=1)
         bound=np.maximum(.05*env._m1_binding['bodyweight_n'],.15*np.linalg.norm(c['body_net'],axis=1))
         pose_err=max(float(np.max(abs(np.asarray(host.qpos)-bank['qpos'][i]))),
@@ -3785,7 +3928,7 @@ def humanup_m1_compare_reset(mj,m,jax,jp,env,measure,bank,slot):
         valid=bool(c['strict'] and not w['fault'] and not np.any(decoded['unknown_active']) and
             pose_err<2e-6 and gap_err<1e-4 and head_err<1e-4 and foot_err<1e-4 and
             rmat_err<=1e-4 and vel_err<=1e-3 and
-            error<=1e-3 and torque_err<=.01 and guard_err<=.0001 and np.all(force_error<=bound))
+            error<=decoder_bound and torque_err<=.01 and guard_err<=.0001 and np.all(force_error<=bound))
         trace=humanup_m1_save_raw(slot,f'contact_reset_{i}.npz',dict(cpu_body_net=c['body_net'],mjx_body_net=w['body_net'],
              cpu_contacts=c['contacts'],cpu_foot_velocity=c['foot_velocity'],mjx_foot_velocity=w['feet_velocity'],
              cpu_foot_rmat=c['foot_rmat'],mjx_foot_rmat=np.asarray(host.site_xmat)[env._m1_binding['foot_sites']],mjx_geom=np.asarray(contact.geom),mjx_dim=np.asarray(contact.dim),
@@ -3794,12 +3937,12 @@ def humanup_m1_compare_reset(mj,m,jax,jp,env,measure,bank,slot):
              mjx_world_force=decoded['contact_world'],official_world_force=official,mjx_valid=decoded['valid'],
              mjx_unknown=decoded['unknown_active']))
         rows.append(dict(lane=i,valid=valid,body_net_max_error_n=float(force_error.max()),
-            decoder_max_error_n=error,ground_gap_error_m=gap_err,head_frame_error_m=head_err,
+            decoder_max_error_n=error,decoder_tolerance_n=decoder_bound,ground_gap_error_m=gap_err,head_frame_error_m=head_err,
             foot_frame_error_m=foot_err,foot_rotation_matrix_error=rmat_err,foot_velocity_error_mps=vel_err,
             state_error=pose_err,torque_error_nm=torque_err,
             guard_penetration_error_m=guard_err,trace=trace))
     rt.record(slot/'contact_parity.json',dict(lanes=rows,valid=all(r['valid'] for r in rows),
-        tolerances=dict(body_force='max(0.05BW,0.15 CPU body net)',decoder_abs_n=.001,frame_gap_m=.0001,
+        tolerances=dict(body_force='max(0.05BW,0.15 CPU body net)',decoder_abs_n=.001,decoder_relative=1e-5,frame_gap_m=.0001,
                         foot_matrix=.0001,foot_velocity_mps=.001,torque_nm=.01)))
     return all(r['valid'] for r in rows)
 
@@ -3820,7 +3963,7 @@ def humanup_m1_clock(state,tick,*,boundary=False):
     actual_time=np.asarray(state.data.time)
     return bool(np.all(np.asarray(i['steps'])==tick) and np.all(np.asarray(i['m1_tick'])==tick)
         and np.all(done==(fault|source|expected_timeout)) and np.all(trunc==expected_timeout)
-        and np.all(timeout==expected_timeout) and np.all(sub[~fault]==(10 if tick else 0))
+        and np.all(timeout==expected_timeout) and np.all(sub[~fault]==(tr.HUMANUP_M1_DECIMATION if tick else 0))
         and np.all(abs(actual_time[~fault]-.02*tick)<=max(2e-6,tick*2e-6)))
 
 
@@ -3841,7 +3984,8 @@ def humanup_m1_state_trace(state):
         raw_action=i['m1_raw'],clipped_action=i['m1_clipped'],last_target=i['m1_target'],
         source_target=i['m1_source_target'],target_clamp=i['m1_target_clamp'],torque=i['m1_last_torque'],qfrc_actuator=d.qfrc_actuator,
         physical_fault=i['m1_physical_fault'],source_fault=i['m1_source_fault'],timeout=i['m1_timeout'],
-        truncation=i['truncation'],steps=i['steps'],substeps=i['m1_substeps'],regularization=i['m1_regularization'])
+        truncation=i['truncation'],steps=i['steps'],substeps=i['m1_substeps'],regularization=i['m1_regularization'],
+        chatter_run=i['m1_chatter_run'],chatter_peak=i['m1_chatter_peak'])
     out.update({'w_'+k:v for k,v in i['m1_witness'].items()})
     out.update({'r_'+k:v for k,v in i['m1_raw_reward'].items()})
     out.update({'weighted_'+k:v for k,v in i['m1_weighted_reward'].items()})
@@ -3955,27 +4099,36 @@ def humanup_m1_native_rollout(jax,jp,task,keys,bank,slot):
     return result
 
 
-def humanup_m1_timeout_probe(jax,jp,task,keys,slot):
-    """Actual 500-control standing episode, no manually edited counter."""
+def humanup_m1_timeout_probe(jax,jp,task,keys,slot,hold):
+    """Actual 500-control standing episode, legal diagnostic balance action;
+    no manually edited counter, external correction or scientific get-up credit.
+    """
     reset=jax.jit(task.reset);step=jax.jit(task.step)
-    s=reset(keys[4:5]);rows=[];status='HOLD_TIMEOUT_RESET'
+    s=reset(keys[4:5]);rows=[];actions=[];status='HOLD_TIMEOUT_RESET'
     if humanup_m1_clock(s,0) and not np.any(np.asarray(s.done)):
         for tick in range(1,rt.HUMANUP_M1_TIMEOUT+1):
-            s=step(s,jp.zeros((1,23),jp.float32))
+            action=tr.humanup_m1_hold_action(jp,s.data.qpos,s.data.qvel,
+                jp.asarray(hold['reference_action'],jp.float32),hold['reference_pitch'],
+                hold['pitch_gain'],jp.asarray(hold['limits'],jp.float32))
+            s=step(s,action);actions.append(np.asarray(action[0]))
             i=s.info;w=i['m1_witness']
             rows.append([tick,float(s.data.time[0]),float(s.data.qpos[0,2]),float(w['head'][0,1]),
                 float(w['ground_gap'][0]),float(w['guard_gap'][0]),float(w['joint_excess'][0]),
                 float(w['force_excess'][0]),int(i['m1_substeps'][0]),int(s.done[0]),int(i['truncation'][0]),
-                int(i['m1_physical_fault'][0]),int(i['m1_source_fault'][0])])
+                int(i['m1_physical_fault'][0]),int(i['m1_source_fault'][0]),int(i['m1_chatter_peak'][0])])
             if not humanup_m1_clock(s,tick,boundary=tick==rt.HUMANUP_M1_TIMEOUT):
                 status='HOLD_TIMEOUT_CLOCK';break
             if bool(np.asarray(i['m1_physical_fault'])[0]):status='HOLD_TIMEOUT_PHYSICAL';break
             if bool(np.asarray(i['m1_source_fault'])[0]):status='HOLD_TIMEOUT_SOURCE_TERMINAL';break
             if tick==rt.HUMANUP_M1_TIMEOUT:
                 status='REVIEW_TIMEOUT' if bool(np.asarray(i['truncation'])[0]) else 'HOLD_TIMEOUT_MISSING'
-    humanup_m1_save_raw(slot,'timeout.npz',dict(trace=np.asarray(rows,float).reshape(-1,13),
-        final_qpos=np.asarray(s.data.qpos),final_qvel=np.asarray(s.data.qvel)))
-    result=dict(status=status,attempted_controls=len(rows),optimizer_updates=0)
+    humanup_m1_save_raw(slot,'timeout.npz',dict(trace=np.asarray(rows,float).reshape(-1,14),
+        final_qpos=np.asarray(s.data.qpos),final_qvel=np.asarray(s.data.qvel),
+        raw_action=np.asarray(actions,float).reshape(-1,23)))
+    result=dict(status=status,attempted_controls=len(rows),optimizer_updates=0,
+        action_scope='diagnostic standing hold only, not policy/recovery',
+        trace_columns=['control','time','root_z','head_com_z','ground_gap_m','guard_gap_m',
+            'joint_excess_rad','force_excess_nm','substeps','done','truncation','physical_fault','source_fault','chatter_peak'])
     rt.record(slot/'timeout_report.json',result)
     return result
 
@@ -3998,13 +4151,61 @@ def humanup_m1_capacity(jax,jp,task,keys,slot,lanes):
         compile_step_wall_s=elapsed,optimizer_updates=0,not_training_capacity=True)
     humanup_m1_save_raw(slot,f'capacity_{lanes}.npz',dict(qpos=np.asarray(s.data.qpos),qvel=np.asarray(s.data.qvel),
         done=np.asarray(s.done),physical=np.asarray(s.info['m1_physical_fault']),
-        ground_gap=np.asarray(s.info['m1_witness']['ground_gap']),guard_gap=np.asarray(s.info['m1_witness']['guard_gap'])))
+        ground_gap=np.asarray(s.info['m1_witness']['ground_gap']),guard_gap=np.asarray(s.info['m1_witness']['guard_gap']),
+        chatter_peak=np.asarray(s.info['m1_chatter_peak']),substeps=np.asarray(s.info['m1_substeps'])))
     rt.record(slot/f'capacity_{lanes}.json',result)
     return result
 
 
+HUMANUP_M1_R1_PRIOR_SHA='4a5277355fd694bd6ed59203e7e0c394b51ecfcf7de8ff40e5f8a62b8939554f'
+HUMANUP_M1_R1_PRIOR_DIGEST='a51578940e07c1833d275fdce58bcaf681ccebf2f935414febc152022e4076cd'
+HUMANUP_M1_R1_PRIOR_MODEL='6bf02042bd02bf5f9cf09e0f435198f968d7c044cb35c5b1554b636db2d27e72'
+
+
+def humanup_m1_r1_prior(path):
+    """Authenticate the consumed M1 receipt; never rerun the old clock.
+    The exact archive was already reviewed; preserve raw evidence identity.
+    """
+    path=Path(path)
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size<8*1024**2,'M1_R1_PRIOR_FILE')
+    raw=path.read_bytes();need(rt.sha(raw)==HUMANUP_M1_R1_PRIOR_SHA,'M1_R1_PRIOR_HASH')
+    prefix='iarl_humanup_m1_'+HUMANUP_M1_R1_PRIOR_DIGEST+'/'
+    names={'plan.json','model.json','complete.json','reset_report.json','source_contract.json',
+        *[f'settle_{i}.npz' for i in range(5)]}
+    files={}
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        for part in tf:
+            if not part.name.startswith(prefix) or part.name==prefix:continue
+            key=part.name[len(prefix):]
+            if not key:continue
+            need(key in names and key not in files and part.isfile() and part.size<=4*1024**2,'M1_R1_PRIOR_MEMBER')
+            files[key]=tf.extractfile(part).read()
+    need(set(files)==names,'M1_R1_PRIOR_COVERAGE')
+    p,m,c,r=[json.loads(files[k]) for k in ('plan.json','model.json','complete.json','reset_report.json')]
+    need(rt.sha(files['plan.json'])==HUMANUP_M1_R1_PRIOR_DIGEST==c['plan_sha256'] and
+        rt.sha(files['model.json'])==p['model_receipt_sha256']==HUMANUP_M1_R1_PRIOR_MODEL and
+        rt.sha(files['source_contract.json'])==p['source_contract_sha256'] and
+        p['source']==HUMANUP_M1_PARENT and c['status']=='HOLD_RESET_QUALIFICATION' and
+        c['ppo_admission']=='NO_GO' and c['results']=={'settled_lanes':0} and
+        not c['training_authorized'] and not c['scientific_recovery'] and c['optimizer_updates']==0 and
+        r['accepted']==0 and r['optimizer_updates']==0 and len(r['lanes'])==5,'M1_R1_PRIOR_BINDING')
+    lanes=[]
+    for i,row in enumerate(r['lanes']):
+        key=f'settle_{i}.npz'
+        need(row['lane']==i and row['trace']==pin(files[key]) and not row['accepted'] and
+             row['substeps']==(27,30,31,31,400)[i],'M1_R1_PRIOR_TRACE')
+        with np.load(io.BytesIO(files[key]),allow_pickle=False) as z:trace=z['trace']
+        need(trace.shape==(row['substeps']+1,101) and np.isfinite(trace).all(),'M1_R1_PRIOR_TRACE_ABI')
+        cols={k:trace[:,j] for j,k in enumerate(r['trace_columns'])}
+        lanes.append(dict(lane=i,substeps=row['substeps'],reason=row['reason'],
+            minimum_ground_gap_m=float(cols['ground_gap_m'].min()),last_root_speed=float(cols['root_speed'][-1]),
+            last_root_angular=float(cols['root_angular'][-1]),trace=row['trace']))
+    return dict(archive=pin(raw),plan_sha256=HUMANUP_M1_R1_PRIOR_DIGEST,model_sha256=HUMANUP_M1_R1_PRIOR_MODEL,
+        source=p['source'],status=c['status'],lanes=lanes,optimizer_updates=0),m,p
+
 def humanup_m1_native(args,*,check=False):
-    need(len(args)==(4 if check else 3),'M1_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT [DIGEST]')
+    need(len(args)==(5 if check else 4),'M1_R1_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT M1_ARCHIVE [DIGEST]')
+    prior,prior_model,prior_plan=humanup_m1_r1_prior(args[3])
     evidence,initial,old_model=humanup_m1_m0_evidence(*args[:2])
     old,*_=humanup_r3_archive(args[1])
     checkout=Path(args[2]).resolve()
@@ -4019,13 +4220,24 @@ def humanup_m1_native(args,*,check=False):
     need(len(launcher)==64 and all(c in '0123456789abcdef' for c in launcher),'M1_LAUNCHER')
     native,jax,jp,mjx,episode,vmap=humanup_m1_native_import(old)
     mj,m,binding=load_model(old,old['cp3_pd'],apply_nvcc=False,m1_spec=source)
+    # Same source/CP3-derived mechanical bytes and array hashes as consumed
+    # M1; clock is the only compilation treatment. No historical replay.
+    need(rt.canonical({k:v for k,v in binding.items() if k!='physics_clock'})==rt.canonical(prior_model) and
+         rt.canonical(native)==rt.canonical(prior_plan['native']),'M1_R1_MODEL_OR_RUNTIME_DRIFT')
     model_raw=rt.canonical(binding);source_raw=rt.canonical(source)
     print('IARL_HUMANUP_M1_MODEL_RECEIPT_OK '+rt.sha(model_raw),flush=True)
-    plan=dict(schema='IARL_HUMANUP_R3_M1_NATIVE_TEACHER_ADMISSION_1',source=head,launcher_sha256=launcher,
-        evidence=evidence,native=native,source_contract_sha256=rt.sha(source_raw),model_receipt_sha256=rt.sha(model_raw),
-        cp3_model=tr.CP3_PD_SHA,gates=GATES,seed=rt.HUMANUP_M1_SEED,reset_lanes=5,settle_substeps_per_lane=400,
-        reset_dwell=25,rollout_lanes=5,rollout_horizon=32,timeout_controls=500,capacity_lanes=[128,8192],
-        max_cpu_substeps=2000,max_mjx_controls=5*32+500+128+8192,max_mjx_substeps=(5*32+500+128+8192)*10,
+    plan=dict(schema='IARL_HUMANUP_R3_M1_R1_SOURCE_CLOCK_EQUILIBRIUM_1',source=head,launcher_sha256=launcher,
+        evidence=evidence,prior_m1=prior,native=native,source_contract_sha256=rt.sha(source_raw),model_receipt_sha256=rt.sha(model_raw),
+        cp3_model=tr.CP3_PD_SHA,gates=GATES,seed=rt.HUMANUP_M1_SEED,reset_lanes=5,
+        clock=binding['physics_clock'],settle_substeps_per_lane=HUMANUP_M1_SETTLE_SUBSTEPS,
+        reset_dwell=HUMANUP_M1_SETTLE_DWELL,rollout_lanes=5,rollout_horizon=32,timeout_controls=500,capacity_lanes=[128,8192],
+        static_equilibrium=dict(max_residual_evaluations=HUMANUP_M1_STATIC_EVAL_MAX,
+            max_scipy_nfev=HUMANUP_M1_STATIC_NFEV,allowed_static_target_projection_rad=.005,
+            allowed_static_estimated_cap_excess_nm=.1,diagnostic_hold=True,optimizer_updates=0),
+        chatter_gate=dict(saturated_fraction=.99,consecutive_velocity_torque_reversal_edges=tr.HUMANUP_M1_CHATTER_EDGES),
+        contact_decoder_tolerance='max(.001N,1e-5*peak official N); actual physical caps unchanged',
+        max_cpu_substeps=5*HUMANUP_M1_SETTLE_SUBSTEPS,max_mjx_controls=5*32+500+128+8192,
+        max_mjx_substeps=(5*32+500+128+8192)*tr.HUMANUP_M1_DECIMATION,
         wrapper=dict(episode_length=500,action_repeat=1,autoreset=False),optimizer_updates=0,
         learning_scope='architecture, raw distribution, normalization, GAE, clipped loss and history gradients; no optimizer',
         training_authorized=False,scientific_recovery=False,
@@ -4033,14 +4245,15 @@ def humanup_m1_native(args,*,check=False):
             'research/active_recovery/terrain_recovery.py','research/active_recovery/terrain_runtime.py')})
     digest=rt.sha(rt.canonical(plan))
     print('IARL_HUMANUP_M1_PLAN_SHA256='+digest,flush=True)
-    print('IARL_HUMANUP_M1_SCOPE=2000_CPU_SUBSTEPS_8980_MJX_CONTROLS_MAX_ZERO_OPTIMIZER',flush=True)
+    print('IARL_HUMANUP_M1_SCOPE=4000_CPU_SUBSTEPS_8980_MJX_CONTROLS_MAX_ZERO_OPTIMIZER',flush=True)
     if not check:return
-    need(args[3]==digest,'M1_OWNER_DIGEST')
-    slot=rt.STORAGE/('iarl_humanup_m1_'+digest);slot.mkdir(mode=0o700)
+    need(args[4]==digest,'M1_R1_OWNER_DIGEST')
+    slot=rt.STORAGE/('iarl_humanup_m1_r1_'+digest);slot.mkdir(mode=0o700)
     rt.record(slot/'plan.json',plan);rt.write(slot/'source_contract.json',source_raw);rt.write(slot/'model.json',model_raw)
     status='HOLD_TECHNICAL';result={}
     try:
-        bank,settle=humanup_m1_settle_bank(mj,m,initial,binding,slot)
+        status='HOLD_RESET_QUALIFICATION'
+        bank,settle,hold=humanup_m1_settle_bank(mj,m,initial,binding,slot)
         result['settled_lanes']=sum(r['accepted'] for r in settle)
         status='HOLD_RESET_QUALIFICATION'
         if bank is not None:
@@ -4053,7 +4266,7 @@ def humanup_m1_native(args,*,check=False):
                 result['rollout']=humanup_m1_native_rollout(jax,jp,task,keys,bank,slot)
                 status=result['rollout']['status']
                 if status=='REVIEW_ROLLOUT':
-                    result['timeout']=humanup_m1_timeout_probe(jax,jp,task,keys,slot)
+                    result['timeout']=humanup_m1_timeout_probe(jax,jp,task,keys,slot,hold)
                     status=result['timeout']['status']
                     if status=='REVIEW_TIMEOUT':
                         status='HOLD_CAPACITY'
