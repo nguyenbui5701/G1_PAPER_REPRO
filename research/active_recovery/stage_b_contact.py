@@ -2357,8 +2357,102 @@ def humanup_p1(args,*,check=False):
 
 
 
+
+# Exact Owner-supplied native check receipt (no rerun and no optimizer).
+HUMANUP_P1_DIGEST='a1aed45121496af3222249eadb3b8a26fb6dbdeb91c41b00685419618895c001'
+HUMANUP_P1_REPORT=dict(bytes=1266,sha256='00c26e5175d54ee6ff181d8226303e21b7cdc89a0a37da31bd94d7561dcd42f0')
+HUMANUP_P1_ARCHIVE='06c2b2bc0e67c7f552dfae7d2635fdb72fbe925daa228bb757d152876efcb923'
+
+
+def humanup_p1_retained(slot):
+    """Authenticate the accepted check once; recheck only its retained bytes."""
+    admission=json.loads(rt.read_pinned(slot/'humanup_p1_check.json',HUMANUP_P1_REPORT))
+    plan=json.loads(rt.read_pinned(slot/'plan.json',dict(bytes=20335,sha256=HUMANUP_P1_DIGEST)))
+    need(admission['status']=='REVIEW_NATIVE_TEACHER_ADMISSION' and
+         admission['source']==plan['source']=='a4ad9e625ab9a59b0378d135fac67e99f99162f1' and
+         admission['plan_sha256']==HUMANUP_P1_DIGEST and
+         admission['source_reference']==plan['reference']==dict(bytes=62432,sha256=HUMANUP_REFERENCE_SHA) and
+         admission['model']==plan['cp3_pd']['model_sha256']==tr.CP3_PD_SHA and
+         admission['parent']==plan['recovery_parent']['policy'] and
+         admission['controls']==144 and admission['lanes']==4 and admission['max_episode_tick']==34 and
+         admission['time_limit_resets']==admission['autoresets']==4 and admission['native_terminal_count']==0 and
+         admission['phase_verified'] and admission['gae_finite'] and
+         admission['optimizer_updates']==0 and not admission['training_authorized'] and
+         not admission['scientific_recovery'],'HUMANUP_RETAINED_ADMISSION')
+    payload={name:rt.read_pinned(slot/name,admission[key]) for name,key in (
+         ('supine_bank.json','bank'),('native_trace.npz','trace'),
+         ('terrain_brax_generated.py','generated_ppo'),(admission['parent']['name'],'parent'))}
+    bank=json.loads(payload['supine_bank.json'])
+    need(bank['physical_settle'] and bank['model_sha256']==tr.CP3_PD_SHA and
+         bank['posture']==['supine']*4 and np.asarray(bank['qpos']).shape==(4,36) and
+         np.asarray(bank['qvel']).shape==(4,35) and len(bank['contact_witnesses'])==4 and
+         all(w['accepted'] and not w['forbidden_contact'] for w in bank['contact_witnesses']),
+         'HUMANUP_RETAINED_BANK')
+    with np.load(io.BytesIO(payload['native_trace.npz']),allow_pickle=False) as z:
+        need(all(np.isfinite(z[k]).all() for k in z.files) and
+             z['valid'].shape==(36,4) and np.all(z['valid']==1) and
+             np.array_equal(z['done'],z['truncation']) and
+             int(z['done'].sum())==4 and np.all(z['done'][33]==1) and
+             np.all(z['tick']==np.where(z['done']!=0,0,z['prior_tick']+1)) and
+             np.allclose(z['humanup_phase'],np.minimum(z['prior_tick']+1,400)/400.,atol=1e-6,rtol=0) and
+             np.allclose(z['reward'],z['humanup_tracking']+z['humanup_regularization']+
+                 z['humanup_foot_reward'],atol=3e-7,rtol=0),'HUMANUP_RETAINED_TRACE')
+    return plan,admission,payload
+
+
+def humanup_ppo(args,*,run=False):
+    """Single owner-digest bounded PPO, using the existing recovery trainer."""
+    from m463_push_ppo_train import ssrpc_bootstrap_identity
+    need(len(args)==(2 if run else 1),'HUMANUP_PPO_USAGE: REFERENCE.json [OWNER_DIGEST]')
+    ref=Path(args[0]).resolve()
+    raw=rt.read_pinned(ref,dict(bytes=62432,sha256=HUMANUP_REFERENCE_SHA))
+    need(rt.git('symbolic-ref','--short','HEAD')==rt.BRANCH and
+         not rt.git('status','--porcelain','--untracked-files=no'),'HUMANUP_SOURCE_TREE')
+    boot=ssrpc_bootstrap_identity(rt.ROOT)
+    retained=rt.STORAGE/('iarl_humanup_p1_check_'+HUMANUP_P1_DIGEST)
+    plan,admission,payload=humanup_p1_retained(retained)
+    need(boot==plan['bootstrap'],'HUMANUP_PPO_BOOTSTRAP_DRIFT')
+    plan={k:v for k,v in plan.items() if k not in ('lanes','controls','physics_substeps_cap','settle_cap','optimizer_updates','proposed_ppo')}
+    plan.update(source=rt.git('rev-parse','HEAD'),mode='supine_getup_teacher_pilot',
+        humanup_admission=dict(report=HUMANUP_P1_REPORT,plan_sha256=HUMANUP_P1_DIGEST,
+            archive_sha256=HUMANUP_P1_ARCHIVE,bank=admission['bank'],trace=admission['trace'],
+            generated_ppo=admission['generated_ppo']),episode_length=500,
+        humanup_training_generator=dict(bytes=29814,sha256='047bc5ac2fe62017827bbbc45649c70c2b0824b6bd900b6a8b7ddcf90ebf4e80'),
+        teacher_only=True,training_authorized=False,scientific_acceptance=False,
+        task=dict(envs=8192,unroll=32,minibatch_lanes=1024,minibatches=8,epochs=5,
+            steps_per_rollout=262144,updates_per_rollout=40,proposed_rollouts_per_stage=20,
+            proposed_steps_per_stage=5242880),
+        checkpoint_rollouts=[5,10,15,20],new_training_steps_cap=5242880,expected_adam_updates=800,
+        training_eval_count=5,training_eval_envs=4,training_resets_per_eval=0,
+        train_seed=2601911,entropy_cost=.001,history_steps=plan['recovery_parent']['historical_steps']+
+            plan['recovery_parent']['new_training_steps'],
+        resource_reserve_bytes=2*1024**3,deadline_seconds=14400,
+        optimizer_initialization='fresh Adam; exact CP3 actor, critic and observation normalizer',
+        evaluation_scope='development only; same four supine poses, fresh randomization; independent evaluation after pilot',
+        reward_scope='same native-admitted HumanUP P1; no new reward or head termination')
+    digest=rt.sha(rt.canonical(plan))
+    print('IARL_HUMANUP_PPO_PLAN_SHA256='+digest,flush=True)
+    print('IARL_HUMANUP_PPO_SCOPE=8192x32x20=5242880_TRANSITIONS_800_ADAM_500_EPISODE_CONTROLS',flush=True)
+    if not run:return
+    need(args[1]==digest,'HUMANUP_PPO_OWNER_DIGEST')
+    need(shutil.disk_usage(rt.STORAGE).free>=plan['resource_reserve_bytes'],'HUMANUP_PPO_FREE_SPACE')
+    slot=rt.STORAGE/('iarl_humanup_ppo_'+digest);slot.mkdir(mode=0o700)
+    rt.record(slot/'plan.json',plan)
+    rt.record(slot/'worker.json',dict(digest=digest,training_authorized=True,pid=os.getpid(),
+        new_training_steps_cap=5242880,expected_adam_updates=800))
+    print('IARL_HUMANUP_PPO_SLOT='+str(slot),flush=True)
+    rt.write(slot/'humanup_p1_check.json',rt.read_pinned(retained/'humanup_p1_check.json',HUMANUP_P1_REPORT))
+    rt.write(slot/'supine_bank.json',payload['supine_bank.json'])
+    rt.write(slot/'humanup_reference.json',raw)
+    name=admission['parent']['name']
+    rt.write(slot/name,payload[name])
+    api=rt.prepare_native(plan)
+    rt.train_recovery(api,slot,dict(plan,humanup_owner_authorized=True,recovery_parent_slot=str(slot)))
+
+
 if __name__=='__main__':
     if len(sys.argv)>1 and sys.argv[1] in ('--humanup-p1-plan','--humanup-p1-check'):humanup_p1(sys.argv[2:],check=sys.argv[1]=='--humanup-p1-check')
+    elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-ppo-plan','--humanup-ppo-run'):humanup_ppo(sys.argv[2:],run=sys.argv[1]=='--humanup-ppo-run')
     elif len(sys.argv)>1 and sys.argv[1]=='--humanup-reference':humanup_reference_export(sys.argv[2:])
     elif len(sys.argv)>1 and sys.argv[1]=='--humanup-p0':humanup_p0(sys.argv[2:])
     elif len(sys.argv)>1 and sys.argv[1] in ('--plan-r4','--check-r4','--plan-r4-r2','--check-r4-r2','--plan-r5','--check-r5','--plan-r4-r3','--check-r4-r3'):r4_main(sys.argv[1:])
