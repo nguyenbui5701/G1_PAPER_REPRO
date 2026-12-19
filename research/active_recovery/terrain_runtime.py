@@ -2651,19 +2651,68 @@ def humanup_training_projection(generated):
     return generated
 
 
+def humanup_checkpoint_namespace(slot,parent,plan):
+    """Check every future immutable output before any native PPO dispatch."""
+    slot,parent=Path(slot),Path(parent)
+    resume=plan.get('humanup_resume')
+    retained=int(resume['checkpoint']['steps']) if resume else 0
+    future=[i*plan['task']['steps_per_rollout'] for i in plan['checkpoint_rollouts']
+            if i*plan['task']['steps_per_rollout']>retained]
+    need(bool(future),'HUMANUP_CHECKPOINT_EMPTY')
+    names=[pattern%step for step in future for pattern in (
+        'policy_%09d.msgpack','fullstate_%09d.msgpack','checkpoint_%09d.json',
+        'training_progress_%09d.json','humanup_learning_curve_%09d.json')]
+    for name in names:
+        path=slot/name
+        need(path.resolve()!=parent.resolve() and not path.exists() and not path.is_symlink(),
+             'HUMANUP_CHECKPOINT_NAMESPACE_'+name)
+    for name in ('initial.json','training.json','worker_complete.json','terrain_brax_generated.py',
+                 'humanup_learning_curve.json.next'):
+        need(not (slot/name).exists() and not (slot/name).is_symlink(),
+             'HUMANUP_CHECKPOINT_NAMESPACE_'+name)
+    if not resume:
+        for name in ('training_progress_000000000.json','humanup_learning_curve.json','warmstart.orbax'):
+            need(not (slot/name).exists() and not (slot/name).is_symlink(),
+                 'HUMANUP_CHECKPOINT_NAMESPACE_'+name)
+
+
 def train_recovery(api,slot,plan):
     """Reuse the A3 PPO route for bounded Stage B; no second trainer."""
     recovery=True
     humanup=plan['schema']==HUMANUP_SCHEMA
+    resume=plan.get('humanup_resume') if humanup else None
+    resume_steps=2621440 if resume else 0
     if humanup:
         task=plan['task']
+        rollouts=30 if resume else 20
         need(plan.get('humanup_owner_authorized') is True and
             task==dict(envs=8192,unroll=32,minibatch_lanes=1024,minibatches=8,epochs=5,
-                steps_per_rollout=262144,updates_per_rollout=40,proposed_rollouts_per_stage=20,
-                proposed_steps_per_stage=5242880) and plan['episode_length']==500 and
+                steps_per_rollout=262144,updates_per_rollout=40,proposed_rollouts_per_stage=rollouts,
+                proposed_steps_per_stage=rollouts*262144) and plan['episode_length']==500 and
             plan['training_eval_count']==5 and plan['training_resets_per_eval']==0 and
-            plan['checkpoint_rollouts']==[5,10,15,20] and plan['expected_adam_updates']==800,
+            plan['new_training_steps_cap']==5242880 and
+            plan['checkpoint_rollouts']==list(range(5,rollouts+1,5)) and
+            plan['expected_adam_updates']==40*rollouts,
             'HUMANUP_PPO_AUTHORITY')
+        if resume:
+            from .stage_b_contact import HUMANUP_FAILED_PPO_DIGEST
+            need(resume['prior_plan_sha256']==HUMANUP_FAILED_PPO_DIGEST and
+                resume['segment_controls_per_lane']==640 and resume['segment_steps']==5242880 and
+                resume['segment_adam_updates']==800 and resume['collector_restart_count']==1 and
+                not resume['exact_resume_supported'] and resume['discarded_steps']==1310720 and
+                resume['discarded_adam_updates']==200 and
+                [r['steps'] for r in resume['retained_checkpoints']]==[1310720,resume_steps] and
+                [r['adam'] for r in resume['retained_checkpoints']]==[200,400] and
+                resume['checkpoint']==resume['retained_checkpoints'][-1],
+                'HUMANUP_RESUME_AUTHORITY')
+            for row in resume['retained_checkpoints']:
+                pin=resume['retained_receipts']['checkpoint_%09d.json'%row['steps']]
+                need(json.loads(read_pinned(slot/('checkpoint_%09d.json'%row['steps']),pin))==row,
+                     'HUMANUP_RESUME_CHECKPOINT_RECEIPT')
+                for key in ('policy','fullstate'):
+                    read_pinned(slot/row[key]['name'],row[key])
+            read_pinned(slot/'humanup_learning_curve.json',resume['retained_receipts']['humanup_learning_curve.json'])
+        humanup_checkpoint_namespace(slot,Path(plan['recovery_parent_slot'])/plan['recovery_parent']['policy']['name'],plan)
     if plan.get('redesign_b1'):
         if plan.get('redesign_b2_full_horizon'):
             task=plan['task']
@@ -2675,10 +2724,11 @@ def train_recovery(api,slot,plan):
     serialization,networks,losses=api['serialization'],api['networks'],api['losses']
     wrapper,registry,ENV=api['wrapper'],api['registry'],api['ENV']
     ocp,paper,nets,original=api['ocp'],api['paper'],api['nets'],api['original']
-    orbax=ocp.PyTreeCheckpointer()
     staged=slot/'warmstart.orbax'
-    orbax.save(str(staged),item=original)
-    exact(jax,np,original,orbax.restore(str(staged),item=original),'ORIGINAL_ORBAX')
+    if not resume:
+        orbax=ocp.PyTreeCheckpointer()
+        orbax.save(str(staged),item=original)
+        exact(jax,np,original,orbax.restore(str(staged),item=original),'ORIGINAL_ORBAX')
     generated=generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=recovery,
         resume_learning=not humanup,kneel_learning=not humanup,b3_support=plan.get('b3_support',False),consolidated=plan.get('b_consolidated',False),transfer=bool(plan.get('cp3_transfer')),humanup=humanup)
     if humanup:
@@ -2735,22 +2785,34 @@ def train_recovery(api,slot,plan):
     from .stage_b_consolidated import PilotHold,pilot_review,PILOT
     consolidated=plan.get('b_consolidated',False)
     pilot_pair=None;last_metrics={}
-    checkpoints=[];started=time.monotonic()
+    checkpoints=list(resume['retained_checkpoints']) if resume else []
+    started=time.monotonic()
     task=plan['task']
     steps_per_rollout=task['steps_per_rollout']
     total_steps=task['proposed_steps_per_stage']
     checkpoint_steps=[i*steps_per_rollout for i in plan['checkpoint_rollouts']]
     historical_steps=plan.get('history_steps',h.INITIAL['steps'])
     def initial(ts):
-        exact(jax,np,original,(ts.normalizer_params,ts.params),'ACTUAL_PPO_INITIAL')
-        need(int(ts.env_steps)==0 and adam_count(ts)==0,'FRESH_OPTIMIZER')
+        if resume:
+            row=resume['checkpoint'];pin=row['fullstate']
+            raw=read_pinned(slot/pin['name'],pin)
+            exact(jax,np,serialization.msgpack_restore(raw)['training_state'],
+                  serialization.to_state_dict(ts),'HUMANUP_RESTORE_STATE')
+            exact(jax,np,load_recovery_parent(api,plan,row=row,slot=str(slot)),
+                  (ts.normalizer_params,ts.params),'HUMANUP_RESTORE_POLICY')
+            need(int(ts.env_steps)==resume_steps and adam_count(ts)==400,'HUMANUP_RESTORE_COUNTER')
+        else:
+            exact(jax,np,original,(ts.normalizer_params,ts.params),'ACTUAL_PPO_INITIAL')
+            need(int(ts.env_steps)==0 and adam_count(ts)==0,'FRESH_OPTIMIZER')
         if humanup:
             need(receipt(slot/'humanup_p1_check.json')==plan['humanup_admission']['report'],
                  'HUMANUP_NATIVE_ADMISSION_DRIFT')
         else:
             need(json.loads((slot/'b_smoke.json').read_bytes())['projected_ppo_sha256']==sha(generated.encode()),'B_SMOKE_PPO_DRIFT')
-        record(slot/'initial.json',dict(policy_exact=True,steps=0,adam=0,
-                                      normalizer_count=float(ts.normalizer_params.count)))
+        initial_report=dict(policy_exact=True,steps=resume_steps,adam=adam_count(ts),
+                            normalizer_count=float(ts.normalizer_params.count))
+        if resume:initial_report.update(restored_training_state_exact=True,collector_reset=True,exact_resume_supported=False)
+        record(slot/'initial.json',initial_report)
     def milestone_report(path,obj,step):
         # Each milestone is immutable; only its latest view is atomically replaced.
         path=Path(path)
@@ -2799,6 +2861,7 @@ def train_recovery(api,slot,plan):
                 native_terminal_rows_per_rollout=last_metrics['training/getup_humanup_terminal_per_rollout'],
                 stable_rows_per_rollout=last_metrics['training/getup_humanup_stable_per_rollout'],
                 scientific_acceptance=False)
+            summary.update(segment_origin_step=resume_steps,segment_controls_per_lane=(step-resume_steps)//task['envs'])
             curve_path=slot/'humanup_learning_curve.json'
             curve=json.loads(curve_path.read_bytes()) if curve_path.exists() else []
             need(len(curve)==len(checkpoints)-1,'HUMANUP_CURVE_ORDER')
@@ -2876,16 +2939,18 @@ def train_recovery(api,slot,plan):
             last_metrics.clear();last_metrics.update(clean)
             record(slot/('training_progress_%09d.json'%int(step)),dict(step=int(step),metrics=clean))
         elapsed=max(time.monotonic()-started,1e-9)
+        dispatched=int(step)-resume_steps
         print('V1_TERRAIN_PROGRESS',json.dumps(dict(new_steps=int(step),target=total_steps,
-              elapsed_seconds=elapsed,end_to_end_sps=int(step)/elapsed,
-              eta_seconds=((total_steps-int(step))*elapsed/int(step) if int(step)>0 else None),
-              progress_percent=100*int(step)/total_steps,metrics=clean),
+              retained_steps=resume_steps,segment_steps=dispatched,
+              elapsed_seconds=elapsed,end_to_end_sps=dispatched/elapsed,
+              eta_seconds=((total_steps-int(step))*elapsed/dispatched if dispatched>0 else None),
+              progress_percent=100*dispatched/(total_steps-resume_steps),metrics=clean),
               allow_nan=False,sort_keys=True),flush=True)
     cfg=dict(plan['parent_config'])
     cfg.pop('network_factory')
     if recovery:cfg['entropy_cost']=plan['entropy_cost']
     # Config report is historical metadata; do not silently discard unknown PPO keys.
-    cfg.update(num_timesteps=total_steps,num_envs=task['envs'],unroll_length=task['unroll'],
+    cfg.update(num_timesteps=total_steps-resume_steps,num_envs=task['envs'],unroll_length=task['unroll'],
                batch_size=task['minibatch_lanes'],num_minibatches=task['minibatches'],
                num_updates_per_batch=task['epochs'],num_evals=plan['training_eval_count'],
                num_eval_envs=plan['training_eval_envs'],num_resets_per_eval=plan['training_resets_per_eval'],
@@ -2895,6 +2960,9 @@ def train_recovery(api,slot,plan):
                network_factory=functools.partial(networks.make_ppo_networks,**dict(paper.network_factory)),
                randomization_fn=randomizer,restore_checkpoint_path=str(staged),
                progress_fn=progress,m470_state_checkpoint_fn=save,terrain_initial_fn=initial)
+    if resume:
+        cfg.update(restore_checkpoint_path=None,m470_resume_state_path=str(slot/resume['checkpoint']['fullstate']['name']),
+                   m470_resume_expected_steps=resume_steps)
     need(set(cfg)<=set(inspect.signature(module.train).parameters),'PPO_CONFIG_KEYS')
     pilot_hold=False
     try:
@@ -2932,6 +3000,15 @@ def train_recovery(api,slot,plan):
                       for a,b in zip(jax.tree_util.tree_leaves(old),jax.tree_util.tree_leaves(new)))
             need(math.isfinite(delta) and delta>0,'CP3_NO_CHANGE_'+label)
             report[label+'_delta_l2']=math.sqrt(delta)
+    if resume:
+        report.update(retained_steps=resume_steps,retained_adam_updates=400,
+            segment_training_steps=actual_steps-resume_steps,segment_adam_updates=checkpoints[-1]['adam']-400,
+            discarded_steps=resume['discarded_steps'],discarded_adam_updates=resume['discarded_adam_updates'],
+            actual_compute_steps=actual_steps+resume['discarded_steps'],
+            actual_compute_adam_updates=checkpoints[-1]['adam']+resume['discarded_adam_updates'],
+            end_to_end_sps=(actual_steps-resume_steps)/training_elapsed,
+            collector_continuous=False,segment_collector_continuous=True,collector_restart_count=1,
+            restored_optimizer=True,prior_failed_plan=resume['prior_plan_sha256'])
     if consolidated:
         report.update(consolidated=True,pilot_hold=pilot_hold,planned_step_cap=total_steps,pilot_decision=receipt(slot/'pilot_decision.json'),elapsed_includes_pilot_evaluation=not bool(plan.get('cp3_pd')),exact_resume_supported=False)
     record(slot/'training.json',report)
