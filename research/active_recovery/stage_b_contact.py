@@ -2519,8 +2519,350 @@ def humanup_ppo(args,*,run=False,resume=False):
     rt.train_recovery(api,slot,dict(plan,humanup_owner_authorized=True,recovery_parent_slot=str(parent)))
 
 
+
+# HumanUP-R2: frozen matched attribution and reference feasibility only.
+HUMANUP_R2_ARCHIVE='iarl_humanup_ppo_f1a6798ff887731665f1c1fb7b75cf94d74a15888865961365f3331723ff156a'
+HUMANUP_R2_SHA='2e4ee729897d218c6a9972c0c762a115da0d6a04307d25c64ddecb185aaf5af6'
+HUMANUP_R2_PARENT='1fa3b954c00bca6234576a817175c00667e05206'
+HUMANUP_R2_POLICIES={'parent_CP3':'e5aa45d274b5b4b0bfd187287613d5bcfba37d86f73f9ff2c9a2dc8efbc2940f',
+    'HumanUP_CP2':'8ae436f9b73ddf1b8d112af189f68cca73dbf7b8b471b0b544bfc1fdf4f29065',
+    'HumanUP_CP6':'6f42cd150f5f9a1b0952184e09d6a7a6f1324ee29220d09b9030d6ffae1e22c0'}
+HUMANUP_R2_HORIZON=500
+# Official Stage II control.stiffness/damping, pinned g1waist_track_config.py.
+# Both hip groups and all three waist DOFs are explicitly mapped by name.
+HUMANUP_R2_PD={'hip_yaw':(150.,5.),'hip_roll':(150.,5.),'hip_pitch':(200.,5.),
+    'knee':(200.,5.),'ankle':(20.,4.),'shoulder':(40.,10.),'elbow':(40.,10.),'waist':(200.,5.)}
+
+
+def humanup_r2_inputs(archive,reference):
+    names=('plan.json','worker_complete.json','training.json','supine_bank.json',
+           'humanup_reference.json','checkpoint_002621440.json','checkpoint_007864320.json',
+           'parent/policy_003932160.msgpack','policy_002621440.msgpack','policy_007864320.msgpack')
+    a=archive_members(archive,HUMANUP_R2_SHA,HUMANUP_R2_ARCHIVE,names)
+    old,end,train,bank=(json.loads(a[k]) for k in names[:4])
+    raw=Path(reference).read_bytes()
+    need(pin(raw)==old['reference']==dict(bytes=62432,sha256=HUMANUP_REFERENCE_SHA)
+         and raw==a['humanup_reference.json'],'R2_REFERENCE')
+    need(old['source']=='374c9a6325394ac4822edf5ba1f423a2a4561679'
+         and rt.sha(rt.canonical(old))==HUMANUP_R2_ARCHIVE.removeprefix('iarl_humanup_ppo_')
+         and old['cp3_pd']['model_sha256']==bank['model_sha256']==tr.CP3_PD_SHA
+         and old['upstream_commit']==HUMANUP_COMMIT,'R2_ANCESTRY')
+    need(end['status']=='TEACHER_PILOT_REVIEW_REQUIRED' and not end['scientific_acceptance']
+         and end['training']==pin(a['training.json']) and train['actual_adam_updates']==1200
+         and train['checkpoints'][-1]['steps']==7864320,'R2_COMPLETION')
+    rows=dict(zip(HUMANUP_R2_POLICIES,(old['recovery_parent'],json.loads(a[names[5]]),json.loads(a[names[6]]))))
+    payload=dict(zip(HUMANUP_R2_POLICIES,(a[k] for k in names[7:])))
+    for label,row in rows.items():
+        need(pin(payload[label])=={k:row['policy'][k] for k in ('bytes','sha256')}
+             and row['policy']['sha256']==HUMANUP_R2_POLICIES[label],'R2_POLICY_'+label)
+    need(rows['HumanUP_CP2']==train['checkpoints'][1] and rows['HumanUP_CP6']==train['checkpoints'][-1]
+         and rows['HumanUP_CP2']['adam']==400 and rows['HumanUP_CP6']['adam']==1200,'R2_CHECKPOINTS')
+    for key,shape in (('qpos',(4,36)),('qvel',(4,35))):
+        bank[key]=np.asarray(bank[key],np.float32)
+        need(bank[key].shape==shape and np.isfinite(bank[key]).all(),'R2_BANK_'+key)
+    need(bank['posture']==['supine']*4 and bank['physical_settle'],'R2_BANK_POSTURE')
+    return old,rows,payload,bank,json.loads(raw),pin(a['supine_bank.json'])
+
+
+def humanup_r2_gain_pairs(names):
+    need(len(names)==29 and set(names)==set(tr.HUMANUP_JOINTS+tr.HUMANUP_WRISTS),'R2_PD_NAMES')
+    out={}
+    for i,name in enumerate(names):
+        if name in tr.HUMANUP_WRISTS:continue
+        groups=[k for k in HUMANUP_R2_PD if k in name]
+        need(len(groups)==1,'R2_PD_GROUP_'+name)
+        out[i]=HUMANUP_R2_PD[groups[0]]
+    need(len(out)==23,'R2_PD_COVERAGE')
+    return out
+
+
+def humanup_r2_contact_summary(trace,pairs):
+    """Signed contact gap and normal-force exposure; not a severity threshold."""
+    g=np.sort(trace['geom'],axis=-1);out=[]
+    for a,b in pairs:
+        match=np.all(g==[a,b],axis=-1)&trace['geom_valid']
+        hit=match&(trace['dist']<0)
+        dwell=0;longest=0
+        for flag in hit.any(axis=1):
+            dwell=dwell+1 if flag else 0;longest=max(longest,dwell)
+        out.append(dict(pair=[int(a),int(b)],negative_gap_controls=int(hit.any(axis=1).sum()),
+            longest_negative_gap_controls=longest,
+            min_signed_gap_m=float(np.min(trace['dist'][match])) if match.any() else None,
+            peak_pair_normal_n=float(np.max(np.sum(np.where(match,trace['contact_normal'],0.),axis=1))),
+            terminal_negative_gap=bool(hit[-1].any())))
+    return out
+
+
+def humanup_r2_apply_source_pd(m,names,array_names):
+    """Assert isolated treatment, exact unchanged model arrays/limits/wrists."""
+    prior={k:np.asarray(getattr(m,k)).copy() for k in array_names}
+    gains=humanup_r2_gain_pairs(names)
+    for i,(kp,kd) in gains.items():
+        m.actuator_gainprm[i,0]=kp
+        m.actuator_biasprm[i,1]=-kp
+        m.actuator_biasprm[i,2]=-kd
+    expected_gain=prior['actuator_gainprm'].copy()
+    expected_bias=prior['actuator_biasprm'].copy()
+    for i,(kp,kd) in gains.items():
+        expected_gain[i,0]=kp;expected_bias[i,1:3]=[-kp,-kd]
+    prior['actuator_gainprm']=expected_gain;prior['actuator_biasprm']=expected_bias
+    need(all(np.array_equal(getattr(m,k),v) for k,v in prior.items()),'R2_PD_ONLY_MUTATION')
+
+
+def humanup_r2_decision(p0,pd0,pd1):
+    """No automatic training or termination change. Strict engineering screen."""
+    need(len(p0)==12 and len(pd0)==4 and (pd1 is None or len(pd1)==4),'R2_COVERAGE')
+    nominal=all(r['strict_pass'] for r in pd0)
+    need((pd1 is None)==(nominal or not all(r['valid'] for r in pd0)),'R2_PD_CONDITIONAL')
+    source=pd1 is not None and all(r['strict_pass'] for r in pd1)
+    # If standing is physically observed but legacy contact/limit guard fails,
+    # review measured severity rather than assume reference infeasibility.
+    any_stand=any(r['stable_final'] for r in pd0+(pd1 or []))
+    if nominal:next_step='REVIEW_SOURCE_FIDELITY_CP3_PD'
+    elif source:next_step='REVIEW_ISOLATED_SOURCE_PD_AND_SOURCE_FIDELITY'
+    elif any_stand:next_step='HOLD_MIXED_OR_GUARD_FAILURE_REVIEW_CONTACT_SEVERITY'
+    else:next_step='REVIEW_HUMANUP_STAGE_I_DISCOVERY_ON_G1'
+    if any(not r['valid'] for r in p0+pd0+(pd1 or [])):
+        next_step='HOLD_TECHNICAL_EVIDENCE'
+    return dict(status=next_step,training_authorized=False,optimizer_updates=0,
+                scientific_recovery=False,cp3_reference_strict=nominal,source_pd_reference_strict=bool(source))
+
+
+def humanup_r2_p0(api,plan,slot,bank,reference,rows,payload):
+    """Unwrapped exact nominal CP3 MJX, one initial state per retained pose.
+    Scalar jitted step, so first terminal really stops that lane. No AutoReset.
+    """
+    from brax.training.acme import running_statistics
+    jax,jp=api['jax'],api['jp']
+    env=rt.environment_factory(api,plan,slot,'worker.json',fallen_bank=bank,
+                               humanup_reference=reference)(recovery_mode='supine',training_lifecycle=True)
+    mj=env.mj_model
+    need(np.array_equal(np.asarray(env.mjx_model.qpos0),np.asarray(mj.qpos0,dtype=np.float32)),'R2_NOMINAL_QPOS0')
+    feet=tuple(int(x) for x in env._feet_geom_id)
+    shins=(mj.geom('left_shin').id,mj.geom('right_shin').id)
+    pairs=np.sort(np.asarray((feet,(feet[0],shins[1]),(feet[1],shins[0])),np.int32),axis=1)
+    reset=jax.jit(env.reset)
+    starts={};keys={}
+    for i in range(64):
+        key=jax.random.fold_in(jax.random.PRNGKey(plan['seed']),i)
+        s=reset(key);jax.block_until_ready(s)
+        lane=int(np.asarray(s.info['terrain_seed_index']))
+        need(0<=lane<4 and bool(s.info['terrain_seeded_start']) and float(s.info['terrain_valid'])==1
+             and not bool(s.done),'R2_RESET_VALID')
+        if lane not in starts:
+            q=np.asarray(s.data.qpos);v=np.asarray(s.data.qvel);u=np.asarray(s.data.ctrl)
+            need(np.allclose(q[2:],bank['qpos'][lane,2:],atol=2e-6,rtol=0)
+                 and np.allclose(v,bank['qvel'][lane],atol=2e-6,rtol=0)
+                 and np.allclose(u,q[7:],atol=2e-6,rtol=0),'R2_MATCHED_BANK')
+            starts[lane]=s;keys[lane]=i
+        if len(starts)==4:break
+    need(len(starts)==4,'R2_BANK_COVERAGE')
+    starts=[starts[i] for i in range(4)]
+    initial={k:np.stack([np.asarray(getattr(s.data,k)) for s in starts]) for k in ('qpos','qvel','ctrl')}
+    rt.record(slot/'p0_reset.json',dict(key_fold_indices=[keys[i] for i in range(4)],reset_calls=max(keys.values())+1,
+                                        policy_inputs='same reset State and fixed policy RNG for all checkpoints',
+                                        nominal_not_domain_randomized=True,
+                                        pairs=pairs.tolist(),geom_names=[mj.geom(i).name for i in range(mj.ngeom)]))
+    save_npz(slot,'p0_reset.npz',initial)
+    inference=api['networks'].make_inference_fn(api['nets'])
+    def one(s,norm,actor):
+        action,_=inference((norm,actor),deterministic=True)(s.obs,jax.random.PRNGKey(0))
+        norm_obs=running_statistics.normalize(s.obs,norm)
+        t=env.step(s,action);d=t.data;c=d.contact
+        g=c.geom;valid=jp.all(g>=0,axis=1)
+        adr=c.efc_address
+        ix=jp.clip(adr,0,d.efc_force.shape[0]-4)
+        edges=d.efc_force[ix[:,None]+jp.arange(4)]
+        active=valid&(adr>=0)&(adr<=d.efc_force.shape[0]-4)&(c.dim==3)&(c.dist<=c.includemargin)
+        match=jp.all(jp.sort(g,axis=1)[:,None,:]==jp.asarray(pairs)[None,:,:],axis=2)&valid[:,None]
+        collisions=jp.any(match&(c.dist[:,None]<0),axis=0)
+        load=tr.recovery_contact_loads(jp,env,d)
+        trace=dict(action=action,obs=s.obs['state'],critic_obs=s.obs['privileged_state'],
+                   normalized_obs=norm_obs['state'],normalized_critic_obs=norm_obs['privileged_state'],
+                   next_obs=t.obs['state'],qpos=d.qpos,qvel=d.qvel,ctrl=d.ctrl,
+                   actuator_force=d.actuator_force,joint_torque=d.qfrc_actuator[6:],
+                   com=d.subtree_com[0],body_pos=d.xpos,base_speed=jp.linalg.norm(d.qvel[:3]),
+                   geom=g,geom_valid=valid,dist=jp.where(valid,c.dist,0.),contact_active=active,
+                   contact_dim=c.dim,contact_address=adr,contact_pos=jp.where(valid[:,None],c.pos,0.),
+                   contact_edges=jp.where(active[:,None],edges,0.),
+                   contact_normal=jp.where(active,jp.sum(edges,axis=1),0.),
+                   unsupported_active=valid&(adr>=0)&(c.dist<=c.includemargin)&~active,
+                   collision=collisions,done=t.done,reward=t.reward,valid=t.info['terrain_valid'],
+                   **load,**{k:t.info['getup_'+k] for k in tr.HUMANUP_METRICS},
+                   **{k:t.info['getup_'+k] for k in ('fatal_native','fatal_witness','fatal_invalid','pelvis_height','up_alignment')},
+                   **{k:t.metrics[k] for k in ('terrain_joint_excess','terrain_ctrl_excess','terrain_min_plane_dist')})
+        return t,trace
+    step=jax.jit(one);reports=[]
+    for label,row in rows.items():
+        pdir=slot/label;pdir.mkdir()
+        rt.write(pdir/row['policy']['name'],payload[label])
+        norm,params=rt.load_recovery_parent(api,plan,row=row,slot=pdir)
+        for lane,s in enumerate(starts):
+            rec=[];finite=True
+            for tick in range(HUMANUP_R2_HORIZON):
+                s,z=step(s,norm,params.policy)
+                z={k:np.asarray(v) for k,v in z.items()}
+                rec.append(z)
+                finite=all(np.isfinite(v).all() for v in z.values())
+                if not finite or bool(z['done']):break
+            trace={k:np.stack([r[k] for r in rec]) for k in rec[0]}
+            # Nonfinite native failure is itself evidence; retain raw arrays.
+            buf=io.BytesIO();np.savez_compressed(buf,**trace)
+            receipt=rt.write(slot/f'p0_{label}_{lane}.npz',buf.getvalue())
+            z=rec[-1];coll=np.asarray(z['collision'],bool)
+            cause=dict(native=bool(z['fatal_native']),witness_invalid=bool(z['fatal_witness']),
+                       invalid=bool(z['fatal_invalid']),root_speed=bool(z['base_speed']>2.5),
+                       height=bool(z['pelvis_height']>1.2 or z['pelvis_height']<0),
+                       interleg_pairs=np.flatnonzero(coll).tolist())
+            # A native flag with no matching pair and finite state remains unexplained.
+            attributed=not cause['native'] or bool(coll.any()) or not finite
+            valid=finite and bool(np.all(trace['valid']==1)) and not bool(trace['unsupported_active'].any()) and attributed
+            report=dict(policy=label,pose=lane,controls=len(rec),done=bool(z['done']),cause=cause,
+                        valid=valid,trace=receipt,normalizer_count=row['normalizer_count'],
+                        stable_controls=int(np.sum(trace['humanup_stable']!=0)),
+                        interleg_contact=humanup_r2_contact_summary(trace,pairs) if finite else None)
+            reports.append(report);print('R2_P0',label,lane,len(rec),cause,flush=True)
+    rt.record(slot/'p0_report.json',reports)
+    return reports,initial
+
+
+def humanup_r2_reference(mj,m,initial,reference,slot,label):
+    """Native CPU MuJoCo reference-only tracking; no Actor, no reset midstream.
+    Record every substep's contact/limit gate; continue legacy interleg
+    terminal diagnostically, never waive it for a strict pass.
+    """
+    cm=ContactModel(mj,m)
+    names=[mj.mj_id2name(m,mj.mjtObj.mjOBJ_JOINT,int(j)) for j in m.actuator_trnid[:,0]]
+    tab=tr.humanup_reference_table(reference,'getup',names,cm.lo,cm.hi)
+    spec=tr.RecoverySpec()
+    rt.record(slot/f'p1_{label}_model.json',dict(joints=names,kp=m.actuator_gainprm[:,0].tolist(),
+        kd=(-m.actuator_biasprm[:,2]).tolist(),force_range=m.jnt_actfrcrange[1:].tolist(),
+        ctrl_range=m.actuator_ctrlrange.tolist(),reference_raw_excess_rad=tab['max_raw_excess_rad'],
+        reference_raw_excess_samples=tab['raw_excess_samples'],reference_ticks=tab['ticks'],
+        contact_columns=['control','substep','geom_a','geom_b','gap_m','efc_address','normal_n','tangent1_n','tangent2_n','torque0','torque1','torque2'],
+        substep_columns=['control','substep','joint_excess_rad','ctrl_excess_rad','force_excess_nm','ground_gap_m','interleg_gap_m','root_speed_mps','pelvis_height_m','left_foot_bw','right_foot_bw','left_shin_bw','right_shin_bw','other_bw'],
+        sim_dt=float(m.opt.timestep),contact_sampling='mj_forward after every integrated substep',head_frame_equivalence=False))
+    out=[]
+    for lane in range(4):
+        d=cm.data(*(initial[k][lane] for k in ('qpos','qvel','ctrl')))
+        mj.mj_forward(m,d)
+        rows=[];contacts=[];subtrace=[];valid=True;first_legacy=None;peak=dict(joint=0.,force=0.,ground=0.)
+        strict=True;controls=0;substeps=0
+        for tick in range(1,HUMANUP_R2_HORIZON+1):
+            target=tab['target'][min(tick,tab['ticks'])]
+            d.ctrl[:]=target
+            for sub in range(10):
+                mj.mj_step(m,d);substeps+=1
+                mj.mj_forward(m,d)
+                if not all(np.isfinite(v).all() for v in (d.qpos,d.qvel,d.ctrl,d.qfrc_actuator)) or any(w.number for w in d.warning):
+                    valid=False;break
+                g=cm.measure(d)
+                legacy=False
+                for ci in range(d.ncon):
+                    c=d.contact[ci];pair=tuple(sorted((int(c.geom1),int(c.geom2))))
+                    w=np.zeros(6)
+                    if c.efc_address>=0:mj.mj_contactForce(m,d,ci,w)
+                    contacts.append([tick,sub+1,*pair,float(c.dist),int(c.efc_address),*w])
+                    legacy|=pair in cm.forbidden and c.dist<0
+                if legacy and first_legacy is None:first_legacy=[tick,sub+1]
+                peak['joint']=max(peak['joint'],g['joint_excess'])
+                peak['force']=max(peak['force'],g['force_excess'])
+                peak['ground']=max(peak['ground'],-g['ground_gap'])
+                # Prior CP3 engineering tolerances, not a calibrated hardware criterion.
+                clean=(not legacy and g['forbidden_gap']>=0 and g['joint_excess']<=GATES['joint_rad']
+                       and g['ctrl_excess']<=GATES['joint_rad'] and g['force_excess']<=GATES['force_nm']
+                       and g['ground_gap']>=-GATES['contact_penetration_m'])
+                strict &= clean
+                subtrace.append([tick,sub+1,g['joint_excess'],g['ctrl_excess'],g['force_excess'],g['ground_gap'],
+                    g['forbidden_gap'],float(np.linalg.norm(d.qvel[:3])),float(d.qpos[2]),*g['loads']])
+                if np.linalg.norm(d.qvel[:3])>2.5 or not 0<=d.qpos[2]<=1.2:
+                    strict=False # diagnostic continuation, no safety claim
+                if not np.isfinite(g['loads']).all():valid=False;break
+            if not valid:break
+            controls=tick
+            loads=g['loads'];up=float(d.site_xmat[cm.site].reshape(3,3)[2,2])
+            # Match the existing recovery height/up/dwell plus measured bilateral loads.
+            stable=(d.qpos[2]>=spec.upright_height and up>=spec.upright_up
+                    and np.linalg.norm(d.qvel[:3])<=GATES['terminal_lin_mps']
+                    and np.linalg.norm(d.qvel[3:6])<=GATES['terminal_ang_radps']
+                    and np.all(loads[:2]>=GATES['foot_bw']) and sum(loads[:2])>=GATES['support_bw']
+                    and sum(loads[2:])<=GATES['other_bw'] and not g['other_active'])
+            score,_,error=tr.humanup_tracking_term(np,d.qpos[7:],tab['q'],tab['ids'],np.asarray(min(tick,tab['ticks'])))
+            # The geometry-center head proxy is not source head_link.
+            head=float(d.geom_xpos[m.geom('recovery_head').id,2])
+            rows.append(dict(qpos=g['qpos'],qvel=g['qvel'],ctrl=g['ctrl'],joint_torque=g['actuator'],
+                actuator_force=d.actuator_force.copy(),loads=loads,com=g['com'],up=up,
+                stable=stable,strict_prefix=strict,tracking_score=score,tracking_error2=error,
+                head_proxy=head,head_proxy_error=abs(head-tab['head'][min(tick,tab['ticks'])]),
+                ground_gap=g['ground_gap'],forbidden_gap=g['forbidden_gap'],joint_excess=g['joint_excess'],
+                force_excess=g['force_excess'],ctrl_excess=g['ctrl_excess']))
+        arrays={k:np.asarray([r[k] for r in rows]) for k in rows[0]} if rows else {}
+        arrays['contacts']=np.asarray(contacts,float).reshape(-1,12)
+        arrays['substeps']=np.asarray(subtrace,float).reshape(-1,14)
+        # store actual contacts, even when diagnostic stops; never assert finite PASS from absent rows.
+        buf=io.BytesIO();np.savez_compressed(buf,**arrays)
+        receipt=rt.write(slot/f'p1_{label}_{lane}.npz',buf.getvalue())
+        valid &= all(np.isfinite(v).all() for v in arrays.values())
+        stable_final=bool(controls==HUMANUP_R2_HORIZON and all(r['stable'] for r in rows[-spec.stable_ticks:]))
+        report=dict(pose=lane,controls=controls,substeps=substeps,valid=bool(valid),stable_final=stable_final,
+                    strict_pass=bool(valid and stable_final and strict),first_legacy_interleg=first_legacy,
+                    peak=peak,trace=receipt)
+        out.append(report);print('R2_P1',label,report,flush=True)
+    rt.record(slot/f'p1_{label}_report.json',out)
+    return out
+
+
+def humanup_r2(args,*,check=False):
+    from m463_push_ppo_train import ssrpc_bootstrap_identity
+    need(len(args)==(3 if check else 2),'R2_USAGE: ARCHIVE REFERENCE [DIGEST]')
+    old,rows,payload,bank,ref,bank_pin=humanup_r2_inputs(*args[:2])
+    need(rt.git('symbolic-ref','--short','HEAD')==rt.BRANCH and
+         rt.git('rev-parse','HEAD^')==HUMANUP_R2_PARENT and
+         not rt.git('status','--porcelain','--untracked-files=no'),'R2_SOURCE_TREE')
+    boot=ssrpc_bootstrap_identity(rt.ROOT)
+    need(boot==old['bootstrap'],'R2_BOOTSTRAP_DRIFT')
+    launcher=os.environ.get('IARL_HUMANUP_R2_LAUNCHER_SHA256','')
+    need(len(launcher)==64 and all(c in '0123456789abcdef' for c in launcher),'R2_LAUNCHER')
+    plan={k:old[k] for k in ('worker_jax_platforms','nvcc','brax_train_sha256','parent_config','parent_reward',
+        'reset_penetration_limit_m','cp3_pd','recovery_parent','recovery_check','progressive','redesign_gain','reference')}
+    plan.update(schema='IARL_HUMANUP_R2_P0_P1',source=rt.git('rev-parse','HEAD'),bootstrap=boot,
+        launcher_sha256=launcher,archive_sha256=HUMANUP_R2_SHA,bank=bank_pin,policies=rows,
+        seed=2601921,horizon=500,source_pd=HUMANUP_R2_PD,source_pd_blob=HUMANUP_PINS[
+        'simulation/legged_gym/legged_gym/envs/g1track/g1waist_track_config.py'],
+        p0_max_controls=6000,p1_max_controls=4000,max_physics_substeps=100000,
+        nominal_no_domain_randomization=True,p1_source_pd_conditional=True,
+        source_reference_ticks=400,optimizer_updates=0,training_authorized=False,
+        source_pins={f:rt.receipt(rt.ROOT/f) for f in ('research/active_recovery/stage_b_contact.py',
+            'research/active_recovery/terrain_runtime.py','research/active_recovery/terrain_recovery.py')},
+        proposed_ppo=dict(envs=8192,controls_per_lane_min=640,transitions_min=5242880,authorized=False))
+    digest=rt.sha(rt.canonical(plan))
+    print('IARL_HUMANUP_R2_PLAN_SHA256='+digest,flush=True)
+    print('IARL_HUMANUP_R2_SCOPE=6000_MJX_MAX_4000_CPU_MAX_ZERO_SGD',flush=True)
+    if not check:return
+    need(args[2]==digest,'R2_OWNER_DIGEST')
+    slot=rt.STORAGE/('iarl_humanup_r2_'+digest);slot.mkdir(mode=0o700)
+    rt.record(slot/'plan.json',plan);rt.record(slot/'worker.json',dict(digest=digest,training_authorized=False))
+    print('IARL_HUMANUP_R2_SLOT='+str(slot),flush=True)
+    api=rt.prepare_native(plan)
+    p0,initial=humanup_r2_p0(api,plan,slot,bank,ref,rows,payload)
+    mj,m=load_model(old,plan['cp3_pd'],apply_nvcc=False)
+    pd0=humanup_r2_reference(mj,m,initial,ref,slot,'CP3_PD')
+    pd1=None
+    if all(r['valid'] for r in pd0) and not all(r['strict_pass'] for r in pd0):
+        # New isolated model; preserve all CP3 physics, physical force limits and wrist PD.
+        mj,m=load_model(old,plan['cp3_pd'],apply_nvcc=False)
+        names=[mj.mj_id2name(m,mj.mjtObj.mjOBJ_JOINT,int(j)) for j in m.actuator_trnid[:,0]]
+        humanup_r2_apply_source_pd(m,names,plan['cp3_pd']['array_pins'])
+        pd1=humanup_r2_reference(mj,m,initial,ref,slot,'SOURCE_PD')
+    decision=humanup_r2_decision(p0,pd0,pd1)
+    rt.record(slot/'complete.json',dict(**decision,p0=p0,p1_cp3=pd0,p1_source_pd=pd1,
+        p0_controls=sum(r['controls'] for r in p0),p1_controls=sum(r['controls'] for r in pd0+(pd1 or [])),
+        p1_substeps=sum(r['substeps'] for r in pd0+(pd1 or [])),plan_sha256=digest))
+    print('IARL_HUMANUP_R2_STATUS='+decision['status'],flush=True)
+
 if __name__=='__main__':
-    if len(sys.argv)>1 and sys.argv[1] in ('--humanup-p1-plan','--humanup-p1-check'):humanup_p1(sys.argv[2:],check=sys.argv[1]=='--humanup-p1-check')
+    if len(sys.argv)>1 and sys.argv[1] in ('--humanup-r2-plan','--humanup-r2-check'):humanup_r2(sys.argv[2:],check=sys.argv[1]=='--humanup-r2-check')
+    elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-p1-plan','--humanup-p1-check'):humanup_p1(sys.argv[2:],check=sys.argv[1]=='--humanup-p1-check')
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-ppo-plan','--humanup-ppo-run','--humanup-ppo-resume-plan','--humanup-ppo-resume-run'):humanup_ppo(sys.argv[2:],run=sys.argv[1].endswith('-run'),resume='-resume-' in sys.argv[1])
     elif len(sys.argv)>1 and sys.argv[1]=='--humanup-reference':humanup_reference_export(sys.argv[2:])
     elif len(sys.argv)>1 and sys.argv[1]=='--humanup-p0':humanup_p0(sys.argv[2:])

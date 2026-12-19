@@ -942,4 +942,60 @@ class HumanUPReferenceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'HUMANUP_REFERENCE_TARGET_NAMES'):
             b.tr.humanup_reference_table(p,'getup',n[:-1],lo,hi)
 
+class HumanUPR2Test(unittest.TestCase):
+    def test_pd_exact_named_groups_and_unchanged_wrists(self):
+        names=list(b.tr.HUMANUP_JOINTS+b.tr.HUMANUP_WRISTS)[::-1]
+        m=SimpleNamespace(actuator_gainprm=np.ones((29,10))*75.,
+                          actuator_biasprm=np.ones((29,10))*-2.,
+                          actuator_forcerange=np.ones((29,2))*80.)
+        initial=m.actuator_forcerange.copy()
+        b.humanup_r2_apply_source_pd(m,names,vars(m))
+        for n,kp,kd in [('left_hip_pitch_joint',200,5),('right_hip_roll_joint',150,5),
+                        ('left_ankle_roll_joint',20,4),('waist_roll_joint',200,5),
+                        ('right_elbow_joint',40,10)]:
+            i=names.index(n);self.assertEqual(m.actuator_gainprm[i,0],kp)
+            np.testing.assert_array_equal(m.actuator_biasprm[i,1:3],[-kp,-kd])
+        for n in b.tr.HUMANUP_WRISTS:
+            self.assertEqual(m.actuator_gainprm[names.index(n),0],75.)
+        np.testing.assert_array_equal(m.actuator_forcerange,initial)
+        with self.assertRaises(RuntimeError):b.humanup_r2_gain_pairs(names[:-1])
+
+    def test_decision_conditional_and_no_training(self):
+        p0=[dict(valid=True)]*12
+        good=[dict(strict_pass=True,stable_final=True,valid=True)]*4
+        bad=[dict(strict_pass=False,stable_final=False,valid=True)]*4
+        stand=[dict(strict_pass=False,stable_final=True,valid=True)]*4
+        for a,c,label in [(good,None,'REVIEW_SOURCE_FIDELITY_CP3_PD'),
+                          (bad,good,'REVIEW_ISOLATED_SOURCE_PD_AND_SOURCE_FIDELITY'),
+                          (bad,stand,'HOLD_MIXED_OR_GUARD_FAILURE_REVIEW_CONTACT_SEVERITY'),
+                          (bad,bad,'REVIEW_HUMANUP_STAGE_I_DISCOVERY_ON_G1')]:
+            r=b.humanup_r2_decision(p0,a,c);self.assertEqual(r['status'],label)
+            self.assertFalse(r['training_authorized']);self.assertEqual(r['optimizer_updates'],0)
+        self.assertEqual(b.humanup_r2_decision([dict(valid=False)]*12,bad,bad)['status'],'HOLD_TECHNICAL_EVIDENCE')
+        with self.assertRaises(RuntimeError):b.humanup_r2_decision(p0,good,good)
+
+    def test_pair_attribution_counts_dwell_and_load(self):
+        t=dict(geom=np.array([[[3,2],[2,3]],[[2,3],[4,5]],[[2,3],[-1,-1]]]),
+               geom_valid=np.array([[1,1],[1,1],[1,0]],bool),
+               dist=np.array([[-.001,-.002],[-.003,-.004],[.001,0.]]),
+               contact_normal=np.array([[2.,3.],[4.,7.],[0.,0.]]))
+        r=b.humanup_r2_contact_summary(t,[(2,3),(4,5),(6,7)])
+        self.assertEqual(r[0]['longest_negative_gap_controls'],2)
+        self.assertEqual(r[0]['peak_pair_normal_n'],5.)
+        self.assertEqual(r[0]['min_signed_gap_m'],-.003)
+        self.assertFalse(r[0]['terminal_negative_gap'])
+        self.assertIsNone(r[2]['min_signed_gap_m'])
+
+    @unittest.skipUnless(os.environ.get('HUMANUP_R2_TEST_ARCHIVE'),'owner archive not supplied')
+    def test_exact_r2_archive_and_reference_tamper(self):
+        archive=Path(os.environ['HUMANUP_R2_TEST_ARCHIVE'])
+        ref=Path(os.environ['HUMANUP_R2_TEST_REFERENCE'])
+        old,rows,payload,bank,_,_=b.humanup_r2_inputs(archive,ref)
+        self.assertEqual(set(rows),set(b.HUMANUP_R2_POLICIES))
+        self.assertEqual(bank['qpos'].shape,(4,36))
+        self.assertNotEqual(payload['parent_CP3'],payload['HumanUP_CP6'])
+        with tempfile.TemporaryDirectory() as tmp:
+            tampered=Path(tmp)/'ref.json';tampered.write_bytes(ref.read_bytes()+b' ')
+            with self.assertRaises(RuntimeError):b.humanup_r2_inputs(archive,tampered)
+
 if __name__=='__main__':unittest.main()
