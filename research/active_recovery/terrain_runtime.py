@@ -4130,6 +4130,11 @@ HUMANUP_M1_P3_PROBE_HORIZON=64
 HUMANUP_M1_P3_SEVERE_FATAL_RATE=.15
 HUMANUP_M1_P3_SEVERE_CONSECUTIVE=4
 HUMANUP_M1_P3_SEVERE_MIN_UNROLL=5
+HUMANUP_M1_P3_SEVERE_BILAT_DWELL=5
+HUMANUP_M1_P3_SEVERE_SINGLE_FOOT=.01
+HUMANUP_M1_P3_ADMIT_FALLEN_FATAL=.10
+HUMANUP_M1_P3_ADMIT_STANDING_FATAL=.07
+HUMANUP_M1_P3_ADMIT_STANDING_BILAT=.50
 
 
 def humanup_m1_p3_bounds(xp,limits,default=tr.HUMANUP_M1_DEFAULT):
@@ -4170,16 +4175,40 @@ def humanup_m1_p3_transform(xp,z,c,lo,hi,*,arm):
     raise ValueError(f'M1_P3_ARM:{arm}')
 
 
-def humanup_m1_p3_partial_init(jax,jp,cp4_params,key):
+def humanup_m1_p3_prior_condition(xp,raw_obs,anchor):
+    """Observable posture conditioning for corrected P3 direct-Gaussian B (CP4 fallen prior + full residual):
+    b = clip((up - 0.65) / 0.25, 0, 1); center = 0.9*(1 - b)*R43_anchor (NO interior margin clipping);
+    sigma_scale = (1 - b)*0.15 + b*0.25. At b=0 & zero residual, effective mean == 0.9*anchor + 0.1*CP4_head(h);
+    at b=1 & zero residual, effective mean == 0 (q_default). Observable posture only; no hidden stratum ID.
+    """
+    if raw_obs.shape[-1]!=868 or anchor.shape!=(23,):raise ValueError('M1_CONDITION_ABI')
+    up=xp.cos(raw_obs[...,3])*xp.cos(raw_obs[...,4])
+    b=xp.clip((up-.65)/.25,0.,1.)[...,None]
+    center=.9*(1.-b)*anchor
+    sigma_scale=(1.-b)*HUMANUP_M1_P3_FALLEN_STD+b*HUMANUP_M1_P3_STANDING_STD
+    return b,center,sigma_scale
+
+
+def humanup_m1_p3_extract_cp4_head(jp,cp4_params):
+    """Extract frozen CP4 actor output head constants (outside Adam trainable ownership)."""
+    h=cp4_params['actor'][3]
+    return dict(w=jp.asarray(h['w'],jp.float32),b=jp.asarray(h['b'],jp.float32))
+
+
+def humanup_m1_p3_partial_init(jax,jp,cp4_params,key,*,zero_head=False):
     """Partial warm-start from P1 CP4: copy priv, history, and actor trunk (:3);
-    freshly initialize small-residual actor output head, critic, and trainable std=1.
+    freshly initialize residual actor output head (exact zeros when zero_head=True,
+    or small uniform +-1e-3 for legacy P3), fresh critic, and trainable std=1.
     """
     fresh=humanup_m1_rma_init(jax,jp,key)
-    k_head,_=jax.random.split(key)
-    head=dict(
-        w=jax.random.uniform(k_head,(128,23),minval=-HUMANUP_M1_P3_HEAD_BOUND,
-            maxval=HUMANUP_M1_P3_HEAD_BOUND,dtype=jp.float32),
-        b=jp.zeros((23,),jp.float32))
+    if zero_head:
+        head=dict(w=jp.zeros((128,23),jp.float32),b=jp.zeros((23,),jp.float32))
+    else:
+        k_head,_=jax.random.split(key)
+        head=dict(
+            w=jax.random.uniform(k_head,(128,23),minval=-HUMANUP_M1_P3_HEAD_BOUND,
+                maxval=HUMANUP_M1_P3_HEAD_BOUND,dtype=jp.float32),
+            b=jp.zeros((23,),jp.float32))
     copy_tree=lambda t:jax.tree_util.tree_map(lambda x:jp.asarray(x,jp.float32),t)
     actor=tuple(copy_tree(cp4_params['actor'][:3]))+(head,)
     return dict(priv=copy_tree(cp4_params['priv']),history=copy_tree(cp4_params['history']),
@@ -4288,23 +4317,31 @@ def humanup_m1_condition_decoupled(xp,raw_obs,anchor,fallen_std_scale,standing_s
     return (1.-alpha_mean)*anchor,alpha_mean,alpha_std
 
 
-def humanup_m1_rma_losses(jax,jp,params,batch,counter):
+def humanup_m1_rma_losses(jax,jp,params,batch,counter,*,prior_head=None):
     """Source PPORMA clipped surrogate/value/entropy/priv loss and separate
     history DAgger loss. Supports P1 (condition_alpha), P2 (condition_alpha_mean/std),
-    and P3 latent-z (full learnable mean residual + condition_sigma_scale).
+    P3 latent-z (full learnable mean residual + condition_sigma_scale), and
+    corrected P3 B-direct (prior_head + condition_b + full 1:1 residual).
     """
-    mean,value,priv,hist=humanup_m1_rma_apply(jax,jp,params,batch['obs'])
     std=params['std']
-    if 'latent_z' in batch:
+    if prior_head is not None and 'latent_z' in batch and 'condition_b' in batch:
+        res,old_out,value,priv,hist=humanup_m1_rma_apply_prior(
+            jax,jp,params,batch['obs'],jp.asarray(False),prior_head)
+        mean=(1.-batch['condition_b'])*.1*old_out+res
         std=batch['condition_sigma_scale']*std
         sample=batch['latent_z']
     else:
-        if 'condition_bias' in batch:
-            alpha_m=batch['condition_alpha_mean'] if 'condition_alpha_mean' in batch else batch['condition_alpha']
-            alpha_s=batch['condition_alpha_std'] if 'condition_alpha_std' in batch else alpha_m
-            mean=batch['condition_bias']+alpha_m*mean
-            std=alpha_s*std
-        sample=batch['raw']
+        mean,value,priv,hist=humanup_m1_rma_apply(jax,jp,params,batch['obs'])
+        if 'latent_z' in batch:
+            std=batch['condition_sigma_scale']*std
+            sample=batch['latent_z']
+        else:
+            if 'condition_bias' in batch:
+                alpha_m=batch['condition_alpha_mean'] if 'condition_alpha_mean' in batch else batch['condition_alpha']
+                alpha_s=batch['condition_alpha_std'] if 'condition_alpha_std' in batch else alpha_m
+                mean=batch['condition_bias']+alpha_m*mean
+                std=alpha_s*std
+            sample=batch['raw']
     logp,entropy=humanup_m1_gaussian(jp,mean,std,sample)
     ratio=jp.exp(logp-batch['logp'])
     surrogate=jp.maximum(-batch['adv']*ratio,-batch['adv']*jp.clip(ratio,.8,1.2))
@@ -4550,6 +4587,32 @@ def humanup_m1_rma_apply_flag(jax,jp,params,obs,use_history):
     return mean,value,priv,hist
 
 
+def humanup_m1_rma_apply_prior(jax,jp,params,obs,use_history,old_head):
+    """Single-pass RMA actor sharing 128D trunk activation h(obs, actor_mode) between
+    trainable residual head params['actor'][3] and frozen CP4 readout old_head.
+    Gradients flow cleanly through trainable trunk h and residual head; old_head is constant.
+    """
+    if obs.ndim!=2 or obs.shape[1]!=868:raise ValueError('M1_RMA_OBS')
+    def linear(x,l):return x@l['w']+l['b']
+    def mlp(x,ls,final_elu=False):
+        for i,l in enumerate(ls):
+            x=linear(x,l)
+            if i<len(ls)-1 or final_elu:x=jax.nn.elu(x)
+        return x
+    priv=mlp(obs[:,74:128],params['priv'],True)
+    hs=params['history'];hist=jax.nn.elu(linear(obs[:,128:].reshape(-1,10,74),hs[0]))
+    for l,stride in zip(hs[1:3],(2,1)):
+        hist=jax.nn.elu(jax.lax.conv_general_dilated(hist,l['w'],(stride,),'VALID',
+            dimension_numbers=('NWC','WIO','NWC'))+l['b'])
+    hist=jax.nn.elu(linear(hist.transpose(0,2,1).reshape(-1,30),hs[3]))
+    latent=jp.where(use_history,hist,priv)
+    h=mlp(jp.concatenate((obs[:,:74],latent),axis=1),params['actor'][:3],True)
+    residual=linear(h,params['actor'][3])
+    old_out=linear(h,old_head)
+    value=mlp(obs,params['critic'])[:,0]
+    return residual,old_out,value,priv,hist
+
+
 def humanup_m1_adam_init(jax,jp,params,groups,lr):
     """Pure-JAX Adam state owning strictly the declared parameter groups."""
     zero=lambda tree:jax.tree_util.tree_map(lambda x:jp.zeros_like(x),tree)
@@ -4592,7 +4655,7 @@ def humanup_m1_adaptive_lr(xp,lr,kl_mean,desired_kl=HUMANUP_M1_PPO_KL_TARGET):
 
 
 def humanup_m1_rma_minibatch_grad(jax,jp,params,flat_batch,indices,counter,*,mode='ppo',
-        microbatches=HUMANUP_M1_PPO_MICROBATCHES):
+        microbatches=HUMANUP_M1_PPO_MICROBATCHES,prior_head=None):
     """Exact minibatch loss/parts/grad via microbatch gradient accumulation (zero approximation).
     Cuts peak activation VRAM by `microbatches` while matching full-minibatch mean/KL/grad.
     """
@@ -4601,7 +4664,10 @@ def humanup_m1_rma_minibatch_grad(jax,jp,params,flat_batch,indices,counter,*,mod
     chunks=indices.reshape(microbatches,-1)
     def one_micro(p,idx):
         sub={k:v[idx] for k,v in flat_batch.items()}
-        loss,hist_loss,parts=humanup_m1_rma_losses(jax,jp,p,sub,counter)
+        if prior_head is not None:
+            loss,hist_loss,parts=humanup_m1_rma_losses(jax,jp,p,sub,counter,prior_head=prior_head)
+        else:
+            loss,hist_loss,parts=humanup_m1_rma_losses(jax,jp,p,sub,counter)
         return (loss if mode=='ppo' else hist_loss),parts
     val_and_grad=jax.value_and_grad(one_micro,has_aux=True)
     zero_g=jax.tree_util.tree_map(lambda x:jp.zeros_like(x),params)
@@ -4623,7 +4689,7 @@ def humanup_m1_rma_minibatch_grad(jax,jp,params,flat_batch,indices,counter,*,mod
 def humanup_m1_ppo_update(jax,jp,params,ppo_opt,flat_batch,key,counter,*,
         epochs=HUMANUP_M1_PPO_EPOCHS,minibatches=HUMANUP_M1_PPO_MINIBATCHES,
         microbatches=HUMANUP_M1_PPO_MICROBATCHES,desired_kl=HUMANUP_M1_PPO_KL_TARGET,
-        max_grad_norm=HUMANUP_M1_PPO_MAX_GRAD_NORM):
+        max_grad_norm=HUMANUP_M1_PPO_MAX_GRAD_NORM,prior_head=None):
     """Exact upstream PPORMA.update(): 5 epochs x 4 minibatches, adaptive KL LR,
     privileged actor/critic/priv/std Adam, counter += 1 once per iteration.
     """
@@ -4635,8 +4701,9 @@ def humanup_m1_ppo_update(jax,jp,params,ppo_opt,flat_batch,key,counter,*,
     z0=jp.asarray(0.,jp.float32)
     def mb_step(carry,idx):
         p,opt=carry
-        loss,parts,grads=humanup_m1_rma_minibatch_grad(
-            jax,jp,p,flat_batch,idx,counter,mode='ppo',microbatches=microbatches)
+        kw=dict(mode='ppo',microbatches=microbatches)
+        if prior_head is not None:kw['prior_head']=prior_head
+        loss,parts,grads=humanup_m1_rma_minibatch_grad(jax,jp,p,flat_batch,idx,counter,**kw)
         new_lr=humanup_m1_adaptive_lr(jp,opt['lr'],parts['kl'],desired_kl)
         p2,opt2,gnorm=humanup_m1_adam_step(
             jax,jp,p,grads,opt,HUMANUP_M1_PPO_GROUPS,max_grad_norm=max_grad_norm,lr=new_lr)
@@ -4661,7 +4728,8 @@ def humanup_m1_ppo_update(jax,jp,params,ppo_opt,flat_batch,key,counter,*,
 
 def humanup_m1_dagger_update(jax,jp,params,hist_opt,flat_batch,key,counter,*,
         epochs=HUMANUP_M1_PPO_EPOCHS,minibatches=HUMANUP_M1_PPO_MINIBATCHES,
-        microbatches=HUMANUP_M1_PPO_MICROBATCHES,max_grad_norm=HUMANUP_M1_PPO_MAX_GRAD_NORM):
+        microbatches=HUMANUP_M1_PPO_MICROBATCHES,max_grad_norm=HUMANUP_M1_PPO_MAX_GRAD_NORM,
+        prior_head=None):
     """Exact upstream PPORMA.update_dagger(): 5 epochs x 4 minibatches, history encoder only,
     fixed initial LR, counter += 1 once per DAgger iteration.
     """
@@ -4670,8 +4738,9 @@ def humanup_m1_dagger_update(jax,jp,params,hist_opt,flat_batch,key,counter,*,
     perm=jax.random.permutation(key,n).reshape(minibatches,-1)
     def mb_step(carry,idx):
         p,opt=carry
-        loss,parts,grads=humanup_m1_rma_minibatch_grad(
-            jax,jp,p,flat_batch,idx,counter,mode='history',microbatches=microbatches)
+        kw=dict(mode='history',microbatches=microbatches)
+        if prior_head is not None:kw['prior_head']=prior_head
+        loss,parts,grads=humanup_m1_rma_minibatch_grad(jax,jp,p,flat_batch,idx,counter,**kw)
         p2,opt2,gnorm=humanup_m1_adam_step(
             jax,jp,p,grads,opt,HUMANUP_M1_HIST_GROUPS,max_grad_norm=max_grad_norm)
         return (p2,opt2),(loss,gnorm)
@@ -4702,14 +4771,16 @@ def humanup_m1_merge_two_templates(jax,jp,fallen_tpl,standing_tpl,delivered,done
 
 def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,gates,*,
         num_envs=HUMANUP_M1_PPO_ENVS,rollout_len=HUMANUP_M1_PPO_ROLLOUT,decoupled=False,
-        p3_arm=None,limits=None):
+        p3_arm=None,limits=None,prior_head=None):
     """Build one JIT-scanned continuous collector for 8192x32 PPORMA.
     No blanket unroll-boundary reset; per-lane reset on done only; no duplicate raw_obs storage;
     stratum-split streaming telemetry and fail-closed technical fault detection.
-    Supports P1 (default), P2 (decoupled=True), and P3 latent-z (p3_arm in ('B','C')).
+    Supports P1 (default), P2 (decoupled=True), legacy P3 (p3_arm in ('B','C')),
+    and corrected P3 B-direct (p3_arm=='B', prior_head!=None).
     """
     if p3_arm is not None and p3_arm not in ('B','C'):raise ValueError(f'M1_P3_ARM:{p3_arm}')
-    if p3_arm is not None and limits is None:raise ValueError('M1_P3_LIMITS_REQUIRED')
+    if prior_head is not None and p3_arm!='B':raise ValueError('M1_P3_PRIOR_HEAD_REQUIRES_B')
+    if p3_arm is not None and prior_head is None and limits is None:raise ValueError('M1_P3_LIMITS_REQUIRED')
     anchor_a=jp.asarray(anchor,jp.float32)
     lane_ids=jp.arange(num_envs,dtype=jp.int32)
     force_cap=jp.asarray(gates['force_nm'],jp.float32)
@@ -4719,7 +4790,7 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
     has_cap_vec='cap_vec' in gates
     cap_vec=jp.asarray(gates['cap_vec'],jp.float32) if has_cap_vec else None
     rich_telem=bool(decoupled or (p3_arm is not None))
-    if p3_arm is not None:
+    if p3_arm is not None and prior_head is None:
         lo_b,hi_b,lo_in,hi_in,_=humanup_m1_p3_bounds(jp,limits)
     else:
         lo_b=hi_b=lo_in=hi_in=None
@@ -4730,10 +4801,24 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
             pre_index=env_s.info['m1_index']
             pre_fallen=pre_index<4
             pre_stand=~pre_fallen
-            s_mean,value,_,_=humanup_m1_rma_apply_flag(jax,jp,params,obs_n,use_history)
+            if prior_head is not None:
+                s_mean,old_out,value,_,_=humanup_m1_rma_apply_prior(jax,jp,params,obs_n,use_history,prior_head)
+            else:
+                s_mean,value,_,_=humanup_m1_rma_apply_flag(jax,jp,params,obs_n,use_history)
+                old_out=None
             key,k_act,k_rst=jax.random.split(key,3)
             eps=jax.random.normal(k_act,s_mean.shape,dtype=jp.float32)
-            if p3_arm is not None:
+            if prior_head is not None:
+                b_cond,c_ctr,alpha_s=humanup_m1_p3_prior_condition(jp,raw_obs,anchor_a)
+                alpha_m=jp.ones_like(alpha_s)
+                mean=(1.-b_cond)*.1*old_out+s_mean
+                std=alpha_s*jp.broadcast_to(params['std'],mean.shape)
+                z_sample=mean+std*eps
+                logp,_=humanup_m1_gaussian(jp,mean,std,z_sample)
+                a_env=c_ctr+z_sample
+                act_spread_lane=jp.sqrt(jp.mean((a_env-c_ctr)**2,axis=-1))
+            elif p3_arm is not None:
+                b_cond=None
                 c_ctr,alpha_s=humanup_m1_p3_condition(jp,raw_obs,anchor_a,lo_in,hi_in)
                 alpha_m=jp.ones_like(alpha_s)
                 mean=s_mean
@@ -4743,6 +4828,7 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                 a_env=humanup_m1_p3_transform(jp,z_sample,c_ctr,lo_b,hi_b,arm=p3_arm)
                 act_spread_lane=jp.sqrt(jp.mean((a_env-c_ctr)**2,axis=-1))
             else:
+                b_cond=None
                 if decoupled:
                     bias,alpha_m,alpha_s=humanup_m1_condition_decoupled(jp,raw_obs,anchor_a,f_std_scale,s_std_scale)
                 else:
@@ -4791,7 +4877,10 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
             next_env=next_env.replace(info={**next_env.info,'m1_index':next_idx})
             nm2,nv2,nc2=tr.humanup_m1_moments(jp,nm,nv,nc,next_env.obs)
             next_obs_n=tr.humanup_m1_normalize(jp,next_env.obs,nm2,nv2)
-            _,next_val,_,_=humanup_m1_rma_apply_flag(jax,jp,params,next_obs_n,use_history)
+            if prior_head is not None:
+                _,_,next_val,_,_=humanup_m1_rma_apply_prior(jax,jp,params,next_obs_n,use_history,prior_head)
+            else:
+                _,next_val,_,_=humanup_m1_rma_apply_flag(jax,jp,params,next_obs_n,use_history)
             next_val=jp.where(done_b,jp.asarray(0.,jp.float32),next_val)
             ep_ticks2=jp.where(done_b,jp.asarray(0,jp.int32),next_ticks)
             # Stratum-split compact telemetry (computed on device, zero full-state dump).
@@ -4872,7 +4961,12 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                         nf_other_c_sum=jp.sum((nf&other_c).astype(jp.float32)),
                         max_bilat_dwell=jp.max(jp.where(m,bilat_run_cur,0)))
                 return out
-            if p3_arm is not None:
+            if prior_head is not None:
+                step_out=dict(obs=obs_n,latent_z=z_sample,condition_b=b_cond,condition_sigma_scale=alpha_s,
+                    mean=mean,std=std,logp=logp,value=value,next_value=next_val,
+                    reward=delivered.reward,done=delivered.done,timeout=delivered.info['truncation'],
+                    fallen_mask=pre_fallen)
+            elif p3_arm is not None:
                 step_out=dict(obs=obs_n,latent_z=z_sample,condition_sigma_scale=alpha_s,
                     mean=mean,std=std,logp=logp,value=value,next_value=next_val,
                     reward=delivered.reward,done=delivered.done,timeout=delivered.info['truncation'],
@@ -4909,7 +5003,7 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
 
 def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params,norm_mean,norm_var,
         gates,*,horizon=HUMANUP_M1_TIMEOUT,num_stochastic=16,seed=HUMANUP_M1_SEED+99,
-        fallen_std_scale=None,standing_std_scale=None,p3_arm=None,limits=None,capture_traces=False):
+        fallen_std_scale=None,standing_std_scale=None,p3_arm=None,limits=None,prior_head=None,capture_traces=False):
     """Independent post-pilot evaluation: deterministic mean + stochastic K=16 on both
     fallen and standing resets, for BOTH privileged and history actors.
     Zero optimizer, zero hold-action, zero reset assistance, no AutoReset.
@@ -4918,7 +5012,8 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
     """
     import numpy as np
     if p3_arm is not None and p3_arm not in ('B','C'):raise ValueError(f'M1_P3_ARM:{p3_arm}')
-    if p3_arm is not None and limits is None:raise ValueError('M1_P3_LIMITS_REQUIRED')
+    if prior_head is not None and p3_arm!='B':raise ValueError('M1_P3_PRIOR_HEAD_REQUIRES_B')
+    if p3_arm is not None and prior_head is None and limits is None:raise ValueError('M1_P3_LIMITS_REQUIRED')
     anchor_a=jp.asarray(anchor,jp.float32)
     nm=jp.asarray(norm_mean,jp.float32);nv=jp.asarray(norm_var,jp.float32)
     force_cap=jp.asarray(gates['force_nm'],jp.float32)
@@ -4928,7 +5023,7 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
     use_decoupled=(fallen_std_scale is not None) and (p3_arm is None)
     f_s=jp.asarray(float(fallen_std_scale),jp.float32) if use_decoupled else jp.asarray(.10,jp.float32)
     s_s=jp.asarray(float(HUMANUP_M1_P2_STANDING_STD_SCALE if standing_std_scale is None else standing_std_scale),jp.float32)
-    if p3_arm is not None:
+    if p3_arm is not None and prior_head is None:
         lo_b,hi_b,lo_in,hi_in,_=humanup_m1_p3_bounds(jp,limits)
     else:
         lo_b=hi_b=lo_in=hi_in=None
@@ -4946,11 +5041,21 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
         def body(carry,_):
             s,k=carry
             obs_n=tr.humanup_m1_normalize(jp,s.obs,nm,nv)
-            s_mean,_,_,_=humanup_m1_rma_apply_flag(jax,jp,params,obs_n,use_history)
+            if prior_head is not None:
+                s_mean,old_out,_,_,_=humanup_m1_rma_apply_prior(jax,jp,params,obs_n,use_history,prior_head)
+            else:
+                s_mean,_,_,_=humanup_m1_rma_apply_flag(jax,jp,params,obs_n,use_history)
+                old_out=None
             k,sk=jax.random.split(k)
             eps=jp.where(is_det[:,None],jp.asarray(0.,jp.float32),
                          jax.random.normal(sk,s_mean.shape,dtype=jp.float32))
-            if p3_arm is not None:
+            if prior_head is not None:
+                b_cond,c_ctr,alpha_s=humanup_m1_p3_prior_condition(jp,s.obs,anchor_a)
+                mu_z=(1.-b_cond)*.1*old_out+s_mean
+                std=alpha_s*jp.broadcast_to(params['std'],mu_z.shape)
+                z_sample=mu_z+std*eps
+                a_env=c_ctr+z_sample
+            elif p3_arm is not None:
                 c_ctr,alpha_s=humanup_m1_p3_condition(jp,s.obs,anchor_a,lo_in,hi_in)
                 std=alpha_s*jp.broadcast_to(params['std'],s_mean.shape)
                 z_sample=s_mean+std*eps
@@ -5120,14 +5225,19 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
 
 def humanup_m1_p3_probe(jax,jp,task,fallen_tpl,standing_tpl,anchor,limits,gates,cp4_params,init_params,
         norm_mean,norm_var,*,n_fallen=HUMANUP_M1_P3_PROBE_FALLEN,n_standing=HUMANUP_M1_P3_PROBE_STANDING,
-        horizon=HUMANUP_M1_P3_PROBE_HORIZON,seed=HUMANUP_M1_SEED+310,joints=None):
-    """Matched CRN development probe comparing A (CP4 P2-phase control), B (direct Gaussian),
-    and C (feasibility-aware monotone latent Gaussian) on identical 64 fallen + 16 standing lanes x 64 controls.
-    Zero optimizer updates; lane-local reset on done preserves per-lane stratum; exports compact sample traces.
+        horizon=HUMANUP_M1_P3_PROBE_HORIZON,seed=HUMANUP_M1_SEED+310,joints=None,prior_head=None,arms=None):
+    """Matched CRN development probe on 64 fallen + 16 standing lanes x 64 controls.
+    Default arms=('A','B','C') preserves legacy 3-arm audit; revised P3 runs arms=('B_prior',)
+    only (5,120 controls, exact CRN seed 2602233) without re-running A or C.
+    Zero optimizer updates; lane-local reset on done preserves per-lane stratum; exports sample traces
+    and per-joint actual joint-limit fault counts.
     """
     import numpy as np
+    run_arms=tuple(('A','B','C') if arms is None else arms)
+    if 'B_prior' in run_arms and prior_head is None:raise ValueError('M1_P3_PROBE_PRIOR_HEAD_REQUIRED')
     n_lanes=n_fallen+n_standing
     anchor_a=jp.asarray(anchor,jp.float32)
+    lim_a=jp.asarray(limits,jp.float32)
     nm=jp.asarray(norm_mean,jp.float32);nv=jp.asarray(norm_var,jp.float32)
     lo_b,hi_b,lo_in,hi_in,_=humanup_m1_p3_bounds(jp,limits)
     force_cap=jp.asarray(gates['force_nm'],jp.float32)
@@ -5137,7 +5247,7 @@ def humanup_m1_p3_probe(jax,jp,task,fallen_tpl,standing_tpl,anchor,limits,gates,
     has_cap_vec='cap_vec' in gates
     cap_vec=jp.asarray(gates['cap_vec'],jp.float32) if has_cap_vec else None
     is_stand=jp.arange(n_lanes)>=n_fallen
-    # Shared common random numbers (horizon, n_lanes, 23) across all 3 arms!
+    # Shared common random numbers (horizon, n_lanes, 23) matching historical seed 2602233!
     eps_grid=jax.random.normal(jax.random.PRNGKey(seed),(horizon,n_lanes,23),dtype=jp.float32)
     init_env=jax.tree_util.tree_map(
         lambda f,s:jp.where(is_stand.reshape((n_lanes,)+(1,)*f.ndim),
@@ -5152,21 +5262,29 @@ def humanup_m1_p3_probe(jax,jp,task,fallen_tpl,standing_tpl,anchor,limits,gates,
             def step_fn(carry,eps_t):
                 env_s,ep_ticks,bilat_run=carry
                 obs_n=tr.humanup_m1_normalize(jp,env_s.obs,nm,nv)
-                # Privileged actor used across all 3 matched probe arms (exact A/B/C comparison).
-                s_mean,_,_,_=humanup_m1_rma_apply_flag(jax,jp,params,obs_n,jp.asarray(False))
-                if arm=='A':
-                    bias,am,astd=humanup_m1_condition_decoupled(jp,env_s.obs,anchor_a,
-                        HUMANUP_M1_P3_FALLEN_STD,HUMANUP_M1_P3_STANDING_STD)
-                    z_mean=bias+am*s_mean
+                # Privileged actor used across matched probe (exact historical CRN comparison).
+                if arm=='B_prior':
+                    s_mean,old_out,_,_,_=humanup_m1_rma_apply_prior(jax,jp,params,obs_n,jp.asarray(False),prior_head)
+                    b_cond,c_ref,astd=humanup_m1_p3_prior_condition(jp,env_s.obs,anchor_a)
+                    z_mean=(1.-b_cond)*.1*old_out+s_mean
                     z_std=astd*jp.broadcast_to(params['std'],z_mean.shape)
                     z_sample=z_mean+z_std*eps_t
-                    a_env=z_sample
-                    c_ref=z_mean
+                    a_env=c_ref+z_sample
                 else:
-                    c_ref,astd=humanup_m1_p3_condition(jp,env_s.obs,anchor_a,lo_in,hi_in)
-                    z_std=astd*jp.broadcast_to(params['std'],s_mean.shape)
-                    z_sample=s_mean+z_std*eps_t
-                    a_env=humanup_m1_p3_transform(jp,z_sample,c_ref,lo_b,hi_b,arm=arm)
+                    s_mean,_,_,_=humanup_m1_rma_apply_flag(jax,jp,params,obs_n,jp.asarray(False))
+                    if arm=='A':
+                        bias,am,astd=humanup_m1_condition_decoupled(jp,env_s.obs,anchor_a,
+                            HUMANUP_M1_P3_FALLEN_STD,HUMANUP_M1_P3_STANDING_STD)
+                        z_mean=bias+am*s_mean
+                        z_std=astd*jp.broadcast_to(params['std'],z_mean.shape)
+                        z_sample=z_mean+z_std*eps_t
+                        a_env=z_sample
+                        c_ref=z_mean
+                    else:
+                        c_ref,astd=humanup_m1_p3_condition(jp,env_s.obs,anchor_a,lo_in,hi_in)
+                        z_std=astd*jp.broadcast_to(params['std'],s_mean.shape)
+                        z_sample=s_mean+z_std*eps_t
+                        a_env=humanup_m1_p3_transform(jp,z_sample,c_ref,lo_b,hi_b,arm=arm)
                 delivered=task.step(env_s,a_env)
                 w=delivered.info['m1_witness']
                 substeps=delivered.info['m1_substeps']
@@ -5204,8 +5322,12 @@ def humanup_m1_p3_probe(jax,jp,task,fallen_tpl,standing_tpl,anchor,limits,gates,
                 tau=delivered.info.get('m1_last_torque',jp.zeros((n_lanes,23),jp.float32))
                 tau_sat=(jp.mean((jp.abs(tau)>=.99*cap_vec).astype(jp.float32),axis=-1)
                     if has_cap_vec else jp.zeros((n_lanes,),jp.float32))
+                q_j=delivered.data.qpos[:,7:]
+                j_exc=jp.maximum(jp.maximum(lim_a[:,0]-q_j,q_j-lim_a[:,1]),0.)
+                j_fault_vec=(j_exc>joint_cap).astype(jp.float32)
                 out=dict(technical=technical,done=done_b,fatal=fatal_b,timeout=timeout_b,
-                    joint_fault=w['joint_excess']>joint_cap,pen_fault=w['ground_gap']<pen_cap,
+                    joint_fault=w['joint_excess']>joint_cap,joint_fault_vec=j_fault_vec,
+                    pen_fault=w['ground_gap']<pen_cap,
                     guard_fault=w['guard_gap']<guard_cap,env_fault=envp,substeps=substeps,
                     ep_tick=next_ticks,reward=delivered.reward,
                     root_z=w['root_height'],head_z=w['head'][:,1],up=w['up'],
@@ -5227,7 +5349,8 @@ def humanup_m1_p3_probe(jax,jp,task,fallen_tpl,standing_tpl,anchor,limits,gates,
         return jax.jit(run)
 
     arm_reports={};sample_traces={}
-    for arm,p_arm in (('A',cp4_params),('B',init_params),('C',init_params)):
+    for arm in run_arms:
+        p_arm=cp4_params if arm=='A' else init_params
         tr_d=jax.tree_util.tree_map(np.asarray,make_runner(arm)(p_arm,eps_grid))
         tech=bool(np.any(tr_d['technical']))
         def summarize_slice(sl):
@@ -5238,6 +5361,7 @@ def humanup_m1_p3_probe(jax,jp,task,fallen_tpl,standing_tpl,anchor,limits,gates,
             nf_rz=rz[nf];nf_hz=hz[nf];nf_up=up[nf]
             early=nf&(rz>=HUMANUP_M1_P2_EARLY_ROOT_Z)&(hz>=HUMANUP_M1_P2_EARLY_HEAD_Z)
             jh=np.mean(tr_d['tclamp_hits'][:,sl,:],axis=(0,1))
+            jf=np.sum(tr_d['joint_fault_vec'][:,sl,:],axis=(0,1))
             res=dict(
                 transitions=cnt,actual_mjx_substeps=int(tr_d['substeps'][:,sl].sum()),
                 valid_nonfatal_controls=nf_cnt,done=d_cnt,fatal=f_cnt,
@@ -5268,6 +5392,8 @@ def humanup_m1_p3_probe(jax,jp,task,fallen_tpl,standing_tpl,anchor,limits,gates,
             if joints is not None and len(joints)==len(jh):
                 top=sorted(range(len(jh)),key=lambda i:-float(jh[i]))[:5]
                 res['top_target_clamp_joints']=[dict(joint=joints[i],rate=float(jh[i])) for i in top if jh[i]>0]
+                top_jf=sorted(range(len(jf)),key=lambda i:-float(jf[i]))[:5]
+                res['top_joint_fault_joints']=[dict(joint=joints[i],count=int(round(float(jf[i])))) for i in top_jf if jf[i]>0]
             return res
         f_sum=summarize_slice(slice(0,n_fallen))
         s_sum=summarize_slice(slice(n_fallen,n_lanes))

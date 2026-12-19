@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# P1 — HumanUP Recovery Teacher PPO / Stage I / M1-PPO-P3:
-# Integrated preflight (--plan/--check: matched CRN probe A/B/C + selected arm 8192x32, ZERO optimizer)
-# and separately authorized 8192x640 pilot (--run-plan/--run, exact P3 preflight receipt + digest).
+# P1 — HumanUP Recovery Teacher PPO / Stage I / M1-PPO-P3 (revised B-direct with CP4 fallen prior):
+# Integrated preflight (--plan/--check: Block 1 corrected B 5,120 + Block 2 8192x32, ZERO optimizer)
+# and separately authorized 8192x640 pilot (--run-plan/--run, exact revised P3 preflight receipt + digest).
 set -Eeuo pipefail
 umask 077
 preflight_archive=""
@@ -13,7 +13,7 @@ else echo "Usage: $0 --plan | --check SHA256 | --run-plan PREFLIGHT_ARCHIVE | --
 base="$HOME/nguyenbui/humanoid"
 root="${IARL_REPO:-$base/G1_PAPER_REPRO}"
 storage=/data/nguyenbui/iarl
-parent=1ecdbedff28df83230dcb2b82560f666323d583f
+parent=ee45f5e272d418cd785d9256124ea2ae56d66664
 r2="${IARL_HUMANUP_R2_ARCHIVE:-$storage/iarl_humanup_r2_check_k4wQAW8L.tar.gz}"
 if [[ ! -f "$r2" && -z ${IARL_HUMANUP_R2_ARCHIVE:-} ]]; then r2="$HOME/Downloads/iarl_humanup_r2_check_k4wQAW8L.tar.gz"; fi
 r3="${IARL_HUMANUP_R3_ARCHIVE:-$storage/iarl_humanup_r3_check_QPqZ4vjh.tar.gz}"
@@ -25,6 +25,8 @@ if [[ ! -f "$prior_p1_run" && -z ${IARL_HUMANUP_M1_P1_RUN_ARCHIVE:-} ]]; then pr
 prior_p2_run="${IARL_HUMANUP_M1_P2_RUN_ARCHIVE:-$storage/iarl_humanup_m1_ppo_p2_run_JPiEYGVU.tar.gz}"
 if [[ ! -f "$prior_p2_run" && -z ${IARL_HUMANUP_M1_P2_RUN_ARCHIVE:-} ]]; then prior_p2_run="$HOME/Downloads/iarl_humanup_m1_ppo_p2_run_JPiEYGVU.tar.gz"; fi
 if [[ -f "$prior_p2_run" && ! -L "$prior_p2_run" ]]; then export IARL_HUMANUP_M1_P2_RUN_ARCHIVE="$prior_p2_run"; fi
+prior_p3_prev_check="${IARL_HUMANUP_M1_P3_PREV_CHECK_ARCHIVE:-$storage/iarl_humanup_m1_ppo_p3_check_AlFvzL5z.tar.gz}"
+if [[ ! -f "$prior_p3_prev_check" && -z ${IARL_HUMANUP_M1_P3_PREV_CHECK_ARCHIVE:-} ]]; then prior_p3_prev_check="$HOME/Downloads/iarl_humanup_m1_ppo_p3_check_AlFvzL5z.tar.gz"; fi
 upstream="${IARL_HUMANUP_CHECKOUT:-$base/HumanUP}"
 if [[ ! -d "$upstream" && -z ${IARL_HUMANUP_CHECKOUT:-} && -d "$base/humanup" ]]; then upstream="$base/humanup"; fi
 if [[ ! -d "$upstream" && -z ${IARL_HUMANUP_CHECKOUT:-} && -d "$storage/HumanUP_7516e0f" ]]; then upstream="$storage/HumanUP_7516e0f"; fi
@@ -65,21 +67,23 @@ research/active_recovery/iarl_v1_humanup_m1_admission.sh
 research/active_recovery/stage_b_contact.py
 research/active_recovery/terrain_runtime.py
 research/active_recovery/test_stage_b_contact.py' ]] || fail UNREVIEWED_DIFF
-[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 0b32ba502abac1ac58ec89ef5d4ec73b59cca146 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
-[[ $(git hash-object docs/research_rules/CHANGELOG.md) == ee5f2ebec124b1853a9a38c848f16df90183f847 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
-[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 5eed8a6ac65a0836af5b300e37f022d215c1d4d0 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
-[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 9d7693438bc13e896ff3907e840f732485bd7e12 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
-[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == 4cf99cf806b2fc97ae621193b694e90c37588dc0 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
-[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 593e17e23b9e814fa8c9c0aa14f322e5cc0129db ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
+[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == d20f58829ff2472a9a977de52a6861bc9f7c4aa9 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
+[[ $(git hash-object docs/research_rules/CHANGELOG.md) == 1ce8306a9cbd44fdbb15a60150fcdaafd73b33dd ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
+[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 6247a517be795a4643dd3a30b5ebb39834a8d4c8 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
+[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == d3001a8e539585028a822c17958cad846885c0ae ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
+[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == b8f2eed72b7d14c06f99ef848c51f82b7e42577f ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
+[[ $(git hash-object research/active_recovery/stage_b_contact.py) == f591b8c0325c9a10e93464c4ca76d6e75e603483 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
 [[ $(git hash-object research/active_recovery/terrain_recovery.py) == 5c943fa5d053f36c04952e9386d4756d52090238 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_recovery.py
-[[ $(git hash-object research/active_recovery/terrain_runtime.py) == e59de779140bc991309761956d00500773cb1ad0 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
-[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == f6eb3f6dcaab9b798971ae56abdfd636199dfbb0 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
+[[ $(git hash-object research/active_recovery/terrain_runtime.py) == db88f9b2b13d305893886e0772ab06cc1a66c5d9 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
+[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == ee02b76c14fedb3842924dc613fcbd577388c0c1 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
 [[ $(git hash-object "$launcher") == $(git rev-parse HEAD:research/active_recovery/iarl_v1_humanup_m1_admission.sh) ]] || fail LAUNCHER_BLOB_MISMATCH
 git rev-parse HEAD > "$work/source_head.txt"
 [[ -f "$r2" && ! -L "$r2" ]] || fail "R2 archive missing: $r2"
 [[ -f "$r3" && ! -L "$r3" ]] || fail "R3 archive missing: $r3"
 [[ -f "$prior_r5" && ! -L "$prior_r5" ]] || fail "M1-R5 consumed archive missing: $prior_r5"
 [[ -f "$prior_p1_run" && ! -L "$prior_p1_run" ]] || fail "M1-PPO-P1 run archive missing: $prior_p1_run"
+[[ -f "$prior_p3_prev_check" && ! -L "$prior_p3_prev_check" ]] || fail "M1-PPO-P3 consumed AlFvzL5z archive missing: $prior_p3_prev_check"
+export IARL_HUMANUP_M1_P3_PREV_CHECK_ARCHIVE="$prior_p3_prev_check"
 [[ -d "$upstream" ]] || fail "HumanUP checkout missing: $upstream (set IARL_HUMANUP_CHECKOUT)"
 if [[ $mode == run-plan || $mode == run ]]; then
  [[ -f "$preflight_archive" && ! -L "$preflight_archive" ]] || fail "M1-PPO-P3 preflight archive missing: $preflight_archive"
