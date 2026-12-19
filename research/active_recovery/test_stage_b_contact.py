@@ -804,4 +804,34 @@ class ContactR5Test(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'R5_R42_OUTER'):
                 b.r5_read_r42(p)
 
+class HumanUPStaticMappingTest(unittest.TestCase):
+    def fixture(self):
+        names=[f'joint{i}' for i in range(23)]
+        xml='<robot name="test">'+''.join(
+            f'<joint name="{n}" type="revolute"><axis xyz="0 1 0"/><limit lower="-1" upper="1" effort="10"/></joint>'
+            for n in names)+''.join(f'<joint name="{n}" type="fixed"/>' for n in sorted(b.HUMANUP_WRISTS))+'</robot>'
+        target=[dict(name=n,axis=[0,1,0],range_rad=[-.8,.9]) for n in reversed(names+sorted(b.HUMANUP_WRISTS))]
+        return xml,target
+
+    def test_name_order_not_trajectory_order(self):
+        xml,t=self.fixture();r=b.humanup_joint_review(xml,t)
+        self.assertTrue(r['static_name_axis_compatible'])
+        self.assertEqual(r['extra'],sorted(b.HUMANUP_WRISTS))
+        self.assertFalse(r['trajectory_column_order_verified'])
+        self.assertFalse(r['global_joint_frames_verified'])
+        self.assertEqual(r['rows'][-1]['name'],'joint0')
+        self.assertFalse(r['rows'][-1]['range_identical'])
+
+    def test_reversed_axis_and_missing_name_hold(self):
+        xml,t=self.fixture();t[-1]['axis']=[0,-1,0];t[-2]['name']='wrong'
+        r=b.humanup_joint_review(xml,t)
+        self.assertFalse(r['static_name_axis_compatible'])
+        self.assertEqual(r['axes_or_disjoint_range_review'],['joint0'])
+        self.assertEqual(r['missing'],['joint1'])
+
+    def test_duplicate_target_stops(self):
+        xml,t=self.fixture();t[-1]['name']=t[-2]['name']
+        with self.assertRaisesRegex(RuntimeError,'HUMANUP_TARGET_ABI'):
+            b.humanup_joint_review(xml,t)
+
 if __name__=='__main__':unittest.main()
