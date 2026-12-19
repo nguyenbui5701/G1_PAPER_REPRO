@@ -1102,6 +1102,122 @@ class HumanUPR3Test(unittest.TestCase):
                 self.assertNotIn('PLAN_SHA256',output.getvalue())
                 self.assertEqual(list(Path(tmp).iterdir()),[])
 
+    @unittest.skipUnless(os.environ.get('HUMANUP_R3_TEST_ARCHIVE'),'exact R2 clock result required')
+    def test_r3_full_receipt_pipeline_with_numpy_native_types(self):
+        """Actual retained R2 input and actual R3 writers/readback. Only the
+        external MuJoCo engine/model objects are fixtures; no physics PASS."""
+        import contextlib
+        import io
+        import json
+        from unittest import mock
+        archive=os.environ['HUMANUP_R3_TEST_ARCHIVE']
+        prior,initial,z,old,pins=b.humanup_r3_archive(archive)
+        geom_names=['floor','left_foot','right_foot','left_shin','right_shin',
+                    'recovery_left_hip_yaw','recovery_right_hip_yaw']
+        enums=SimpleNamespace(mjGEOM_BOX=1,mjGEOM_CAPSULE=2,mjGEOM_CYLINDER=3,
+                              mjGEOM_ELLIPSOID=4,mjGEOM_SPHERE=5)
+        ctrl=np.array(old['ctrl_range'])
+        calls=dict(forward=0,step=0)
+        def data(m):
+            c=SimpleNamespace(geom1=np.int64(0),geom2=np.int64(5),dist=np.float64(-.0001),
+                              efc_address=np.int64(1),dim=np.int64(3),includemargin=np.float64(0.),
+                              friction=np.array([.6,.6]))
+            pos=np.tile([0.,0.,m.test_geom_height],(7,1));pos[0,2]=0.
+            return SimpleNamespace(qpos=np.zeros(36),qvel=np.zeros(35),ctrl=np.zeros(29),
+                                   qfrc_actuator=np.zeros(35),geom_xmat=np.tile(np.eye(3).ravel(),(7,1)),
+                                   geom_xpos=pos,site_xmat=np.eye(3).reshape(1,9),
+                                   subtree_com=np.zeros((1,3)),ncon=1,contact=[c],warning=[])
+        def forward(m,d):calls['forward']+=1
+        def step(m,d):
+            calls['step']+=1
+            if m.test_stop:d.qvel[0]=3.
+        def force(m,d,i,w):w[:]=[10.,1.,2.,0.,0.,0.]
+        mj=SimpleNamespace(MjData=data,mj_forward=forward,mj_step=step,mj_contactForce=force,
+                           mj_geomDistance=lambda *args:np.float64(.02),mjtGeom=enums,
+                           mjtObj=SimpleNamespace(mjOBJ_JOINT=0,mjOBJ_GEOM=1),
+                           mj_id2name=lambda m,kind,i:old['joints'][i-1] if kind==0 else geom_names[i])
+        def model(height,stop):
+            m=SimpleNamespace(ngeom=7,geom=lambda n:SimpleNamespace(id=np.int64(geom_names.index(n))),
+                   site=lambda n:SimpleNamespace(id=np.int64(0)),opt=SimpleNamespace(timestep=.002,gravity=np.array([0.,0.,-9.81])),
+                   geom_quat=np.tile([1.,0.,0.,0.],(7,1)),geom_pos=np.zeros((7,3)),
+                   geom_type=np.full(7,enums.mjGEOM_SPHERE),geom_size=np.full((7,3),.03),
+                   pair_geom1=np.array([0]*6+[1,1,2],np.int64),pair_geom2=np.array([1,2,3,4,5,6,2,4,3],np.int64),
+                   jnt_range=np.vstack([[0.,0.],ctrl]),actuator_ctrlrange=ctrl.copy(),
+                   jnt_actfrcrange=np.vstack([[0.,0.],old['force_range']]),jnt_actfrclimited=np.ones(30,bool),
+                   actuator_trnid=np.stack([np.arange(1,30),np.zeros(29,int)],axis=1),
+                   actuator_gainprm=np.zeros((29,10)),actuator_biasprm=np.zeros((29,10)),
+                   body_mass=np.array([0.,35.]),test_geom_height=height,test_stop=stop)
+            m.actuator_gainprm[:,0]=old['kp'];m.actuator_biasprm[:,1]=-np.array(old['kp'])
+            m.actuator_biasprm[:,2]=-np.array(old['kd'])
+            for key in prior['cp3_pd']['array_pins']:
+                if not hasattr(m,key):setattr(m,key,np.zeros(1))
+            return m
+        def git(*args):
+            return {('symbolic-ref','--short','HEAD'):b.rt.BRANCH,
+                    ('status','--porcelain','--untracked-files=no'):'',
+                    ('rev-parse','HEAD'):'test-head'}[args]
+        for mode in ('complete','reset_hold','partial','bad_receipt'):
+            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
+                calls.update(forward=0,step=0)
+                base=model(.3,False);variant=model(-.1 if mode=='reset_hold' else .3,mode=='partial')
+                treatment=dict(changes=[dict(proxy_id=5),dict(proxy_id=6)])
+                if mode=='bad_receipt':treatment['unexpected_non_json']=np.int64(9)
+                def load(p,pd,*,apply_nvcc,r3_hip_geometry=None):
+                    self.assertFalse(apply_nvcc)
+                    if r3_hip_geometry is None:return mj,base
+                    return mj,variant,treatment.copy()
+                for obj,key,value in ((b.rt,'STORAGE',Path(tmp)),(b.rt,'git',git),
+                                      (b,'bootstrap',lambda:{}),(b,'humanup_r3_cpu_import_preflight',lambda p:{}),
+                                      (b,'humanup_r3_upstream',lambda path:dict(hip_geometry=self.spec())),
+                                      (b,'humanup_r3_archive',lambda path:(prior,initial,z,old,pins)),
+                                      (b.subprocess,'run',lambda *a,**kw:SimpleNamespace(returncode=0)),
+                                      (b,'load_model',load),
+                                      (b.tr,'b3_static_actuator_abi',lambda mj,m:(np.ones(29),m.actuator_gainprm[:,0],m.actuator_biasprm[:,:3]))):
+                    stack.enter_context(mock.patch.object(obj,key,value))
+                stack.enter_context(mock.patch.dict(os.environ,{'IARL_HUMANUP_R3_LAUNCHER_SHA256':'a'*64}))
+                output=stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                if mode=='bad_receipt':
+                    for check in (False,True):
+                        with self.assertRaisesRegex(TypeError,'int64'):
+                            b.humanup_r3([archive,'fixture']+(['a'*64] if check else []),check=check)
+                    self.assertNotIn('PLAN_SHA256',output.getvalue())
+                    self.assertEqual(list(Path(tmp).iterdir()),[])
+                    self.assertEqual(calls,dict(forward=0,step=0))
+                    continue
+                b.humanup_r3([archive,'fixture'])
+                self.assertEqual(calls,dict(forward=0,step=0))
+                self.assertEqual(list(Path(tmp).iterdir()),[])
+                digest=next(x.split('=')[1] for x in output.getvalue().splitlines() if x.startswith('IARL_HUMANUP_R3_PLAN_SHA256='))
+                b.humanup_r3([archive,'fixture',digest],check=True)
+                slot=Path(tmp)/('iarl_humanup_r3_'+digest)
+                plan=json.loads((slot/'plan.json').read_bytes())
+                model_receipt=json.loads((slot/'model.json').read_bytes())
+                self.assertEqual(plan['model_receipt_sha256'],b.rt.receipt(slot/'model.json')['sha256'])
+                self.assertEqual(model_receipt['baseline_forbidden_pairs'],[[1,2],[1,4],[2,3]])
+                self.assertTrue(all(type(j) is int for pair in model_receipt['baseline_forbidden_pairs'] for j in pair))
+                for label in ('baseline','candidate'):
+                    static=json.loads((slot/f'static_{label}.json').read_bytes())
+                    self.assertEqual(len(static['rows']),20);self.assertEqual(len(static['contacts']),20)
+                    self.assertEqual(static['rows'][0]['hip_geom_ids'],[5,6])
+                complete=json.loads((slot/'complete.json').read_bytes())
+                self.assertEqual(complete['optimizer_updates'],0)
+                self.assertFalse(complete['training_authorized'])
+                self.assertEqual(complete['plan_sha256'],digest)
+                status,controls,steps,forwards={
+                    'complete':('REVIEW_MATCHED_GEOMETRY_EVIDENCE',600,6000,6044),
+                    'reset_hold':('HOLD_RESET_GEOMETRY',0,0,40),
+                    'partial':('HOLD_PARTIAL_NATIVE',0,4,48)}[mode]
+                self.assertEqual((complete['status'],complete['candidate_controls'],complete['candidate_substeps']),(status,controls,steps))
+                self.assertEqual(calls,dict(forward=forwards,step=steps))
+                for lane,r in enumerate(complete['lanes']):
+                    trace=slot/f'candidate_{lane}.npz'
+                    self.assertEqual(b.rt.receipt(trace),r['trace'])
+                    with np.load(trace,allow_pickle=False) as arr:
+                        self.assertEqual(arr['contacts'].shape[1],13)
+                        self.assertEqual(arr['substeps'].shape[1],15)
+                        if mode=='partial':self.assertIn('fault_qpos',arr.files)
+                        else:self.assertEqual(arr['qpos'].shape,(150,36))
+
     def spec(self):
         return {s:dict(link=s+'_hip_yaw_link',xyz=[-.025,0.,-.1],rpy=[0.,.52,0.],radius=.03,
                        length=.2,active_collision='cylinder',mesh_collision=False) for s in ('left','right')}

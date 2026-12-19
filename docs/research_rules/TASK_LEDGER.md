@@ -1921,3 +1921,7 @@ R3-M0-R1 owner traceback diagnosed against pinned upstream URDF. Updated exact p
 
 ## HumanUP-R3 M0 — BOOT-R2 pinned CPU import correction (2026-12-19 ICT)
 BOOT-R2: compare retained R2 native log and prepare_native against R3 call path, correct omitted existing pinned shim, move full CPU import check ahead of digest/slot in both modes. Regression 220 discovered, 193 PASS, 27 SKIP (mock import tests, exact archive tests; no local JAX/MuJoCo native run). No optimizer/physics or remote push; new delta patch and adapted prior launcher. Rule for future runners: a static find_spec is not import admission; reuse exact successful bootstrap before any transitive import, and fail before consumption.
+
+
+## HumanUP-R3 M0 — RECEIPT-R3 native model receipt correction (2026-12-19 ICT)
+RECEIPT-R3: fix R3 numeric serialization at source, reuse actual model build/check before digest and strict canonical bytes at check. 221 discovered/194 PASS/27 SKIP; full mocked engine orchestration with actual R2 archive and real JSON/NPZ writes including complete, reset HOLD, partial STOP and negative malformed model receipt. No native execution, no model/physics/learning changes, no remote push. Rollback by reverting delta; retain old consumed slot. Future runner admission must exercise real model receipt and end-to-end writer/readback paths, not solely isolated parser or import tests.

@@ -2154,3 +2154,7 @@ R3-M0-R1 evidence: owner --plan traceback B3_CONTACT_R3_SOURCE_HIP_COLLISIONS; r
 
 ## HumanUP-R3 M0 — BOOT-R2 pinned CPU import correction (2026-12-19 ICT)
 Owner traceback stage_b_contact.py load_model -> Playground -> Flax -> JAX _try_cuda_nvcc_import -> pathlib.Path(None). Retained iarl_humanup_r2_check_k4wQAW8L.tar.gz runtime.log NVCC receipt (jax/jaxlib 0.4.35, original_file None, metadata_attribute_patched True, process_memory_only True); plan archive SHA/digest unchanged. New V3 CPU-import receipt binds shim pin, JAX/JAXLIB/MuJoCo versions and CPU backend, x64 false. Lab actual import/native pending.
+
+
+## HumanUP-R3 M0 — RECEIPT-R3 native model receipt correction (2026-12-19 ICT)
+Owner traceback stage_b_contact.py:3251 rt.record(model.json) -> terrain_runtime.canonical -> TypeError Object of type int64 is not JSON serializable. Identified baseline_forbidden_pairs from numpy feet/shins, not import failure. Prior R2 archive/digest immutable; model receipt SHA pin added in V4; full output pipeline fixture exercises actual retained inputs and NumPy scalar types, no physical result claim.

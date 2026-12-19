@@ -3087,14 +3087,14 @@ def humanup_r3_sample(cm,d,hip,tick,sub):
         if c.efc_address>=0:cm.mj.mj_contactForce(cm.m,d,i,w)
         need(np.isfinite(w).all() and np.isfinite(c.dist),'R3_CONTACT_FORCE')
         if c.efc_address>=0 and cm.floor in (a,b) and (a in hip or b in hip):hip_n+=max(0.,w[0])
-        contacts.append([tick,sub,a,b,float(c.dist),int(c.dim),int(c.efc_address),*w])
+        contacts.append([int(tick),int(sub),a,b,float(c.dist),int(c.dim),int(c.efc_address),*map(float,w)])
     # signed gap and raw force remain separate (dim1 is decoded by the
     # official CPU mj_contactForce, no masked zero interpreted as real load).
     need(all(np.isfinite(g[k]).all() for k in ('qpos','qvel','ctrl','actuator','loads','com')) and
          all(np.isfinite(g[k]) for k in ('ground_gap','joint_excess','force_excess','ctrl_excess','forbidden_gap')) and
          not g['warnings'],'R3_NATIVE_FINITE')
     up=float(d.site_xmat[cm.site].reshape(3,3)[2,2]);need(np.isfinite(up),'R3_UP_FINITE')
-    return g,up,hip_n/cm.bw,contacts
+    return g,up,float(hip_n/cm.bw),contacts
 
 
 def humanup_r3_static(cm,initial,retained,hip,slot,label):
@@ -3107,7 +3107,7 @@ def humanup_r3_static(cm,initial,retained,hip,slot,label):
             gaps=cm.gap(d,cm.ground)
             rows.append(dict(pose=lane,control=tick,qpos=q.tolist(),ground_gap_m=g['ground_gap'],
                              ground_geom_ids=cm.ground.tolist(),ground_gaps_m=gaps.tolist(),
-                             hip_geom_ids=sorted(hip),hip_min_gap_m=float(cm.gap(d,sorted(hip)).min()),
+                             hip_geom_ids=[int(i) for i in sorted(hip)],hip_min_gap_m=float(cm.gap(d,sorted(hip)).min()),
                              hip_bw=h,foot_bw=float(sum(g['loads'][:2])),up=up,
                              joint_excess_rad=g['joint_excess'],interleg_gap_m=g['forbidden_gap']))
             contacts.extend([[lane,*x] for x in c])
@@ -3194,6 +3194,38 @@ def humanup_r3_cpu_import_preflight(plan):
     return receipt
 
 
+def humanup_r3_model_preflight(p,src,old_model):
+    """Compile and authenticate both native CPU models, but integrate zero steps."""
+    # This process has already applied the shim and imported Playground/JAX.
+    mj,m=load_model(p,p['cp3_pd'],apply_nvcc=False)
+    mj,variant,model_receipt=load_model(p,p['cp3_pd'],apply_nvcc=False,r3_hip_geometry=src['hip_geometry'])
+    # Same source PD, fresh native state. Verify actual archive joint order and gains.
+    for mod in (m,variant):
+        names=[mj.mj_id2name(mod,mj.mjtObj.mjOBJ_JOINT,int(i)) for i in mod.actuator_trnid[:,0]]
+        need(names==old_model['joints'],'R3_JOINT_ORDER')
+        humanup_r2_apply_source_pd(mod,names,p['cp3_pd']['array_pins'])
+        need(np.array_equal(mod.actuator_gainprm[:,0],old_model['kp']) and
+             np.array_equal(-mod.actuator_biasprm[:,2],old_model['kd']) and
+             np.array_equal(mod.jnt_actfrcrange[1:],old_model['force_range']) and
+             np.array_equal(mod.actuator_ctrlrange,old_model['ctrl_range']),'R3_PD_ARCHIVE_PARITY')
+    base_hip={int(m.geom('recovery_'+side+'_hip_yaw').id) for side in ('left','right')}
+    cand_hip={int(c['proxy_id']) for c in model_receipt['changes']}
+    cm=ContactModel(mj,m);cv=ContactModel(mj,variant)
+    need(cm.bw==cv.bw and cm.floor==cv.floor and base_hip==cand_hip and
+         np.array_equal(cm.ground,cv.ground) and cm.forbidden==cv.forbidden,'R3_MATCHED_PAIR_ABI')
+    model_receipt.update(baseline_ground_pairs=cm.ground.tolist(),candidate_ground_pairs=cv.ground.tolist(),
+                        baseline_forbidden_pairs=[[int(a),int(b)] for a,b in sorted(cm.forbidden)],
+                        baseline_geom_names=[mj.mj_id2name(m,mj.mjtObj.mjOBJ_GEOM,i) for i in range(m.ngeom)],
+                        candidate_geom_names=[mj.mj_id2name(variant,mj.mjtObj.mjOBJ_GEOM,i) for i in range(variant.ngeom)],
+                        source_pd_kp=variant.actuator_gainprm[:,0].tolist(),source_pd_kd=(-variant.actuator_biasprm[:,2]).tolist(),
+                        bodyweight_n=cv.bw)
+    # Strict canonical serializer catches unsupported types and nonfinite
+    # values before the one-use authorization exists; never stringify IDs.
+    raw=rt.canonical(model_receipt)
+    print('IARL_HUMANUP_R3_MODEL_RECEIPT_OK '+rt.sha(raw),flush=True)
+    return cm,cv,base_hip,cand_hip,raw
+
+
 def humanup_r3(args,*,check=False):
     need(len(args)==(3 if check else 2),'R3_USAGE: R2_ARCHIVE HUMANUP_CHECKOUT [DIGEST]')
     p,initial,z,old_model,archive_pins=humanup_r3_archive(args[0])
@@ -3207,7 +3239,9 @@ def humanup_r3(args,*,check=False):
     launcher=os.environ.get('IARL_HUMANUP_R3_LAUNCHER_SHA256','')
     need(len(launcher)==64 and all(c in '0123456789abcdef' for c in launcher),'R3_LAUNCHER')
     cpu_import=humanup_r3_cpu_import_preflight(p)
-    plan=dict(schema='IARL_HUMANUP_R3_M0_CYLINDER_ONLY_CPU_V3',source=rt.git('rev-parse','HEAD'),
+    cm,cv,base_hip,cand_hip,model_raw=humanup_r3_model_preflight(p,src,old_model)
+    plan=dict(schema='IARL_HUMANUP_R3_M0_CYLINDER_ONLY_CPU_V4',source=rt.git('rev-parse','HEAD'),
+         model_receipt_sha256=rt.sha(model_raw),
          launcher_sha256=launcher,bootstrap=boot,cpu_import=cpu_import,archive_sha256=HUMANUP_R3_ARCHIVE_SHA,
          prior_plan=HUMANUP_R3_R2_DIGEST,archive_members=archive_pins,upstream=src,cp3_model=tr.CP3_PD_SHA,
          unchanged='source PD, torque limits, initial states, exact archived targets, all original contact pairs, timestep and solver',
@@ -3225,30 +3259,7 @@ def humanup_r3(args,*,check=False):
     need(args[2]==digest,'R3_OWNER_DIGEST')
     slot=rt.STORAGE/('iarl_humanup_r3_'+digest);slot.mkdir(mode=0o700)
     rt.record(slot/'plan.json',plan)
-    # This process has already applied the shim and imported Playground/JAX.
-    mj,m=load_model(p,p['cp3_pd'],apply_nvcc=False)
-    mj,variant,model_receipt=load_model(p,p['cp3_pd'],apply_nvcc=False,r3_hip_geometry=src['hip_geometry'])
-    # Same source PD, fresh native state. Verify actual archive joint order and gains.
-    for mod in (m,variant):
-        names=[mj.mj_id2name(mod,mj.mjtObj.mjOBJ_JOINT,int(i)) for i in mod.actuator_trnid[:,0]]
-        need(names==old_model['joints'],'R3_JOINT_ORDER')
-        humanup_r2_apply_source_pd(mod,names,p['cp3_pd']['array_pins'])
-        need(np.array_equal(mod.actuator_gainprm[:,0],old_model['kp']) and
-             np.array_equal(-mod.actuator_biasprm[:,2],old_model['kd']) and
-             np.array_equal(mod.jnt_actfrcrange[1:],old_model['force_range']) and
-             np.array_equal(mod.actuator_ctrlrange,old_model['ctrl_range']),'R3_PD_ARCHIVE_PARITY')
-    base_hip={m.geom('recovery_'+side+'_hip_yaw').id for side in ('left','right')}
-    cand_hip={c['proxy_id'] for c in model_receipt['changes']}
-    cm=ContactModel(mj,m);cv=ContactModel(mj,variant)
-    need(cm.bw==cv.bw and cm.floor==cv.floor and base_hip==cand_hip and
-         np.array_equal(cm.ground,cv.ground) and cm.forbidden==cv.forbidden,'R3_MATCHED_PAIR_ABI')
-    model_receipt.update(baseline_ground_pairs=cm.ground.tolist(),candidate_ground_pairs=cv.ground.tolist(),
-                        baseline_forbidden_pairs=[list(x) for x in sorted(cm.forbidden)],
-                        baseline_geom_names=[mj.mj_id2name(m,mj.mjtObj.mjOBJ_GEOM,i) for i in range(m.ngeom)],
-                        candidate_geom_names=[mj.mj_id2name(variant,mj.mjtObj.mjOBJ_GEOM,i) for i in range(variant.ngeom)],
-                        source_pd_kp=variant.actuator_gainprm[:,0].tolist(),source_pd_kd=(-variant.actuator_biasprm[:,2]).tolist(),
-                        bodyweight_n=cv.bw)
-    rt.record(slot/'model.json',model_receipt)
+    rt.write(slot/'model.json',model_raw)
     a=humanup_r3_static(cm,initial,z,base_hip,slot,'baseline')
     b=humanup_r3_static(cv,initial,z,cand_hip,slot,'candidate')
     # Candidate must not introduce a worse reset penetration than the

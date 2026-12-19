@@ -1842,3 +1842,7 @@ R3 source-fidelity correction: distinguish active URDF collision from commented 
 
 ## HumanUP-R3 M0 — BOOT-R2 pinned CPU import correction (2026-12-19 ICT)
 Correct R3 bootstrap bypass by reusing existing pinned nvcc_compat import path before Playground/JAX, with real CPU import admission before plan digest and check slot. Plan V3, unchanged governance v2.6.23-V1, no physics/optimizer or package upgrades.
+
+
+## HumanUP-R3 M0 — RECEIPT-R3 native model receipt correction (2026-12-19 ICT)
+R3 M0 V4 receipt repair: explicit Python scalar conversion; pre-digest compiled model receipt and SHA binding; unchanged strict shared canonical serializer and v2.6.23-V1 governance. No additional physics/SGD authorization.

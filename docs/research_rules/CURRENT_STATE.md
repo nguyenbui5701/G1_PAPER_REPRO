@@ -1977,3 +1977,7 @@ R3 initial plan STOP before digest: source URDF mesh collision is commented out 
 
 ## HumanUP-R3 M0 — BOOT-R2 pinned CPU import correction (2026-12-19 ICT)
 R3 M0-R1 --check stopped at JAX import before model construction/physics due to omitted nvcc compatibility shim. BOOT-R2 patch prepared; new --plan will perform real CPU import admission and authorize only a new digest. M0 native result unavailable; M1/M2/PPO remain HOLD. Do not reinstall JAX, delete the prior slot, or rerun R2.
+
+
+## HumanUP-R3 M0 — RECEIPT-R3 native model receipt correction (2026-12-19 ICT)
+BOOT-R2 resolved import path as evidenced by new owner traceback at model.json after model compile and matched PD/pair checks. R3 M0 native physics not reached. RECEIPT-R3 patch V4 moves native model/strict serialization admission before digest, fixes NumPy integer JSON boundary. New plan/check pending; no physics or optimizer authorized beyond original M0 owner-selected digest.
