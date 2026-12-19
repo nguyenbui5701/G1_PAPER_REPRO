@@ -4171,13 +4171,28 @@ def humanup_m1_rma_apply(jax,jp,params,obs,*,history=False):
     return mean,value,priv,hist
 
 
+def humanup_m1_condition(xp,raw_obs,anchor):
+    """Observable posture-conditioned affine Gaussian. No hidden reset ID,
+    time schedule or action override. Above up=.9 recover original source.
+    The global fixed anchor is the admitted fallen candidate action.
+    """
+    if raw_obs.shape[-1]!=868 or anchor.shape!=(23,):raise ValueError('M1_CONDITION_ABI')
+    up=xp.cos(raw_obs[...,3])*xp.cos(raw_obs[...,4])
+    alpha=(1.-.9*xp.clip((.9-up)/.25,0.,1.))[...,None]
+    return (1.-alpha)*anchor,alpha
+
+
 def humanup_m1_rma_losses(jax,jp,params,batch,counter):
     """Source PPORMA clipped surrogate/value/entropy/priv loss and separate
     history DAgger loss. No gradient penalty coefficient (source zero).
     Evaluation of gradients only; no optimizer, install, or update.
     """
     mean,value,priv,hist=humanup_m1_rma_apply(jax,jp,params,batch['obs'])
-    std=params['std'];logp,entropy=humanup_m1_gaussian(jp,mean,std,batch['raw'])
+    std=params['std']
+    if 'condition_bias' in batch:
+        mean=batch['condition_bias']+batch['condition_alpha']*mean
+        std=batch['condition_alpha']*std
+    logp,entropy=humanup_m1_gaussian(jp,mean,std,batch['raw'])
     ratio=jp.exp(logp-batch['logp'])
     surrogate=jp.maximum(-batch['adv']*ratio,-batch['adv']*jp.clip(ratio,.8,1.2))
     clipped=batch['value']+jp.clip(value-batch['value'],-.2,.2)

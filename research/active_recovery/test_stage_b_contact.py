@@ -1674,7 +1674,8 @@ class HumanUPM1R3TransitionTest(unittest.TestCase):
         _,_,m,_,bank,anchor,old=self.prior()
         lim=np.asarray(m['limits']);pad=lambda a:np.r_[a,np.zeros(6)]
         actions=b.humanup_m1_r3_actions(anchor,old)
-        for a_fault,technical in ((False,False),(True,False),(False,True)):
+        for r4,a_fault,technical in ((False,False,False),(False,True,False),(False,False,True),
+                (True,False,False),(True,True,False),(True,False,True)):
             calls=[]
             def make(tick=0,time=0.,n=0,fault=False,raw=None,sub=None):
                 z=np.zeros(23,np.float32) if raw is None else raw
@@ -1687,6 +1688,7 @@ class HumanUPM1R3TransitionTest(unittest.TestCase):
                     m1_physical_fault=w['physical_fault'],m1_source_fault=w['source_fault'],
                     truncation=np.array([False]),m1_timeout=np.array([False]),m1_substeps=w['substeps'],
                     m1_diagnostic=sub)
+                w['obs']=np.zeros((1,868),np.float32);w['obs'][0,4]=np.pi/3
                 return SimpleNamespace(data=SimpleNamespace(time=w['time']),info=info,done=w['done'],trace=w)
             start=make()
             def step(state,batched):
@@ -1708,7 +1710,7 @@ class HumanUPM1R3TransitionTest(unittest.TestCase):
             task=SimpleNamespace(reset=lambda _:start,step=step)
             with tempfile.TemporaryDirectory() as d,mock.patch.object(b,'humanup_m1_key_bank',return_value=np.zeros((5,2))), \
                  mock.patch.object(b,'humanup_m1_state_trace',side_effect=lambda s:s.trace):
-                r=b.humanup_m1_r3_probe(jax,np,task,bank,anchor,old,m,Path(d))
+                r=b.humanup_m1_r3_probe(jax,np,task,bank,anchor,old,m,Path(d),r4=r4)
                 self.assertEqual(r['ppo_admission'],'NO_GO')
                 self.assertEqual(r['accepted_training_transitions'],0)
                 self.assertEqual(r['optimizer_updates'],0)
@@ -1717,7 +1719,14 @@ class HumanUPM1R3TransitionTest(unittest.TestCase):
                     self.assertEqual(len(calls),1)
                 elif a_fault:
                     self.assertEqual(r['status'],'HOLD_RESET_DYNAMIC_SUSTAINABILITY')
-                    self.assertEqual(len(calls),2);self.assertTrue(all(x[0] for x in calls))
+                    self.assertEqual(len(calls),1 if r4 else 2);self.assertTrue(all(x[0] for x in calls))
+                elif r4:
+                    self.assertEqual(r['status'],'REVIEW_CONDITIONED_ROLLOUT')
+                    self.assertEqual([x[0] for x in calls],[True,False,True])
+                    self.assertEqual(r['actual_mjx_substeps'],60)
+                    self.assertNotIn('B_RAW_ZERO',r['arms'])
+                    bias,alpha=b.rt.humanup_m1_condition(np,np.array([[0]*4+[np.pi/3]+[0]*863],np.float32),anchor)
+                    np.testing.assert_allclose(calls[-1][1],(bias+alpha*old)[0],atol=1e-7)
                 else:
                     self.assertEqual(r['status'],'REVIEW_ANCHORED_DISTRIBUTION_PLAN_ONLY')
                     self.assertEqual([x[0] for x in calls],[True,False,True,True])
@@ -1725,6 +1734,105 @@ class HumanUPM1R3TransitionTest(unittest.TestCase):
                     self.assertEqual(r['arms']['B_RAW_ZERO']['completed_nonterminal_controls'],0)
                     with np.load(Path(d)/'B_RAW_ZERO.npz',allow_pickle=False) as z:
                         self.assertEqual(int(z['sub_valid_step'].sum()),3)
+
+
+class HumanUPM1R4AdmissionTest(unittest.TestCase):
+    def prior(self):
+        r2=os.environ.get('HUMANUP_M1_R2_ARCHIVE');r3=os.environ.get('HUMANUP_M1_R3_ARCHIVE')
+        if not r2 or not r3:self.skipTest('exact M1-R2/R3 archives required')
+        return b.humanup_m1_r3_prior(r2),r3
+
+    def test_r3_consumed_receipt_and_tamper(self):
+        prior,path=self.prior();receipt=b.humanup_m1_r4_prior(path,prior)
+        self.assertEqual(receipt['actual_mjx_substeps'],15)
+        self.assertEqual(len(receipt['members']),14)
+        self.assertAlmostEqual(receipt['arm_a_waist_excess_rad'],.00037626,places=7)
+        self.assertAlmostEqual(receipt['arm_b_ground_gap_m'],-.003595951,places=8)
+        raw=bytearray(Path(path).read_bytes());raw[-12]^=1
+        with tempfile.TemporaryDirectory() as d:
+            f=Path(d)/'changed.tar.gz';f.write_bytes(raw)
+            with self.assertRaisesRegex(RuntimeError,'M1_R4_PRIOR_HASH'):b.humanup_m1_r4_prior(f,prior)
+
+    def test_dynamic_margin_rootcause_and_interior_extremum(self):
+        q=np.zeros(23);v=np.zeros(23);a=np.zeros(23);lim=np.tile([-.52,.52],(23,1))
+        q[14]=-.5190811;v[14]=-.08110935;a[14]=-77.898
+        self.assertLess(b.humanup_m1_dynamic_margin(q,v,a,lim)[14],-.015)
+        q[14]=-.495;v[14]=0.;self.assertGreater(b.humanup_m1_dynamic_margin(q,v,a,lim)[14],.001)
+        # Interior extremum crosses the lower bound despite safe endpoints.
+        q[14]=-.519;v[14]=-.4;a[14]=40.
+        self.assertAlmostEqual(b.humanup_m1_dynamic_margin(q,v,a,lim)[14],-.001)
+        q[14]=.519;v[14]=.4;a[14]=-40.
+        self.assertAlmostEqual(b.humanup_m1_dynamic_margin(q,v,a,lim)[14],-.001)
+
+    def test_condition_observable_and_gaussian_density(self):
+        obs=np.zeros((3,868),np.float32);obs[:,4]=[np.pi/3,np.arccos(.775),0.]
+        anchor=np.linspace(-2,2,23,dtype=np.float32)
+        bias,alpha=b.rt.humanup_m1_condition(np,obs,anchor)
+        np.testing.assert_allclose(alpha[:,0],[.1,.55,1.],atol=3e-7)
+        np.testing.assert_allclose(bias[-1],0.)
+        mean=np.zeros((3,23),np.float32);std=np.ones_like(mean);eps=np.tile(np.linspace(-1,1,23),(3,1))
+        raw=bias+alpha*(mean+std*eps)
+        lp,ent=b.rt.humanup_m1_gaussian(np,bias+alpha*mean,alpha*std,raw)
+        ref=np.sum(-.5*eps**2-.5*np.log(2*np.pi),axis=-1)-23*np.log(alpha[:,0])
+        np.testing.assert_allclose(lp,ref,atol=1e-5)
+        np.testing.assert_allclose(ent,23*(.5*np.log(2*np.pi*np.e)+np.log(alpha[:,0])),atol=1e-5)
+        np.testing.assert_allclose(np.exp(lp-lp),1.)
+
+    def test_loss_same_effective_distribution_and_unmodified_stand(self):
+        from unittest import mock
+        rt=b.rt
+        raw_obs=np.zeros((2,868),np.float32);raw_obs[0,4]=np.pi/3
+        bias,alpha=rt.humanup_m1_condition(np,raw_obs,np.linspace(-2,2,23,dtype=np.float32))
+        mean=np.tile(np.linspace(-.2,.2,23),(2,1));std=np.ones(23)
+        effective_mean=bias+alpha*mean;effective_std=alpha*std
+        raw=effective_mean+.3*effective_std
+        logp,entropy=rt.humanup_m1_gaussian(np,effective_mean,effective_std,raw)
+        batch=dict(obs=raw_obs,raw=raw,mean=effective_mean,std=effective_std,logp=logp,
+            adv=np.array([1.,-1.]),value=np.zeros(2),returns=np.zeros(2),valid=np.ones(2,bool),
+            condition_bias=bias,condition_alpha=alpha)
+        jax=SimpleNamespace(lax=SimpleNamespace(stop_gradient=lambda x:x))
+        with mock.patch.object(rt,'humanup_m1_rma_apply',return_value=(mean,np.zeros(2),np.zeros((2,20)),np.zeros((2,20)))):
+            loss,hist,parts=rt.humanup_m1_rma_losses(jax,np,{'std':std},batch,0)
+            self.assertAlmostEqual(parts['surrogate'],0.)
+            self.assertAlmostEqual(parts['entropy'],float(entropy.mean()))
+            self.assertAlmostEqual(loss,-.01*float(entropy.mean()))
+            self.assertAlmostEqual(parts['kl'],23*np.log(1+1e-5))
+        # Independent transformed density of standing stays equal to source.
+        lp_src,ent_src=rt.humanup_m1_gaussian(np,mean[1:],std,raw[1:])
+        np.testing.assert_allclose(lp_src,logp[1:]);np.testing.assert_allclose(ent_src,entropy[1:])
+
+    def test_static_candidate_fails_closed_on_margin_and_inverse_cap(self):
+        """Mock plumbing only (no real MuJoCo forward or integration)."""
+        from unittest import mock
+        prior,_=self.prior();_,_,m,source,_,_,_=prior
+        source=source['fallen_reset'];binding={**m,'ground_ids':[1],'floor_id':0}
+        model=SimpleNamespace(geom_size=np.array([[0.,0.,0.],[.02,0.,0.]]),geom_pos=np.zeros((2,3)))
+        for margin,required,accept in ((.01,30.,False),(.025,41.,False),(.025,30.,True)):
+            steps=[]
+            def data(_):return SimpleNamespace(qpos=np.zeros(30),qvel=np.zeros(29),ctrl=np.zeros(23),
+                qacc=np.zeros(29),qfrc_inverse=np.zeros(29),time=0.,geom_xmat=np.tile(np.eye(3).reshape(1,9),(2,1)),
+                geom_xpos=np.zeros((2,3)))
+            def forward(_,d):
+                d.geom_xpos[1,2]=d.qpos[2]-.056+.02;d.qacc[:]=0.;d.qacc[20]=-80.
+            def inverse(_,d):d.qfrc_inverse[:]=0.;d.qfrc_inverse[20]=required
+            def step(_,d):steps.append(1);d.qvel[20]-=.08;d.qpos[21]-=.00008;d.time+=.001
+            def measure(*args,**kwargs):
+                return dict(strict=True,finite=True,ground_gap_m=-.00055,guard_gap_m=.1,
+                    joint_excess_rad=0.,force_excess_nm=0.,command_excess_nm=0.,root_speed=0.,
+                    root_angular=0.,up=.5,ground_load=m['bodyweight_n'],unknown_active=0,warning_count=0,
+                    contacts=np.empty((0,15)))
+            mj=SimpleNamespace(MjData=data,mj_forward=forward,mj_inverse=inverse,mj_step=step)
+            with tempfile.TemporaryDirectory() as tmp,mock.patch.object(b,'humanup_m1_cpu_measure',side_effect=measure):
+                # Fix one evaluator point; test real feasibility logic, not convergence.
+                def solve(evaluate,**kwargs):
+                    x=np.asarray(b.HUMANUP_M1_R4_PRIOR_POINT);r,c=evaluate(x)
+                    return x,c,dict(evaluations=1,rows=[])
+                with mock.patch.object(b,'humanup_m1_equilibrium_search',side_effect=solve):
+                    bank,report=b.humanup_m1_r2_fallen(mj,model,binding,source,Path(tmp),r4_margin=margin)
+                self.assertEqual(report['accepted'],accept)
+                self.assertEqual(len(steps),int(accept))
+                self.assertEqual(bank is not None,accept)
+                self.assertEqual(report['static']['dynamic']['feasible'],accept)
 
 
 if __name__=='__main__':unittest.main()
