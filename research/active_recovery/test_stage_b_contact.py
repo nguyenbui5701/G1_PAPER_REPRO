@@ -834,4 +834,69 @@ class HumanUPStaticMappingTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'HUMANUP_TARGET_ABI'):
             b.humanup_joint_review(xml,t)
 
+class HumanUPReferenceTest(unittest.TestCase):
+    def fixture(self):
+        t=b.tr
+        names=list(reversed(t.HUMANUP_JOINTS+t.HUMANUP_WRISTS))
+        payload=dict(schema='IARL_HUMANUP_REFERENCE_V1',joint_names=list(t.HUMANUP_JOINTS),
+                     getup=dict(q=np.repeat(np.linspace(0,1.01,58)[:,None],23,axis=1),
+                                head=np.linspace(.05,1.28,58)[:,None]),
+                     rollover=dict(q=np.zeros((61,23)),head=np.zeros((61,1)),
+                                   gravity=np.repeat([[0,0,-1.]],61,axis=0)))
+        return payload,names,np.full(29,-1.),np.ones(29)
+
+    def test_mapping_interpolation_and_raw_limit(self):
+        p,n,lo,hi=self.fixture()
+        tab=b.tr.humanup_reference_table(p,'getup',n,lo,hi)
+        self.assertEqual(tab['q'].shape,(401,23))
+        self.assertEqual(tab['target'].shape,(401,29))
+        self.assertEqual([n[i] for i in tab['ids']],list(b.tr.HUMANUP_JOINTS))
+        np.testing.assert_allclose(tab['q'][-1],1.01)
+        np.testing.assert_array_equal(tab['target'][-1,tab['ids']],1.)
+        np.testing.assert_array_equal(tab['target'][:,tab['wrists']],0.)
+        self.assertAlmostEqual(tab['max_raw_excess_rad'],.01,places=6)
+        self.assertEqual(b.tr.humanup_reference_table(p,'rollover',n,lo,hi)['gravity'].shape,(201,3))
+
+    def test_phase_reward_and_wrist_exclusion(self):
+        p,n,lo,hi=self.fixture()
+        tab=b.tr.humanup_reference_table(p,'getup',n,lo,hi)
+        q=np.zeros(29);q[tab['wrists']]=.9
+        score,term,error=b.tr.humanup_tracking_term(np,q,tab['q'],tab['ids'],np.int32(0))
+        self.assertEqual((score,term,error),(1.,8.,0.))
+        q[tab['ids']]=tab['q'][-1]
+        a=b.tr.humanup_tracking_term(np,q,tab['q'],tab['ids'],np.int32(400))
+        self.assertEqual(a,b.tr.humanup_tracking_term(np,q,tab['q'],tab['ids'],np.int32(640)))
+        self.assertLess(b.tr.humanup_tracking_term(np,q,tab['q'],tab['ids'],np.int32(32))[0],1.)
+
+    def test_source_weight_and_terminal(self):
+        p,n,lo,hi=self.fixture()
+        tab=b.tr.humanup_reference_table(p,'getup',n,lo,hi)
+        z=np.zeros(29)
+        args=dict(q=z,qd=z,tau=z,limits=np.stack([lo,hi],axis=1),torque_limits=np.ones(29),
+            action=z,previous_action=z,base_linear=np.zeros(3),base_angular=np.zeros(3),
+            foot_xy=np.array([[0.,0.],[.3,0.]]),foot_up_xy=np.zeros((2,2)),
+            table=tab['q'],ids=tab['ids'],tick=np.int32(0))
+        r,terms=b.tr.humanup_getup_reward(np,**args,terminal=np.bool_(False))
+        self.assertAlmostEqual(r,.20)
+        self.assertAlmostEqual(terms['humanup_tracking'],.16)
+        self.assertAlmostEqual(b.tr.humanup_getup_reward(np,**args,terminal=np.bool_(True))[0],-.8)
+        args['action']=np.ones(29)
+        self.assertLess(b.tr.humanup_getup_reward(np,**args,terminal=np.bool_(False))[0],r)
+
+    def test_teacher_action_authority(self):
+        t=b.tr
+        d=np.array([.2,.8]);lims=np.array([[-1.,2.],[0.,2.7]])
+        for a,expected in ((-1.,lims[:,0]),(0.,d),(1.,lims[:,1])):
+            np.testing.assert_allclose(t.progressive_target(np,d,np.full(2,a),lims,lims,0.,0.,True,full_range=True),expected)
+        # Existing recovery expansion remains capped at 1.25 rad.
+        np.testing.assert_allclose(t.progressive_target(np,d,np.ones(2),lims,lims,0.,0.,True),[1.45,2.05])
+
+    def test_schema_failure(self):
+        p,n,lo,hi=self.fixture()
+        p['rollover']['gravity'][0]=0
+        with self.assertRaisesRegex(ValueError,'HUMANUP_REFERENCE_GRAVITY'):
+            b.tr.humanup_reference_table(p,'rollover',n,lo,hi)
+        with self.assertRaisesRegex(ValueError,'HUMANUP_REFERENCE_TARGET_NAMES'):
+            b.tr.humanup_reference_table(p,'getup',n[:-1],lo,hi)
+
 if __name__=='__main__':unittest.main()
