@@ -360,7 +360,7 @@ def redesign_hip_roll_model(mujoco,m,gain):
 
 CP3_PD_SHA='740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643'
 
-def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None):
+def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None,r3_hip_geometry=None):
     """Compile an isolated derived model; never mutate original assets/model.
 
     Existing explicit pair semantics, body/joint/actuator/sensor ABI and
@@ -523,6 +523,12 @@ def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None)
             pin['sha256']=digest(np.asarray(getattr(m,key)).tobytes())
         receipt['model_sha256']=digest(json.dumps(receipt,sort_keys=True,separators=(',',':')).encode())
         need(json.loads(json.dumps(receipt))==cp3_pd and receipt['model_sha256']==CP3_PD_SHA,'CP3_PD_PIN')
+    # R3 is a CPU-only geometry ablation AFTER authenticating the entire CP3
+    # model. No changes to the normal CP3 model, receipt or MJX route.
+    if r3_hip_geometry is not None:
+        need(not to_mjx and cp3_pd is not None,'R3_CPU_ONLY_CP3')
+        m,env._humanup_r3_receipt=humanup_r3_hip_candidate(
+            mujoco,m,tree,raw,assets,r3_hip_geometry,invariant)
     env._mj_model=m
     if to_mjx:
         env._mjx_model=mjx.put_model(m)
@@ -531,6 +537,125 @@ def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None)
     env._recovery_contact_receipt=receipt
     return receipt
 
+
+
+def humanup_r3_hip_xml(tree,specs):
+    """Only two hip-yaw collision primitives and their matching visual mesh
+    ground pairs; keep all existing self-contact and all original dynamics.
+    specs are source-pinned, link-local URDF collision geometry."""
+    import copy,math
+    import xml.etree.ElementTree as ET
+    def need(ok,label):
+        if not ok:raise RuntimeError('R3_HIP_XML_'+label)
+    need(set(specs)=={'left','right'},'SIDES')
+    contact=tree.find('contact');need(contact is not None,'CONTACT')
+    changes=[]
+    for side in ('left','right'):
+        z=specs[side];body=side+'_hip_yaw_link';proxy='recovery_'+side+'_hip_yaw'
+        need(z==dict(link=body,xyz=[-.025,0.,-.1],rpy=[0.,.52,0.],radius=.03,length=.2,
+                     mesh='meshes/'+body+'.STL'),'SOURCE_SPEC')
+        nodes=tree.findall(".//body[@name='"+body+"']");need(len(nodes)==1,'BODY')
+        node=nodes[0]
+        primitives=node.findall("./geom[@name='"+proxy+"']")
+        meshes=node.findall("./geom[@mesh='"+body+"']")
+        need(len(primitives)==len(meshes)==1,'GEOM')
+        g=primitives[0];mesh=meshes[0]
+        need(g.get('type') in ('capsule','sphere') and g.get('mass')=='0','PROXY')
+        before=dict(g.attrib)
+        for k in ('fromto','pos','quat','size','type','euler','axisangle','xyaxes','zaxis'):
+            g.attrib.pop(k,None)
+        # URDF RPY has only a Y rotation; explicit quaternion avoids Euler ABI ambiguity.
+        g.attrib.update(type='cylinder',pos='-.025 0 -.1',size='.03 .1',
+                        quat=' '.join(format(v,'.17g') for v in (math.cos(.26),0.,math.sin(.26),0.)))
+        old_mesh_name=mesh.get('name')
+        mesh_name=old_mesh_name or ('recovery_r3_'+side+'_hip_yaw_mesh')
+        need(not any(x.get('name')==mesh_name for x in tree.iter('geom') if x is not mesh),'MESH_NAME')
+        mesh.set('name',mesh_name)
+        prior=contact.findall("./pair[@name='recovery_floor_"+proxy+"']")
+        need(len(prior)==1,'FLOOR_PAIR')
+        pair=copy.deepcopy(prior[0]);name='recovery_r3_floor_'+side+'_hip_yaw_mesh'
+        need(not any(x.get('name')==name or mesh_name in (x.get('geom1'),x.get('geom2'))
+                     for x in contact.findall('pair')),'NEW_PAIR')
+        pair.set('name',name)
+        found=[k for k in ('geom1','geom2') if pair.get(k)==proxy];need(len(found)==1,'PAIR_GEOM')
+        pair.set(found[0],mesh_name);contact.append(pair)
+        changes.append(dict(side=side,proxy=proxy,old_proxy=before,new_proxy=dict(g.attrib),
+                            mesh=mesh_name,old_mesh_name=old_mesh_name,pair=name))
+    return changes
+
+
+def humanup_r3_hip_candidate(mj,base,tree,scene_raw,assets,specs,invariant):
+    """Recompile (rather than mutate collision bounds in-place). Exact
+    rigid-body/actuator/solver invariants and original pair properties."""
+    import hashlib,json
+    import xml.etree.ElementTree as ET
+    import numpy as np
+    def need(ok,label):
+        if not bool(ok):raise RuntimeError('R3_CANDIDATE_'+label)
+    def sha(x):return hashlib.sha256(x).hexdigest()
+    changes=humanup_r3_hip_xml(tree,specs)
+    xml=ET.tostring(tree,encoding='utf-8')
+    new_assets=dict(assets);new_assets['g1_mjx_feetonly.xml']=xml
+    m=mj.MjModel.from_xml_string(scene_raw.decode(),assets=new_assets)
+    # Exactly the already-authenticated CP3 compiled corrections, no change
+    # to force, inertia, solver, wrist, floor or original source assets.
+    m.opt.timestep=base.opt.timestep
+    m.vis.global_.offwidth=base.vis.global_.offwidth
+    m.vis.global_.offheight=base.vis.global_.offheight
+    for k in ('jnt_range','actuator_ctrlrange','actuator_gainprm','actuator_biasprm'):
+        getattr(m,k)[:]=getattr(base,k)
+    for k in ('nq','nv','nu','nbody','njnt','nsite','nsensor','nsensordata','na','nkey','ngeom'):
+        need(getattr(m,k)==getattr(base,k),'ABI_'+k)
+    for k in invariant+('jnt_actfrclimited','mesh_vert','geom_bodyid','geom_dataid','geom_contype',
+                         'geom_conaffinity','geom_friction','geom_condim','geom_solref','geom_solimp'):
+        need(np.array_equal(getattr(m,k),getattr(base,k)),'INVARIANT_'+k)
+    for k in ('timestep','gravity','cone','integrator','solver','iterations','ls_iterations',
+              'disableflags','enableflags','tolerance','ls_tolerance'):
+        need(np.array_equal(getattr(m.opt,k),getattr(base.opt,k)),'OPTION_'+k)
+    obj=mj.mjtObj
+    def name(mod,kind,i):return mj.mj_id2name(mod,kind,int(i))
+    altered=set();renames={}
+    for c in changes:
+        i=base.geom(c['proxy']).id;need(i==m.geom(c['proxy']).id,'PROXY_ID')
+        altered.add(i)
+        g=m.geom(c['mesh']).id
+        need(m.geom_type[g]==mj.mjtGeom.mjGEOM_MESH and m.geom_bodyid[g]==m.geom_bodyid[i],'MESH_BODY')
+        need(name(base,obj.mjOBJ_GEOM,g)==c['old_mesh_name'],'MESH_ID')
+        renames[g]=c['mesh']
+        # A compiled cylinder has radius then half length. Its AABB/rbound
+        # must come from compilation, not the old capsule.
+        need(m.geom_type[i]==mj.mjtGeom.mjGEOM_CYLINDER and
+             np.allclose(m.geom_size[i,:2],[.03,.1],rtol=0,atol=1e-12),'CYLINDER')
+        c.update(proxy_id=int(i),mesh_id=int(g))
+    same=[i for i in range(m.ngeom) if i not in altered]
+    for k in ('geom_type','geom_pos','geom_quat','geom_size'):
+        need(np.array_equal(getattr(m,k)[same],getattr(base,k)[same]),'UNCHANGED_'+k)
+    for i in range(m.ngeom):
+        need(name(m,obj.mjOBJ_GEOM,i)==renames.get(i,name(base,obj.mjOBJ_GEOM,i)),'GEOM_NAME_ORDER')
+    for kind,n in ((obj.mjOBJ_BODY,m.nbody),(obj.mjOBJ_JOINT,m.njnt),
+                   (obj.mjOBJ_ACTUATOR,m.nu),(obj.mjOBJ_SITE,m.nsite),(obj.mjOBJ_SENSOR,m.nsensor)):
+        need([name(m,kind,i) for i in range(n)]==[name(base,kind,i) for i in range(n)],'NAME_ABI')
+    def pairs(mod):return {name(mod,obj.mjOBJ_PAIR,i):i for i in range(mod.npair)}
+    old=pairs(base);new=pairs(m)
+    need(set(new)==set(old)|{c['pair'] for c in changes} and m.npair==base.npair+2,'PAIR_COUNT')
+    props=('pair_dim','pair_friction','pair_solref','pair_solreffriction','pair_solimp','pair_margin','pair_gap')
+    def pair_ids(mod,i):return {int(mod.pair_geom1[i]),int(mod.pair_geom2[i])}
+    for key,i in old.items():
+        j=new[key]
+        need(pair_ids(base,i)==pair_ids(m,j),'PAIR_GEOMS')
+        need(all(np.array_equal(getattr(base,k)[i],getattr(m,k)[j]) for k in props),'PAIR_PROPS')
+    for c in changes:
+        i=old['recovery_floor_'+c['proxy']];j=new[c['pair']]
+        need(pair_ids(m,j)=={m.geom('floor').id,c['mesh_id']},'MESH_FLOOR')
+        need(all(np.array_equal(getattr(base,k)[i],getattr(m,k)[j]) for k in props),'NEW_PAIR_PROPS')
+    receipt=dict(schema='HUMANUP_R3_HIP_CYLINDER_TARGET_MESH_CPU_V1',
+                 parent_model=CP3_PD_SHA,xml_sha256=sha(xml),changes=changes,
+                 native_self_pairs_unchanged=True,physical_arrays_exact=True,
+                 geometry_scope='two hip yaw links only; target meshes, not certified source mesh equivalence',
+                 array_pins={k:sha(np.asarray(getattr(m,k)).tobytes()) for k in invariant+
+                             ('geom_type','geom_size','geom_pos','geom_quat','mesh_vert','pair_geom1','pair_geom2','pair_dim','pair_friction')})
+    receipt['model_sha256']=sha(json.dumps(receipt,sort_keys=True,separators=(',',':')).encode())
+    return m,receipt
 
 def progressive_target(xp,default,action,joint_range,ctrl_range,height,up,active,*,full_range=False):
     """Bounded asymmetric target expansion, exact legacy mapping outside recovery."""

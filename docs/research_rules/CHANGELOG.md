@@ -1822,3 +1822,15 @@ Apply v2.6.23-V1 unchanged. Existing contact runner and tests extend only opt-in
 
 ## HumanUP-R2 clock correction — 2026-12-19 ICT
 Owner returned first-attempt traceback PTR_WRAPPED_CLOCK_REQUIRED in terrain_ptr_step, before any completed P0 control receipt. Prior source R2 directly called unwrapped env.step; this was an integration defect, not mechanical or policy evidence. Same defect was recorded in v2.6.20-V1 Stage B Consolidated-R2 and corrected by existing terrain_runtime.b2_reachability_probe. Reuse pinned Brax EpisodeWrapper(VmapWrapper(env)), wrapper source blob 2c09c8268a29d14c832dd07050575e4541ee98af, one lane, episode_length=501, action_repeat=1; hard scientific horizon remains 500 controls/pose, first native/HumanUP terminal stops lane, NO AutoReset and no fabricated clock fields. At reset and every actual edge require Brax steps == recovery_tick == expected and truncation == 0; terminal parity between wrapper and HumanUP terminal; save clock fault witness if mismatch. P0 matched state and action/normalizer/metrics, P1 direct reference/PD conditional, physical limits, policies, model, full caps (6000 MJX + <=4000 CPU controls), zero SGD, P2 HOLD unchanged. Source delta is child of delivered R2 commit, which must itself be child of exact 1fa3b954c00bca6234576a817175c00667e05206; previous R2 source blob 69434f79f675796894e9dff3cbdc9a9b43500c31. New source/launcher/pinned wrapper produce fresh one-use digest; never delete/reuse the failed slot. Launcher adopts prior successful PPO shared lock .iarl_v1_b0b1_loaded.lock, keeps native boot and bounded timeout/packaging, uses only --humanup-r2-* (never PPO). 210 host tests discovered, 184 PASS / 26 SKIP, including wrapper composition and actual-clock acceptance/rejection semantics exercised without native simulation. Python compile PASS; lab native still pending. No remote push or new science/optimizer claim. Rollback this delta only with git revert; preserve failed R2 evidence and all other routes. Governance v2.6.23-V1 unchanged.
+
+
+## HumanUP-R2 CLOCK-R1 lab result review — 2026-12-19 ICT
+Recorded R2 CLOCK-R1 result in CURRENT_STATE/ACTIVE_EXPERIMENT/TASK_LEDGER/EVIDENCE_INDEX. No implementation or research-rule changes: v2.6.23-V1 remains governing. Technical HOLD, Stage I implementation review prioritized; native/PPO not authorized. No remote push.
+
+
+## HumanUP-R2 — inherited locomotion compatibility audit — 2026-12-19 ICT
+Recorded inherited locomotion compatibility findings and next decision in CURRENT_STATE, ACTIVE_EXPERIMENT, TASK_LEDGER and EVIDENCE_INDEX; no rule or runtime change, governance v2.6.23-V1 unchanged.
+
+
+## HumanUP-R3 M0 — Recovery model-fidelity admission (2026-12-19 ICT)
+Documented R3 M0 source-fidelity ablation in existing governance modules, unchanged v2.6.23-V1 and root ABI. No runtime authorization beyond separately selected new check digest.

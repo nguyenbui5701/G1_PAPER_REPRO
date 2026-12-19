@@ -162,7 +162,7 @@ def make_plan(ctx,boot,launcher):
         training_authorized=False,optimizer_updates=0,heldout_used=False)
 
 
-def load_model(plan,pd,*,apply_nvcc=True):
+def load_model(plan,pd,*,apply_nvcc=True,r3_hip_geometry=None):
     from types import SimpleNamespace
     nv=plan['nvcc'];sys.path.insert(0,str(Path(nv['path']).parent))
     import nvcc_compat
@@ -177,8 +177,10 @@ def load_model(plan,pd,*,apply_nvcc=True):
     original=mujoco.MjModel.from_xml_string(scene.read_text(),assets=base.get_assets())
     original.opt.timestep=cfg.sim_dt
     env=SimpleNamespace(xml_path=scene,mj_model=original)
-    receipt=tr.configure_recovery_contact(env,to_mjx=False,redesign_gain=2,cp3_pd=pd)
+    receipt=tr.configure_recovery_contact(env,to_mjx=False,redesign_gain=2,cp3_pd=pd,
+                                         **({} if r3_hip_geometry is None else {'r3_hip_geometry':r3_hip_geometry}))
     need(receipt==pd,'MODEL_RECEIPT')
+    if r3_hip_geometry is not None:return mujoco,env._mj_model,env._humanup_r3_receipt
     return mujoco,env._mj_model
 
 
@@ -233,8 +235,9 @@ def null_gate(a,b):
 
 
 class ContactModel:
-    def __init__(self,mj,m):
+    def __init__(self,mj,m,*,allow_ground_mesh=False):
         self.mj=mj;self.m=m
+        self.allow_ground_mesh=allow_ground_mesh
         self.feet=np.array([m.geom(s+'_foot').id for s in ('left','right')])
         self.shins=np.array([m.geom(s+'_shin').id for s in ('left','right')])
         self.floor=m.geom('floor').id;self.site=m.site('imu_in_pelvis').id
@@ -250,6 +253,7 @@ class ContactModel:
              tuple(sorted((self.feet[0],self.shins[1]))),tuple(sorted((self.feet[1],self.shins[0])))}
         self.kinds={int(mj.mjtGeom.mjGEOM_BOX),int(mj.mjtGeom.mjGEOM_CAPSULE),int(mj.mjtGeom.mjGEOM_SPHERE),
                     int(mj.mjtGeom.mjGEOM_CYLINDER),int(mj.mjtGeom.mjGEOM_ELLIPSOID)}
+        if allow_ground_mesh:self.kinds.add(int(mj.mjtGeom.mjGEOM_MESH))
         need(all(int(m.geom_type[g]) in self.kinds for g in self.ground),'GROUND_PRIMITIVES')
 
     def data(self,q,v=None,u=None):
@@ -265,7 +269,16 @@ class ContactModel:
                   np.where(typ==int(enums.mjGEOM_CAPSULE),size[:,0]+abs(R[:,2,2])*size[:,1],
                   np.where(typ==int(enums.mjGEOM_CYLINDER),size[:,0]*np.sqrt(np.maximum(1.-R[:,2,2]**2,0.))+abs(R[:,2,2])*size[:,1],
                   np.where(typ==int(enums.mjGEOM_ELLIPSOID),np.linalg.norm(R[:,2,:]*size,axis=1),size[:,0]))))
-        return d.geom_xpos[ids,2]-self.plane-extent
+        gap=d.geom_xpos[ids,2]-self.plane-extent
+        if self.allow_ground_mesh:
+            # Compiled mesh vertices are in geom-local coordinates, including
+            # compiler recentering. Exact vertical support of the vertex hull.
+            for j in np.flatnonzero(typ==int(enums.mjGEOM_MESH)):
+                mid=int(self.m.geom_dataid[ids[j]])
+                k=int(self.m.mesh_vertadr[mid]);n=int(self.m.mesh_vertnum[mid])
+                need(n>0,'R3_MESH_VERTICES')
+                gap[j]=d.geom_xpos[ids[j],2]-self.plane+np.min(self.m.mesh_vert[k:k+n]@R[j,2,:])
+        return gap
 
     def forbidden_gap(self,d):
         return float(min(self.mj.mj_geomDistance(self.m,d,int(a),int(b),1.,None) for a,b in self.forbidden))
@@ -2919,8 +2932,327 @@ def humanup_r2(args,*,check=False):
         p1_substeps=sum(r['substeps'] for r in pd0+(pd1 or [])),plan_sha256=digest))
     print('IARL_HUMANUP_R2_STATUS='+decision['status'],flush=True)
 
+
+# HumanUP-R3 M0 — source-backed geometry-only diagnostic, no policy/SGD.
+HUMANUP_R3_ARCHIVE_SHA='16b51fd304e437fb709553618bdf7c17f707cf0602072cacbe6210c0a0a41144'
+HUMANUP_R3_R2_DIGEST='a49dadf19db9d2d996a020a8a91bbc057c29564443491ef0676028d8b44ecb0b'
+HUMANUP_R3_PARENT='92439726650ddc73aa408a5119ac1be6fde91d4c'
+HUMANUP_R3_HORIZON=150
+HUMANUP_R3_STATIC_TICKS=(0,117,124,130,150)
+HUMANUP_R3_STAGE1_CONFIG='simulation/legged_gym/legged_gym/envs/g1waist/g1waist_up_config.py'
+HUMANUP_R3_PREFIX='iarl_humanup_r2_'+HUMANUP_R3_R2_DIGEST
+
+
+def humanup_r3_archive(path):
+    """Re-use exact R2 reset + four source-PD native trajectories, not P0
+    policies or optimizer states. All retained members authenticated."""
+    path=Path(path);need(path.is_file() and not path.is_symlink() and path.stat().st_size<128*1024**2,'R3_ARCHIVE')
+    raw=path.read_bytes();need(pin(raw)['sha256']==HUMANUP_R3_ARCHIVE_SHA,'R3_ARCHIVE_SHA')
+    names=['plan.json','complete.json','p0_reset.npz','p1_SOURCE_PD_model.json',
+           'p1_SOURCE_PD_report.json']+[f'p1_SOURCE_PD_{k}.npz' for k in range(4)]
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        files={}
+        for m in tf:
+            leading=HUMANUP_R3_PREFIX+'/'
+            if not m.name.startswith(leading):continue
+            key=m.name[len(leading):]
+            if key not in names:continue
+            need(m.isfile() and key not in files and m.size<=8*1024**2,'R3_ARCHIVE_MEMBER')
+            files[key]=tf.extractfile(m).read()
+    need(set(files)==set(names),'R3_ARCHIVE_COVERAGE')
+    p,e,model,report=[json.loads(files[k]) for k in ('plan.json','complete.json','p1_SOURCE_PD_model.json','p1_SOURCE_PD_report.json')]
+    need(rt.sha(rt.canonical(p))==HUMANUP_R3_R2_DIGEST==e['plan_sha256'] and
+         p['source']==HUMANUP_R3_PARENT and p['cp3_pd']['model_sha256']==tr.CP3_PD_SHA and
+         e['optimizer_updates']==0 and not e['training_authorized'] and e['p1_substeps']==40000 and
+         report==e['p1_source_pd'] and len(report)==4,'R3_ARCHIVE_BINDING')
+    def unpack(k):
+        with np.load(io.BytesIO(files[k]),allow_pickle=False) as z:out={key:z[key] for key in z.files}
+        need(all(np.isfinite(v).all() for v in out.values()),'R3_ARCHIVE_FINITE')
+        return out
+    initial=unpack('p0_reset.npz')
+    need(set(initial)=={'qpos','qvel','ctrl'} and all(initial[k].shape==(4,n) for k,n in
+         [('qpos',36),('qvel',35),('ctrl',29)]) and np.allclose(initial['qpos'][:,7:],initial['ctrl'],rtol=0,atol=2e-6),'R3_RESET_ABI')
+    trajectories=[]
+    for i,r in enumerate(report):
+        k=f'p1_SOURCE_PD_{i}.npz'
+        need(r['pose']==i and r['controls']==500 and r['substeps']==5000 and r['valid'] and pin(files[k])==r['trace'],'R3_TRACE_PIN')
+        z=unpack(k)
+        for key,shape in [('qpos',(500,36)),('qvel',(500,35)),('ctrl',(500,29)),('loads',(500,5)),
+                          ('up',(500,)),('substeps',(5000,14))]:
+            need(z[key].shape==shape,'R3_TRACE_ABI_'+key)
+        need(z['contacts'].ndim==2 and z['contacts'].shape[1]==12 and
+             np.array_equal(z['substeps'][:,0],np.repeat(np.arange(1,501),10)) and
+             np.array_equal(z['substeps'][:,1],np.tile(np.arange(1,11),500)),'R3_SUBSTEP_ABI')
+        trajectories.append(z)
+    return p,initial,trajectories,model,{k:pin(v) for k,v in files.items()}
+
+
+def humanup_r3_source_geometry(urdf):
+    import xml.etree.ElementTree as ET
+    tree=ET.fromstring(urdf);out={}
+    for side in ('left','right'):
+        link=side+'_hip_yaw_link';nodes=tree.findall("./link[@name='"+link+"']")
+        need(len(nodes)==1,'R3_SOURCE_LINK')
+        cols=nodes[0].findall('collision')
+        cylinders=[c for c in cols if c.find('geometry/cylinder') is not None]
+        meshes=[c for c in cols if c.find('geometry/mesh') is not None]
+        need(len(cols)==2 and len(cylinders)==len(meshes)==1,'R3_SOURCE_HIP_COLLISIONS')
+        c=cylinders[0];mesh=meshes[0];o=c.find('origin');mo=mesh.find('origin')
+        need(o is not None and mo is not None and
+             list(map(float,mo.get('xyz','').split()))==[0.,0.,0.] and
+             list(map(float,mo.get('rpy','').split()))==[0.,0.,0.],'R3_SOURCE_MESH_FRAME')
+        g=c.find('geometry/cylinder')
+        out[side]=dict(link=link,xyz=list(map(float,o.get('xyz','').split())),
+                       rpy=list(map(float,o.get('rpy','').split())),radius=float(g.get('radius')),
+                       length=float(g.get('length')),mesh=mesh.find('geometry/mesh').get('filename'))
+    # exact recipe check performed again by the XML builder
+    return out
+
+
+def humanup_r3_upstream(checkout):
+    """Read git objects only. Never import Isaac Gym or execute remote code.
+    The pinned config is the M1 contract, not a claim of reward parity."""
+    import ast
+    checkout=Path(checkout).resolve()
+    def git(*args):return subprocess.check_output(['git','-C',str(checkout),*args],timeout=30)
+    need(git('rev-parse',HUMANUP_COMMIT+'^{commit}').decode().strip()==HUMANUP_COMMIT,'R3_UPSTREAM_COMMIT')
+    def read(path,expected=None):
+        raw=git('show',HUMANUP_COMMIT+':'+path)
+        blob=hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+        if expected is not None:need(blob==expected,'R3_UPSTREAM_BLOB')
+        return raw,dict(git_blob=blob,**pin(raw))
+    urdf,u=read(HUMANUP_URDF,HUMANUP_PINS[HUMANUP_URDF])
+    cfg,c=read(HUMANUP_R3_STAGE1_CONFIG,HUMANUP_PINS[HUMANUP_R3_STAGE1_CONFIG])
+    # Source expressions preserve inherited/nonliteral values without eval.
+    sections={}
+    def walk(node,path=()):
+        for n in node.body:
+            if isinstance(n,ast.ClassDef):walk(n,path+(n.name,))
+            elif isinstance(n,ast.Assign) and path:
+                for t in n.targets:
+                    if isinstance(t,ast.Name):sections['.'.join(path+(t.id,))]=ast.unparse(n.value)
+    walk(ast.parse(cfg.decode()))
+    need(len(sections)>20,'R3_SOURCE_CONFIG_AST')
+    source_dir=HUMANUP_R3_STAGE1_CONFIG.rsplit('/',1)[0]
+    base_dir=source_dir.rsplit('/',1)[0]+'/base'
+    paths=git('ls-tree','-r','--name-only',HUMANUP_COMMIT,'--',source_dir,base_dir).decode().splitlines()
+    implementation={};functions={}
+    for path in paths:
+        if path.endswith('.py') and path!=HUMANUP_R3_STAGE1_CONFIG:
+            body,implementation[path]=read(path)
+            # Capture names of inherited rewards/obs/reset/controller methods
+            # without importing or guessing reward formulas.
+            functions[path]=sorted({n.name for n in ast.walk(ast.parse(body.decode()))
+                if isinstance(n,ast.FunctionDef) and (n.name.startswith('_reward_') or
+                   n.name in ('compute_observations','_compute_torques','reset_idx','check_termination','step'))})
+    need(any(k.startswith(source_dir+'/') for k in implementation),'R3_SOURCE_IMPLEMENTATION')
+    return dict(commit=HUMANUP_COMMIT,urdf=u,stage1_config=c,config_expressions=sections,
+                implementation_files=implementation,implementation_functions=functions,
+                hip_geometry=humanup_r3_source_geometry(urdf))
+
+
+def humanup_r3_stage1_target(xp,action,default,ids,low,high):
+    """Held source-scale 23-action mapping for M1, not connected to PPO.
+    Six other joints are neutral position targets, NOT physical fixed joints.
+    Target clamp is an explicit G1 safety adaptation; no tanh/full-range map."""
+    a=xp.asarray(action);d=xp.asarray(default);ids=xp.asarray(ids)
+    if a.shape!=(23,) or d.shape!=(29,) or ids.shape!=(23,):
+        raise ValueError('R3_STAGE1_ACTION_ABI')
+    # Matrix projection works for both NumPy and JAX without mutating input.
+    projection=(xp.arange(29)[:,None]==ids[None,:]).astype(d.dtype)
+    target=projection@(d[ids]+.5*xp.clip(a,-5.,5.))
+    return xp.clip(target,low,high)
+
+
+def humanup_r3_normal_edges(xp,force,geom,dim,address,dist,margin):
+    """Pyramidal constraints: 1 normal for dim1, four edges for dim3.
+    Missing/unsupported/invalid addresses are explicitly not measurements.
+    Use for new route, leave the consumed R2 telemetry untouched."""
+    n=force.shape[0]
+    if n<1:raise ValueError('R3_EMPTY_EFC')
+    valid=xp.all(geom>=0,axis=-1)&(address>=0)&(dist<=margin)
+    count=xp.where(dim==1,1,xp.where(dim==3,4,0))
+    fits=(count>0)&(address<=n-count)
+    ix=xp.clip(address[:,None]+xp.arange(4),0,n-1)
+    used=xp.arange(4)[None,:]<count[:,None]
+    raw=xp.where(used,force[ix],0.)
+    good=valid&fits&xp.all(~used|(xp.isfinite(raw)&(raw>=0.)),axis=1)
+    edges=xp.where(good[:,None],raw,0.)
+    return dict(valid=good,unsupported_active=valid&~good,edges=edges,normal=xp.sum(edges,axis=1))
+
+
+def humanup_r3_sample(cm,d,hip,tick,sub):
+    g=cm.measure(d);contacts=[];hip_n=0.
+    for i in range(d.ncon):
+        c=d.contact[i];a,b=sorted((int(c.geom1),int(c.geom2)))
+        w=np.zeros(6)
+        if c.efc_address>=0:cm.mj.mj_contactForce(cm.m,d,i,w)
+        need(np.isfinite(w).all() and np.isfinite(c.dist),'R3_CONTACT_FORCE')
+        if c.efc_address>=0 and cm.floor in (a,b) and (a in hip or b in hip):hip_n+=max(0.,w[0])
+        contacts.append([tick,sub,a,b,float(c.dist),int(c.dim),int(c.efc_address),*w])
+    # signed gap and raw force remain separate (dim1 is decoded by the
+    # official CPU mj_contactForce, no masked zero interpreted as real load).
+    need(all(np.isfinite(g[k]).all() for k in ('qpos','qvel','ctrl','actuator','loads','com')) and
+         all(np.isfinite(g[k]) for k in ('ground_gap','joint_excess','force_excess','ctrl_excess','forbidden_gap')) and
+         not g['warnings'],'R3_NATIVE_FINITE')
+    up=float(d.site_xmat[cm.site].reshape(3,3)[2,2]);need(np.isfinite(up),'R3_UP_FINITE')
+    return g,up,hip_n/cm.bw,contacts
+
+
+def humanup_r3_static(cm,initial,retained,hip,slot,label):
+    rows=[];contacts=[]
+    for lane,z in enumerate(retained):
+        for tick in HUMANUP_R3_STATIC_TICKS:
+            q,v,u=(initial[k][lane] if tick==0 else z[k][tick-1] for k in ('qpos','qvel','ctrl'))
+            d=cm.data(q,v,u);cm.mj.mj_forward(cm.m,d)
+            g,up,h,c=humanup_r3_sample(cm,d,hip,tick,0)
+            gaps=cm.gap(d,cm.ground)
+            rows.append(dict(pose=lane,control=tick,qpos=q.tolist(),ground_gap_m=g['ground_gap'],
+                             ground_geom_ids=cm.ground.tolist(),ground_gaps_m=gaps.tolist(),
+                             hip_geom_ids=sorted(hip),hip_min_gap_m=float(cm.gap(d,sorted(hip)).min()),
+                             hip_bw=h,foot_bw=float(sum(g['loads'][:2])),up=up,
+                             joint_excess_rad=g['joint_excess'],interleg_gap_m=g['forbidden_gap']))
+            contacts.extend([[lane,*x] for x in c])
+    rt.record(slot/f'static_{label}.json',dict(rows=rows,contacts=contacts,
+              scope='same qpos/qvel/ctrl, cold mj_forward, not continuous dynamics or force parity'))
+    return rows
+
+
+def humanup_r3_replay(cm,initial,retained,hip,slot):
+    """Only candidate rollout; reuse archived baseline. One uninterrupted
+    150-control rollout per lane; no reset/replay of full R2 or warmstart injection."""
+    out=[]
+    for lane,z in enumerate(retained):
+        d=cm.data(*(initial[k][lane] for k in ('qpos','qvel','ctrl')));cm.mj.mj_forward(cm.m,d)
+        rows=[];contacts=[];subtrace=[];reason=None;attempted=0
+        for tick in range(1,HUMANUP_R3_HORIZON+1):
+            d.ctrl[:]=z['ctrl'][tick-1]
+            need(np.all(d.ctrl>=cm.lo-1e-9) and np.all(d.ctrl<=cm.hi+1e-9),'R3_TARGET_BOUNDS')
+            for sub in range(1,11):
+                attempted+=1;cm.mj.mj_step(cm.m,d);cm.mj.mj_forward(cm.m,d)
+                try:g,up,h,c=humanup_r3_sample(cm,d,hip['candidate'],tick,sub)
+                except RuntimeError as err:
+                    reason=str(err);break
+                contacts.extend(c)
+                subtrace.append([tick,sub,g['ground_gap'],g['joint_excess'],g['force_excess'],g['ctrl_excess'],
+                                 g['forbidden_gap'],float(d.qpos[2]),up,h,*g['loads']])
+                # Same R2 hard numerical/root-speed limits; strict CP3 gates
+                # assessed separately, not relaxed based on geometry.
+                if np.linalg.norm(d.qvel[:3])>2.5 or not 0<=d.qpos[2]<=1.2 or g['force_excess']>GATES['force_nm']:
+                    reason='R3_PHYSICAL_STOP';break
+            if reason is not None:break
+            rows.append(dict(qpos=g['qpos'],qvel=g['qvel'],ctrl=g['ctrl'],loads=g['loads'],
+                             joint_torque=g['actuator'],up=up,hip_bw=h,com=g['com']))
+        arr={k:np.stack([r[k] for r in rows]) for k in rows[0]} if rows else {}
+        if reason is not None:
+            # Preserve the exact attempted state, including nonfinite failure.
+            arr.update(fault_qpos=d.qpos.copy(),fault_qvel=d.qvel.copy(),fault_ctrl=d.ctrl.copy(),
+                       fault_torque=d.qfrc_actuator.copy())
+        arr['contacts']=np.asarray(contacts,float).reshape(-1,13)
+        arr['substeps']=np.asarray(subtrace,float).reshape(-1,15)
+        buf=io.BytesIO();np.savez_compressed(buf,**arr);receipt=rt.write(slot/f'candidate_{lane}.npz',buf.getvalue())
+        # Baseline same time window (not matched dynamical states). The
+        # baseline hip load is recomputed using actual archived contact IDs.
+        old=z['substeps'];base_window=(old[:,0]>=118)&(old[:,0]<=130)
+        b=z['contacts'];mask=(b[:,0]>=118)&(b[:,0]<=130)&(b[:,5]>=0)
+        historical_hip=np.isin(b[:,2:4],list(hip['baseline'])).any(axis=1)&np.isin(b[:,2:4],cm.floor).any(axis=1)
+        summary=dict(pose=lane,controls=len(rows),attempted_substeps=attempted,stop=reason,trace=receipt,
+                      baseline=dict(hip_bw=float(b[mask&historical_hip,6].sum()/(130*cm.bw)),
+                                    foot_bw=float(old[base_window,9:11].sum(axis=1).mean()),
+                                    min_gap_m=float(old[old[:,0]<=HUMANUP_R3_HORIZON,5].min()),
+                                    max_joint_excess_rad=float(old[old[:,0]<=HUMANUP_R3_HORIZON,2].max()),
+                                    max_up=float(z['up'][:HUMANUP_R3_HORIZON].max()),
+                                    max_pelvis_m=float(z['qpos'][:HUMANUP_R3_HORIZON,2].max())))
+        if len(rows)==HUMANUP_R3_HORIZON:
+            a=arr['substeps'];window=(a[:,0]>=118)&(a[:,0]<=130)
+            summary['candidate']=dict(hip_bw=float(a[window,9].mean()),foot_bw=float(a[window,10:12].sum(1).mean()),
+                  min_gap_m=float(a[:,2].min()),max_joint_excess_rad=float(a[:,3].max()),
+                  max_up=float(arr['up'].max()),max_pelvis_m=float(arr['qpos'][:,2].max()),
+                  min_interleg_gap_m=float(a[:,6].min()),strict_geometry=bool(np.all(a[:,2]>=-GATES['contact_penetration_m']) and
+                      np.all(a[:,3]<=GATES['joint_rad']) and np.all(a[:,4]<=GATES['force_nm']) and
+                      np.all(a[:,5]<=GATES['joint_rad']) and np.all(a[:,6]>=0)))
+        out.append(summary);print('HUMANUP_R3_LANE',summary,flush=True)
+    return out
+
+
+def humanup_r3(args,*,check=False):
+    need(len(args)==(3 if check else 2),'R3_USAGE: R2_ARCHIVE HUMANUP_CHECKOUT [DIGEST]')
+    p,initial,z,old_model,archive_pins=humanup_r3_archive(args[0])
+    src=humanup_r3_upstream(args[1]);boot=bootstrap()
+    need(rt.git('symbolic-ref','--short','HEAD')==rt.BRANCH and
+         not rt.git('status','--porcelain','--untracked-files=no'),'R3_TREE')
+    # Allow the prior documentation-only review commit, but preserve the
+    # exact R2 source ancestor. The launcher separately checks reviewed diff.
+    need(subprocess.run(['git','merge-base','--is-ancestor',HUMANUP_R3_PARENT,rt.git('rev-parse','HEAD')],
+                        cwd=rt.ROOT,check=False).returncode==0,'R3_PARENT')
+    launcher=os.environ.get('IARL_HUMANUP_R3_LAUNCHER_SHA256','')
+    need(len(launcher)==64 and all(c in '0123456789abcdef' for c in launcher),'R3_LAUNCHER')
+    plan=dict(schema='IARL_HUMANUP_R3_M0_CPU_V1',source=rt.git('rev-parse','HEAD'),
+         launcher_sha256=launcher,bootstrap=boot,archive_sha256=HUMANUP_R3_ARCHIVE_SHA,
+         prior_plan=HUMANUP_R3_R2_DIGEST,archive_members=archive_pins,upstream=src,cp3_model=tr.CP3_PD_SHA,
+         unchanged='source PD, torque limits, initial states, exact archived targets, original self-pairs, timestep and solver',
+         static_ticks=list(HUMANUP_R3_STATIC_TICKS),static_max_forward=40,replay_initial_forward_max=4,
+         max_candidate_controls=4*HUMANUP_R3_HORIZON,max_physics_substeps=4*HUMANUP_R3_HORIZON*10,
+         optimizer_updates=0,training_authorized=False,source_stage1_status='HELD_CONTRACT_ONLY',
+         proposed_ppo=dict(envs=8192,controls_per_lane_min=640,authorized=False),
+         source_pins={f:rt.receipt(rt.ROOT/f) for f in ('research/active_recovery/stage_b_contact.py',
+                      'research/active_recovery/terrain_recovery.py','research/active_recovery/terrain_runtime.py')})
+    digest=rt.sha(rt.canonical(plan))
+    print('IARL_HUMANUP_R3_PLAN_SHA256='+digest,flush=True)
+    print('IARL_HUMANUP_R3_SCOPE=40_STATIC_FORWARD_MAX_600_CPU_CONTROLS_MAX_ZERO_SGD',flush=True)
+    if not check:return
+    need(args[2]==digest,'R3_OWNER_DIGEST')
+    slot=rt.STORAGE/('iarl_humanup_r3_'+digest);slot.mkdir(mode=0o700)
+    rt.record(slot/'plan.json',plan)
+    mj,m=load_model(p,p['cp3_pd'],apply_nvcc=False)
+    mj,variant,model_receipt=load_model(p,p['cp3_pd'],apply_nvcc=False,r3_hip_geometry=src['hip_geometry'])
+    # Same source PD, fresh native state. Verify actual archive joint order and gains.
+    for mod in (m,variant):
+        names=[mj.mj_id2name(mod,mj.mjtObj.mjOBJ_JOINT,int(i)) for i in mod.actuator_trnid[:,0]]
+        need(names==old_model['joints'],'R3_JOINT_ORDER')
+        humanup_r2_apply_source_pd(mod,names,p['cp3_pd']['array_pins'])
+        need(np.array_equal(mod.actuator_gainprm[:,0],old_model['kp']) and
+             np.array_equal(-mod.actuator_biasprm[:,2],old_model['kd']) and
+             np.array_equal(mod.jnt_actfrcrange[1:],old_model['force_range']) and
+             np.array_equal(mod.actuator_ctrlrange,old_model['ctrl_range']),'R3_PD_ARCHIVE_PARITY')
+    base_hip={m.geom('recovery_'+side+'_hip_yaw').id for side in ('left','right')}
+    cand_hip={c[k] for c in model_receipt['changes'] for k in ('proxy_id','mesh_id')}
+    cm=ContactModel(mj,m);cv=ContactModel(mj,variant,allow_ground_mesh=True)
+    need(cm.bw==cv.bw and cm.floor==cv.floor,'R3_BW')
+    model_receipt.update(baseline_ground_pairs=cm.ground.tolist(),candidate_ground_pairs=cv.ground.tolist(),
+                        baseline_forbidden_pairs=[list(x) for x in sorted(cm.forbidden)],
+                        baseline_geom_names=[mj.mj_id2name(m,mj.mjtObj.mjOBJ_GEOM,i) for i in range(m.ngeom)],
+                        candidate_geom_names=[mj.mj_id2name(variant,mj.mjtObj.mjOBJ_GEOM,i) for i in range(variant.ngeom)],
+                        source_pd_kp=variant.actuator_gainprm[:,0].tolist(),source_pd_kd=(-variant.actuator_biasprm[:,2]).tolist(),
+                        bodyweight_n=cv.bw)
+    rt.record(slot/'model.json',model_receipt)
+    a=humanup_r3_static(cm,initial,z,base_hip,slot,'baseline')
+    b=humanup_r3_static(cv,initial,z,cand_hip,slot,'candidate')
+    # Candidate must not introduce a worse reset penetration than the
+    # original beyond the pre-existing 3 mm engineering tolerance;
+    # absolute R2 reset cap also retained. No lift/re-seat of initial state.
+    ready=all(y['ground_gap_m']>=min(-GATES['contact_penetration_m'],x['ground_gap_m']) and
+              y['ground_gap_m']>=-p['reset_penetration_limit_m'] and
+              y['hip_min_gap_m']>=min(-GATES['contact_penetration_m'],x['hip_min_gap_m'])
+              for x,y in zip(a,b) if x['control']==0)
+    static_delta=[dict(pose=x['pose'],control=x['control'],gap_delta_m=y['ground_gap_m']-x['ground_gap_m'],
+                       hip_gap_delta_m=y['hip_min_gap_m']-x['hip_min_gap_m'],
+                       hip_bw_delta=y['hip_bw']-x['hip_bw'],foot_bw_delta=y['foot_bw']-x['foot_bw'])
+                  for x,y in zip(a,b)]
+    # replay helper receives both ID sets; candidate sample needs only candidate IDs.
+    out=humanup_r3_replay(cv,initial,z,dict(baseline=base_hip,candidate=cand_hip),slot) if ready else []
+    status='HOLD_RESET_GEOMETRY' if not ready else ('REVIEW_MATCHED_GEOMETRY_EVIDENCE' if
+             all(r['controls']==HUMANUP_R3_HORIZON and r['stop'] is None for r in out) else 'HOLD_PARTIAL_NATIVE')
+    rt.record(slot/'complete.json',dict(status=status,static_delta=static_delta,reset_eligible=ready,lanes=out,
+                  candidate_controls=sum(r['controls'] for r in out),
+                  candidate_substeps=sum(r['attempted_substeps'] for r in out),
+                  baseline_replay_controls=0,optimizer_updates=0,training_authorized=False,
+                  scientific_recovery=False,stage1_status='HELD_SOURCE_CONTRACT_ONLY',plan_sha256=digest))
+    print('IARL_HUMANUP_R3_STATUS='+status,flush=True)
+
 if __name__=='__main__':
-    if len(sys.argv)>1 and sys.argv[1] in ('--humanup-r2-plan','--humanup-r2-check'):humanup_r2(sys.argv[2:],check=sys.argv[1]=='--humanup-r2-check')
+    if len(sys.argv)>1 and sys.argv[1] in ('--humanup-r3-plan','--humanup-r3-check'):humanup_r3(sys.argv[2:],check=sys.argv[1]=='--humanup-r3-check')
+    elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-r2-plan','--humanup-r2-check'):humanup_r2(sys.argv[2:],check=sys.argv[1]=='--humanup-r2-check')
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-p1-plan','--humanup-p1-check'):humanup_p1(sys.argv[2:],check=sys.argv[1]=='--humanup-p1-check')
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-ppo-plan','--humanup-ppo-run','--humanup-ppo-resume-plan','--humanup-ppo-resume-run'):humanup_ppo(sys.argv[2:],run=sys.argv[1].endswith('-run'),resume='-resume-' in sys.argv[1])
     elif len(sys.argv)>1 and sys.argv[1]=='--humanup-reference':humanup_reference_export(sys.argv[2:])

@@ -1030,4 +1030,97 @@ class HumanUPR2Test(unittest.TestCase):
             tampered=Path(tmp)/'ref.json';tampered.write_bytes(ref.read_bytes()+b' ')
             with self.assertRaises(RuntimeError):b.humanup_r2_inputs(archive,tampered)
 
+
+
+class HumanUPR3Test(unittest.TestCase):
+    def spec(self):
+        return {s:dict(link=s+'_hip_yaw_link',xyz=[-.025,0.,-.1],rpy=[0.,.52,0.],radius=.03,
+                       length=.2,mesh='meshes/'+s+'_hip_yaw_link.STL') for s in ('left','right')}
+
+    def xml(self):
+        import xml.etree.ElementTree as ET
+        tree=ET.Element('mujoco');world=ET.SubElement(tree,'worldbody');contact=ET.SubElement(tree,'contact')
+        for side in ('left','right'):
+            body=ET.SubElement(world,'body',name=side+'_hip_yaw_link')
+            ET.SubElement(body,'inertial',mass='1',diaginertia='1 1 1',pos='0 0 0')
+            ET.SubElement(body,'geom',type='mesh',mesh=side+'_hip_yaw_link',contype='0',conaffinity='0')
+            ET.SubElement(body,'geom',name='recovery_'+side+'_hip_yaw',type='capsule',
+                          size='.09178',fromto='0 0 0 0 0 .04',mass='0',contype='0',conaffinity='0')
+            ET.SubElement(contact,'pair',name='recovery_floor_recovery_'+side+'_hip_yaw',
+                          geom1='recovery_'+side+'_hip_yaw',geom2='floor',condim='3',friction='.6 .6')
+        ET.SubElement(contact,'pair',name='left_foot_right_foot',geom1='left_foot',geom2='right_foot',condim='1')
+        return tree
+
+    def test_geometry_exact_source_recipe_and_only_new_floor_pairs(self):
+        tree=self.xml()
+        prior=dict(tree.find(".//pair[@name='left_foot_right_foot']").attrib)
+        changes=b.tr.humanup_r3_hip_xml(tree,self.spec())
+        self.assertEqual(len(changes),2);self.assertEqual(len(tree.findall('./contact/pair')),5)
+        self.assertEqual(prior,tree.find(".//pair[@name='left_foot_right_foot']").attrib)
+        for c in changes:
+            g=tree.find(".//geom[@name='"+c['proxy']+"']")
+            self.assertEqual(g.get('type'),'cylinder');self.assertEqual(g.get('size'),'.03 .1')
+            self.assertEqual(g.get('mass'),'0');self.assertIsNone(g.get('fromto'))
+            self.assertEqual(tree.find(".//pair[@name='"+c['pair']+"']").get('geom1'),c['mesh'])
+
+    def test_geometry_wrong_source_and_duplicate_pair_rejected(self):
+        z=self.spec();z['left']['radius']=.04
+        with self.assertRaisesRegex(RuntimeError,'SOURCE_SPEC'):b.tr.humanup_r3_hip_xml(self.xml(),z)
+        tree=self.xml();b.tr.humanup_r3_hip_xml(tree,self.spec())
+        with self.assertRaises(RuntimeError):b.tr.humanup_r3_hip_xml(tree,self.spec())
+
+    def test_parse_source_collision_frames(self):
+        import xml.etree.ElementTree as ET
+        root=ET.Element('robot')
+        for side,v in self.spec().items():
+            l=ET.SubElement(root,'link',name=v['link'])
+            c=ET.SubElement(l,'collision');ET.SubElement(c,'origin',xyz='-.025 0 -.1',rpy='0 .52 0')
+            g=ET.SubElement(c,'geometry');ET.SubElement(g,'cylinder',radius='.03',length='.2')
+            c=ET.SubElement(l,'collision');ET.SubElement(c,'origin',xyz='0 0 0',rpy='0 0 0')
+            g=ET.SubElement(c,'geometry');ET.SubElement(g,'mesh',filename=v['mesh'])
+        self.assertEqual(b.humanup_r3_source_geometry(ET.tostring(root)),self.spec())
+        root.find(".//link[@name='left_hip_yaw_link']/collision[2]/origin").set('xyz','1 0 0')
+        with self.assertRaisesRegex(RuntimeError,'SOURCE_MESH_FRAME'):b.humanup_r3_source_geometry(ET.tostring(root))
+
+    def test_stage1_scale_and_six_neutral_wrists(self):
+        ids=np.array([i for i,n in enumerate(b.tr.HUMANUP_JOINTS+b.tr.HUMANUP_WRISTS) if n not in b.tr.HUMANUP_WRISTS])
+        default=np.linspace(-.2,.2,29);a=np.linspace(-8,8,23)
+        low=np.full(29,-1.);high=np.full(29,1.)
+        t=b.humanup_r3_stage1_target(np,a,default,ids,low,high)
+        np.testing.assert_allclose(t[ids],np.clip(default[ids]+.5*np.clip(a,-5,5),-1,1))
+        np.testing.assert_array_equal(t[np.setdiff1d(np.arange(29),ids)],0.)
+        with self.assertRaisesRegex(ValueError,'ACTION_ABI'):b.humanup_r3_stage1_target(np,a[:-1],default,ids,low,high)
+
+    def test_dim1_and_dim3_bounds_and_invalid_mask(self):
+        f=np.array([7.,1.,2.,3.,4.,9.,-1.])
+        g=np.tile([1,2],(7,1))
+        z=b.humanup_r3_normal_edges(np,f,g,np.array([1,3,1,3,4,1,1]),
+                                   np.array([0,1,5,5,0,-1,6]),np.zeros(7),np.zeros(7))
+        np.testing.assert_array_equal(z['normal'],[7,10,9,0,0,0,0])
+        np.testing.assert_array_equal(z['valid'],[1,1,1,0,0,0,0])
+        np.testing.assert_array_equal(z['unsupported_active'],[0,0,0,1,1,0,1])
+        np.testing.assert_array_equal(z['edges'][0],[7,0,0,0])
+
+    def test_mesh_plane_gap_compiled_local_vertices(self):
+        # A pure numerical fixture, not a MuJoCo collision test.
+        cm=object.__new__(b.ContactModel);cm.allow_ground_mesh=True;cm.plane=0.
+        cm.mj=SimpleNamespace(mjtGeom=SimpleNamespace(mjGEOM_BOX=1,mjGEOM_CAPSULE=2,
+             mjGEOM_CYLINDER=3,mjGEOM_ELLIPSOID=4,mjGEOM_MESH=5))
+        cm.m=SimpleNamespace(geom_size=np.array([[.1,.2,.3]]),geom_type=np.array([5]),
+             geom_dataid=np.array([0]),mesh_vertadr=np.array([0]),mesh_vertnum=np.array([3]),
+             mesh_vert=np.array([[0,0,-.2],[.1,0,.4],[0,.1,0.]]))
+        d=SimpleNamespace(geom_xmat=np.eye(3).reshape(1,9),geom_xpos=np.array([[0.,0.,.3]]))
+        np.testing.assert_allclose(cm.gap(d,[0]),[.1])
+
+    @unittest.skipUnless(os.environ.get('HUMANUP_R3_TEST_ARCHIVE'),'exact R2 clock result required')
+    def test_actual_R2_clock_archive_and_tamper(self):
+        p=Path(os.environ['HUMANUP_R3_TEST_ARCHIVE'])
+        plan,initial,z,old,pins=b.humanup_r3_archive(p)
+        self.assertEqual(plan['source'],b.HUMANUP_R3_PARENT);self.assertEqual(len(z),4)
+        self.assertEqual(len(pins),9);self.assertEqual(initial['qpos'].shape,(4,36))
+        self.assertEqual(z[0]['ctrl'].shape,(500,29));self.assertEqual(len(old['joints']),29)
+        with tempfile.TemporaryDirectory() as tmp:
+            q=Path(tmp)/'bad.tar.gz';q.write_bytes(p.read_bytes()+b'!')
+            with self.assertRaisesRegex(RuntimeError,'ARCHIVE_SHA'):b.humanup_r3_archive(q)
+
 if __name__=='__main__':unittest.main()
