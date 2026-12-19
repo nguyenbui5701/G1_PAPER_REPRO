@@ -1775,3 +1775,6 @@ Opt-in R5 path in existing stage_b_contact.py and test_stage_b_contact.py. Prese
 
 ## B3-CONTACT-R5-R2 — technical hotfix (2026-12-19 ICT)
 Share exact eight-field initial readback ABI, preflight field alignment before plan approval, correct archive dispatch, and add real-archive plan/check host integration test with native boundary mocked. No R5 objectives, controller, PD, reward, contact, or budget changes.
+
+## B3-CONTACT-R4-R3 — retained action fork (2026-12-19 ICT)
+Extend existing r2_run/r4_main and authenticated reader, opt-in CLI only. Preserve R4-R2 controller and hard gates, R5 remains archived and disabled for R43. Preserve original pose4 full-state fork and candidate targets; independent reader validates native main/preview and archived action parity.

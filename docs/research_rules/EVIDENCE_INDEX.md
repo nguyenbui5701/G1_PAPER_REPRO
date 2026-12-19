@@ -2087,3 +2087,6 @@ R4-R2 outer ecf16ede3ac9963fb02c8cd419960c0e4a213815e029250b8c86a461daca0aa5, pl
 
 ## B3-CONTACT-R5-R2 (2026-12-19 ICT)
 Failed R5 outer ac295ba59629f052b9655d563bba4e024594179feb971220a367592ba7542309; inner 8f06697cb6b14635db79ae97ae5e7d542f66a93dd1a061755f41f34747863ae9; consumed plan d0c438cf8c0055450b492bb44e9a1d59ca6601d9d63aed7f6fb5c11aafcead94; source b6e18bd3a06c583580a1a55bcd27987d48cebade. Archive only model, geometry, plan and logs; no native recovery lane. Old expression reproduced IndexError on all four exact R42 traces; corrected eight fields valid for both R3/R42. Host CLI integration and independent reader fixture validated, not native simulation.
+
+## B3-CONTACT-R4-R3 retained evidence (2026-12-19 ICT)
+R42 pose4 control14 current free-foot gap 24.390mm, three actual accepted previews hold/half/full peak descent .524/.759/1.080m/s, min stance load .703/.709/.760 BW, CoM approach 2.100/2.293/2.462mm. Full chosen; control15 preview penetrates left_foot >3mm. R5-R2 pose4 peer load remains zero. These observations support a matched one-action continuation, not a successful touchdown. Native pending; output b3_contact_cpu_r4_r3_<digest>.

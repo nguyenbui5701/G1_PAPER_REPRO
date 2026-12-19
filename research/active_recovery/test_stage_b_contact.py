@@ -257,6 +257,26 @@ class ContactOnlineTest(unittest.TestCase):
             corrupted['sub_qpos'][0,0]+=1e-6
             with self.assertRaisesRegex(RuntimeError,'R4_PREFIX_qpos'):
                 b.r2_run(cm,state,0,r3=True,retained=corrupted)
+            # R43 reuses the actual archived candidate, and only that one.
+            # Same mock physics as above: tests control flow, not feasibility.
+            selected=report['decisions'][2]['selected_attempt']
+            sample=[x for x in pp if x['control']==3 and x['attempt']==selected]
+            prev={k:np.asarray([r[k] for r in sample]) for k in sample[0]
+                  if k not in ('control','attempt')}
+            cm.r4['r43_trial']=dict(attempt=selected,preview=prev)
+            tt,pr,ll,rep=b.r2_run(cm,state,0,r3=True,retained=rr)
+            self.assertTrue(rep['decisions'][2]['r43_archived_preview_exact'])
+            self.assertEqual(rep['decisions'][2]['r43_forced_attempt'],selected)
+            self.assertEqual(len(rep['decisions'][2]['previews']),1)
+            self.assertNotIn('r43_forced_attempt',rep['decisions'][3])
+            self.assertEqual(rep['counts']['linear_controls'],31)
+            np.testing.assert_array_equal(tt['fork_state'],rr['fork_state'])
+            bad=dict(rr,fork_state=rr['fork_state']+1e-6)
+            with self.assertRaisesRegex(RuntimeError,'R43_ARCHIVED_FULLSTATE'):
+                b.r2_run(cm,state,0,r3=True,retained=bad)
+            prev['qpos']=prev['qpos'].copy();prev['qpos'][0,0]+=1e-6
+            with self.assertRaisesRegex(RuntimeError,'R43_ARCHIVED_ACTION_PARITY'):
+                b.r2_run(cm,state,0,r3=True,retained=rr)
         del cm.r4
         # Zero physical response (despite target perturbations) retries
         # once, then holds without a second main control.
@@ -709,6 +729,75 @@ class ContactR5Test(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'R4_REFERENCE_FIELD_foot_gap'):
                     with redirect_stdout(io.StringIO()):b.r4_main(['--plan-r5'])
             finally:traces42[4]['foot_gap']=remove
+
+    def test_r43_actual_matched_actions(self):
+        storage=os.environ.get('B3_CONTACT_R4_DIR')
+        if not storage:self.skipTest('Owner R4-R2 archive required')
+        prior,trace,arms=b.r5_read_r42(storage,touchdown=True)
+        self.assertEqual(tuple(arms),b.R43_ARMS)
+        old=trace[12];self.assertEqual(int(old['fork_control']),12)
+        self.assertEqual(b.R43_PREFIX,13)
+        self.assertEqual(b.R43_HORIZON-b.R43_PREFIX,40)
+        self.assertEqual(b.R43_MAX_MAIN,159)
+        values=[]
+        for a in (0,2,1):
+            data=arms[a]['preview']
+            self.assertTrue(data['clean'].all())
+            self.assertEqual(data['ctrl'].shape,(10,29))
+            g=np.r_[old['foot_gap'][13,0],data['foot_gap'][:,0]]
+            values.append(float(np.max(-np.diff(g)/.002)))
+            self.assertGreaterEqual(float(data['loads'][:,1].min()),.70)
+            self.assertGreater(float(data['foot_gap'][-1,0]),0.)
+        np.testing.assert_allclose(values,[.5236612283,.7591758504,1.0802475495],rtol=0,atol=1e-9)
+        self.assertGreater(old['foot_gap'][13,0],.020)
+        self.assertLess(old['foot_gap'][14,0],.020)
+        self.assertEqual(float(old['sub_loads'][:,0].max()),0.)
+        # Real archives and plan ABI; model construction and native dispatch
+        # are deliberately mocked. This verifies no scalar-fork slicing,
+        # no R5 objectives, no natural start and the baseline-first ordering.
+        from unittest.mock import patch
+        from contextlib import ExitStack,redirect_stdout
+        import io,json
+        prior3,trace3=b.r4_read_r3(storage)
+        z={}
+        for k in ('qpos','qvel','ctrl'):
+            ar=np.zeros((16,)+old[k][0].shape)
+            for i in b.DISCOVERY:ar[i]=trace[i][k][0]
+            z['initial_'+k]=ar
+        z['initial_plant']=np.zeros(16,int);z['initial_plant'][[4,12]]=1
+        ctx=(None,prior['model'],None,z,np.zeros((16,36)))
+        spec=dict(parent=prior['parent'],source_pins=prior['source_pins'])
+        mj=SimpleNamespace(mj_id2name=lambda *a:'dummy',mjtObj=SimpleNamespace(mjOBJ_GEOM=0,mjOBJ_JOINT=1))
+        cm=SimpleNamespace(ground=np.array([0]),data=lambda q:None,
+            fk=lambda d,q:dict(foot=np.array([[0.,0.,0.],[.2,0.,.02]]),rot=np.stack([np.eye(3)]*2)))
+        def run(model,state,p,**kw):
+            self.assertEqual(model.r4['prefix'],13);self.assertEqual(model.r4['horizon'],53)
+            self.assertFalse(model.r4['r5']);self.assertIs(model.r4['r43_trial'],arms[1])
+            self.assertIs(kw['retained'],old);self.assertEqual(p,1)
+            self.assertEqual(set(kw['reference_initial']),set(b.R2_START_FIELDS))
+            raise RuntimeError('TEST_NATIVE_BOUNDARY')
+        with tempfile.TemporaryDirectory() as td,ExitStack() as stack:
+            st=Path(td)
+            def git(*args):return b.rt.BRANCH if args[0]=='branch' else '' if args[0]=='status' else 'mock-head'
+            for obj,k,v in ((b.rt,'ROOT',Path.cwd()),(b.rt,'STORAGE',st),(b.rt,'git',git),
+                (b,'bootstrap',lambda:prior['bootstrap']),(b,'context',lambda _:ctx),
+                (b,'r4_read_r3',lambda _:(prior3,trace3)),
+                (b,'r5_read_r42',lambda _,*,touchdown:(prior,trace,arms)),
+                (b,'make_plan',lambda *a:dict(spec)),(b,'load_model',lambda *a:(mj,SimpleNamespace(njnt=30))),
+                (b,'ContactModel',lambda *a:cm),(b,'r2_run',run),
+                (b.shutil,'disk_usage',lambda _:SimpleNamespace(free=3*1024**3))):
+                stack.enter_context(patch.object(obj,k,v))
+            natural=stack.enter_context(patch.object(b,'r42_natural_starts',side_effect=AssertionError('R43 seed generation prohibited')))
+            out=io.StringIO()
+            with redirect_stdout(out):b.r4_main(['--plan-r4-r3'])
+            lines=out.getvalue().splitlines()
+            plan=json.loads(next(x.split('=',1)[1] for x in lines if x.startswith('B3_CONTACT_R4_R3_PLAN=')))
+            digest=next(x.split('=',1)[1] for x in lines if x.startswith('B3_CONTACT_R4_R3_PLAN_SHA256='))
+            self.assertEqual(plan['discovery'],[12]);self.assertEqual(plan['arms'],[1,0,2])
+            self.assertEqual(plan['max_main'],159)
+            with self.assertRaisesRegex(RuntimeError,'TEST_NATIVE_BOUNDARY'):
+                b.r4_main(['--check-r4-r3',digest])
+            natural.assert_not_called()
 
     def test_r5_missing_receipt_stop(self):
         with tempfile.TemporaryDirectory() as p:

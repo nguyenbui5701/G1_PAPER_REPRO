@@ -1854,3 +1854,6 @@ P0: exact R4-R2 receipt and old-pose early matched forks, defer natural geometry
 
 ## B3-CONTACT-R5-R2 (2026-12-19 ICT)
 Technical repair only: 121 regression tests discovered, 119 PASS/2 SKIP; actual retained archive entrypoint plan/check dispatch of four lanes with mocked native boundary, missing field refusal in plan, independent reader fixture positive and semantic tamper rejection. Actual R5 native check pending; zero new recovery controls or PPO. Revert direct repair child for rollback.
+
+## B3-CONTACT-R4-R3 — matched native continuation (2026-12-19 ICT)
+P0: retained R42 baseline and action pins; 122 local regression tests discovered, 119 PASS/3 SKIP; source and launcher compilation PASS, independent structural fixture plus 2 semantic tamper rejections (not native). P1: owner native CPU baseline/hold/half from exact replay prefix, compare load acceptance and ordered phases. P2: HOLD further controller changes and PPO until physical evidence. Revert this direct child to rollback.

@@ -2912,3 +2912,6 @@ Direct child of 09235d9a6e0535943aa0627c11be7e2f09ba6aad; exact R4-R2 and R3 rec
 
 ## B3-CONTACT-R5-R2 technical admission (2026-12-19 ICT)
 Direct child of b6e18bd3a06c583580a1a55bcd27987d48cebade. Reuse R5 CLI and fresh content-addressed plan, same authenticated R42/R3 archives, old poses, early fork counts and 135 controls/lane. Both plan and check validate time-indexed qpos/qvel/ctrl/com/loads/gap/foot/foot_gap only; never slice fork_state, fork_control or fork_state_signature as a trajectory sample. Native initial parity and exact retained prefix checks unchanged. No natural fit, no physical changes or PPO. Native owner check pending.
+
+## B3-CONTACT-R4-R3 owner admission (2026-12-19 ICT)
+Direct child of ebd44e73e62df5ce68249868de0d97d0f93a1024; reuse authenticated R42 and R3, lane12 only, baseline full action then hold then half. Replay 13 controls, verify R42 archived integration fork at control12 and common fullstate after control13. Force exactly one authenticated archived preview action at control14, check exact physical readback, then resume R4-R2 unchanged. Horizon53 including prefix, caps main159/preview477/linear9540, no natural settling, no PPO. Baseline must reproduce 14 controls and failed preview15 before alternative attribution. No promotion until actual native continuation and review.

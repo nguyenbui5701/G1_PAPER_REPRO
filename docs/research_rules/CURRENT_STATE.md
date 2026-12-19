@@ -1910,3 +1910,6 @@ R4-R2 owner native archive ecf16ede3ac9963fb02c8cd419960c0e4a213815e029250b8c86a
 
 ## B3-CONTACT-R5-R2 — retained trajectory ABI repair (2026-12-19 ICT)
 R5 owner archive ac295ba59629f052b9655d563bba4e024594179feb971220a367592ba7542309 stopped rc1 before first native recovery lane, IndexError on scalar fork metadata. R5 scientific outcome NOT RUN. R5-R2 repairs initial-sample extraction only, retains old four poses and prior R5 objectives, all physical gates and PPO HOLD. Fresh source-bound plan required; do not reuse the consumed failed digest.
+
+## B3-CONTACT-R4-R3 — matched touchdown continuation (2026-12-19 ICT)
+R5-R2 owner outer 78f04f0b7e23a8e10e26c8ad55079d03245813b552cb4a283f3be17ee14867b1, source ebd44e73e62df5ce68249868de0d97d0f93a1024: 70 main controls vs 61 R4-R2, 0/4 recovery, unchanged phases, no peer foot load in pose4. Rebase R4-R2 objectives; targeted pose4 control14 archived candidate comparison only. No new controller, pose, PD, physics or PPO; native pending.

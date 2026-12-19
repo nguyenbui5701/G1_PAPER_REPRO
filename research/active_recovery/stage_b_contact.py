@@ -1215,7 +1215,7 @@ def r2_run(cm,state,plant,*,reference_initial=None,r3=False,retained=None,initia
         need((retained is not None or cfg['prefix']==0) and r3,'R4_RETAINED_REQUIRED')
     p=plant;f=1-p;ld=origin['loads']
     admitted=r2_safe(origin,origin,p) and ld[p]>=.1 and ld[2+f]>.01 and ld[f]<.1 and ld[2+p]<=.01
-    rows=[origin];subs=[];previews=[];decisions=[];linear=[];fork=None
+    rows=[origin];subs=[];previews=[];decisions=[];linear=[];fork=None;archived_fork=None
     counts=dict(main_controls=0,main_substeps=0,preview_controls=0,preview_substeps=0,linear_forward=0)
     scratch=cm.mj.MjData(cm.m);fkdata=cm.mj.MjData(cm.m)
     if r3:counts.update(linear_controls=0,linear_substeps=0)
@@ -1223,8 +1223,19 @@ def r2_run(cm,state,plant,*,reference_initial=None,r3=False,retained=None,initia
     for t in range((cfg['horizon'] if cfg else R2_HORIZON) if admitted else 0):
         snapshot=r2_snapshot(cm,d);prev=d.ctrl.copy()
         replaying=bool(cfg and t<cfg['prefix'])
+        trial=cfg.get('r43_trial') if cfg else None
+        forced=trial is not None and t==cfg['prefix']
+        if trial is not None and t==int(retained['fork_control']):
+            need(snapshot[0]==int(retained['fork_state_signature']) and
+                 np.array_equal(snapshot[1],retained['fork_state']),'R43_ARCHIVED_FULLSTATE')
+            archived_fork=snapshot
         if cfg and t==cfg['prefix']:fork=snapshot
-        if replaying:
+        if forced:
+            # One authenticated archived native action only. Resume the original
+            # R4-R2 proposal and hierarchy unchanged on the next control.
+            target=trial['preview']['ctrl'][0].copy()
+            info=dict(phase=phase,forward_calls=0,r43_forced_attempt=trial['attempt'])
+        elif replaying:
             target=retained['ctrl'][t+1].copy()
             info=dict(phase=phase,forward_calls=0,retained_prefix=True)
         elif t==0:target=state[2].copy();info=dict(phase=0,forward_calls=0,first_anchor=True)
@@ -1242,7 +1253,7 @@ def r2_run(cm,state,plant,*,reference_initial=None,r3=False,retained=None,initia
         decision=dict(info,control=t+1,previews=[],current_merit=current_merit)
         # Deterministic bounded backtracking, not another exploratory sweep.
         # First anchor is exact; no duplicate preview if targets identical.
-        if replaying:candidates=[target];best_key=None
+        if replaying or forced:candidates=[target];best_key=None
         elif r3:
             # Same-time anchor hold is always the first actual comparator
             # (unless this is the mandated first anchor control).
@@ -1259,6 +1270,10 @@ def r2_run(cm,state,plant,*,reference_initial=None,r3=False,retained=None,initia
             counts['preview_controls']+=1;counts['preview_substeps']+=len(pred)
             previews.extend(dict(row,control=t+1,attempt=attempt) for row in pred)
             good=len(pred)==SUBSTEPS and all(r['clean'] for r in pred)
+            if forced:
+                need(good and all(np.array_equal(v,np.asarray([r[k] for r in pred]))
+                     for k,v in trial['preview'].items()),'R43_ARCHIVED_ACTION_PARITY')
+                decision['r43_archived_preview_exact']=True
             decision['previews'].append(dict(attempt=attempt,passed=good,substeps=len(pred),
                 min_ground_gap_m=float(min(r['ground_gap'] for r in pred)),
                 peak_joint_excess_rad=float(max(r['joint_excess'] for r in pred))))
@@ -1323,6 +1338,10 @@ def r2_run(cm,state,plant,*,reference_initial=None,r3=False,retained=None,initia
         trace['fork_state']=fork[1]
         trace['fork_state_signature']=np.asarray(fork[0])
         trace['fork_control']=np.asarray(cfg['prefix'])
+    if archived_fork is not None:
+        trace['archived_fork_state']=archived_fork[1]
+        trace['archived_fork_signature']=np.asarray(archived_fork[0])
+        trace['archived_fork_control']=np.asarray(int(retained['fork_control']))
     if not cfg and 'sub_foot' in trace and gate['max_slip_m']>GATES['stance_slip_m']:phase=0
     return trace,previews,linear,dict(status=status,phase=phase,gate=gate,counts=counts,decisions=decisions,**({'observed_phase':observed_phase} if cfg else {}))
 
@@ -1772,7 +1791,7 @@ R5_HORIZONS={i:135 for i in DISCOVERY}
 R5_MAX_MAIN=sum(R5_HORIZONS.values())
 
 
-def r5_read_r42(storage):
+def r5_read_r42(storage,*,touchdown=False):
     """Verify completed R4-R2, but do not admit or simulate natural starts."""
     path=Path(storage)/R5_OUTER
     need(path.is_file() and not path.is_symlink() and path.stat().st_size<128*1024**2,'R5_R42_OUTER')
@@ -1821,15 +1840,56 @@ def r5_read_r42(storage):
              and sum(d.get('retained_prefix_exact',False) for d in dec)==R4_PREFIX[lane],'R5_R42_DECISIONS')
         exact+=sum(d.get('main_preview_exact',False) for d in dec)
     need(exact==61 and set(r['lane'] for r in report['rows'])==set(DISCOVERY),'R5_R42_PARITY')
-    return dict(outer=pin(blob),plan=pin(files['plan.json']),report=pin(files['contact_report.json']),
+    receipt=dict(outer=pin(blob),plan=pin(files['plan.json']),report=pin(files['contact_report.json']),
                 model=json.loads(files['model.json']),bootstrap=plan['bootstrap'],parent=plan['parent'],
-                source_pins=plan['source_pins'],counts=report['counts']),traces
+                source_pins=plan['source_pins'],counts=report['counts'])
+    if not touchdown:return receipt,traces
+    name='lane12_online'
+    with np.load(io.BytesIO(files[name+'_preview.npz']),allow_pickle=False) as z:
+        preview={k:z[k] for k in z.files}
+    old=traces[12];decision=json.loads(files[name+'_decisions.json'])
+    need(all(np.isfinite(v).all() for v in preview.values()) and
+         int(old['fork_control'])==12 and old['fork_state'].shape==(357,) and
+         decision[13]['control']==14 and decision[13]['selected_attempt']==1 and
+         decision[14]['control']==15 and not any(x['passed'] for x in decision[14]['previews']),
+         'R43_RETAINED_SCOPE')
+    trials={}
+    for a in (1,0,2): # original full action first: reproduction control
+        mask=(preview['control']==14)&(preview['attempt']==a)
+        need(mask.sum()==SUBSTEPS and np.all(preview['clean'][mask]) and
+             decision[13]['previews'][a]['passed'],'R43_RETAINED_CANDIDATE')
+        data={k:v[mask] for k,v in preview.items() if k not in ('control','attempt')}
+        u=data['ctrl'][0]
+        need(u.shape==(29,) and np.all(data['ctrl']==u),'R43_TARGET_ABI')
+        trials[a]=dict(attempt=a,preview=data)
+    prev=old['ctrl'][13];full=trials[1]['preview']['ctrl'][0]
+    need(np.array_equal(full,old['ctrl'][14]) and
+         np.array_equal(trials[0]['preview']['ctrl'][0],prev) and
+         np.array_equal(trials[2]['preview']['ctrl'][0],prev+.5*(full-prev)),
+         'R43_ACTION_IDENTITY')
+    # The historical failed physical preview is also a same-controller
+    # negative control. Refuse alternative trials if it no longer reproduces.
+    failed=preview['control']==15
+    need(failed.any() and not np.all(preview['clean'][failed]),'R43_RETAINED_FAILURE')
+    trials[1]['failed_preview']={k:v[failed] for k,v in preview.items()}
+    return receipt,traces,trials
+
+
+# Same-state native one-action continuations, not a new controller or a PPO
+# admission. Forty controls after the 13-control common prefix (0.8 s).
+R43_SCHEMA='B3_CONTACT_CPU_R4_R3'
+R43_PREFIX=13
+R43_HORIZON=53
+R43_ARMS=(1,0,2)
+R43_MAX_MAIN=R43_HORIZON*len(R43_ARMS)
 
 
 def r4_main(argv):
     r5=argv[0] in ('--plan-r5','--check-r5')
+    r43=argv[0] in ('--plan-r4-r3','--check-r4-r3')
     r42=argv[0] in ('--plan-r4-r2','--check-r4-r2')
-    rev='r5' if r5 else 'r4-r2' if r42 else 'r4';tag='R5' if r5 else 'R4_R2' if r42 else 'R4'
+    rev='r4-r3' if r43 else 'r5' if r5 else 'r4-r2' if r42 else 'r4'
+    tag='R4_R3' if r43 else 'R5' if r5 else 'R4_R2' if r42 else 'R4'
     need(argv==['--plan-'+rev] or (len(argv)==2 and argv[0]=='--check-'+rev and len(argv[1])==64),'R4_CLI')
     need(Path.cwd()==rt.ROOT and rt.git('branch','--show-current')==rt.BRANCH and
          rt.git('rev-parse','HEAD')==rt.git('rev-parse','refs/remotes/origin/'+rt.BRANCH) and
@@ -1839,7 +1899,7 @@ def r4_main(argv):
     spec=make_plan(ctx,boot,os.environ.get('IARL_CONTACT_LAUNCHER_SHA256',''))
     need(pd==prior['model'] and boot==prior['bootstrap'] and spec['parent']==prior['parent']
          and all(spec['source_pins'][k]==v for k,v in prior['source_pins'].items()
-             if k!='research/active_recovery/stage_b_contact.py' and not ((r42 or r5) and k=='research/active_recovery/terrain_recovery.py')),'R4_FROZEN_ANCESTRY')
+             if k!='research/active_recovery/stage_b_contact.py' and not ((r42 or r5 or r43) and k=='research/active_recovery/terrain_recovery.py')),'R4_FROZEN_ANCESTRY')
     if r42:
         need(rt.git('rev-parse',R42_SOURCE+':research/active_recovery/terrain_recovery.py')=='f3bd82ea6ef24701709e6464bc83ca20c9a890fc','R42_GENERATOR_BASE')
     spec.update(schema=R4_SCHEMA,prior_r3=prior,retained_prefix=R4_PREFIX,
@@ -1857,8 +1917,10 @@ def r4_main(argv):
              max_substeps=(R42_MAX_MAIN+R42_MAX_PREVIEW+R42_MAX_SETTLE)*SUBSTEPS,
              natural_scope='separate diagnostic starts only; frozen original bank; native settled full state',
              solver_retry='explicit primal/dual 1e-9 and presolve=False; original per-row cert; lane HOLD if uncertified')
-    if r5:
-        prior42,retained42=r5_read_r42(rt.STORAGE)
+    trials={}
+    if r5 or r43:
+        if r43:prior42,retained42,trials=r5_read_r42(rt.STORAGE,touchdown=True)
+        else:prior42,retained42=r5_read_r42(rt.STORAGE)
         need(pd==prior42['model'] and boot==prior42['bootstrap'] and spec['parent']==prior42['parent']
              and all(spec['source_pins'][k]==v for k,v in prior42['source_pins'].items()
                      if k!='research/active_recovery/stage_b_contact.py'),'R5_FROZEN_R42_ANCESTRY')
@@ -1869,6 +1931,17 @@ def r4_main(argv):
                 n=R4_PREFIX[lane]*SUBSTEPS if k.startswith('sub_') else R4_PREFIX[lane]+1
                 need(np.array_equal(v[:n],retained42[lane][k][:n]),'R5_R42_PRIOR_PARITY_'+k)
         traces=retained42
+    if r43:
+        spec.update(schema=R43_SCHEMA,prior_r42=prior42,retained_prefix={12:R43_PREFIX},
+            discovery=[12],repeat=[],controls=R43_HORIZON,
+            archived_fork_control=12,intervention_control=14,arms=list(R43_ARMS),
+            horizon=R43_HORIZON,max_main=R43_MAX_MAIN,max_preview=3*R43_MAX_MAIN,
+            max_linear_controls=60*R43_MAX_MAIN,max_linear_substeps=60*R43_MAX_MAIN*SUBSTEPS,
+            max_controls=4*R43_MAX_MAIN,max_substeps=4*R43_MAX_MAIN*SUBSTEPS,
+            natural_scope='deferred; lane12 only; unchanged R4-R2 after one archived action',
+            action_pins={str(a):pin(trials[a]['preview']['ctrl'][0].tobytes()) for a in R43_ARMS},
+            scope='CPU native matched touchdown continuation; no new objective, gate, pose or policy')
+    if r5:
         spec.update(schema=R5_SCHEMA,prior_r42=prior42,retained_prefix=R5_PREFIX,horizons=R5_HORIZONS,
             max_main=R5_MAX_MAIN,max_preview=3*R5_MAX_MAIN,max_linear_controls=60*R5_MAX_MAIN,
             max_linear_substeps=60*R5_MAX_MAIN*SUBSTEPS,max_controls=4*R5_MAX_MAIN,
@@ -1887,7 +1960,7 @@ def r4_main(argv):
         for k in R2_START_FIELDS:
             need(k in old and old[k].ndim>=1 and len(old[k])==n,'R4_REFERENCE_FIELD_'+k)
         reference_starts[lane]={k:old[k][0] for k in R2_START_FIELDS}
-    if r5:spec['reference_initial_fields']=list(R2_START_FIELDS)
+    if r5 or r43:spec['reference_initial_fields']=list(R2_START_FIELDS)
     raw=rt.canonical(spec);key=hashlib.sha256(raw).hexdigest()
     if argv==['--plan-'+rev]:
         print('B3_CONTACT_'+tag+'_PLAN='+raw.decode().strip(),flush=True)
@@ -1910,31 +1983,34 @@ def r4_main(argv):
             settle_controls=settle_controls,accepted_lanes=sorted(natural)))
     # Preserve pose2 continuation; then independently admitted new starts;
     # other original retained poses remain matched diagnostics.
-    for i in (4,*sorted(natural),8,12,0):
+    common_fork=None
+    worklist=[(12,a) for a in R43_ARMS] if r43 else [(i,None) for i in (4,*sorted(natural),8,12,0)]
+    for i,arm in worklist:
         fresh=i in natural;d=natural.get(i)
         if fresh:
             p=i-16;state=tuple(x.copy() for x in (d.qpos,d.qvel,d.ctrl));old=None
         else:
             p=int(z['initial_plant'][i]);state=run_start(z,i);old=traces[i]
             need(all(np.array_equal(state[j],old[k][0]) for j,k in enumerate(('qpos','qvel','ctrl'))),'R4_START')
-        f=1-p;prefix=0 if fresh else (R5_PREFIX if r5 else R4_PREFIX)[i]
+        f=1-p;prefix=R43_PREFIX if r43 else 0 if fresh else (R5_PREFIX if r5 else R4_PREFIX)[i]
         # Use original R1 same-side CP3 geometry guide convention.
         guide_idx=min(range(8,12) if p==0 else range(12,16),key=lambda j:np.linalg.norm(bank[j,7:22]-state[0][7:22]))
         guide=bank[guide_idx];fkdata=cm.data(state[0]);start=cm.fk(fkdata,state[0]);g=cm.fk(fkdata,guide)
         landing=start['foot'][p,:2]+yaw_frame(start['rot'][p])@yaw_frame(g['rot'][p]).T@(g['foot'][f,:2]-g['foot'][p,:2])
-        cm.r4=dict(prefix=prefix,horizon=R5_HORIZONS[i] if r5 else R42_NATURAL_HORIZON if fresh else R4_HORIZON if i==4 else prefix+45,guide=guide,r5=r5,
+        cm.r4=dict(prefix=prefix,horizon=R43_HORIZON if r43 else R5_HORIZONS[i] if r5 else R42_NATURAL_HORIZON if fresh else R4_HORIZON if i==4 else prefix+45,guide=guide,r5=r5,
                    landing_xy=landing,center_cap=R4_CENTER_CAP if i==8 else GATES['stance_slip_m'],
                    brake_seconds=.08 if i==0 else R3_BRAKE_SECONDS)
+        if r43:cm.r4['r43_trial']=trials[arm]
         trace,pre,linear,run=r2_run(cm,state,p,r3=True,retained=old,initial_data=d,
             reference_initial=None if fresh else reference_starts[i])
-        name=f'lane{i}_online'
+        name=f'lane{i}_arm{arm}_online' if r43 else f'lane{i}_online'
         pins[name+'.npz']=save_npz(slot,name+'.npz',trace)
         if pre:pins[name+'_preview.npz']=save_npz(slot,name+'_preview.npz',r2_trace(pre,[]))
         if linear:pins[name+'_linear.npz']=save_npz(slot,name+'_linear.npz',{k:np.asarray([r[k] for r in linear]) for k in linear[0]})
         decisions=run.pop('decisions');pins[name+'_decisions.json']=rt.record(slot/(name+'_decisions.json'),decisions)
         need(sum(d.get('retained_prefix_exact',False) for d in decisions)==prefix,'R4_PREFIX_INCOMPLETE')
         for k,v in run['counts'].items():counts[k]+=v
-        cap=R5_MAX_MAIN if r5 else R42_MAX_MAIN if r42 else R4_MAX_MAIN
+        cap=R43_MAX_MAIN if r43 else R5_MAX_MAIN if r5 else R42_MAX_MAIN if r42 else R4_MAX_MAIN
         need(counts['main_controls']<=cap and counts['preview_controls']<=3*cap
              and counts['linear_controls']<=60*cap and counts['linear_substeps']<=60*cap*SUBSTEPS
              and counts['linear_forward']==counts['linear_substeps'],'R4_BUDGET')
@@ -1943,12 +2019,39 @@ def r4_main(argv):
                    landing_xy=landing.tolist(),prefix=prefix,center_cap_m=cm.r4['center_cap'],
                    brake_seconds=cm.r4['brake_seconds'],mapping_low_height_controls=len(mapping),
                    mapping_peak_excess_rad=max(mapping,default=None),decision_pin=pins[name+'_decisions.json'])
-        rows.append(run);print('B3_CONTACT_'+tag+'_LANE',i,run['status'],'phase',run['phase'],flush=True)
+        if r43:
+            # All arms must reach precisely the same integration state after
+            # replaying control 13; full action reproduces historical failure.
+            fork=(int(trace['fork_state_signature']),trace['fork_state'])
+            if common_fork is None:common_fork=fork
+            need(fork[0]==common_fork[0] and np.array_equal(fork[1],common_fork[1]),
+                 'R43_COMMON_FORK')
+            need(decisions[13]['r43_archived_preview_exact'] and decisions[13]['main_preview_exact'],
+                 'R43_MAIN_ARCHIVED_ACTION')
+            if arm==1:
+                need(run['status']=='HOLD_NATIVE_PREVIEW' and run['counts']['main_controls']==14
+                     and all(np.array_equal(trace[k],v) for k,v in old.items() if not k.startswith('fork_')),
+                     'R43_BASELINE_REPRODUCTION')
+                failed=r2_trace([x for x in pre if x['control']==15],[])
+                need(all(np.array_equal(failed[k],v) for k,v in trials[1]['failed_preview'].items()),
+                     'R43_BASELINE_FAILED_PREVIEW')
+            physical=trace['sub_loads'];peer=physical[:,f]
+            # Report measurements, not a promotion score. A touch is not a
+            # sustained load-bearing contact; phase gate remains R4-R2.
+            run.update(arm=arm,action={'0':'hold','1':'full','2':'half'}[str(arm)],
+                action_pin=spec['action_pins'][str(arm)],archived_action_exact=True,
+                peer_contact_substeps=int(np.sum(trace['sub_foot_contact_count'][:,f]>0)),
+                peer_load_10bw_substeps=int(np.sum(peer>=.10)),peer_peak_bw=float(peer.max()),
+                free_foot_min_gap_m=float(trace['sub_foot_gap'][:,f].min()))
+        rows.append(run)
+        if r43:print('B3_CONTACT_'+tag+'_ARM',arm,run['status'],'phase',run['phase'],flush=True)
+        else:print('B3_CONTACT_'+tag+'_LANE',i,run['status'],'phase',run['phase'],flush=True)
     status='REVIEW_CPU_NEAR_CROUCH_GEOMETRY' if any(r['phase']==4 and r['gate']['passed'] for r in rows) else 'HOLD_CPU_CONTINUATION'
     result=dict(status=status,rows=rows,raw=pins,counts=counts,training_authorized=False,optimizer_updates=0,
         native_mjx_controls=0,new_training_steps=0,full_recovery=False,curriculum_installed=False)
-    if r5:
+    if r5 or r43:
         result.update(natural_scope='deferred',natural_settle_controls=0,natural_admitted_lanes=[])
+    if r43:result.update(baseline_reproduced=True,controller='R4-R2',matched_intervention_control=14)
     if r42:
         result.update(natural_admitted_lanes=sorted(natural),natural_settle_controls=settle_controls,
                       natural_recovery_witnesses=[r['lane'] for r in rows if r['start_family']=='natural' and r['phase']==4])
@@ -1958,6 +2061,6 @@ def r4_main(argv):
 
 
 if __name__=='__main__':
-    if len(sys.argv)>1 and sys.argv[1] in ('--plan-r4','--check-r4','--plan-r4-r2','--check-r4-r2','--plan-r5','--check-r5'):r4_main(sys.argv[1:])
+    if len(sys.argv)>1 and sys.argv[1] in ('--plan-r4','--check-r4','--plan-r4-r2','--check-r4-r2','--plan-r5','--check-r5','--plan-r4-r3','--check-r4-r3'):r4_main(sys.argv[1:])
     elif len(sys.argv)>1 and sys.argv[1] in ('--plan-r2','--check-r2','--plan-r3','--check-r3'):r2_main(sys.argv[1:])
     else:main(sys.argv[1:])
