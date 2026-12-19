@@ -1617,4 +1617,114 @@ class HumanUPM1NativeBindingTests(unittest.TestCase):
         np.testing.assert_allclose(returns,rawadv+value);self.assertAlmostEqual(adv.std(ddof=1),1.)
         np.testing.assert_array_equal(b.rt.humanup_m1_reset_indices(np,np.arange(5),.2,5,np.zeros(5,int)),[4,0,0,0,0])
 
+class HumanUPM1R3TransitionTest(unittest.TestCase):
+    """Offline only: authenticate real prior evidence; mock control plumbing."""
+    def prior(self):
+        a=os.environ.get('HUMANUP_M1_R2_ARCHIVE')
+        if not a:self.skipTest('exact M1-R2 archive required')
+        return b.humanup_m1_r3_prior(a)
+
+    def test_retained_bank_and_action_origin(self):
+        ev,p,m,s,bank,anchor,old=self.prior()
+        self.assertEqual(ev['prior_mjx_substeps'],52)
+        self.assertEqual(ev['prior_accepted_controls'],0)
+        self.assertEqual(ev['unique_reset_states'],2)
+        self.assertEqual(p['gates'],b.HUMANUP_M1_R2_GATES)
+        self.assertEqual(len(ev['members']),19)
+        self.assertEqual(p['model_receipt_sha256'],b.HUMANUP_M1_R2_PRIOR_MODEL)
+        self.assertEqual(s['commit'],b.HUMANUP_COMMIT)
+        actions=b.humanup_m1_r3_actions(anchor,old)
+        np.testing.assert_array_equal(actions['A_WARMUP_HOLD'],anchor)
+        np.testing.assert_array_equal(actions['B_RAW_ZERO'],0.)
+        np.testing.assert_allclose(actions['C_ANCHORED_R2_LANE0'],anchor+.1*(old-anchor),atol=1e-7)
+        lim=np.array(m['limits']);pad=lambda x:np.r_[x,np.zeros(6)]
+        rms=[]
+        for a in actions.values():
+            t=b.tr.humanup_m1_action(np,a,pad(b.tr.HUMANUP_M1_DEFAULT),np.arange(23),pad(lim[:,0]),pad(lim[:,1]))['target'][:23]
+            rms.append(np.sqrt(np.mean((t-bank['qpos'][0,7:])**2)))
+        self.assertAlmostEqual(rms[0],.059747,places=5)
+        self.assertAlmostEqual(rms[1],.742247,places=5)
+        self.assertLess(rms[2],rms[1])
+
+    def test_prior_tampered_same_length(self):
+        self.prior()
+        f=Path(os.environ['HUMANUP_M1_R2_ARCHIVE']);raw=bytearray(f.read_bytes());raw[-12]^=1
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'changed.tar.gz';p.write_bytes(raw)
+            with self.assertRaisesRegex(RuntimeError,'M1_R3_PRIOR_HASH'):b.humanup_m1_r3_prior(p)
+
+    def test_decision_never_admits_training(self):
+        for a,z,c,expected in (
+            ('PASS','PHYSICAL',None,'RUN_CONDITIONAL_C'),
+            ('PASS','PHYSICAL','PASS','REVIEW_ANCHORED_DISTRIBUTION_PLAN_ONLY'),
+            ('PASS','PHYSICAL','PHYSICAL','HOLD_BOUNDED_ANCHOR_RESPONSE'),
+            ('PASS','PASS',None,'HOLD_EXPLORATION_VARIANCE_REVIEW'),
+            ('PHYSICAL','PASS',None,'HOLD_RESET_DYNAMIC_SUSTAINABILITY'),
+            ('PASS','SOURCE_TERMINAL',None,'HOLD_SOURCE_TERMINAL_REVIEW'),
+            ('TECHNICAL',None,None,'HOLD_DIAGNOSTIC_TECHNICAL')):
+            self.assertEqual(b.humanup_m1_r3_decision(a,z,c),expected)
+
+    def test_invalid_action_rejected(self):
+        for a,z in ((np.zeros(22),np.zeros(23)),(np.full(23,11.),np.zeros(23)),
+                    (np.zeros(23),np.full(23,np.nan))):
+            with self.assertRaisesRegex(RuntimeError,'M1_R3_ACTION_ABI'):b.humanup_m1_r3_actions(a,z)
+
+    def test_matched_probe_fork_partial_mask_and_conditional(self):
+        from unittest import mock
+        _,_,m,_,bank,anchor,old=self.prior()
+        lim=np.asarray(m['limits']);pad=lambda a:np.r_[a,np.zeros(6)]
+        actions=b.humanup_m1_r3_actions(anchor,old)
+        for a_fault,technical in ((False,False),(True,False),(False,True)):
+            calls=[]
+            def make(tick=0,time=0.,n=0,fault=False,raw=None,sub=None):
+                z=np.zeros(23,np.float32) if raw is None else raw
+                target=b.tr.humanup_m1_action(np,z,pad(b.tr.HUMANUP_M1_DEFAULT),np.arange(23),pad(lim[:,0]),pad(lim[:,1]))['target'][:23]
+                w={k:np.asarray(v[:1],np.float32) for k,v in bank.items()}
+                w.update(time=np.array([time]),done=np.array([fault]),raw_action=z[None,:],
+                    last_target=target[None,:],substeps=np.array([n]),physical_fault=np.array([fault]),
+                    source_fault=np.array([False]))
+                info=dict(m1_index=np.array([0]),m1_tick=np.array([tick]),steps=np.array([tick]),
+                    m1_physical_fault=w['physical_fault'],m1_source_fault=w['source_fault'],
+                    truncation=np.array([False]),m1_timeout=np.array([False]),m1_substeps=w['substeps'],
+                    m1_diagnostic=sub)
+                return SimpleNamespace(data=SimpleNamespace(time=w['time']),info=info,done=w['done'],trace=w)
+            start=make()
+            def step(state,batched):
+                a=batched[0];t=int(state.info['steps'][0])+1
+                calls.append((state is start,a.copy()))
+                is_a=np.array_equal(a,anchor);is_b=np.array_equal(a,actions['B_RAW_ZERO'])
+                fault=is_b or (a_fault and is_a)
+                n=3 if fault else 20
+                time=float(state.data.time[0])+n*.001
+                w=make(t,time,n,fault,a)
+                x={k:np.broadcast_to(w.trace[k][0],(20,)+w.trace[k][0].shape).copy() for k in ('qpos','qvel','ctrl')}
+                x.update(time=np.minimum(np.arange(1,21),n)*.001+float(state.data.time[0]),
+                    valid_step=np.arange(20)<n,w_ground_gap=np.full(20,-.001),w_joint_excess=np.zeros(20),
+                    w_ground_load=np.ones(20),w_root_speed=np.zeros(20),w_base_angular=np.zeros((20,3)),chatter_peak=np.zeros(20))
+                if technical and is_a:x['valid_step'][0]=False
+                w.info['m1_diagnostic']={k:v[None,...] for k,v in x.items()}
+                return w
+            jax=SimpleNamespace(jit=lambda f:f,tree_util=SimpleNamespace(tree_leaves=lambda s:list(s.trace.values())))
+            task=SimpleNamespace(reset=lambda _:start,step=step)
+            with tempfile.TemporaryDirectory() as d,mock.patch.object(b,'humanup_m1_key_bank',return_value=np.zeros((5,2))), \
+                 mock.patch.object(b,'humanup_m1_state_trace',side_effect=lambda s:s.trace):
+                r=b.humanup_m1_r3_probe(jax,np,task,bank,anchor,old,m,Path(d))
+                self.assertEqual(r['ppo_admission'],'NO_GO')
+                self.assertEqual(r['accepted_training_transitions'],0)
+                self.assertEqual(r['optimizer_updates'],0)
+                if technical:
+                    self.assertEqual(r['status'],'HOLD_DIAGNOSTIC_TECHNICAL')
+                    self.assertEqual(len(calls),1)
+                elif a_fault:
+                    self.assertEqual(r['status'],'HOLD_RESET_DYNAMIC_SUSTAINABILITY')
+                    self.assertEqual(len(calls),2);self.assertTrue(all(x[0] for x in calls))
+                else:
+                    self.assertEqual(r['status'],'REVIEW_ANCHORED_DISTRIBUTION_PLAN_ONLY')
+                    self.assertEqual([x[0] for x in calls],[True,False,True,True])
+                    self.assertEqual(r['actual_mjx_substeps'],63)
+                    self.assertEqual(r['arms']['B_RAW_ZERO']['completed_nonterminal_controls'],0)
+                    with np.load(Path(d)/'B_RAW_ZERO.npz',allow_pickle=False) as z:
+                        self.assertEqual(int(z['sub_valid_step'].sum()),3)
+
+
 if __name__=='__main__':unittest.main()

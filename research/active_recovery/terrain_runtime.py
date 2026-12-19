@@ -4202,7 +4202,7 @@ def humanup_m1_reset_indices(xp,lane_ids,standing_fraction,num_envs,fallen_draws
     return xp.where(lane_ids<xp.floor(num_envs*standing_fraction),4,fallen_draws)
 
 
-def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates):
+def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False):
     """MJX-native 23 motor, 50Hz task. No hidden pushes, reset or reference.
     Caller wraps with the pinned EpisodeWrapper(VmapWrapper) at 500 controls.
     State is a Playground State; finished lanes are not re-integrated.
@@ -4279,6 +4279,15 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
     def observation(d,action,hist,tick,w):
         return tr.humanup_m1_observation(jp,gyro=w['base_angular'],quaternion_wxyz=d.qpos[3:7],
             q=pad(d.qpos[7:]),qd=pad(d.qvel[6:]),default=qdefault,ids=ids,raw_action=action,history=hist,tick=tick)
+    def diagnostic_sample(d,valid,predicted,bad,chatter,peak):
+        # Fixed-size scan telemetry; only valid=True entries are actual integration.
+        c=d.contact
+        return dict(valid_step=valid,physical_stop=bad,time=d.time,qpos=d.qpos,qvel=d.qvel,
+            ctrl=d.ctrl,predicted_unclipped_tau=predicted,qfrc_actuator=d.qfrc_actuator,
+            contact_geom=c.geom,contact_dim=c.dim,contact_address=c.efc_address,
+            contact_dist=c.dist,contact_margin=c.includemargin,contact_frame=c.frame,
+            contact_friction=c.friction,efc_force=d.efc_force,chatter_run=chatter,chatter_peak=peak,
+            **{'w_'+k:v for k,v in measure(d).items()})
     class Teacher(mjx_env.MjxEnv):
         def __init__(self):super().__init__(config_dict.ConfigDict(dict(ctrl_dt=tr.HUMANUP_M1_CONTROL_DT,sim_dt=tr.HUMANUP_M1_PHYSICS_DT)))
         @property
@@ -4309,6 +4318,11 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                 m1_witness=w,m1_last_torque=jp.zeros(23,jp.float32),m1_target=default,m1_source_target=default,m1_target_clamp=action,
                 m1_raw_reward={k:zero for k in tr.HUMANUP_M1_WEIGHTS},
                 m1_weighted_reward={k:zero for k in tr.HUMANUP_M1_WEIGHTS})
+            if diagnostic:
+                sample=diagnostic_sample(d,jp.asarray(False),jp.zeros(23,jp.float32),
+                    w['fault'],info['m1_chatter_run'],tick)
+                info['m1_diagnostic']=jax.tree_util.tree_map(
+                    lambda x:jp.broadcast_to(x,(tr.HUMANUP_M1_DECIMATION,)+x.shape),sample)
             return mjx_env.State(d,obs,zero,w['fault'].astype(jp.float32),{},info)
         def step(self,state,action):
             def active(s):
@@ -4327,12 +4341,16 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                         run=tr.humanup_m1_chatter_update(jp,tau,torque,d.qvel[6:],nd.qvel[6:],cap,chatter)
                         top=jp.maximum(peak,jp.max(run))
                         return nd,w['fault']|(top>=tr.HUMANUP_M1_CHATTER_EDGES),count+1,torque,low,high,run,top
-                    return jax.lax.cond(bad,lambda _:carry,advance,operand=None),None
+                    nxt=jax.lax.cond(bad,lambda _:carry,advance,operand=None)
+                    if diagnostic:
+                        _,predicted=tr.humanup_m1_pd_torque(jp,target,d.qpos[7:],d.qvel[6:],kp,kd,cap)
+                        return nxt,diagnostic_sample(nxt[0],nxt[2]>count,predicted,nxt[1],nxt[6],nxt[7])
+                    return nxt,None
                 dtype=s.data.qpos.dtype
                 init=(s.data,~action_finite|prior['m1_physical_fault'],jp.asarray(0,jp.int32),
                       prior['m1_last_torque'],jp.full((2,),1.,dtype),jp.zeros((3,),dtype),
                       prior['m1_chatter_run'],jp.asarray(0,jp.int32))
-                (d,bad,substeps,tau,minimum,maximum,chatter,peak),_=jax.lax.scan(sub,init,None,length=tr.HUMANUP_M1_DECIMATION)
+                (d,bad,substeps,tau,minimum,maximum,chatter,peak),diagnostics=jax.lax.scan(sub,init,None,length=tr.HUMANUP_M1_DECIMATION)
                 w=measure(d);w={**w,'ground_gap':jp.minimum(w['ground_gap'],minimum[0]),
                     'guard_gap':jp.minimum(w['guard_gap'],minimum[1]),
                     'joint_excess':jp.maximum(w['joint_excess'],maximum[0]),
@@ -4357,6 +4375,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                     'm1_timeout':term['timeout']&~bad,'m1_witness':w,'m1_last_torque':tau,'m1_target':target,'m1_source_target':mapping['source_target'][:23],
                     'm1_target_clamp':mapping['clamp_excess'][:23],
                     'm1_raw_reward':raw,'m1_weighted_reward':weighted}
+                if diagnostic:info['m1_diagnostic']=diagnostics
                 return s.replace(data=d,obs=obs,reward=reward,done=(term['fatal']|bad).astype(jp.float32),info=info)
             return jax.lax.cond(state.done!=0,lambda s:s,active,state)
     return Teacher(),measure
