@@ -51,3 +51,7 @@ Apply CORE_RULES.md v2.3.7 with earlier directives inherited. Only the exact one
 
 ## 2026-12-16 Owner dual-workstream direction
 Apply latest CORE_RULES.md on this branch; Original M37 slope and physical fall/get-up/resume ACTIVE; earlier B HOLD superseded for new engineering. No legacy runtime grant or unsupported readiness.
+
+
+## IARL MASTER DIRECTIVE v2.6.23-V1 — Source-backed full recovery (2026-12-19 ICT; Owner direction)
+Apply [CORE_RULES v2.6.23-V1](docs/research_rules/CORE_RULES.md), latest CURRENT_STATE and ACTIVE_EXPERIMENT. Source-backed HumanUP recovery teacher, then qualification and Berkeley DAgger; UniReLo for evaluation only. Supersedes B3-CONTACT incremental controller work and old reward-only restriction solely for the isolated teacher; preserve all legacy routes/checkpoints and separate native/PPO authorization. EDIT-FIRST: reuse existing functions, files and launchers; retain only decision-changing checks and necessary physics/ABI/reset/learning admission. No repeated historical runs or speculative reward/controller redesign. Current P0 is source/model static admission only.
