@@ -2090,3 +2090,7 @@ Failed R5 outer ac295ba59629f052b9655d563bba4e024594179feb971220a367592ba7542309
 
 ## B3-CONTACT-R4-R3 retained evidence (2026-12-19 ICT)
 R42 pose4 control14 current free-foot gap 24.390mm, three actual accepted previews hold/half/full peak descent .524/.759/1.080m/s, min stance load .703/.709/.760 BW, CoM approach 2.100/2.293/2.462mm. Full chosen; control15 preview penetrates left_foot >3mm. R5-R2 pose4 peer load remains zero. These observations support a matched one-action continuation, not a successful touchdown. Native pending; output b3_contact_cpu_r4_r3_<digest>.
+
+
+## IARL MASTER DIRECTIVE v2.6.23-V1 — Source-backed full recovery (2026-12-19 ICT; Owner direction)
+Host-only evidence: `python -m py_compile research/active_recovery/{stage_b_contact,test_stage_b_contact}.py`; `python -m unittest research.active_recovery.test_stage_b_contact research.active_recovery.test_terrain_recovery -q`: 125 total, 7 skipped, 118 passed (3 new targeted mapping tests). Official HumanUP URDF Git blob 69867f4129209ccf356b62dfe7d82fb8d8783370 parsed independently against synthetic target; not target-native frame/trajectory qualification. Source blob fd336704e3c540982323b368e141b9fbac4276e7; test blob ea859116d299c792a6208a55e7a401461cf1caa7. Planned P0 output humanup_p0.json; actual native receipt and motion reference not yet obtained. ZERO physics controls and ZERO SGD. No promotion.
