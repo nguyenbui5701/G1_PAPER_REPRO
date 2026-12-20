@@ -2652,7 +2652,8 @@ class HumanUPM1PPOP2Test(unittest.TestCase):
                 dict(steps=np.float32(0.),m1_tick=np.int32(0),m1_index=np.int32(idx),
                     m1_substeps=np.int32(20),m1_physical_fault=np.asarray(False),m1_source_fault=np.asarray(False),
                     truncation=np.float32(0.),m1_chatter_peak=np.int32(0),m1_regularization=np.float32(1.),
-                    m1_last_torque=np.zeros(23,np.float32),m1_target_clamp=np.zeros(23,np.float32),m1_witness=w))
+                    m1_last_torque=np.zeros(23,np.float32),m1_target_clamp=np.zeros(23,np.float32),
+                m1_source_target=np.zeros(23,np.float32),m1_target=np.zeros(23,np.float32),m1_witness=w))
         f_tpl=make_tpl(0,.06);s_tpl=make_tpl(4,.78)
         n_envs=8;r_len=4;is_s=np.arange(n_envs)<2
         init_env=jax.tree_util.tree_map(
@@ -6638,7 +6639,8 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
         self.assertIn('parent_f_model.json',sh)
         self.assertIn('hf5_check_report.json',sh)
         self.assertIn('hf5_population_traces.npz',sh)
-        self.assertIn('TRAINING_HOLD_AWAITING_STAGE1_HF5_REVIEW',sh)
+        self.assertIn('--humanup-m1-s1-hf5-run-plan',sh)
+        self.assertIn('--humanup-m1-s1-hf5-run',sh)
         # CLI usage & mode fail-closed before any native import
         with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_MODE'):
             b.humanup_m1_stage1_hf5_check([],mode='run',hf5_self_margin=True)
@@ -7088,6 +7090,492 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_FINAL_P2_HASH'):
                     b.humanup_m1_s1_hf5_p2_ref(bp,b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,
                         '7c04ca73c8ea5fd3e60df5041a9cfe25e2e359512bed4d3efb309a4a876d6075')
+
+
+class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
+    """Focused offline tests for P1 Stage I PPO on admitted HF5 (65OqyM9f, U8 max).
+    Pure CPU/NumPy/mock only — ZERO native MuJoCo/MJX/JAX/GPU/optimizer lab runs.
+    """
+
+    def test_hf5_ppo_final_ref_archive_security_raw_counts_and_immutability(self):
+        import io, tarfile
+        from unittest import mock
+        # Verify terrain_recovery.py blob remained completely unchanged from admitted HF5
+        tr_blob=b.rt.git('hash-object','research/active_recovery/terrain_recovery.py')
+        self.assertEqual(tr_blob,b.HUMANUP_M1_S1_HF5_TERRAIN_RECOVERY_BLOB)
+        self.assertEqual(
+            b.rt.receipt(b.rt.ROOT/'research/active_recovery/terrain_recovery.py')['sha256'],
+            b.HUMANUP_M1_S1_HF5_FINAL_CHECK_SRC_SHAS['research/active_recovery/terrain_recovery.py'])
+        fin_arc=(os.environ.get('HUMANUP_M1_S1_HF5_FINAL_ARCHIVE')
+                 or os.environ.get('IARL_HUMANUP_M1_S1_HF5_FINAL_ARCHIVE'))
+        if not fin_arc:
+            self.skipTest('exact admitted HF5 final archive (65OqyM9f) required')
+        src_sha='7c04ca73c8ea5fd3e60df5041a9cfe25e2e359512bed4d3efb309a4a876d6075'
+        ev=b.humanup_m1_s1_hf5_final_ref(fin_arc,b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,src_sha)
+        self.assertEqual(ev['historical_status'],'GO_REVIEW_HF5_PPO')
+        self.assertFalse(ev['historical_training_authorized'])
+        self.assertFalse(ev['historical_scientific_recovery'])
+        self.assertEqual(ev['plan_sha256'],b.HUMANUP_M1_S1_HF5_FINAL_REF_DIGEST)
+        self.assertEqual(ev['derived_model_sha256'],b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA)
+        self.assertEqual(ev['raw_verified_counts']['fallen_ep1_reason'],{0:6158,1:0,2:165,3:0,4:231,5:0,6:0,7:0})
+        self.assertEqual(ev['raw_verified_counts']['standing_ep1_reason'],{0:1149,1:191,2:1,3:0,4:297,5:0,6:0,7:0})
+        self.assertEqual(ev['raw_verified_counts']['fallen_m_dwell3'],1159)
+        self.assertEqual(ev['raw_verified_counts']['fallen_e_dwell3'],218)
+        self.assertEqual(ev['historical_source_verified_via_git_show'],b.HUMANUP_M1_S1_HF5_FINAL_CHECK_SRC_SHAS)
+        with tempfile.TemporaryDirectory() as tmp:
+            bad=bytearray(Path(fin_arc).read_bytes());bad[-23]^=1
+            bp=Path(tmp)/'bad_fin.tar.gz';bp.write_bytes(bad)
+            with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_FIN_HASH'):
+                b.humanup_m1_s1_hf5_final_ref(bp,b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,src_sha)
+            # Wrong size rejected before tar parse
+            small=Path(tmp)/'small.tar.gz';small.write_bytes(b'1234')
+            with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_FIN_FILE'):
+                b.humanup_m1_s1_hf5_final_ref(small,b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,src_sha)
+            # Unsafe tar (path traversal / symlink) rejected if hash check patched
+            buf=io.BytesIO()
+            with tarfile.open(fileobj=buf,mode='w:gz') as tf:
+                ti=tarfile.TarInfo('../evil.txt');ti.size=1;tf.addfile(ti,io.BytesIO(b'x'))
+            raw_evil=buf.getvalue();ep=Path(tmp)/'evil.tar.gz';ep.write_bytes(raw_evil)
+            with mock.patch.object(b,'HUMANUP_M1_S1_HF5_FINAL_REF_SIZE',len(raw_evil)), \
+                 mock.patch.object(b,'HUMANUP_M1_S1_HF5_FINAL_REF_SHA',b.rt.sha(raw_evil)):
+                with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_FIN_UNSAFE'):
+                    b.humanup_m1_s1_hf5_final_ref(ep,b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,src_sha)
+
+    def test_hf5_ppo_dry_plan_zero_native_cli_fail_closed_and_launcher_contract(self):
+        import io, json
+        from unittest import mock
+        sh=(b.rt.ROOT/'research/active_recovery/iarl_v1_humanup_m1_admission.sh').read_text(encoding='utf-8')
+        for tok in ('--run-plan','--run','--humanup-m1-s1-hf5-run-plan','--humanup-m1-s1-hf5-run',
+                    'IARL_HUMANUP_M1_S1_HF5_FINAL_ARCHIVE','iarl_humanup_m1_s1_hf5_final_check_65OqyM9f.tar.gz',
+                    'parent=31e605bd4407759f130ddd2111a33ebe2164306d',
+                    'wall_limit=7200s','wall_limit=1800s',
+                    'IARL_HUMANUP_M1_HF5_RUN_PLAN_ZERO_NATIVE=1','IARL_HUMANUP_M1_RUN_SHA256',
+                    'iarl_humanup_m1_s1_hf5_ppo_run_$digest','training_metrics.json','eval_report.json',
+                    'cp_u2_0064_524288.npz','cp_u4_0128_1048576.npz','cp_u8_0256_2097152.npz',
+                    'collector_state_resume.npz','64092e0e2dfd7cfb594907dae0b4254fe1821f97'):
+            self.assertIn(tok,sh)
+        with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_MODE'):
+            b.humanup_m1_stage1_hf5_ppo([],mode='check')
+        with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_USAGE'):
+            b.humanup_m1_stage1_hf5_ppo(['a']*6,mode='run-plan')
+        with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_USAGE'):
+            b.humanup_m1_stage1_hf5_ppo(['a']*7,mode='run')
+
+        # Dry --run-plan must succeed with ZERO native import & --run wrong/stale digest rejects BEFORE native import!
+        fake_src=dict(a=1,fallen_reset=dict(q=[0.]),status='R2_SOURCE_RESET_NATIVE_CANDIDATE_RUNTIME_UNVERIFIED')
+        fake_r5_plan=dict(native=dict(jax='0.4.35',mujoco='3.2.7',mjx='3.2.7'))
+        fake_head='31e605bd4407759f130ddd2111a33ebe2164306d'
+        def _fake_git(*a):
+            if a==('rev-parse','HEAD'):return fake_head
+            if a==('symbolic-ref','--short','HEAD'):return b.rt.BRANCH
+            if a[:2]==('status','--porcelain'):return ''
+            if a==('hash-object','research/active_recovery/terrain_recovery.py'):
+                return b.HUMANUP_M1_S1_HF5_TERRAIN_RECOVERY_BLOB
+            raise AssertionError(f'unexpected git call {a}')
+        def _fake_subproc_out(cmd,**kw):
+            if 'rev-parse' in cmd:return (b.HUMANUP_COMMIT+'\n').encode()
+            return b'{}'
+        def _fake_subproc_run(cmd,**kw):
+            return SimpleNamespace(returncode=0)
+        buf=io.StringIO()
+        with mock.patch.object(b,'humanup_m1_ppo_p1_prior',return_value=(dict(archive=dict(sha256='r5')),dict(),None,dict(),dict(),fake_src,fake_r5_plan)), \
+             mock.patch.object(b,'humanup_m1_m0_evidence',return_value=(dict(m0='ok'),None,dict())), \
+             mock.patch.object(b,'humanup_r3_archive',return_value=(dict(cp3_pd=dict()),)), \
+             mock.patch.object(b,'humanup_m1_binding_source',return_value=dict(a=1)), \
+             mock.patch.object(b,'humanup_m1_r2_source_reset',return_value=dict(q=[0.])), \
+             mock.patch.object(b,'humanup_m1_s1_hf5_p1_ref',return_value=(dict(ref='p1'),dict())), \
+             mock.patch.object(b,'humanup_m1_s1_hf5_p2_ref',return_value=dict(ref='p2')), \
+             mock.patch.object(b,'humanup_m1_s1_hf5_final_ref',return_value=dict(ref='final',historical_status='GO_REVIEW_HF5_PPO')), \
+             mock.patch.object(b,'humanup_m1_native_import',side_effect=AssertionError('MUST_NOT_IMPORT_NATIVE')), \
+             mock.patch.object(b.rt,'git',side_effect=_fake_git), \
+             mock.patch.object(b.subprocess,'check_output',side_effect=_fake_subproc_out), \
+             mock.patch.object(b.subprocess,'run',side_effect=_fake_subproc_run), \
+             mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_LAUNCHER_SHA256':'a'*64}), \
+             mock.patch('sys.stdout',buf):
+            b.humanup_m1_stage1_hf5_ppo(['r3','r2','.','r5','p1','p2','fin'],mode='run-plan')
+            out=buf.getvalue()
+            self.assertIn('IARL_HUMANUP_M1_HF5_RUN_PLAN_ZERO_NATIVE=1',out)
+            lines=out.strip().splitlines()
+            dig_line=[l for l in lines if l.startswith('IARL_HUMANUP_M1_RUN_SHA256=')][0]
+            dig=dig_line.split('=',1)[1]
+            self.assertEqual(len(dig),64)
+            plan_obj=json.loads(lines[-1])
+            self.assertEqual(plan_obj['run_name'],'P1 Stage I PPO — admitted HF5')
+            self.assertEqual(plan_obj['budget']['max_unrolls'],8)
+            self.assertEqual(plan_obj['budget']['max_transitions'],2097152)
+            self.assertEqual(plan_obj['budget']['max_ppo_updates'],160)
+            self.assertEqual(plan_obj['budget']['max_history_updates'],20)
+            self.assertEqual(plan_obj['budget']['max_optimizer_updates'],180)
+            self.assertEqual(plan_obj['budget']['max_rma_counter'],9)
+            self.assertEqual(plan_obj['budget']['durable_checkpoints_unrolls'],[2,4,8])
+            self.assertFalse(plan_obj['policy_contract']['freeze_normalizer'])
+            self.assertEqual(plan_obj['resume_contract']['resume_fidelity'],'PARTIAL_COLLECTOR_STATE_NO_MJX_SOLVER_WARMSTART')
+            with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
+                b.humanup_m1_stage1_hf5_ppo(['r3','r2','.','r5','p1','p2','fin','0'*64],mode='run')
+            with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
+                b.humanup_m1_stage1_hf5_ppo(['r3','r2','.','r5','p1','p2','fin',b.HUMANUP_M1_S1_HF5_FINAL_REF_DIGEST],mode='run')
+
+    def test_hf5_ppo_per_event_self_contact_lifecycle_reopen_censor_pytree_and_passive(self):
+        # Reuse existing real humanup_m1_native_environment mock builder (pair 0 rsum = 0.040m)
+        hf5t=HumanUPM1Stage1HF5Test()
+        phase={'ctrl':0}
+        def _sep_fn(si):
+            if phase['ctrl']==0:
+                return 0.030 if si<=5 else 0.039 # 10mm (>6mm opens ev#1), then 1mm (3 consec <=3mm resolves ev#1!)
+            if phase['ctrl']==1:
+                return 0.004 # 36mm (>25mm AND 36/40=0.90 >= 0.85 -> reopens ev#2 & stays open!)
+            return 0.045 # clean zero-overlap
+        env=hf5t._build_hf5_mock_env(stage1_hf5=True,hf5_self_shadow_only=True,
+            ground_z=.02,self_sep_fn=_sep_fn,self_active=True)
+        st0=env.reset(np.array([0,1],np.uint32))
+        ms0=st0.info['m1_hf5_ms']
+        # Ctrl 0: opens event #1 at 10mm and resolves after >=3 consecutive valid <=3mm substeps
+        phase['ctrl']=0
+        st1=env.step(st0,np.zeros(23,np.float32))
+        ms1=st1.info['m1_hf5_ms']
+        # Strict reset/step PyTree key, shape, dtype parity for ALL m1_hf5_ms fields!
+        self.assertEqual(set(ms0.keys()),set(ms1.keys()))
+        for k in ms0:
+            self.assertEqual(np.asarray(ms0[k]).shape,np.asarray(ms1[k]).shape,k)
+            self.assertEqual(np.asarray(ms0[k]).dtype,np.asarray(ms1[k]).dtype,k)
+        self.assertEqual(int(ms1['ev_opened_c'][0]),1)
+        self.assertEqual(int(ms1['ev_closed_c'][0]),1)
+        self.assertFalse(bool(ms1['ev_open'][0]))
+        self.assertFalse(bool(ms1['ep_any_sev25'][0]))
+
+        # Ctrl 1: reopens event #2 at 36mm (0.90*rsum) -> NOT masked by event #1!
+        phase['ctrl']=1
+        st2=env.step(st1,np.zeros(23,np.float32))
+        ms2=st2.info['m1_hf5_ms']
+        self.assertEqual(int(ms2['ev_opened_c'][0]),1)
+        self.assertEqual(int(ms2['ev_closed_c'][0]),0)
+        self.assertEqual(int(ms2['ev_sev25_opened_c'][0]),1)
+        self.assertEqual(int(ms2['ev_sev25_closed_c'][0]),0)
+        self.assertTrue(bool(ms2['ev_open'][0]))
+        self.assertTrue(bool(ms2['ev_open_sev25'][0]))
+        self.assertTrue(bool(ms2['ev_near_rsum_open'][0]))
+        self.assertTrue(bool(ms2['ep_any_sev25'][0]))
+        self.assertAlmostEqual(float(ms2['c_rsum_ratio_max'][0]),0.90,places=4)
+        self.assertEqual(float(st2.done),0.0) # mapped self is shadow-only!
+
+        # Passive non-interference: compare clean ctrl vs 36mm ctrl from identical st1 state
+        phase['ctrl']=2
+        st2_clean=env.step(st1,np.zeros(23,np.float32))
+        np.testing.assert_array_equal(st2.obs,st2_clean.obs)
+        self.assertEqual(float(st2.reward),float(st2_clean.reward))
+        self.assertEqual(float(st2.done),float(st2_clean.done))
+        self.assertEqual(int(st2.info['m1_substeps']),int(st2_clean.info['m1_substeps']))
+
+        # Fresh reset zeroes ALL event state (zero cross-reset credit)
+        st_rst=env.reset(np.array([0,2],np.uint32))
+        self.assertFalse(bool(np.any(st_rst.info['m1_hf5_ms']['ev_open'])))
+        self.assertFalse(bool(np.any(st_rst.info['m1_hf5_ms']['ep_any_sev25'])))
+
+    def test_hf5_ppo_continuous_collector_two_unrolls_norm_gae_summarize_and_no_masking(self):
+        from dataclasses import dataclass, replace as dc_replace
+        jp=np;jax=HumanUPM1Stage1HF5Test._fake_jax()
+        n_envs=6;n_fallen=4;T=3
+        @dataclass
+        class _Dat:
+            qpos:object;qvel:object;ctrl:object;time:object
+        @dataclass
+        class _St:
+            obs:object;data:object;info:object;reward:object=np.float32(0.);done:object=np.float32(0.)
+            def replace(self,**kw):return dc_replace(self,**kw)
+        def _mk_tpl(is_stand):
+            rz=0.72 if is_stand else 0.20;hz=1.05 if is_stand else 0.25
+            b8=np.zeros(8,bool);i8=np.zeros(8,np.int32);f8=np.zeros(8,np.float32)
+            b23=np.zeros(23,bool);i23=np.zeros(23,np.int32);f23=np.zeros(23,np.float32)
+            ms=dict(ep_seen_gt6=b8.copy(),ep_resolved_3mm=b8.copy(),ep_returned_6mm=b8.copy(),
+                ep_gt6_consec=i8.copy(),ep_gt6_max_consec=i8.copy(),ep_peak_depth=f8.copy(),
+                ep_dist=f8.copy(),ep_analytic=f8.copy(),ep_im=np.full(8,.001,np.float32),
+                ep_normal=f8.copy(),ep_rel_vn=f8.copy(),
+                c_gt3_subs=i8.copy(),c_gt6_subs=i8.copy(),c_pos_act_subs=i8.copy(),c_pos_brk_subs=i8.copy(),
+                c_sep_gt6_subs=i8.copy(),c_app_gt6_subs=i8.copy(),c_peak_depth=f8.copy(),c_norm_max=f8.copy(),
+                c_dist_err_max=f8.copy(),c_active_any=b8.copy(),c_loaded_any=b8.copy(),
+                c_cert_sep_any=b8.copy(),c_cert_app_any=b8.copy(),
+                ev_open=b8.copy(),ev_res3_consec=i8.copy(),ev_cur_peak=f8.copy(),ev_cur_dur=i8.copy(),
+                ev_opened_c=i8.copy(),ev_closed_c=i8.copy(),ev_sev25_opened_c=i8.copy(),ev_sev25_closed_c=i8.copy(),
+                ev_open_sev25=b8.copy(),ev_near_rsum_open=b8.copy(),ep_any_sev25=b8.copy(),
+                c_rsum_ratio_max=f8.copy())
+            jn=dict(c_soft_hit=b23.copy(),c_strict_hit=b23.copy(),c_hard_hit=b23.copy(),
+                c_strict_subs=i23.copy(),c_exc_lo_max=f23.copy(),c_exc_hi_max=f23.copy(),
+                c_active_row=b23.copy(),c_restoring=b23.copy(),c_wrong_sign=b23.copy(),
+                c_outward=b23.copy(),c_inward=b23.copy(),c_returned_env=b23.copy(),ep_returned_env=b23.copy(),
+                ep_q=f23.copy(),ep_qd=f23.copy(),ep_qacc=f23.copy(),ep_jlim_f=f23.copy(),
+                ep_other_cf=f23.copy(),ep_qfrc_c=f23.copy(),ep_tgt_pre=f23.copy(),ep_tgt_post=f23.copy(),
+                ep_pre_tau=f23.copy())
+            obs=np.full(868,0.2 if is_stand else -0.1,np.float32);obs[0]=rz
+            rew_d={k:np.float32(0.) for k in ('orientation','height','head_height','base_height','dof_pos_limits')}
+            data=_Dat(qpos=np.array([0.,0.,rz,1.,0.,0.,0.]+[0.]*23,np.float32),
+                qvel=np.zeros(29,np.float32),ctrl=np.zeros(23,np.float32),time=np.float32(0.))
+            info=dict(m1_index=np.int32(4 if is_stand else 0),m1_tick=np.int32(0),steps=np.int32(0),
+                m1_regularization=np.float32(1.),m1_substeps=np.int32(20),m1_last_height=np.float32(hz),
+                m1_last_torque=np.zeros(23,np.float32),m1_target_clamp=np.zeros(23,np.float32),
+                m1_source_target=np.zeros(23,np.float32),m1_target=np.zeros(23,np.float32),
+                m1_work_signed=np.zeros(23,np.float32),m1_work_pos=np.zeros(23,np.float32),
+                m1_work_abs=np.zeros(23,np.float32),m1_history=np.zeros((10,74),np.float32),
+                m1_raw=np.zeros(23,np.float32),m1_clipped=np.zeros(23,np.float32),
+                m1_last_qd=np.zeros(23,np.float32),m1_last_force=np.zeros(23,np.float32),
+                m1_chatter_run=np.int32(0),m1_chatter=np.int32(0),m1_chatter_peak=np.int32(0),
+                m1_fatal=np.bool_(False),m1_physical_fault=np.bool_(False),m1_tech_fault=np.bool_(False),
+                m1_source_fault=np.bool_(False),m1_gross_fault=np.bool_(False),
+                m1_gross_ground_fault=np.bool_(False),m1_gross_self_fault=np.bool_(False),
+                m1_hard_joint_fault=np.bool_(False),m1_hard_severe_root_fault=np.bool_(False),
+                m1_ordinary_reward_called=np.bool_(True),m1_emergency_penalty_applied=np.bool_(False),
+                m1_shadow_pen_3mm=np.bool_(False),m1_shadow_self_3mm=np.bool_(False),
+                m1_shadow_self_6mm=np.bool_(False),m1_shadow_chatter=np.bool_(False),
+                m1_mapped_self_gap=np.float32(0.05),
+                m1_raw_reward=rew_d,m1_weighted_reward=rew_d,
+                m1_hf5_ms=ms,m1_hf5_jnt=jn,
+                m1_witness=dict(valid=np.bool_(True),unknown=np.int32(0),no_external=np.bool_(True),
+                    force_excess=np.float32(0.),command_excess=np.float32(0.),
+                    foot_load=np.zeros(2,np.float32),other_load=np.float32(0.),bw=np.float32(300.),
+                    joint_excess=np.float32(0.),joint_exc_vec=np.zeros(23,np.float32),
+                    ground_pen=np.float32(0.05),ground_gap=np.float32(0.05),
+                    guard_gap=np.float32(0.05),forbidden_gap=np.float32(0.),mapped_self_gap=np.float32(0.05),
+                    root_height=np.float32(rz),root_speed=np.float32(0.),
+                    head=np.array([0.,hz,0.],np.float32),up=np.float32(0.95 if is_stand else 0.10)),
+                truncation=np.float32(0.),m1_up=np.float32(0.95 if is_stand else 0.10))
+            return _St(obs,data,info)
+
+        f_tpl=_mk_tpl(False);s_tpl=_mk_tpl(True)
+        call_n={'t':0}
+        class _Task:
+            def step(self,st,act):
+                t=call_n['t'];call_n['t']+=1
+                n=st.obs.shape[0]
+                qpos=st.data.qpos.copy();qpos[:,2]=np.where(st.info['m1_index']<4,0.25,0.72)
+                qpos[1,2]=0.35
+                data=_Dat(qpos=qpos,qvel=st.data.qvel.copy(),ctrl=act.copy(),time=st.data.time+np.float32(0.02))
+                info={k:(v.copy() if isinstance(v,np.ndarray) else v) for k,v in st.info.items()}
+                info['m1_tick']=st.info['m1_tick']+1;info['steps']=st.info['steps']+1
+                info['m1_last_height']=np.where(st.info['m1_index']<4,0.28,1.05).astype(np.float32)
+                info['m1_last_height'][1]=0.40
+                info['m1_substeps']=np.full(n,20,np.int32)
+                info['m1_fatal']=np.zeros(n,bool);info['m1_physical_fault']=np.zeros(n,bool)
+                info['m1_tech_fault']=np.zeros(n,bool);info['m1_gross_fault']=np.zeros(n,bool)
+                info['m1_hard_joint_fault']=np.zeros(n,bool);info['m1_ordinary_reward_called']=np.ones(n,bool)
+                info['m1_emergency_penalty_applied']=np.zeros(n,bool)
+                done=np.zeros(n,np.float32);rew=np.full(n,0.1,np.float32)
+                if t==1:
+                    info['m1_substeps'][2]=7;info['m1_fatal'][2]=True;info['m1_physical_fault'][2]=True
+                    info['m1_gross_fault'][2]=True;info['m1_hard_joint_fault'][2]=True
+                    info['m1_ordinary_reward_called'][2]=False;info['m1_emergency_penalty_applied'][2]=True
+                    done[2]=1.0;rew[2]=-10.0
+                ms={k:v.copy() for k,v in st.info['m1_hf5_ms'].items()}
+                ms['ev_opened_c'][:]=0;ms['ev_closed_c'][:]=0;ms['ev_sev25_opened_c'][:]=0;ms['ev_sev25_closed_c'][:]=0
+                ms['c_peak_depth'][:]=0.;ms['c_rsum_ratio_max'][:]=0.
+                if t==0:
+                    ms['ev_opened_c'][0,0]=1;ms['ev_closed_c'][0,0]=1;ms['c_peak_depth'][0,0]=0.010
+                    ms['ev_opened_c'][1,0]=1;ms['ev_sev25_opened_c'][1,0]=1
+                    ms['ev_open'][1,0]=True;ms['ev_open_sev25'][1,0]=True;ms['ev_near_rsum_open'][1,0]=True
+                    ms['ep_any_sev25'][1,0]=True;ms['c_peak_depth'][1,0]=0.036;ms['c_rsum_ratio_max'][1,0]=0.90
+                else:
+                    ms['c_peak_depth'][1,0]=0.036;ms['c_rsum_ratio_max'][1,0]=0.90
+                info['m1_hf5_ms']=ms
+                w={k:v.copy() for k,v in st.info['m1_witness'].items()}
+                w['root_height']=qpos[:,2].astype(np.float32)
+                w['head']=np.stack([np.zeros(n,np.float32),info['m1_last_height'],np.zeros(n,np.float32)],axis=-1)
+                info['m1_witness']=w
+                obs=st.obs.copy()+np.float32(0.01*(t+1))
+                return st.replace(obs=obs,data=data,info=info,reward=rew,done=done)
+
+        is_s=np.arange(n_envs)>=n_fallen
+        init_env=jax.tree_util.tree_map(
+            lambda f,s:np.where(is_s.reshape((n_envs,)+(1,)*f.ndim),
+                np.broadcast_to(s[None],(n_envs,)+s.shape),
+                np.broadcast_to(f[None],(n_envs,)+f.shape)),f_tpl,s_tpl)
+        init_env=init_env.replace(info={**init_env.info,'m1_index':np.where(is_s,4,0).astype(np.int32)})
+        nm,nv,nc=b.tr.humanup_m1_moments(jp,np.zeros(868,np.float32),np.ones(868,np.float32),np.float32(1.),init_env.obs)
+        cstate=dict(env_state=init_env,obs_norm=b.tr.humanup_m1_normalize(jp,init_env.obs,nm,nv),
+            norm_mean=nm,norm_var=nv,norm_count=nc,reg_scale=np.float32(1.),
+            term_heights=np.zeros(n_envs,np.float32),control_counter=np.int32(0),
+            episode_ticks=np.zeros(n_envs,np.int32),bilat_dwell=np.zeros(n_envs,np.int32),
+            rng_key=np.array([0,42],np.uint32))
+        params=b.rt.humanup_m1_rma_init(jax,jp,np.array([0,7],np.uint32))
+        gates={**b.HUMANUP_M1_R2_GATES,'cap_vec':np.full(23,50.,np.float32)}
+        collector=b.rt.humanup_m1_production_collector(
+            jax,jp,_Task(),f_tpl,s_tpl,None,gates,num_envs=n_envs,rollout_len=T,
+            direct_gaussian=True,stage1_hf5=True,freeze_normalizer=False,
+            return_hf5_lane_trace=True,hf5_self_shadow_only=True,continuous_hf5_monitor=True)
+
+        nc0=float(cstate['norm_count']);keys0=set(cstate.keys())
+        cstate,r1,t1=collector(cstate,params,np.bool_(True))
+        u_tr1=cstate.pop('u_track');cstate.pop('ep1_track',None)
+        self.assertEqual(set(cstate.keys()),keys0)
+        self.assertGreater(float(cstate['norm_count']),nc0)
+        mu1,_,_,_=b.rt.humanup_m1_rma_apply(jax,jp,params,r1['obs'].reshape(-1,868),history=True)
+        lp1,_=b.rt.humanup_m1_gaussian(jp,mu1,np.broadcast_to(params['std'],mu1.shape),r1['raw'].reshape(-1,23))
+        self.assertLess(float(np.max(np.abs(lp1-r1['logp'].reshape(-1)))),1e-5)
+
+        ret1,adv_n1,adv_r1=b.rt.humanup_m1_gae(jp,r1['reward'],r1['value'],r1['next_value'],r1['done'],r1['timeout'],np.ones((T,n_envs),bool))
+        sum1=b.rt.humanup_m1_stage1_hf5_summarize_unroll(
+            t1,u_tr1,cstate['env_state'],adv_r1,adv_n1,r1['reward'],1,1.0,
+            reset_fallen_rz=0.20,reset_fallen_hz=0.25)
+        self.assertFalse(sum1['technical_fault'])
+        self.assertEqual(sum1['fallen']['at_risk_unique_lanes'],4)
+        self.assertEqual(sum1['fallen']['gross_unique_lanes'],1)
+        self.assertEqual(sum1['fallen']['gross_joint'],1)
+        self.assertEqual(sum1['fallen']['gross_self'],0)
+        sem1=sum1['self_event_monitor']
+        self.assertEqual(sem1['total_ev_closed_3mm'],1)
+        self.assertEqual(sem1['lanes_sev25_unresolved_term_or_end'],1)
+        self.assertEqual(sem1['lanes_near_rsum_unresolved_term_or_end'],1)
+        self.assertEqual(sem1['geometry_crossing_status'],'UNKNOWN_SCALAR_GAP_ONLY')
+        self.assertTrue(len(sem1['time_aligned_witnesses'])>=1)
+        self.assertEqual(sem1['time_aligned_witnesses'][0]['lane_id'],1)
+        self.assertAlmostEqual(sem1['time_aligned_witnesses'][0]['rsum_ratio'],0.90,places=4)
+        # Unroll 2 continues seamlessly without blanket reset & lane 1 carries open event into U2!
+        nc1=float(cstate['norm_count'])
+        cstate,r2,t2=collector(cstate,params,np.bool_(False))
+        u_tr2=cstate.pop('u_track');cstate.pop('ep1_track',None)
+        self.assertGreater(float(cstate['norm_count']),nc1)
+        _,adv_n2,adv_r2=b.rt.humanup_m1_gae(jp,r2['reward'],r2['value'],r2['next_value'],r2['done'],r2['timeout'],np.ones((T,n_envs),bool))
+        sum2=b.rt.humanup_m1_stage1_hf5_summarize_unroll(
+            t2,u_tr2,cstate['env_state'],adv_r2,adv_n2,r2['reward'],2,1.0,
+            reset_fallen_rz=0.20,reset_fallen_hz=0.25)
+        self.assertEqual(sum2['self_event_monitor']['lanes_near_rsum_unresolved_term_or_end'],1)
+
+    def test_hf5_ppo_prospective_monitor_all_predicates_and_no_single_event_false_stop(self):
+        def _mk_u(u,*,tech=False,gs=0,ord_ok=True,nr=4,s25_unres=6,closed=500,
+                  adv_diff=0.0,e_d3=20,e_s25_frac=0.1,m_d3=100,f_gr_rate=0.06,s_gr_rate=0.18,f_surv=0.90):
+            return dict(
+                unroll=u,technical_fault=tech,
+                fallen=dict(gross_self=gs,ordinary_reward_calls=(100 if ord_ok else 99),full20=100,
+                    emergency_penalty_calls=5,partial=5,gross_rate_of_at_risk_lanes=f_gr_rate,
+                    unroll_survive_all_steps_rate=f_surv,
+                    milestones=dict(m_dwell3_lanes=m_d3,e_dwell3_lanes=e_d3,e_dwell3_with_sev25_frac=e_s25_frac)),
+                standing=dict(gross_self=0,ordinary_reward_calls=50,full20=50,
+                    emergency_penalty_calls=2,partial=2,gross_rate_of_at_risk_lanes=s_gr_rate),
+                advantage_diagnostics=dict(adv_raw_sev25_minus_clean=adv_diff),
+                self_event_monitor=dict(
+                    total_ev_closed_3mm=closed,lanes_sev25_any=max(s25_unres,10),
+                    lanes_sev25_unresolved_term_or_end=s25_unres,
+                    lanes_near_rsum_unresolved_term_or_end=nr,
+                    time_aligned_witnesses=[dict(lane_id=1,rsum_ratio=0.92,geometry_crossing_status='UNKNOWN_SCALAR_GAP_ONLY')]))
+        self.assertEqual(b.humanup_m1_stage1_hf5_ppo_monitor([_mk_u(1,tech=True)])['status'],'HOLD_PPO_TECHNICAL')
+        self.assertEqual(b.humanup_m1_stage1_hf5_ppo_monitor([_mk_u(1,gs=1)])['status'],'HOLD_PPO_TECHNICAL')
+        self.assertEqual(b.humanup_m1_stage1_hf5_ppo_monitor([_mk_u(1,ord_ok=False)])['status'],'HOLD_PPO_TECHNICAL')
+        self.assertEqual(b.humanup_m1_stage1_hf5_ppo_monitor([_mk_u(1,nr=4,adv_diff=0.5)])['status'],'CONTINUE')
+        self.assertEqual(b.humanup_m1_stage1_hf5_ppo_monitor([_mk_u(1,nr=4),_mk_u(2,nr=25,adv_diff=0.4)])['status'],'CONTINUE')
+        m_sc=b.humanup_m1_stage1_hf5_ppo_monitor([_mk_u(1,nr=4,closed=5000),_mk_u(2,nr=25,adv_diff=0.35,closed=5000),_mk_u(3,nr=40,adv_diff=0.45,closed=5000)])
+        self.assertEqual(m_sc['status'],'HOLD_REVIEW_SELF_CONTACT')
+        self.assertTrue(m_sc['stop_before_sgd'])
+        self.assertEqual(m_sc['geometry_crossing_status'],'UNKNOWN_SCALAR_GAP_ONLY')
+        m_sc2=b.humanup_m1_stage1_hf5_ppo_monitor([_mk_u(1,nr=4),_mk_u(2,nr=22,e_d3=10,e_s25_frac=0.60),_mk_u(3,nr=35,e_d3=12,e_s25_frac=0.70)])
+        self.assertEqual(m_sc2['status'],'HOLD_REVIEW_SELF_CONTACT')
+        self.assertEqual(b.humanup_m1_stage1_hf5_ppo_monitor([_mk_u(1,f_gr_rate=0.60,f_surv=0.05)])['status'],'CONTINUE')
+        self.assertEqual(b.humanup_m1_stage1_hf5_ppo_monitor([_mk_u(1,f_gr_rate=0.60,f_surv=0.40),_mk_u(2,f_gr_rate=0.65,f_surv=0.40)])['status'],'CONTINUE')
+        m_pg=b.humanup_m1_stage1_hf5_ppo_monitor([_mk_u(1,f_gr_rate=0.55,f_surv=0.05),_mk_u(2,f_gr_rate=0.62,m_d3=0,e_d3=0)])
+        self.assertEqual(m_pg['status'],'HOLD_REVIEW_POPULATION_GROSS')
+        self.assertTrue(m_pg['stop_before_sgd'])
+
+    def test_hf5_ppo_eval_direct_observer_overlap_clean_getup_and_checkpoint_roundtrip(self):
+        from dataclasses import dataclass
+        jp=np;jax=HumanUPM1Stage1HF5Test._fake_jax()
+        @dataclass
+        class _EDat:
+            qpos:object
+        @dataclass
+        class _ESt:
+            obs:object;data:object;info:object;reward:object=np.float32(0.);done:object=np.float32(0.)
+        def _mk_etpl(is_stand):
+            rz=0.72 if is_stand else 0.20;hz=1.05 if is_stand else 0.25
+            b8=np.zeros(8,bool);i8=np.zeros(8,np.int32);f8=np.zeros(8,np.float32)
+            ms=dict(c_peak_depth=f8.copy(),c_rsum_ratio_max=f8.copy(),ev_opened_c=i8.copy(),
+                    ev_closed_c=i8.copy(),ev_open=b8.copy(),ev_open_sev25=b8.copy(),
+                    ev_near_rsum_open=b8.copy(),ep_any_sev25=b8.copy())
+            data=_EDat(qpos=np.array([0.,0.,rz,1.,0.,0.,0.]+[0.]*23,np.float32))
+            info=dict(m1_index=np.int32(4 if is_stand else 0),m1_substeps=np.int32(20),
+                m1_last_height=np.float32(hz),m1_fatal=np.bool_(False),m1_physical_fault=np.bool_(False),
+                m1_source_fault=np.bool_(False),m1_tech_fault=np.bool_(False),m1_gross_fault=np.bool_(False),
+                m1_gross_ground_fault=np.bool_(False),m1_hard_joint_fault=np.bool_(False),
+                m1_hard_severe_root_fault=np.bool_(False),
+                m1_shadow_self_3mm=np.bool_(False),m1_shadow_self_6mm=np.bool_(False),
+                m1_ordinary_reward_called=np.bool_(True),m1_emergency_penalty_applied=np.bool_(False),
+                truncation=np.float32(0.),m1_hf5_ms=ms,
+                m1_witness=dict(valid=np.bool_(True),unknown=np.int32(0),no_external=np.bool_(True),
+                    force_excess=np.float32(0.),command_excess=np.float32(0.),
+                    foot_load=np.array([150.,150.],np.float32),
+                    other_load=np.float32(0.),bw=np.float32(300.),ground_pen=np.float32(0.01),
+                    ground_gap=np.float32(0.01),guard_gap=np.float32(0.05),joint_excess=np.float32(0.0),
+                    root_height=np.float32(rz),root_speed=np.float32(0.),
+                    head=np.array([0.,hz,0.],np.float32),up=np.float32(0.95)))
+            return _ESt(np.zeros(868,np.float32),data,info)
+        f_tpl=_mk_etpl(False);s_tpl=_mk_etpl(True)
+        class _EvalTask:
+            def step(self,st,act):
+                n=st.obs.shape[0];qpos=st.data.qpos.copy();qpos[:,2]=0.74
+                ms={k:v.copy() for k,v in st.info['m1_hf5_ms'].items()}
+                ms['c_peak_depth'][1,0]=0.035;ms['c_rsum_ratio_max'][1,0]=0.88;ms['ep_any_sev25'][1,0]=True
+                ms['ev_open'][1,0]=True;ms['ev_open_sev25'][1,0]=True;ms['ev_near_rsum_open'][1,0]=True
+                w={k:v.copy() for k,v in st.info['m1_witness'].items()}
+                w['root_height']=np.full(n,0.74,np.float32)
+                w['head']=np.stack([np.zeros(n,np.float32),np.full(n,1.05,np.float32),np.zeros(n,np.float32)],axis=-1)
+                w['up']=np.full(n,0.96,np.float32)
+                info={**st.info,'m1_last_height':np.full(n,1.05,np.float32),'m1_hf5_ms':ms,'m1_witness':w,
+                      'm1_substeps':np.full(n,20,np.int32),'m1_fatal':np.zeros(n,bool),
+                      'm1_physical_fault':np.zeros(n,bool),'m1_source_fault':np.zeros(n,bool),
+                      'm1_tech_fault':np.zeros(n,bool),'m1_gross_fault':np.zeros(n,bool),
+                      'm1_ordinary_reward_called':np.ones(n,bool),'m1_emergency_penalty_applied':np.zeros(n,bool)}
+                return _ESt(st.obs.copy(),_EDat(qpos=qpos),info,np.ones(n,np.float32),np.zeros(n,np.float32))
+        params=b.rt.humanup_m1_rma_init(jax,jp,np.array([0,11],np.uint32))
+        nm=np.zeros(868,np.float32);nv=np.ones(868,np.float32)
+        ev_rep=b.rt.humanup_m1_evaluate_policy(
+            jax,jp,_EvalTask(),f_tpl,s_tpl,None,params,nm,nv,b.HUMANUP_M1_R2_GATES,
+            horizon=60,num_stochastic=2,seed=1234,direct_gaussian=True,stage1_hf5=True,hf5_self_shadow_only=True)
+        pg=ev_rep['privileged']['decision_gates'];hg=ev_rep['history']['decision_gates']
+        self.assertEqual(pg['eval_seed'],1234);self.assertEqual(hg['eval_seed'],1235)
+        self.assertEqual(pg['total_eval_controls'],6*60);self.assertEqual(pg['total_eval_substeps'],6*60*20)
+        self.assertTrue(pg['overlap_clean_getup_met'])
+        fd=ev_rep['privileged']['fallen_det'];fs0=ev_rep['privileged']['episodes'][1]
+        self.assertTrue(fd['unsupported_fallen_to_standing'])
+        self.assertTrue(fd['overlap_clean_getup'])
+        self.assertEqual(fd['geometry_crossing_status'],'UNKNOWN_SCALAR_GAP_ONLY')
+        self.assertTrue(fs0['unsupported_fallen_to_standing'])
+        self.assertTrue(fs0['any_self_sev25'])
+        self.assertFalse(fs0['overlap_clean_getup'])
+        self.assertEqual(ev_rep['privileged']['fallen_stoch']['overlap_clean_getup_count'],1)
+
+        ppo_opt=b.rt.humanup_m1_adam_init(jax,jp,params,b.rt.HUMANUP_M1_PPO_GROUPS,b.rt.HUMANUP_M1_PPO_LR)
+        hist_opt=b.rt.humanup_m1_adam_init(jax,jp,params,b.rt.HUMANUP_M1_HIST_GROUPS,b.rt.HUMANUP_M1_PPO_LR)
+        arrs={}
+        b.humanup_m1_flatten_pytree('params',params,arrs)
+        b.humanup_m1_flatten_pytree('ppo_opt',ppo_opt,arrs)
+        b.humanup_m1_flatten_pytree('hist_opt',hist_opt,arrs)
+        with tempfile.TemporaryDirectory() as tmp:
+            rec=b.humanup_m1_save_checkpoint(tmp,'cp_u2_0064_524288.npz',arrs)
+            self.assertEqual(len(rec['sha256']),64)
+            with self.assertRaises(FileExistsError):
+                b.humanup_m1_save_checkpoint(tmp,'cp_u2_0064_524288.npz',arrs)
+            with np.load(Path(tmp)/'cp_u2_0064_524288.npz',allow_pickle=False) as z:
+                loaded={k:z[k].copy() for k in z.files}
+            p_rt=b.humanup_m1_unflatten_pytree('params',params,loaded,xp=jp)
+            for x0,x1 in zip(jax.tree_util.tree_leaves(params),jax.tree_util.tree_leaves(p_rt)):
+                np.testing.assert_array_equal(x0,x1)
+
+        # Verify exact U1..U8 160+20=180 Adam & rma_counter=9 schedule + honest exception accounting
+        ppo_u=0;hist_u=0;rma_c=0;norm_u=1
+        cp_snap={}
+        for u in range(b.HUMANUP_M1_S1_HF5_PPO_UNROLLS):
+            use_h=(u%b.rt.HUMANUP_M1_PPO_DAGGER_FREQ==0)
+            norm_u+=b.rt.HUMANUP_M1_PPO_ROLLOUT
+            ppo_u+=b.rt.HUMANUP_M1_PPO_EPOCHS*b.rt.HUMANUP_M1_PPO_MINIBATCHES;rma_c+=1
+            if use_h:
+                hist_u+=b.rt.HUMANUP_M1_PPO_EPOCHS*b.rt.HUMANUP_M1_PPO_MINIBATCHES;rma_c+=1
+            if (u+1) in b.HUMANUP_M1_S1_HF5_PPO_CHECKPOINTS:
+                cp_snap[f'U{u+1}']=(ppo_u,hist_u,ppo_u+hist_u,rma_c,(u+1)*b.rt.HUMANUP_M1_PPO_ENVS*b.rt.HUMANUP_M1_PPO_ROLLOUT)
+        self.assertEqual(cp_snap['U2'],(40,20,60,3,524288))
+        self.assertEqual(cp_snap['U4'],(80,20,100,5,1048576))
+        self.assertEqual(cp_snap['U8'],(160,20,180,9,2097152))
+        self.assertEqual(norm_u,257)
+        # Verify exception path in humanup_m1_stage1_hf5_ppo uses accounting_dict() (never hardcodes optimizer_updates=0!)
+        import inspect
+        src_fn=inspect.getsource(b.humanup_m1_stage1_hf5_ppo)
+        exc_block=src_fn[src_fn.index('except Exception as exc:'):]
+        self.assertIn('**accounting_dict()',exc_block)
+        self.assertNotIn('optimizer_updates=0',exc_block)
 
 
 if __name__=='__main__':unittest.main()

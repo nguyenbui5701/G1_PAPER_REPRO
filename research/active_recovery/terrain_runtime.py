@@ -4680,6 +4680,8 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
     floor=int(receipt['floor_id']);ground=jp.asarray(receipt['ground_ids'],jp.int32)
     guards=jp.asarray(receipt['guard_ids'],jp.int32);bodies=jp.asarray(receipt['foot_bodies'],jp.int32)
     mapped_self=jp.asarray(receipt['mapped_self_ids'],jp.int32) if stage1_hf_map else None
+    ms_rsum_8=(jp.maximum(mm.geom_size[mapped_self[:,0],0]+mm.geom_size[mapped_self[:,1],0],jp.asarray(1e-6,jp.float32)).astype(jp.float32)
+               if stage1_hf_map else None)
     legacy_ord=jp.asarray(receipt['legacy_guard_ordered_ids'],jp.int32) if stage1_hf_map else None
     _foot_prim_idx_jp=None;_foot_geom_ids=None
     _upper_prim_idx_jp=None;_upper_geom_ids=None
@@ -4974,6 +4976,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                     ms_p_vn=jp.sum(jp.where(_ms_vn_m,rel_vn[:,None],jp.asarray(0.,rel_vn.dtype)),axis=0)/_ms_vn_c
                     ms_p_min_gap=jp.minimum(ms_p_dist,mapped_self_analytic_vec)
                     ms_p_depth=jp.maximum(-ms_p_min_gap,jp.asarray(0.,c.dist.dtype))
+                    ms_p_rsum_ratio=(ms_p_depth.astype(jp.float32)/ms_rsum_8).astype(jp.float32)
                     ms_p_gt3=ms_p_min_gap<-gates['contact_penetration_m']
                     ms_p_gt6=ms_p_min_gap<-hf5_s_gross
                     ms_p_le3=(ms_p_dist>=-gates['contact_penetration_m'])&(mapped_self_analytic_vec>=-gates['contact_penetration_m'])
@@ -5008,6 +5011,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                         _diag_hf5_ms_norm=ms_p_norm.astype(jp.float32),
                         _diag_hf5_ms_vn=ms_p_vn.astype(jp.float32),
                         _diag_hf5_ms_depth=ms_p_depth.astype(jp.float32),
+                        _diag_hf5_ms_rsum_ratio=ms_p_rsum_ratio,
                         _diag_hf5_ms_gt3=ms_p_gt3,_diag_hf5_ms_gt6=ms_p_gt6,
                         _diag_hf5_ms_le3=ms_p_le3,_diag_hf5_ms_le6=ms_p_le6,
                         _diag_hf5_ms_pos_act=ms_p_pos_act,_diag_hf5_ms_pos_brk=ms_p_pos_brk,
@@ -5180,6 +5184,14 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                     ep_resolved_3mm=z8b,ep_returned_6mm=z8b,
                                     ep_gt6_consec=w['_diag_hf5_ms_gt6'].astype(jp.int32),
                                     ep_gt6_max_consec=w['_diag_hf5_ms_gt6'].astype(jp.int32),
+                                    ev_open=w['_diag_hf5_ms_gt6'],ev_res3_consec=z8i,
+                                    ev_cur_peak=jp.where(w['_diag_hf5_ms_gt6'],w['_diag_hf5_ms_depth'],z8f),
+                                    ev_cur_dur=w['_diag_hf5_ms_gt6'].astype(jp.int32),
+                                    ev_opened_c=z8i,ev_closed_c=z8i,ev_sev25_opened_c=z8i,ev_sev25_closed_c=z8i,
+                                    ev_open_sev25=(w['_diag_hf5_ms_gt6']&(w['_diag_hf5_ms_depth']>.025)),
+                                    ev_near_rsum_open=(w['_diag_hf5_ms_gt6']&(w['_diag_hf5_ms_depth']>=.85*ms_rsum_8)),
+                                    ep_any_sev25=(w['_diag_hf5_ms_depth']>.025),
+                                    c_rsum_ratio_max=w['_diag_hf5_ms_rsum_ratio'],
                                     c_gt3_subs=z8i,c_gt6_subs=z8i,c_pos_act_subs=z8i,c_pos_brk_subs=z8i,
                                     c_sep_gt6_subs=z8i,c_app_gt6_subs=z8i,
                                     c_peak_depth=w['_diag_hf5_ms_depth'],c_norm_max=w['_diag_hf5_ms_norm'],
@@ -5285,27 +5297,45 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                 h_gg2=h_ggross;h_sg2=h_sgross;h_sgsh6_2=h_sgsh6
                             if hf5_self_shadow_only:
                                 (ep_sgt6,ep_r3c,ep_res3,ep_ret6,ep_g6c,ep_g6mc,
+                                 ev_opn,ev_r3c,ev_cpk,ev_cdur,ev_opnc,ev_clsc,ev_s25o,ev_s25c,ep_as25,c_rrmx,
                                  c_g3s,c_g6s,c_pas,c_pbs,c_s6s,c_a6s,
                                  c_pkd,c_nmx,c_dem,c_acta,c_loda,c_csa,c_caa,
                                  jc_elo,jc_ehi,jc_soft,jc_str,jc_hrd,jc_strs,
                                  jc_rst,jc_wsg,jc_out,jc_inw,jc_arw)=hf5_extra
                                 _val_sub=~w['tech_fault']
                                 _sgt6=w['_diag_hf5_ms_gt6'];_sle3=w['_diag_hf5_ms_le3'];_sle6=w['_diag_hf5_ms_le6']
+                                _msd=w['_diag_hf5_ms_depth']
                                 ep_sgt6_2=ep_sgt6|_sgt6
                                 ep_g6c_2=jp.where(_sgt6,ep_g6c+jp.asarray(1,jp.int32),jp.asarray(0,jp.int32))
                                 ep_g6mc_2=jp.maximum(ep_g6mc,ep_g6c_2)
                                 ep_r3c_2=jp.where(ep_sgt6_2&_sle3&_val_sub,ep_r3c+jp.asarray(1,jp.int32),jp.asarray(0,jp.int32))
                                 ep_res3_2=ep_res3|(ep_sgt6_2&_val_sub&(ep_r3c_2>=3))
                                 ep_ret6_2=ep_ret6|(ep_sgt6&_sle6&_val_sub)
+                                # True per-event lifecycle: opens on >6mm, closes only after >=3 consecutive valid <=3mm substeps, reopens on later >6mm!
+                                _ev_new=(~ev_opn)&_sgt6&_val_sub
+                                _ev_act=ev_opn|_ev_new
+                                _ev_r3n=jp.where(_ev_act&_sle3&_val_sub,ev_r3c+jp.asarray(1,jp.int32),jp.asarray(0,jp.int32))
+                                _ev_cls=_ev_act&_val_sub&(_ev_r3n>=3)
+                                _ev_opn2=_ev_act&(~_ev_cls)
+                                _ev_pk_pre=jp.where(_ev_new,_msd,jp.where(_ev_act,jp.maximum(ev_cpk,_msd),jp.asarray(0.,jp.float32)))
+                                _ev_s25_hit=_ev_act&_val_sub&(_ev_pk_pre>.025)&(_ev_new|(ev_cpk<=.025))
+                                _ev_s25_cls=_ev_cls&(_ev_pk_pre>.025)
+                                _ev_cpk2=jp.where(_ev_opn2,_ev_pk_pre,jp.asarray(0.,jp.float32))
+                                _ev_cdur2=jp.where(_ev_opn2,jp.where(_ev_new,jp.asarray(1,jp.int32),ev_cdur+jp.asarray(1,jp.int32)),jp.asarray(0,jp.int32))
+                                _ev_r3out=jp.where(_ev_opn2,_ev_r3n,jp.asarray(0,jp.int32))
                                 hf5_extra2=(
                                     ep_sgt6_2,ep_r3c_2,ep_res3_2,ep_ret6_2,ep_g6c_2,ep_g6mc_2,
+                                    _ev_opn2,_ev_r3out,_ev_cpk2,_ev_cdur2,
+                                    ev_opnc+_ev_new.astype(jp.int32),ev_clsc+_ev_cls.astype(jp.int32),
+                                    ev_s25o+_ev_s25_hit.astype(jp.int32),ev_s25c+_ev_s25_cls.astype(jp.int32),
+                                    ep_as25|(_msd>.025),jp.maximum(c_rrmx,w['_diag_hf5_ms_rsum_ratio']),
                                     c_g3s+w['_diag_hf5_ms_gt3'].astype(jp.int32),
                                     c_g6s+_sgt6.astype(jp.int32),
                                     c_pas+w['_diag_hf5_ms_pos_act'].astype(jp.int32),
                                     c_pbs+w['_diag_hf5_ms_pos_brk'].astype(jp.int32),
                                     c_s6s+w['_diag_hf5_ms_sep6'].astype(jp.int32),
                                     c_a6s+w['_diag_hf5_ms_app6'].astype(jp.int32),
-                                    jp.maximum(c_pkd,w['_diag_hf5_ms_depth']),
+                                    jp.maximum(c_pkd,_msd),
                                     jp.maximum(c_nmx,w['_diag_hf5_ms_norm']),
                                     jp.maximum(c_dem,w['_diag_hf5_ms_derr']),
                                     c_acta|w['_diag_hf5_ms_active'],
@@ -5352,6 +5382,8 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                         init_hf5_extra=(
                             p_ms['ep_seen_gt6'],p_ms['ep_res3_consec'],p_ms['ep_resolved_3mm'],
                             p_ms['ep_returned_6mm'],p_ms['ep_gt6_consec'],p_ms['ep_gt6_max_consec'],
+                            p_ms['ev_open'],p_ms['ev_res3_consec'],p_ms['ev_cur_peak'],p_ms['ev_cur_dur'],
+                            z8i,z8i,z8i,z8i,p_ms['ep_any_sev25'],z8f,
                             z8i,z8i,z8i,z8i,z8i,z8i,z8f,z8f,z8f,z8b,z8b,z8b,z8b,
                             z23,z23,z23b,z23b,z23b,z23i,z23b,z23b,z23b,z23b,z23b)
                     else:
@@ -5512,6 +5544,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                 m1_emergency_penalty_applied=is_gross)
                             if hf5_self_shadow_only:
                                 (ep_sgt6,ep_r3c,ep_res3,ep_ret6,ep_g6c,ep_g6mc,
+                                 ev_opn,ev_r3c,ev_cpk,ev_cdur,ev_opnc,ev_clsc,ev_s25o,ev_s25c,ep_as25,c_rrmx,
                                  c_g3s,c_g6s,c_pas,c_pbs,c_s6s,c_a6s,
                                  c_pkd,c_nmx,c_dem,c_acta,c_loda,c_csa,c_caa,
                                  jc_elo,jc_ehi,jc_soft,jc_str,jc_hrd,jc_strs,
@@ -5525,6 +5558,14 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                         ep_seen_gt6=ep_sgt6,ep_res3_consec=ep_r3c,
                                         ep_resolved_3mm=ep_res3,ep_returned_6mm=ep_ret6,
                                         ep_gt6_consec=ep_g6c,ep_gt6_max_consec=ep_g6mc,
+                                        ev_open=ev_opn,ev_res3_consec=ev_r3c,
+                                        ev_cur_peak=ev_cpk,ev_cur_dur=ev_cdur,
+                                        ev_opened_c=ev_opnc,ev_closed_c=ev_clsc,
+                                        ev_sev25_opened_c=ev_s25o,ev_sev25_closed_c=ev_s25c,
+                                        ev_open_sev25=(ev_opn&(ev_cpk>.025)),
+                                        ev_near_rsum_open=(ev_opn&(ev_cpk>=.85*ms_rsum_8)),
+                                        ep_any_sev25=ep_as25,
+                                        c_rsum_ratio_max=jp.maximum(c_rrmx,w['_diag_hf5_ms_rsum_ratio']),
                                         c_gt3_subs=c_g3s,c_gt6_subs=c_g6s,
                                         c_pos_act_subs=c_pas,c_pos_brk_subs=c_pbs,
                                         c_sep_gt6_subs=c_s6s,c_app_gt6_subs=c_a6s,
@@ -5817,7 +5858,8 @@ def humanup_m1_merge_two_templates(jax,jp,fallen_tpl,standing_tpl,delivered,done
 def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,gates,*,
         num_envs=HUMANUP_M1_PPO_ENVS,rollout_len=HUMANUP_M1_PPO_ROLLOUT,decoupled=False,
         p3_arm=None,limits=None,prior_head=None,direct_gaussian=False,stage1_hf5=False,
-        freeze_normalizer=False,return_hf5_lane_trace=False,hf5_self_shadow_only=False):
+        freeze_normalizer=False,return_hf5_lane_trace=False,hf5_self_shadow_only=False,
+        continuous_hf5_monitor=False):
     """Build one JIT-scanned continuous collector for 8192x32 PPORMA.
     No blanket unroll-boundary reset; per-lane reset on done only; no duplicate raw_obs storage;
     stratum-split streaming telemetry and fail-closed technical fault detection.
@@ -5832,6 +5874,8 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
         raise ValueError('M1_HF5_COLLECTOR_REQUIRES_DIRECT_GAUSSIAN')
     if hf5_self_shadow_only and not (stage1_hf5 and direct_gaussian):
         raise ValueError('M1_HF5_SELF_SHADOW_COLLECTOR_REQUIRES_HF5')
+    if continuous_hf5_monitor and not hf5_self_shadow_only:
+        raise ValueError('M1_HF5_CONTINUOUS_MONITOR_REQUIRES_SELF_SHADOW')
     if p3_arm is not None and p3_arm not in ('B','C'):raise ValueError(f'M1_P3_ARM:{p3_arm}')
     if prior_head is not None and p3_arm!='B':raise ValueError('M1_P3_PRIOR_HEAD_REQUIRES_B')
     if p3_arm is not None and prior_head is None and limits is None:raise ValueError('M1_P3_LIMITS_REQUIRED')
@@ -5850,7 +5894,7 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
         lo_b=hi_b=lo_in=hi_in=None
     def _collect(cstate,params,use_history,f_std_scale,s_std_scale):
         def step_fn(carry,_):
-            env_s,obs_n,nm,nv,nc,reg_scale,term_h,ctrl_cnt,ep_ticks,bilat_run,key,ep1_tr,step_t=carry
+            env_s,obs_n,nm,nv,nc,reg_scale,term_h,ctrl_cnt,ep_ticks,bilat_run,key,ep1_tr,step_t,u_tr=carry
             raw_obs=env_s.obs
             pre_index=env_s.info['m1_index']
             pre_fallen=pre_index<4
@@ -6117,6 +6161,18 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                             j_act_row_ctrl=jp.sum(jp.where(m2,jn_i['c_active_row'].astype(jp.float32),0.),axis=0),
                             j_exc_lo_max=jp.max(jp.where(m2,jn_i['c_exc_lo_max'],0.),axis=0),
                             j_exc_hi_max=jp.max(jp.where(m2,jn_i['c_exc_hi_max'],0.),axis=0))
+                        if continuous_hf5_monitor:
+                            db2=done_b[:,None]
+                            out.update(
+                                ev_opened_8=jp.sum(jp.where(m2,ms_i['ev_opened_c'].astype(jp.float32),0.),axis=0),
+                                ev_closed_8=jp.sum(jp.where(m2,ms_i['ev_closed_c'].astype(jp.float32),0.),axis=0),
+                                ev_sev25_opened_8=jp.sum(jp.where(m2,ms_i['ev_sev25_opened_c'].astype(jp.float32),0.),axis=0),
+                                ev_sev25_closed_8=jp.sum(jp.where(m2,ms_i['ev_sev25_closed_c'].astype(jp.float32),0.),axis=0),
+                                ev_censored_term_8=jp.sum(jp.where(m2,(ms_i['ev_open']&db2).astype(jp.float32),0.),axis=0),
+                                ev_sev25_censored_term_8=jp.sum(jp.where(m2,(ms_i['ev_open_sev25']&db2).astype(jp.float32),0.),axis=0),
+                                ev_open_sev25_ctrl_8=jp.sum(jp.where(m2,ms_i['ev_open_sev25'].astype(jp.float32),0.),axis=0),
+                                ev_near_rsum_open_ctrl_8=jp.sum(jp.where(m2,ms_i['ev_near_rsum_open'].astype(jp.float32),0.),axis=0),
+                                ms_rsum_ratio_max_8=jp.max(jp.where(m2,ms_i['c_rsum_ratio_max'],0.),axis=0))
                 return out
             if direct_gaussian:
                 # Unconditioned source-direct batch: feeds directly into unconditioned humanup_m1_rma_losses!
@@ -6195,6 +6251,13 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                         ws_dist_err=_gather(ms_i['c_dist_err_max'],ws_idx).astype(jp.float32),
                         ws_gt6_subs=_gather(ms_i['c_gt6_subs'],ws_idx).astype(jp.int8),
                         ws_pos_brk=_gather(ms_i['c_pos_brk_subs']>0,ws_idx),
+                        **(dict(
+                            ws_rsum_ratio=_gather(ms_i['c_rsum_ratio_max'],ws_idx).astype(jp.float32),
+                            ws_ev_open=_gather(ms_i['ev_open'],ws_idx),
+                            ws_ev_open_sev25=_gather(ms_i['ev_open_sev25'],ws_idx),
+                            ws_ev_near_rsum=_gather(ms_i['ev_near_rsum_open'],ws_idx),
+                            ws_ev_dur=_gather(ms_i['ev_cur_dur'],ws_idx).astype(jp.int16),
+                            ep_any_sev25_lane=jp.any(ms_i['ep_any_sev25'],axis=-1)) if continuous_hf5_monitor else {}),
                         wj_idx=wj_idx,
                         wj_q=_gather(delivered.data.qpos[:,7:],wj_idx).astype(jp.float32),
                         wj_qd=_gather(delivered.data.qvel[:,6:],wj_idx).astype(jp.float32),
@@ -6275,7 +6338,27 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                     j_hard_cooccur_src=ep1_tr['j_hard_cooccur_src']|(j_hrd_a&src2))
             else:
                 ep1_tr2=ep1_tr
-            nxt=(next_env,next_obs_n,nm2,nv2,nc2,reg_scale2,term_h2,ctrl_cnt2,ep_ticks2,bilat_run2,key,ep1_tr2,step_t+jp.asarray(1,jp.int32))
+            if continuous_hf5_monitor:
+                # Per-unroll continuous monitor across ALL physical episodes touched in this unroll (incl. carry-in!)
+                ms_i=delivered.info['m1_hf5_ms']
+                db2=done_b[:,None];gr_all=delivered.info['m1_gross_fault']
+                u_tr2=dict(
+                    at_risk_fallen=u_tr['at_risk_fallen']|pre_fallen,
+                    at_risk_standing=u_tr['at_risk_standing']|pre_stand,
+                    gross_fallen=u_tr['gross_fallen']|(pre_fallen&gr_all),
+                    gross_standing=u_tr['gross_standing']|(pre_stand&gr_all),
+                    sev25_any_8=u_tr['sev25_any_8']|(ms_i['c_peak_depth']>.025),
+                    sev25_censored_term_8=u_tr['sev25_censored_term_8']|(ms_i['ev_open_sev25']&db2),
+                    near_rsum_censored_term_8=u_tr['near_rsum_censored_term_8']|(ms_i['ev_near_rsum_open']&db2),
+                    ev_peak_depth_8=jp.maximum(u_tr['ev_peak_depth_8'],ms_i['c_peak_depth']),
+                    ev_peak_rsum_ratio_8=jp.maximum(u_tr['ev_peak_rsum_ratio_8'],ms_i['c_rsum_ratio_max']),
+                    ev_opened_8=u_tr['ev_opened_8']+ms_i['ev_opened_c'],
+                    ev_closed_8=u_tr['ev_closed_8']+ms_i['ev_closed_c'],
+                    ev_sev25_opened_8=u_tr['ev_sev25_opened_8']+ms_i['ev_sev25_opened_c'],
+                    ev_sev25_closed_8=u_tr['ev_sev25_closed_8']+ms_i['ev_sev25_closed_c'])
+            else:
+                u_tr2=u_tr
+            nxt=(next_env,next_obs_n,nm2,nv2,nc2,reg_scale2,term_h2,ctrl_cnt2,ep_ticks2,bilat_run2,key,ep1_tr2,step_t+jp.asarray(1,jp.int32),u_tr2)
             return nxt,(step_out,telem)
         bilat0=cstate.get('bilat_dwell',jp.zeros((num_envs,),jp.int32))
         if hf5_self_shadow_only:
@@ -6301,16 +6384,26 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                 j_hard_cooccur_sh_self6=b23,j_hard_cooccur_sh_pen3=b23,j_hard_cooccur_src=b23)
         else:
             ep1_tr0=jp.asarray(0,jp.int32)
+        if continuous_hf5_monitor:
+            bl=jp.zeros((num_envs,),bool);b8u=jp.zeros((num_envs,8),bool)
+            f8u=jp.zeros((num_envs,8),jp.float32);i8u=jp.zeros((num_envs,8),jp.int32)
+            u_tr0=dict(at_risk_fallen=bl,at_risk_standing=bl,gross_fallen=bl,gross_standing=bl,
+                sev25_any_8=b8u,sev25_censored_term_8=b8u,near_rsum_censored_term_8=b8u,
+                ev_peak_depth_8=f8u,ev_peak_rsum_ratio_8=f8u,
+                ev_opened_8=i8u,ev_closed_8=i8u,ev_sev25_opened_8=i8u,ev_sev25_closed_8=i8u)
+        else:
+            u_tr0=jp.asarray(0,jp.int32)
         init=(cstate['env_state'],cstate['obs_norm'],cstate['norm_mean'],cstate['norm_var'],
               cstate['norm_count'],cstate['reg_scale'],cstate['term_heights'],
               cstate['control_counter'],cstate['episode_ticks'],bilat0,cstate['rng_key'],
-              ep1_tr0,jp.asarray(0,jp.int32))
+              ep1_tr0,jp.asarray(0,jp.int32),u_tr0)
         fin,(rollout,telem)=jax.lax.scan(step_fn,init,None,length=rollout_len)
         new_cstate=dict(env_state=fin[0],obs_norm=fin[1],norm_mean=fin[2],norm_var=fin[3],
             norm_count=fin[4],reg_scale=fin[5],term_heights=fin[6],control_counter=fin[7],
             episode_ticks=fin[8],rng_key=fin[10])
         if rich_telem or 'bilat_dwell' in cstate:new_cstate['bilat_dwell']=fin[9]
         if hf5_self_shadow_only:new_cstate['ep1_track']=fin[11]
+        if continuous_hf5_monitor:new_cstate['u_track']=fin[13]
         return new_cstate,rollout,telem
     if decoupled:
         return jax.jit(_collect)
@@ -6321,7 +6414,7 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
 def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params,norm_mean,norm_var,
         gates,*,horizon=HUMANUP_M1_TIMEOUT,num_stochastic=16,seed=HUMANUP_M1_SEED+99,
         fallen_std_scale=None,standing_std_scale=None,p3_arm=None,limits=None,prior_head=None,
-        capture_traces=False,direct_gaussian=False,stage1_hf5=False):
+        capture_traces=False,direct_gaussian=False,stage1_hf5=False,hf5_self_shadow_only=False):
     """Independent post-pilot evaluation: deterministic mean + stochastic K=16 on both
     fallen and standing resets, for BOTH privileged and history actors.
     Zero optimizer, zero hold-action, zero reset assistance, no AutoReset.
@@ -6331,6 +6424,8 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
     import numpy as np
     if direct_gaussian and (p3_arm is not None or prior_head is not None or fallen_std_scale is not None):
         raise ValueError('M1_HF5_EVAL_DIRECT_GAUSSIAN_CONFLICT')
+    if hf5_self_shadow_only and not (direct_gaussian and stage1_hf5):
+        raise ValueError('M1_HF5_EVAL_SELF_SHADOW_REQUIRES_DIRECT_HF5')
     if p3_arm is not None and p3_arm not in ('B','C'):raise ValueError(f'M1_P3_ARM:{p3_arm}')
     if prior_head is not None and p3_arm!='B':raise ValueError('M1_P3_PRIOR_HEAD_REQUIRES_B')
     if p3_arm is not None and prior_head is None and limits is None:raise ValueError('M1_P3_LIMITS_REQUIRED')
@@ -6443,6 +6538,25 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
                 root_z=w['root_height'],head_z=w['head'][:,1],up=w['up'],
                 bilat=bilat,single_foot=single_foot,upright_bilat=upright_bilat,
                 motion_ms=motion_ms,early_prog=early_prog,reward=ns.reward)
+            if hf5_self_shadow_only:
+                ms_e=ns.info['m1_hf5_ms']
+                out.update(
+                    substeps=ns.info['m1_substeps'].astype(jp.int8),
+                    shadow_self_3mm=ns.info['m1_shadow_self_3mm'],
+                    shadow_self_6mm=ns.info['m1_shadow_self_6mm'],
+                    self_depth_max=jp.max(ms_e['c_peak_depth'],axis=-1).astype(jp.float32),
+                    self_rsum_ratio_max=jp.max(ms_e['c_rsum_ratio_max'],axis=-1).astype(jp.float32),
+                    self_ev_opened=jp.sum(ms_e['ev_opened_c'],axis=-1).astype(jp.int16),
+                    self_ev_closed=jp.sum(ms_e['ev_closed_c'],axis=-1).astype(jp.int16),
+                    self_ev_open_any=jp.any(ms_e['ev_open'],axis=-1),
+                    self_ev_open_sev25_any=jp.any(ms_e['ev_open_sev25'],axis=-1),
+                    self_ev_near_rsum_any=jp.any(ms_e['ev_near_rsum_open'],axis=-1),
+                    ground_gap=w['ground_gap'].astype(jp.float32),
+                    joint_excess=w['joint_excess'].astype(jp.float32),
+                    gross_ground=ns.info['m1_gross_ground_fault'],
+                    gross_joint=ns.info['m1_hard_joint_fault'],
+                    gross_root=ns.info['m1_hard_severe_root_fault'],
+                    source_fault=src_b)
             if capture_traces:
                 out.update(
                     qpos=ns.data.qpos,qvel=ns.data.qvel,time=ns.data.time,
@@ -6500,7 +6614,7 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
             nf_max_rz=float(np.max(tr_d['root_z'][:surv,lane][nf_mask])) if nf_cnt>0 else 0.
             nf_max_hz=float(np.max(tr_d['head_z'][:surv,lane][nf_mask])) if nf_cnt>0 else 0.
             nf_max_up=float(np.max(tr_d['up'][:surv,lane][nf_mask])) if nf_cnt>0 else 0.
-            episodes.append(dict(
+            ep_rec=dict(
                 lane=lane,stratum='fallen' if fallen_start else 'standing',
                 deterministic=bool(lane in (0,1+num_stochastic)),
                 survival_controls=surv,valid_nonfatal_controls=nf_cnt,
@@ -6519,7 +6633,34 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
                 max_upright_bilateral_dwell=dwell,
                 return_sum=float(tr_d['reward'][:surv,lane].sum()),
                 unsupported_fallen_to_standing=bool(fallen_start and tech_ok and not fatal and dwell>=25),
-                standing_retained=bool((not fallen_start) and tech_ok and not fatal and surv==horizon and fin_rz>=.65 and fin_up>=.90)))
+                standing_retained=bool((not fallen_start) and tech_ok and not fatal and surv==horizon and fin_rz>=.65 and fin_up>=.90))
+            if hf5_self_shadow_only:
+                sub_ep=int(np.sum(tr_d['substeps'][:surv,lane])) if surv>0 else 0
+                max_sd_mm=float(np.max(tr_d['self_depth_max'][:surv,lane])*1000.) if surv>0 else 0.
+                max_rr=float(np.max(tr_d['self_rsum_ratio_max'][:surv,lane])) if surv>0 else 0.
+                any_s25=bool(max_sd_mm>25.0)
+                ep_rec.update(
+                    actual_substeps=sub_ep,
+                    shadow_self_3mm_ctrls=int(np.sum(tr_d['shadow_self_3mm'][:surv,lane])) if surv>0 else 0,
+                    shadow_self_6mm_ctrls=int(np.sum(tr_d['shadow_self_6mm'][:surv,lane])) if surv>0 else 0,
+                    max_self_depth_mm=max_sd_mm,
+                    max_self_rsum_ratio=max_rr,
+                    any_self_sev25=any_s25,
+                    any_self_near_rsum=bool(np.any(tr_d['self_ev_near_rsum_any'][:surv,lane])) if surv>0 else False,
+                    self_events_opened=int(np.sum(tr_d['self_ev_opened'][:surv,lane])) if surv>0 else 0,
+                    self_events_resolved=int(np.sum(tr_d['self_ev_closed'][:surv,lane])) if surv>0 else 0,
+                    self_event_open_at_end=bool(tr_d['self_ev_open_any'][last,lane]) if surv>0 else False,
+                    self_sev25_open_at_end=bool(tr_d['self_ev_open_sev25_any'][last,lane]) if surv>0 else False,
+                    max_ground_depth_mm=float(np.max(np.maximum(-tr_d['ground_gap'][:surv,lane],0.))*1000.) if surv>0 else 0.,
+                    max_joint_excess_rad=float(np.max(tr_d['joint_excess'][:surv,lane])) if surv>0 else 0.,
+                    joint_strict_ctrls=int(np.sum(tr_d['joint_excess'][:surv,lane]>float(gates['joint_rad']))) if surv>0 else 0,
+                    gross_ground_abort=bool(tr_d['gross_ground'][last,lane]) if surv>0 else False,
+                    gross_joint_abort=bool(tr_d['gross_joint'][last,lane]) if surv>0 else False,
+                    gross_root_abort=bool(tr_d['gross_root'][last,lane]) if surv>0 else False,
+                    source_abort=bool(tr_d['source_fault'][last,lane]) if surv>0 else False,
+                    overlap_clean_getup=bool(ep_rec['unsupported_fallen_to_standing'] and not any_s25),
+                    geometry_crossing_status='UNKNOWN_SCALAR_GAP_ONLY')
+            episodes.append(ep_rec)
         def agg(sub):
             return dict(n=len(sub),mean_survival=float(np.mean([e['survival_controls'] for e in sub])),
                 fatal_count=sum(int(e['fatal']) for e in sub),timeout_count=sum(int(e['timeout']) for e in sub),
@@ -6541,7 +6682,14 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
                 bilateral_episode_count=sum(int(e['bilateral_controls']>0) for e in sub),
                 motion_discovery_ge5_count=sum(int(e['motion_discovery_hit']) for e in sub),
                 unsupported_getup_count=sum(int(e['unsupported_fallen_to_standing']) for e in sub),
-                standing_retained_count=sum(int(e['standing_retained']) for e in sub))
+                standing_retained_count=sum(int(e['standing_retained']) for e in sub),
+                **(dict(
+                    overlap_clean_getup_count=sum(int(e['overlap_clean_getup']) for e in sub),
+                    any_self_sev25_count=sum(int(e['any_self_sev25']) for e in sub),
+                    max_self_depth_mm=float(np.max([e['max_self_depth_mm'] for e in sub])),
+                    max_self_rsum_ratio=float(np.max([e['max_self_rsum_ratio'] for e in sub])),
+                    total_actual_controls=sum(int(e['survival_controls']) for e in sub),
+                    total_actual_substeps=sum(int(e['actual_substeps']) for e in sub)) if hf5_self_shadow_only else {}))
         f_det=episodes[0];f_st=agg([e for e in episodes if e['stratum']=='fallen' and not e['deterministic']])
         s_det=episodes[1+num_stochastic];s_st=agg([e for e in episodes if e['stratum']=='standing' and not e['deterministic']])
         any_tech_fault=any(not e['technical_ok'] for e in episodes)
@@ -6552,7 +6700,12 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
             standing_det_ge100=bool(s_det['survival_controls']>=100 and s_det['technical_ok']),
             standing_stoch_ge100_count=s_st['survival_ge_100_count'],
             standing_progress_met=bool((not any_tech_fault) and s_det['survival_controls']>=100 and s_det['technical_ok'] and s_st['survival_ge_100_count']>=8),
-            first_actual_getup_met=bool((not any_tech_fault) and (f_det['unsupported_fallen_to_standing'] or f_st['unsupported_getup_count']>0)))
+            first_actual_getup_met=bool((not any_tech_fault) and (f_det['unsupported_fallen_to_standing'] or f_st['unsupported_getup_count']>0)),
+            **(dict(
+                overlap_clean_getup_met=bool((not any_tech_fault) and (f_det['overlap_clean_getup'] or f_st['overlap_clean_getup_count']>0)),
+                eval_seed=int(seed+(1 if uh else 0)),
+                total_eval_controls=sum(int(e['survival_controls']) for e in episodes),
+                total_eval_substeps=sum(int(e['actual_substeps']) for e in episodes)) if hf5_self_shadow_only else {}))
         results[name]=dict(fallen_det=f_det,fallen_stoch=f_st,standing_det=s_det,standing_stoch=s_st,
             decision_gates=gates_summary,episodes=episodes)
     return (results,raw_traces) if capture_traces else results
@@ -10124,6 +10277,234 @@ def humanup_m1_stage1_hf5_pop_probe(jax,jp,task_f,fallen_tpl,standing_tpl,params
         **(dict(self_contact_telemetry=self_telem,joint_limit_telemetry=joint_telem) if hf5_self_shadow_only else {}),
         optimizer_updates=0,normalizer_updates=0,
         traces=pop_traces)
+
+
+def humanup_m1_stage1_hf5_summarize_unroll(telem,u_track,env_state_end,raw_adv,adv_norm,rollout_rew,
+        unroll_idx,collect_wall_s,*,reset_fallen_rz,reset_fallen_hz,joints=None,mapped_self_pairs=None):
+    """Passive per-unroll reducer for continuous P1 Stage I PPO on admitted HF5.
+    Computes stratum-split progress, per-event self-contact lifecycle (no aggregate masking!),
+    time-aligned worst witnesses, moving-vs-still & severe-overlap-vs-clean raw+norm advantages,
+    and 23-joint fault/restoring-force counts from compact collector outputs (ZERO extra native).
+    """
+    import numpy as np
+    hl=jax_like_np=None
+    def _np(x):return np.asarray(x)
+    tech_any=bool(np.any(_np(telem['technical'])))
+    hl={k:_np(v) for k,v in telem['hf5_lane'].items()}
+    ut={k:_np(v) for k,v in u_track.items()}
+    ms_end={k:_np(v) for k,v in env_state_end.info['m1_hf5_ms'].items()}
+    raw_adv_np=np.asarray(raw_adv,dtype=np.float32)
+    adv_norm_np=np.asarray(adv_norm,dtype=np.float32)
+    rew_np=np.asarray(rollout_rew,dtype=np.float32)
+    T,n_lanes=rew_np.shape
+    pair_names=([f'{p[0]}__{p[1]}' for p in mapped_self_pairs]
+        if mapped_self_pairs is not None and len(mapped_self_pairs)==8 else [f'pair_{i}' for i in range(8)])
+    j_names=(list(joints) if joints is not None and len(joints)==23 else [f'joint_{i}' for i in range(23)])
+
+    m_rz_thr=float(reset_fallen_rz)+HUMANUP_M1_P3_ACT_MICRO_ROOT_DELTA
+    m_hz_thr=float(reset_fallen_hz)+HUMANUP_M1_P3_ACT_MICRO_HEAD_DELTA
+    e_rz_thr=float(HUMANUP_M1_P2_EARLY_ROOT_Z);e_hz_thr=float(HUMANUP_M1_P2_EARLY_HEAD_Z)
+    pre_f=hl['pre_fallen'].astype(bool)
+    done_a=hl['done'].astype(bool);fatal_a=hl['fatal'].astype(bool);tech_a=hl['tech_fault'].astype(bool)
+    ord_a=hl['ord_rew_called'].astype(bool);rz_a=hl['root_z'];hz_a=hl['head_z'];up_a=hl['up']
+    ep_s25_a=hl['ep_any_sev25_lane'].astype(bool)
+
+    def _max_consec(mask2d):
+        cur=np.zeros((mask2d.shape[1],),dtype=np.int32);best=np.zeros_like(cur)
+        for ti in range(mask2d.shape[0]):
+            cur=np.where(mask2d[ti],cur+1,0);best=np.maximum(best,cur)
+        return best
+
+    valid_nf_f=pre_f&(~done_a)&(~fatal_a)&(~tech_a)&ord_a
+    m_hit=valid_nf_f&(rz_a>=m_rz_thr)&(hz_a>=m_hz_thr)
+    e_hit=valid_nf_f&(rz_a>=e_rz_thr)&(hz_a>=e_hz_thr)
+    m_dw=_max_consec(m_hit);e_dw=_max_consec(e_hit)
+    m_dw_clean=_max_consec(m_hit&(~ep_s25_a));e_dw_clean=_max_consec(e_hit&(~ep_s25_a))
+    e_dw_all_n=int(np.sum(e_dw>=3));e_dw_clean_n=int(np.sum(e_dw_clean>=3))
+    e_dw_with_s25_n=int(np.sum((e_dw>=3)&(e_dw_clean<3)))
+
+    # Moving vs still & severe-overlap (>25mm) vs clean advantages on valid fallen controls
+    ws_d_mm=hl['ws_depth']*1000.
+    f_val_m=pre_f&(~tech_a)
+    f_mov_m=valid_nf_f&(rz_a>=m_rz_thr)&(hz_a>=m_hz_thr)
+    f_stl_m=valid_nf_f&(~f_mov_m)
+    s25_ctrl_m=f_val_m&(ws_d_mm>25.0)
+    cln_ctrl_m=f_val_m&(~ep_s25_a)&(ws_d_mm<=6.0)
+    def _opt_mean(arr,mask):
+        return (float(np.mean(arr[mask])) if bool(np.any(mask)) else None)
+    adv_s25_r=_opt_mean(raw_adv_np,s25_ctrl_m);adv_cln_r=_opt_mean(raw_adv_np,cln_ctrl_m)
+    adv_diag=dict(
+        fallen_moving_ctrls=int(np.sum(f_mov_m)),fallen_still_ctrls=int(np.sum(f_stl_m)),
+        adv_raw_moving_mean=_opt_mean(raw_adv_np,f_mov_m),adv_raw_still_mean=_opt_mean(raw_adv_np,f_stl_m),
+        adv_norm_moving_mean=_opt_mean(adv_norm_np,f_mov_m),adv_norm_still_mean=_opt_mean(adv_norm_np,f_stl_m),
+        fallen_sev25_ctrls=int(np.sum(s25_ctrl_m)),fallen_clean_ctrls=int(np.sum(cln_ctrl_m)),
+        adv_raw_sev25_mean=adv_s25_r,adv_raw_clean_mean=adv_cln_r,
+        adv_raw_sev25_minus_clean=(float(adv_s25_r-adv_cln_r) if (adv_s25_r is not None and adv_cln_r is not None) else None),
+        adv_norm_sev25_mean=_opt_mean(adv_norm_np,s25_ctrl_m),adv_norm_clean_mean=_opt_mean(adv_norm_np,cln_ctrl_m))
+
+    strata={}
+    for sname in ('fallen','standing'):
+        st={k:(_np(v) if not isinstance(v,dict) else {kk:_np(vv) for kk,vv in v.items()}) for k,v in telem[sname].items()}
+        disp=int(round(float(np.sum(st['count']))));denom=max(disp,1)
+        ord_c=int(round(float(np.sum(st['ordinary_reward_calls']))))
+        emg_c=int(round(float(np.sum(st['emergency_penalty_calls']))))
+        done_c=int(round(float(np.sum(st['done']))))
+        fat_c=int(round(float(np.sum(st['fatal']))))
+        grs_c=int(round(float(np.sum(st['gross_fault']))))
+        at_risk_m=ut['at_risk_fallen'] if sname=='fallen' else ut['at_risk_standing']
+        grs_lane_m=ut['gross_fallen'] if sname=='fallen' else ut['gross_standing']
+        n_at_risk=int(np.sum(at_risk_m));n_grs_l=int(np.sum(grs_lane_m))
+        nf_c=max(float(np.sum(st['nf_count'])),1.)
+        j_hrd_23=np.sum(st['j_hard_ctrl'],axis=0)
+        j_str_23=np.sum(st['j_strict_ctrl'],axis=0)
+        top_j=[dict(joint_index=int(ji),joint_name=j_names[int(ji)],hard_ctrl=int(round(float(j_hrd_23[ji]))),
+                    strict_ctrl=int(round(float(j_str_23[ji]))),
+                    restoring_ctrl=int(round(float(np.sum(st['j_restoring_ctrl'][:,ji])))),
+                    wrong_sign_ctrl=int(round(float(np.sum(st['j_wrong_sign_ctrl'][:,ji])))),
+                    max_exc_lo_rad=float(np.max(st['j_exc_lo_max'][:,ji])),
+                    max_exc_hi_rad=float(np.max(st['j_exc_hi_max'][:,ji])))
+               for ji in np.argsort(-j_hrd_23)[:5] if j_hrd_23[ji]>0 or j_str_23[ji]>0]
+        m2=pre_f if sname=='fallen' else (~pre_f)
+        adv_s=raw_adv_np[m2]
+        strata[sname]=dict(
+            at_risk_unique_lanes=n_at_risk,
+            gross_unique_lanes=n_grs_l,
+            gross_rate_of_at_risk_lanes=float(n_grs_l/max(n_at_risk,1)),
+            gross_share_of_fatal_controls=float(grs_c/max(fat_c,1)),
+            gross_rate_per_control=float(grs_c/denom),
+            dispatched=disp,actual_substeps=int(np.sum(st['substeps'])),
+            full20=int(round(float(np.sum(st['full20_count'])))),
+            partial=int(round(float(np.sum(st['partial_count'])))),
+            ordinary_reward_calls=ord_c,emergency_penalty_calls=emg_c,
+            done=done_c,fatal=fat_c,
+            source_fault=int(round(float(np.sum(st['source_fault'])))),
+            gross_fault=grs_c,
+            gross_ground=int(round(float(np.sum(st['gross_ground'])))),
+            gross_self=int(round(float(np.sum(st['gross_self'])))),
+            gross_joint=int(round(float(np.sum(st['gross_joint'])))),
+            gross_root=int(round(float(np.sum(st['gross_root'])))),
+            timeout=int(round(float(np.sum(st['timeout'])))),
+            shadow_pen_3mm=int(round(float(np.sum(st['shadow_pen_3mm'])))),
+            shadow_self_3mm=int(round(float(np.sum(st['shadow_self_3mm'])))),
+            shadow_self_6mm=int(round(float(np.sum(st['shadow_self_6mm'])))),
+            shadow_chatter=int(round(float(np.sum(st['shadow_chatter'])))),
+            shadow_joint_strict=int(round(float(np.sum(st['joint_fault'])))),
+            mean_root_z=float(np.sum(st['nf_root_z_sum'])/nf_c),
+            max_root_z=float(np.max(st['nf_root_z_max'])),
+            mean_head_z=float(np.sum(st['nf_head_z_sum'])/nf_c),
+            max_head_z=float(np.max(st['nf_head_z_max'])),
+            mean_up=float(np.sum(st['nf_up_sum'])/nf_c),
+            max_up=float(np.max(st['nf_up_max'])),
+            bilat_rate=float(np.sum(st['nf_bilat_sum'])/nf_c),
+            single_foot_rate=float(np.sum(st['nf_single_foot_sum'])/nf_c),
+            any_foot_rate=float(np.sum(st['nf_any_foot_sum'])/nf_c),
+            other_ground_rate=float(np.sum(st['nf_other_c_sum'])/nf_c),
+            max_bilat_dwell=int(np.max(st['max_bilat_dwell'])),
+            raw_clip_rate=float(np.sum(st['raw_clip_sum'])/denom),
+            tau_sat_rate=float(np.sum(st['tau_sat_sum'])/denom),
+            target_clamp_any_rate=float(np.sum(st['target_clamp_any_sum'])/denom),
+            work_abs_total_j=float(np.sum(st['work_abs_sum'])),
+            rew_nonterm_mean=float(np.sum(st['rew_nonterm_sum'])/max(disp-done_c,1)),
+            rew_emergency_total=float(np.sum(st['rew_emergency_sum'])),
+            weighted_reward_24_mean={k:float(np.sum(v))/max(ord_c,1) for k,v in st['weighted_reward_terms'].items()},
+            raw_reward_24_mean={k:float(np.sum(v))/max(ord_c,1) for k,v in st['raw_reward_terms'].items()},
+            adv_raw_mean=(float(np.mean(adv_s)) if adv_s.size>0 else 0.),
+            adv_raw_pos_frac=(float(np.mean(adv_s>0.)) if adv_s.size>0 else 0.),
+            top_joints=top_j)
+        if sname=='fallen':
+            # Unroll-window survival rate among fallen at-risk lanes (0 fatal in this unroll's fallen steps)
+            f_no_fat=ut['at_risk_fallen']&(~np.any(pre_f&fatal_a,axis=0))
+            strata['fallen']['unroll_survive_all_steps_rate']=float(np.sum(f_no_fat)/max(n_at_risk,1))
+            strata['fallen']['milestones']=dict(
+                m_any_lanes=int(np.sum(m_dw>=1)),m_dwell3_lanes=int(np.sum(m_dw>=3)),
+                m_dwell3_no_sev25_lanes=int(np.sum(m_dw_clean>=3)),
+                e_any_lanes=int(np.sum(e_dw>=1)),e_dwell3_lanes=e_dw_all_n,
+                e_dwell3_no_sev25_lanes=e_dw_clean_n,e_dwell3_with_sev25_lanes=e_dw_with_s25_n,
+                e_dwell3_with_sev25_frac=float(e_dw_with_s25_n/max(e_dw_all_n,1)))
+
+    # Per-event self-contact lifecycle (NO aggregate masking by resolving lanes!)
+    open_end=ms_end['ev_open'].astype(bool)
+    open_s25_end=ms_end['ev_open_sev25'].astype(bool)
+    open_nr_end=ms_end['ev_near_rsum_open'].astype(bool)
+    unres_s25_mat=ut['sev25_censored_term_8'].astype(bool)|open_s25_end
+    unres_nr_mat=ut['near_rsum_censored_term_8'].astype(bool)|open_nr_end
+    per_pair=[]
+    for pi in range(8):
+        per_pair.append(dict(
+            pair_index=pi,pair_name=pair_names[pi],
+            ev_opened=int(np.sum(ut['ev_opened_8'][:,pi])),
+            ev_closed_3mm=int(np.sum(ut['ev_closed_8'][:,pi])),
+            ev_open_at_unroll_end=int(np.sum(open_end[:,pi])),
+            ev_sev25_opened=int(np.sum(ut['ev_sev25_opened_8'][:,pi])),
+            ev_sev25_closed_3mm=int(np.sum(ut['ev_sev25_closed_8'][:,pi])),
+            ev_sev25_censored_term=int(np.sum(ut['sev25_censored_term_8'][:,pi])),
+            ev_sev25_open_at_unroll_end=int(np.sum(open_s25_end[:,pi])),
+            ev_near_rsum_unresolved_lanes=int(np.sum(unres_nr_mat[:,pi])),
+            lanes_sev25_any=int(np.sum(ut['sev25_any_8'][:,pi])),
+            lanes_sev25_unresolved_term_or_end=int(np.sum(unres_s25_mat[:,pi])),
+            max_depth_mm=float(np.max(ut['ev_peak_depth_8'][:,pi])*1000.) if n_lanes>0 else 0.,
+            max_rsum_ratio=float(np.max(ut['ev_peak_rsum_ratio_8'][:,pi])) if n_lanes>0 else 0.))
+    # Strictly time-aligned bounded worst-event witnesses (max 4; exact (t, lane, pair)!)
+    wits=[];seen_wl=set()
+    def _add_wit(tag,ti,li):
+        key=(int(ti),int(li))
+        if key in seen_wl or len(wits)>=4:return
+        seen_wl.add(key);pi=int(hl['ws_idx'][ti,li])
+        wits.append(dict(
+            tag=tag,unroll=int(unroll_idx),ctrl_in_unroll=int(ti),lane_id=int(li),
+            stratum=('fallen' if bool(pre_f[ti,li]) else 'standing'),
+            pair_index=pi,pair_name=pair_names[pi],
+            depth_mm=float(ws_d_mm[ti,li]),rsum_ratio=float(hl['ws_rsum_ratio'][ti,li]),
+            solver_dist_m=float(hl['ws_dist'][ti,li]),analytic_gap_m=float(hl['ws_analytic'][ti,li]),
+            includemargin_m=float(hl['ws_im'][ti,li]),normal_max_n=float(hl['ws_normal'][ti,li]),
+            rel_vn_mps=float(hl['ws_rel_vn'][ti,li]),
+            ev_open=bool(hl['ws_ev_open'][ti,li]),ev_open_sev25=bool(hl['ws_ev_open_sev25'][ti,li]),
+            ev_near_rsum=bool(hl['ws_ev_near_rsum'][ti,li]),ev_dur_ms=int(hl['ws_ev_dur'][ti,li]),
+            root_z=float(rz_a[ti,li]),head_z=float(hz_a[ti,li]),up=float(up_a[ti,li]),
+            reward=float(rew_np[ti,li]),raw_adv=float(raw_adv_np[ti,li]),norm_adv=float(adv_norm_np[ti,li]),
+            done=bool(done_a[ti,li]),geometry_crossing_status='UNKNOWN_SCALAR_GAP_ONLY'))
+    if ws_d_mm.size>0 and float(np.max(ws_d_mm))>0.:
+        t0,l0=np.unravel_index(int(np.argmax(ws_d_mm)),ws_d_mm.shape);_add_wit('worst_depth_overall',t0,l0)
+    rr_a=hl['ws_rsum_ratio']
+    if rr_a.size>0 and float(np.max(rr_a))>0.:
+        t1,l1=np.unravel_index(int(np.argmax(rr_a)),rr_a.shape);_add_wit('worst_rsum_ratio',t1,l1)
+    nr_m=hl['ws_ev_near_rsum'].astype(bool)
+    if np.any(nr_m):
+        nr_sc=np.where(nr_m,raw_adv_np,-1e9)
+        t2,l2=np.unravel_index(int(np.argmax(nr_sc)),nr_sc.shape);_add_wit('highest_adv_near_rsum_open',t2,l2)
+    s25_e=e_hit&ep_s25_a
+    if np.any(s25_e):
+        se_sc=np.where(s25_e,ws_d_mm,-1.)
+        t3,l3=np.unravel_index(int(np.argmax(se_sc)),se_sc.shape);_add_wit('e_lift_cooccur_sev25',t3,l3)
+
+    self_event_monitor=dict(
+        total_ev_opened=int(np.sum(ut['ev_opened_8'])),
+        total_ev_closed_3mm=int(np.sum(ut['ev_closed_8'])),
+        total_ev_open_at_unroll_end=int(np.sum(open_end)),
+        total_ev_sev25_opened=int(np.sum(ut['ev_sev25_opened_8'])),
+        total_ev_sev25_closed_3mm=int(np.sum(ut['ev_sev25_closed_8'])),
+        lanes_sev25_any=int(np.sum(np.any(ut['sev25_any_8'],axis=1))),
+        lanes_sev25_unresolved_term_or_end=int(np.sum(np.any(unres_s25_mat,axis=1))),
+        lanes_near_rsum_unresolved_term_or_end=int(np.sum(np.any(unres_nr_mat,axis=1))),
+        max_depth_mm=float(np.max(ut['ev_peak_depth_8'])*1000.) if n_lanes>0 else 0.,
+        max_rsum_ratio=float(np.max(ut['ev_peak_rsum_ratio_8'])) if n_lanes>0 else 0.,
+        geometry_crossing_status='UNKNOWN_SCALAR_GAP_ONLY',
+        per_pair=per_pair,
+        time_aligned_witnesses=wits)
+
+    total_disp=strata['fallen']['dispatched']+strata['standing']['dispatched']
+    total_subs=strata['fallen']['actual_substeps']+strata['standing']['actual_substeps']
+    return dict(
+        unroll=int(unroll_idx),
+        dispatched_controls=int(total_disp),actual_substeps=int(total_subs),
+        collect_wall_s=float(collect_wall_s),
+        sps=float(total_disp/max(float(collect_wall_s),1e-6)),
+        technical_fault=bool(tech_any),
+        action_clip_rate=float(np.mean(_np(telem['act_clip']))),
+        torque_sat_rate=float(np.mean(_np(telem['tau_sat']))),
+        fallen=strata['fallen'],standing=strata['standing'],
+        advantage_diagnostics=adv_diag,
+        self_event_monitor=self_event_monitor)
 
 
 if __name__=='__main__':
