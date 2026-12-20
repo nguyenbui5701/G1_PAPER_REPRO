@@ -51,3 +51,7 @@ Apply CORE_RULES.md v2.3.7 with earlier directives inherited. Only the exact one
 
 ## 2026-12-16 Owner dual-workstream direction
 Apply latest CORE_RULES.md on this branch; Original M37 slope and physical fall/get-up/resume ACTIVE; earlier B HOLD superseded for new engineering. No legacy runtime grant or unsupported readiness.
+
+
+## 2026-12-21 ICT — Independent IARL V1 Loco-Manipulation LM1 (Owner source GO)
+Owner explicitly approved branch creation from 555ccea21e4c00a585b46a9783191285c2ff58b1 and LM1 source/host-static preparation. On experiment/iarl-v1-loco-manipulation only, this newer scope supersedes earlier branch/recovery-only experiment restrictions for LM1, not for other refs. Preserve main, terrain, recovery, U128, original M37/R38 checkpoints, model, reward/termination, action/observation/normalizer ABI and legacy launchers/markers. No permission for native MuJoCo/MJX, CUDA/GPU, PPO, optimizer, hardware, or LM2–LM5. No reuse of old authorization markers. Only pure host check/plan from research.loco_manipulation.runtime, with exact branch/source/parent admission. Separate reviewed GO and runtime supervisor required after Lab receipt. No force push or automatic retry. Research thresholds are prospective, no automatic promotion.
