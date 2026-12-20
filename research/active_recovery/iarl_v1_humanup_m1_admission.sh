@@ -6,6 +6,8 @@
 #   --resume-run SHA256  : Authorized U5..U8 continuation from authenticated U4 pair (global u=4..7; up to 1,048,576
 #                          new transitions, 80 new PPO Adam, 0 new hist, RMA 5->9, paired U6/U8 CPs, lossless obs
 #                          boundary save, pre-reset Cat A witness capture, 68-episode direct-Gaussian eval; cap 7200s).
+#   --extend-plan        : zero-native continuation plan, reviewed U8 -> U16 -> U32 ... -> U128, max 16 unrolls/block.
+#   --extend-run SHA256  : exact fresh block digest; requires full reviewed previous archive, never auto-extends.
 #   --run-plan           : STRICTLY ZERO-NATIVE / ZERO-GPU / ZERO-OPTIMIZER dry plan & fresh U1..U8 PPO digest.
 #   --run SHA256         : Authorized fresh U8-max continuous PPO (8,192 envs x 32 ctrls x 8 = 2,097,152 transitions;
 #                          160 PPO + 20 hist = 180 Adam, rma_counter 0->9, durable U2/U4/U8 checkpoints; cap 7200s).
@@ -18,7 +20,9 @@ elif [[ $# == 1 && $1 == --run-plan ]]; then mode=run-plan; digest=""
 elif [[ $# == 2 && $1 == --run && $2 =~ ^[0-9a-f]{64}$ ]]; then mode=run; digest="$2"
 elif [[ $# == 1 && $1 == --resume-plan ]]; then mode=resume-plan; digest=""
 elif [[ $# == 2 && $1 == --resume-run && $2 =~ ^[0-9a-f]{64}$ ]]; then mode=resume-run; digest="$2"
-else echo "Usage: $0 --resume-plan | --resume-run SHA256 | --run-plan | --run SHA256 | --plan | --check SHA256" >&2; exit 64; fi
+elif [[ $# == 1 && $1 == --extend-plan ]]; then mode=extend-plan; digest=""
+elif [[ $# == 2 && $1 == --extend-run && $2 =~ ^[0-9a-f]{64}$ ]]; then mode=extend-run; digest="$2"
+else echo "Usage: $0 --extend-plan | --extend-run SHA256 | --resume-plan | --resume-run SHA256 | --run-plan | --run SHA256 | --plan | --check SHA256" >&2; exit 64; fi
 base="$HOME/nguyenbui/humanoid"
 root="${IARL_REPO:-$base/G1_PAPER_REPRO}"
 storage=/data/nguyenbui/iarl
@@ -37,6 +41,9 @@ prior_hf5_final="${IARL_HUMANUP_M1_S1_HF5_FINAL_ARCHIVE:-$storage/iarl_humanup_m
 if [[ ! -f "$prior_hf5_final" && -z ${IARL_HUMANUP_M1_S1_HF5_FINAL_ARCHIVE:-} ]]; then prior_hf5_final="$HOME/Downloads/iarl_humanup_m1_s1_hf5_final_check_65OqyM9f.tar.gz"; fi
 resume_arc="${IARL_HUMANUP_M1_HF5_RESUME_ARCHIVE:-$storage/iarl_humanup_m1_s1_hf5_ppo_run_hQEaoBCP.tar.gz}"
 if [[ ! -f "$resume_arc" && -z ${IARL_HUMANUP_M1_HF5_RESUME_ARCHIVE:-} ]]; then resume_arc="$HOME/Downloads/iarl_humanup_m1_s1_hf5_ppo_run_hQEaoBCP.tar.gz"; fi
+extend_arc="${IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE:-$storage/iarl_humanup_m1_s1_hf5_ppo_resume_vrJMzDsf.tar.gz}"
+if [[ ! -f "$extend_arc" && -z ${IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE:-} ]]; then extend_arc="$HOME/Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_vrJMzDsf.tar.gz"; fi
+extend_sha="${IARL_HUMANUP_M1_HF5_EXTEND_SHA256:-1fc640d638366e6f86387812b79b7409f09630ae6e57074951e1439fcdf624af}"
 upstream="${IARL_HUMANUP_CHECKOUT:-$base/HumanUP}"
 if [[ ! -d "$upstream" && -z ${IARL_HUMANUP_CHECKOUT:-} && -d "$base/humanup" ]]; then upstream="$base/humanup"; fi
 if [[ ! -d "$upstream" && -z ${IARL_HUMANUP_CHECKOUT:-} && -d "$storage/HumanUP_7516e0f" ]]; then upstream="$storage/HumanUP_7516e0f"; fi
@@ -44,9 +51,9 @@ launcher=$(realpath "$0")
 [[ -d "$storage" && -w "$storage" ]] || { echo TECHNICAL_STOP: STORAGE; exit 1; }
 if [[ $mode == run-plan || $mode == run ]]; then
   work=$(mktemp -d "$storage/iarl_humanup_m1_s1_hf5_ppo_${mode}_XXXXXXXX")
-elif [[ $mode == resume-plan ]]; then
+elif [[ $mode == resume-plan || $mode == extend-plan ]]; then
   work=$(mktemp -d "$storage/iarl_humanup_m1_s1_hf5_ppo_resume-plan_XXXXXXXX")
-elif [[ $mode == resume-run ]]; then
+elif [[ $mode == resume-run || $mode == extend-run ]]; then
   work=$(mktemp -d "$storage/iarl_humanup_m1_s1_hf5_ppo_resume_XXXXXXXX")
 else
   work=$(mktemp -d "$storage/iarl_humanup_m1_s1_hf5_final_${mode}_XXXXXXXX")
@@ -66,7 +73,7 @@ finish(){
  local paths=("${work##*/}")
  if [[ $capture == 1 && -d "$slot" && ! -L "$slot" ]]; then paths+=("${slot##*/}"); fi
  local make_review=0
- if [[ ($mode == run || $mode == resume-run) && $capture == 1 && -d "$slot" && ! -L "$slot" && -x "$python" ]]; then
+ if [[ ($mode == run || $mode == resume-run || $mode == extend-run) && $capture == 1 && -d "$slot" && ! -L "$slot" && -x "$python" ]]; then
    make_review=1
    "$python" -c '
 import fnmatch, hashlib, json, os, sys
@@ -137,15 +144,15 @@ research/active_recovery/iarl_v1_humanup_m1_admission.sh
 research/active_recovery/stage_b_contact.py
 research/active_recovery/terrain_runtime.py
 research/active_recovery/test_stage_b_contact.py' ]] || fail UNREVIEWED_DIFF
-[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 4ee7299a252d1a6575025d6b7c146a880e933c9d ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
-[[ $(git hash-object docs/research_rules/CHANGELOG.md) == 4cbd589bd5b376ff8d39d8b237e4f30b477a8459 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
-[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == d118d24db7d33f1d6146f62fd10eb86258f8d8aa ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
-[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == d4783a045b3a4dd2c2bd5ecbf01c1f0664b62b9d ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
-[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == 9592c5875cd36e6d21b4c9ebf90aab4f5c55786e ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
-[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 86352801d400496b648c7610f53657f662ad6681 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
+[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == eda6e08e3d633db2b822d3c82d6dc215f8155595 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
+[[ $(git hash-object docs/research_rules/CHANGELOG.md) == a24b0e505787ff7b60a395b3fd2c6302223f15d9 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
+[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 4149a6820c79da8663449665585a46d8157ba61c ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
+[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 6efcafbe211891ea245edd0db2ed345e4fbdd643 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
+[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == 6ea6ecf245ce26cb6c43a7fac60c6d71cc72642c ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
+[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 3cc8e469b24e6e1d54f2ca651dc6cabc3d229f3e ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
 [[ $(git hash-object research/active_recovery/terrain_recovery.py) == 64092e0e2dfd7cfb594907dae0b4254fe1821f97 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_recovery.py
 [[ $(git hash-object research/active_recovery/terrain_runtime.py) == 8a856969a4900ef510ae2e7cc758c498ab1b4067 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
-[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 236f919de1c5e0b99900750b2b5cb02481128c87 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
+[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 1dc19863510ef4ad4768f3f3d292d45f6100b3c2 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
 [[ $(git hash-object "$launcher") == $(git rev-parse HEAD:research/active_recovery/iarl_v1_humanup_m1_admission.sh) ]] || fail LAUNCHER_BLOB_MISMATCH
 git rev-parse HEAD > "$work/source_head.txt"
 [[ -f "$r2" && ! -L "$r2" ]] || fail "R2 archive missing: $r2"
@@ -153,11 +160,15 @@ git rev-parse HEAD > "$work/source_head.txt"
 [[ -f "$prior_r5" && ! -L "$prior_r5" ]] || fail "M1-R5 consumed archive missing: $prior_r5"
 [[ -f "$prior_hf5_p1" && ! -L "$prior_hf5_p1" ]] || fail "Prior Stage I HF5 Phase 1 archive missing: $prior_hf5_p1 (set IARL_HUMANUP_M1_S1_HF5_P1_ARCHIVE)"
 [[ -f "$prior_hf5_p2" && ! -L "$prior_hf5_p2" ]] || fail "Prior Stage I HF5 Phase 2 population archive missing: $prior_hf5_p2 (set IARL_HUMANUP_M1_S1_HF5_P2_ARCHIVE)"
-if [[ $mode == run-plan || $mode == run || $mode == resume-plan || $mode == resume-run ]]; then
+if [[ $mode == run-plan || $mode == run || $mode == resume-plan || $mode == resume-run || $mode == extend-plan || $mode == extend-run ]]; then
   [[ -f "$prior_hf5_final" && ! -L "$prior_hf5_final" ]] || fail "Admitted Stage I HF5 final check archive missing: $prior_hf5_final (set IARL_HUMANUP_M1_S1_HF5_FINAL_ARCHIVE)"
 fi
 if [[ $mode == resume-plan || $mode == resume-run ]]; then
   [[ -f "$resume_arc" && ! -L "$resume_arc" ]] || fail "Parent U4 PPO run archive missing: $resume_arc (set IARL_HUMANUP_M1_HF5_RESUME_ARCHIVE)"
+fi
+if [[ $mode == extend-plan || $mode == extend-run ]]; then
+  [[ -f "$extend_arc" && ! -L "$extend_arc" ]] || fail "Full reviewed parent archive missing: $extend_arc"
+  [[ $extend_sha =~ ^[0-9a-f]{64}$ ]] || fail EXTEND_PARENT_SHA_FORMAT
 fi
 [[ -d "$upstream" ]] || fail "HumanUP checkout missing: $upstream (set IARL_HUMANUP_CHECKOUT)"
 python="$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/bin/python"
@@ -183,11 +194,18 @@ elif [[ $mode == run ]]; then
  args=(--humanup-m1-s1-hf5-run "$r3" "$r2" "$upstream" "$prior_r5" "$prior_hf5_p1" "$prior_hf5_p2" "$prior_hf5_final" "$digest")
 elif [[ $mode == resume-plan ]]; then
  args=(--humanup-m1-s1-hf5-resume-plan "$r3" "$r2" "$upstream" "$prior_r5" "$prior_hf5_p1" "$prior_hf5_p2" "$prior_hf5_final" "$resume_arc")
-else
+elif [[ $mode == resume-run ]]; then
  wall_limit=7200s
  slot="$storage/iarl_humanup_m1_s1_hf5_ppo_resume_$digest"
  [[ ! -e "$slot" && ! -L "$slot" ]] || fail DIGEST_ALREADY_CONSUMED
  args=(--humanup-m1-s1-hf5-resume-run "$r3" "$r2" "$upstream" "$prior_r5" "$prior_hf5_p1" "$prior_hf5_p2" "$prior_hf5_final" "$resume_arc" "$digest")
+elif [[ $mode == extend-plan ]]; then
+ args=(--humanup-m1-s1-hf5-extend-plan "$r3" "$r2" "$upstream" "$prior_r5" "$prior_hf5_p1" "$prior_hf5_p2" "$prior_hf5_final" "$extend_arc" "$extend_sha")
+else
+ wall_limit=7200s
+ slot="$storage/iarl_humanup_m1_s1_hf5_ppo_resume_$digest"
+ [[ ! -e "$slot" && ! -L "$slot" ]] || fail DIGEST_ALREADY_CONSUMED
+ args=(--humanup-m1-s1-hf5-extend-run "$r3" "$r2" "$upstream" "$prior_r5" "$prior_hf5_p1" "$prior_hf5_p2" "$prior_hf5_final" "$extend_arc" "$extend_sha" "$digest")
 fi
 exec 9>"$storage/.iarl_v1_b0b1_loaded.lock"; flock -n 9 || fail ANOTHER_LOADED_OR_PPO_LAUNCH_ACTIVE
 check_resources(){
@@ -209,7 +227,7 @@ check_resources || fail RESOURCE_INITIAL_STOP
 touch "$work/runtime.log"
 setsid timeout --kill-after=15s "$wall_limit" "$python" -u -m research.active_recovery.stage_b_contact "${args[@]}" > "$work/runtime.log" 2>&1 &
 worker=$!
-if [[ $mode == check || $mode == run || $mode == resume-run ]]; then capture=1; fi
+if [[ $mode == check || $mode == run || $mode == resume-run || $mode == extend-run ]]; then capture=1; fi
 tail -n +1 -F --pid="$worker" "$work/runtime.log" &
 reader=$!
 while kill -0 "$worker" 2>/dev/null; do
@@ -234,7 +252,7 @@ if [[ $rc == 0 ]]; then
  elif [[ $mode == run-plan ]]; then
    grep -Eq '^IARL_HUMANUP_M1_RUN_SHA256=[0-9a-f]{64}$' "$work/runtime.log" || fail RUN_PLAN_RECEIPT_MISSING
    grep -Fxq 'IARL_HUMANUP_M1_HF5_RUN_PLAN_ZERO_NATIVE=1' "$work/runtime.log" || fail RUN_PLAN_ZERO_NATIVE_MISSING
- elif [[ $mode == resume-plan ]]; then
+ elif [[ $mode == resume-plan || $mode == extend-plan ]]; then
    grep -Eq '^IARL_HUMANUP_M1_RUN_SHA256=[0-9a-f]{64}$' "$work/runtime.log" || fail RESUME_PLAN_RECEIPT_MISSING
    grep -Fxq 'IARL_HUMANUP_M1_HF5_RESUME_PLAN_ZERO_NATIVE=1' "$work/runtime.log" || fail RESUME_PLAN_ZERO_NATIVE_MISSING
  else
@@ -249,7 +267,25 @@ if [[ $rc == 0 ]]; then
    complete_status=$("$python" -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$slot/complete.json") || fail COMPLETE_STATUS_PARSE_FAILED
    [[ -n "$emitted_status" && "$emitted_status" == "$complete_status" ]] || fail COMPLETE_STATUS_MISMATCH
    if [[ "$emitted_status" == RUN_COMPLETE_REVIEW_SCIENCE || "$emitted_status" == HOLD_EVAL_TECHNICAL ]]; then
-     if [[ $mode == resume-run ]]; then
+     if [[ $mode == extend-run ]]; then
+       "$python" -c '
+import hashlib,json,sys
+from pathlib import Path
+p=Path(sys.argv[1]); plan=json.loads((p/"plan.json").read_bytes()); c=json.loads((p/"complete.json").read_bytes())
+budget=plan["budget"]; end=budget["max_unrolls"]; assert end<=128
+assert c["completed_unrolls"]==end and c["committed_ppo_trained_rows"]==budget["max_transitions"]
+assert c["committed_ppo_updates"]==budget["max_ppo_updates"] and c["committed_history_updates"]==budget["max_history_updates"]
+assert c["rma_counter"]==budget["max_rma_counter"] and c["normalizer_updates"]==budget["expected_normalizer_update_steps"]
+for n in budget["durable_checkpoints_unrolls"]:
+    rec=json.loads((p/f"cp_u{n}_receipt.json").read_bytes()); assert rec==c["checkpoints"][f"U{n}"]
+    for field, receipt in (("file","receipt"),("collector_file","collector_receipt")):
+        name=rec[field]; assert Path(name).name==name
+        path=p/name; assert path.is_file() and not path.is_symlink()
+        data=path.read_bytes(); assert len(data)==rec[receipt]["bytes"] and hashlib.sha256(data).hexdigest()==rec[receipt]["sha256"]
+    assert rec["collector_receipt"]["obs_oldest_old_history_saved"]
+assert (p/"eval_report.json").is_file() and (p/"eval_trajectories.npz").is_file()
+' "$slot" || fail EXTEND_COMPLETE_ARTIFACT_MISSING
+     elif [[ $mode == resume-run ]]; then
        [[ -f "$slot/eval_report.json" && -f "$slot/eval_trajectories.npz" && -f "$slot/cp_u6_0192_1572864.npz" && -f "$slot/cp_u6_0192_1572864_collector.npz" && -f "$slot/cp_u6_receipt.json" && -f "$slot/cp_u8_0256_2097152.npz" && -f "$slot/collector_state_resume.npz" && -f "$slot/cp_u8_receipt.json" ]] || fail RESUME_COMPLETE_ARTIFACT_MISSING
      else
        [[ -f "$slot/eval_report.json" && -f "$slot/eval_trajectories.npz" && -f "$slot/cp_u2_0064_524288.npz" && -f "$slot/cp_u2_0064_524288_collector.npz" && -f "$slot/cp_u2_receipt.json" && -f "$slot/cp_u4_0128_1048576.npz" && -f "$slot/cp_u4_0128_1048576_collector.npz" && -f "$slot/cp_u4_receipt.json" && -f "$slot/cp_u8_0256_2097152.npz" && -f "$slot/collector_state_resume.npz" && -f "$slot/cp_u8_receipt.json" ]] || fail RUN_COMPLETE_ARTIFACT_MISSING

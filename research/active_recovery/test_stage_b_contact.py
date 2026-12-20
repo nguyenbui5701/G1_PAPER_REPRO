@@ -7224,6 +7224,63 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
                 b.humanup_m1_stage1_hf5_ppo(['r3','r2','.','r5','p1','p2','fin',b.HUMANUP_M1_S1_HF5_FINAL_REF_DIGEST],mode='run')
 
+            # Extension dry plans preserve the global iteration schedule, including U21/U121.
+            for start,end in zip((8,16,32,48,64,80,96,112),(16,32,48,64,80,96,112,128)):
+                ev=dict(state=dict(unroll=start),param_sha256='1'*64)
+                with mock.patch.object(b,'humanup_m1_hf5_extend_resume_ref',return_value=ev):
+                    buf.seek(0);buf.truncate(0)
+                    ext_args=['r3','r2','.','r5','p1','p2','fin','archive','a'*64]
+                    b.humanup_m1_stage1_hf5_ppo(ext_args,mode='extend-plan')
+                    ep=json.loads(buf.getvalue().strip().splitlines()[-1])
+                    budget=ep['budget']
+                    self.assertEqual(ep['extension_cap_unroll'],128)
+                    self.assertEqual(ep['continuation_from_unroll'],start)
+                    self.assertEqual(budget['start_unroll'],start)
+                    self.assertEqual(budget['max_unrolls'],end)
+                    self.assertEqual(budget['max_transitions'],end*8192*32)
+                    self.assertEqual(budget['run_max_new_transitions'],(end-start)*8192*32)
+                    self.assertEqual(budget['max_history_updates'],20*((end+19)//20))
+                    self.assertEqual(budget['run_max_new_history_updates'],20*((end+19)//20-(start+19)//20))
+                    self.assertEqual(budget['max_rma_counter'],end+(end+19)//20)
+                    self.assertEqual(budget['durable_checkpoints_unrolls'],[(start+end)//2,end])
+                    self.assertEqual(ep['policy_contract']['history_actor_global_iterations'],[u for u in range(start,end) if u%20==0])
+                    self.assertFalse(budget['auto_extend_past_block'])
+                    with mock.patch.object(b,'humanup_m1_hf5_extend_resume_ref',return_value=(ev,{}, {},[])):
+                        with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
+                            b.humanup_m1_stage1_hf5_ppo(ext_args+['0'*64],mode='extend-run')
+
+    def test_hf5_ppo_extend_schedule_and_normalizer_float32(self):
+        for start,end in zip((8,16,32,48,64,80,96,112),(16,32,48,64,80,96,112,128)):
+            self.assertEqual(b.humanup_m1_hf5_extension_schedule(start),(end,((start+end)//2,end)))
+        for bad in (0,4,9,127,128,144):
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP'):
+                b.humanup_m1_hf5_extension_schedule(bad)
+        self.assertEqual(b.humanup_m1_hf5_history_calls(0,128),7)
+        self.assertEqual(b.humanup_m1_hf5_history_calls(8,16),0)
+        self.assertEqual(b.humanup_m1_hf5_history_calls(16,32),1)
+        count=np.float32(1)
+        for controls in range(4097):
+            count=np.float32(count+np.float32(8192))
+            self.assertEqual(float(count),b.humanup_m1_hf5_norm_count(8192,controls))
+        self.assertEqual(float(count),33562624.0)
+
+    def test_hf5_ppo_extend_real_u8_archive(self):
+        archive=Path(os.environ.get('IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE',str(b.rt.ROOT/'upload/iarl_humanup_m1_s1_hf5_ppo_resume_vrJMzDsf.tar.gz')))
+        if not archive.is_file():
+            self.skipTest('Exact U8 archive unavailable')
+        args=(archive,b.HUMANUP_M1_S1_HF5_EXTEND_U8_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        ev,lrn,col,hist=b.humanup_m1_hf5_extend_resume_ref(*args,load_arrays=True)
+        self.assertEqual(ev['state']['unroll'],8)
+        self.assertEqual(ev['state']['standing_lanes'],456)
+        self.assertEqual(ev['state']['normalizer_count'],2105345)
+        self.assertEqual(len(lrn),104)
+        self.assertEqual(len(col),79)
+        self.assertEqual(col['obs_oldest_old_history'].shape,(8192,74))
+        self.assertEqual([r['unroll'] for r in hist],[1,7,8])
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_ARCHIVE_HASH'):
+            b.humanup_m1_hf5_extend_resume_ref(args[0],'0'*64,*args[2:])
+
     def test_hf5_ppo_per_event_self_contact_lifecycle_reopen_censor_pytree_and_passive(self):
         # Reuse existing real humanup_m1_native_environment mock builder (pair 0 rsum = 0.040m)
         hf5t=HumanUPM1Stage1HF5Test()
@@ -8995,7 +9052,8 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
     def test_hf5_ppo_launcher_resume_and_review_archive_contract(self):
         # (9e) Verify launcher tokens, path fallbacks, and lossless full vs lightweight review archive packaging!
         sh=Path(__file__).resolve().with_name('iarl_v1_humanup_m1_admission.sh').read_text(encoding='utf-8')
-        for tok in ('--resume-plan','--resume-run','IARL_HUMANUP_M1_HF5_RESUME_ARCHIVE',
+        for tok in ('--resume-plan','--resume-run','--extend-plan','--extend-run',
+                    'IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE','IARL_HUMANUP_M1_HF5_EXTEND_SHA256','IARL_HUMANUP_M1_HF5_RESUME_ARCHIVE',
                     '$HOME/Downloads/iarl_humanup_m1_s1_hf5_ppo_run_hQEaoBCP.tar.gz',
                     'IARL_HUMANUP_M1_HF5_RESUME_PLAN_ZERO_NATIVE=1',
                     'review_manifest.json','.review.tar.gz','HUMANUP_M1_REVIEW_ARCHIVE',

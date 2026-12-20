@@ -12415,6 +12415,197 @@ def humanup_m1_s1_hf5_u4_resume_ref(path,expected_model_sha,expected_parent_f_sh
     return ev
 
 
+# Reviewed U8 is the immutable entry point of the longer Stage I campaign.
+HUMANUP_M1_S1_HF5_EXTEND_U8_SHA='1fc640d638366e6f86387812b79b7409f09630ae6e57074951e1439fcdf624af'
+HUMANUP_M1_S1_HF5_EXTEND_U8_PLAN='486081a52f4b4de51145383ff2569157fe659b56e42a80fde35ab7541dde42e4'
+HUMANUP_M1_S1_HF5_EXTEND_U8_HEAD='258c1e029abb987c73ff2ff8d45ae808496780eb'
+HUMANUP_M1_S1_HF5_EXTEND_ENDS=(8,16,32,48,64,80,96,112,128)
+HUMANUP_M1_S1_HF5_EXTEND_SCHEMA='IARL_HUMANUP_M1_STAGE1_HF5_PPO_EXTEND_1'
+
+
+def humanup_m1_hf5_extension_schedule(parent_u):
+    """One reviewed block, never a training loop across separate runtime authorizations."""
+    ends=HUMANUP_M1_S1_HF5_EXTEND_ENDS
+    need(parent_u in ends[:-1],'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP')
+    end=ends[ends.index(parent_u)+1]
+    return end,((parent_u+end)//2,end)
+
+
+def humanup_m1_hf5_history_calls(start,end):
+    """Global zero-based PPORMA iterations: history actor/DAgger at 0,20,40,..."""
+    return sum(int(u%rt.HUMANUP_M1_PPO_DAGGER_FREQ==0) for u in range(start,end))
+
+
+def humanup_m1_hf5_norm_count(n_envs,controls):
+    """Expected actual FP32 accumulator after one initial observation batch + controls.
+    At 2**24 the original +1 is rounded away for the power-of-two 8192 batch.
+    Counts remain exact in integer accounting; no change to moments/learner.
+    """
+    return float(np.float32(1+int(n_envs)*(1+int(controls))))
+
+
+def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expected_parent_f_sha,expected_source_sha,*,load_arrays=False):
+    """Verify full, owner-pinned complete parent archive, clean boundary pair and source lineage.
+    U8 must be the exact reviewed archive; subsequent archives must carry an authorized extension
+    plan, exact complete receipts and a supplied full archive SHA. Review-only archives cannot resume.
+    Returns the same runtime state ABI as the historical U4 reader but with generic state keys.
+    """
+    path=Path(path)
+    need(path.is_file() and not path.is_symlink() and 0<path.stat().st_size<=256*1024**2,'M1_HF5_EXTEND_FILE')
+    need(len(archive_sha)==64 and all(c in '0123456789abcdef' for c in archive_sha),'M1_HF5_EXTEND_ARCHIVE_SHA_FORMAT')
+    raw=path.read_bytes()
+    need(rt.sha(raw)==archive_sha,'M1_HF5_EXTEND_ARCHIVE_HASH')
+    files={};dirs=set();total=0
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        for m in tf:
+            parts=m.name.split('/')
+            need(not m.name.startswith('/') and all(p not in ('','.','..') for p in parts)
+                 and m.name not in files and m.name not in dirs,'M1_HF5_EXTEND_UNSAFE_OR_DUPLICATE_MEMBER')
+            if m.isdir():
+                need(len(parts)==1,'M1_HF5_EXTEND_DIRECTORY')
+                dirs.add(m.name);continue
+            need(m.isfile() and len(parts)==2 and 0<=m.size<=64*1024**2,'M1_HF5_EXTEND_MEMBER')
+            total+=m.size
+            need(total<=256*1024**2 and len(files)<64,'M1_HF5_EXTEND_UNCOMPRESSED_CAP')
+            files[m.name]=tf.extractfile(m).read()
+    plans=[p for p in files if p.endswith('/plan.json')]
+    need(len(plans)==1 and len(dirs)==2,'M1_HF5_EXTEND_ROOTS')
+    slot=plans[0].split('/')[0];logs=next(iter(dirs-{slot}))
+    need(slot in dirs and all(p.split('/')[0] in dirs for p in files),'M1_HF5_EXTEND_ROOT_MEMBERSHIP')
+    get=lambda n:files[slot+'/'+n]
+    lg=lambda n:files[logs+'/'+n]
+    plan=json.loads(get('plan.json'));digest=rt.sha(get('plan.json'))
+    need(rt.sha(rt.canonical(plan))==digest and slot=='iarl_humanup_m1_s1_hf5_ppo_resume_'+digest,'M1_HF5_EXTEND_PLAN_DIGEST')
+    head=plan['source'];u=int(plan['budget']['max_unrolls']);start=int(plan['budget']['start_unroll'])
+    end,_=humanup_m1_hf5_extension_schedule(u)  # refuses U128 as a parent
+    if u==8:
+        need(archive_sha==HUMANUP_M1_S1_HF5_EXTEND_U8_SHA and digest==HUMANUP_M1_S1_HF5_EXTEND_U8_PLAN
+             and head==HUMANUP_M1_S1_HF5_EXTEND_U8_HEAD and start==4
+             and plan['schema']=='IARL_HUMANUP_M1_STAGE1_HF5_PPO_RESUME_1','M1_HF5_EXTEND_U8_PIN')
+        exit_mode='resume-run'
+    else:
+        prev_end,_=humanup_m1_hf5_extension_schedule(start)
+        need(prev_end==u and plan['schema']==HUMANUP_M1_S1_HF5_EXTEND_SCHEMA
+             and plan['extension_cap_unroll']==128
+             and plan['parent_resume_ref']['state']['unroll']==start,'M1_HF5_EXTEND_PARENT_PLAN_CONTRACT')
+        exit_mode='extend-run'
+    need(lg('source_head.txt').decode().strip()==head and lg('status.txt').decode().splitlines()==
+         ['EXIT_CODE=0','MODE='+exit_mode,'DIGEST='+digest],'M1_HF5_EXTEND_STATUS_OR_HEAD')
+    manifest=json.loads(lg('review_manifest.json'))
+    entries=manifest['members']
+    need(manifest['schema']=='IARL_HUMANUP_M1_STAGE1_HF5_REVIEW_MANIFEST_1'
+         and len(entries)==len(files)-1
+         and {e['path'] for e in entries}==set(files)-{logs+'/review_manifest.json'}
+         and all(e['bytes']==len(files[e['path']]) and e['sha256']==rt.sha(files[e['path']]) for e in entries),
+         'M1_HF5_EXTEND_FULL_MANIFEST')
+    need(rt.sha(get('model.json'))==expected_model_sha and rt.sha(get('parent_f_model.json'))==expected_parent_f_sha
+         and rt.sha(get('source_contract.json'))==expected_source_sha
+         and rt.sha(get('teacher_reset_bank.npz'))==HUMANUP_M1_S1_HF4_REF_BANK_SHA
+         and rt.sha(get('control_treatment.json'))==HUMANUP_M1_S1_HF5_FINAL_REF_PINS['control_treatment.json']
+         and rt.sha(get('model_diff_vs_f.json'))==HUMANUP_M1_S1_HF5_FINAL_REF_PINS['model_diff_vs_f.json'],
+         'M1_HF5_EXTEND_MODEL_BANK_SOURCE')
+    need(plan['selected_profile']=='hf5_self_margin' and plan['budget']['num_envs']==8192 and plan['budget']['rollout_len']==32
+         and plan['source_contract_sha256']==expected_source_sha and plan['terrain_recovery_git_blob']==HUMANUP_M1_S1_HF5_TERRAIN_RECOVERY_BLOB,
+         'M1_HF5_EXTEND_PLAN_ENV')
+    need(subprocess.run(['git','merge-base','--is-ancestor',head,rt.git('rev-parse','HEAD')],cwd=rt.ROOT).returncode==0,
+         'M1_HF5_EXTEND_HEAD_ANCESTRY')
+    hist_src={}
+    expected_paths={'research/active_recovery/stage_b_contact.py','research/active_recovery/terrain_runtime.py','research/active_recovery/terrain_recovery.py'}
+    need(set(plan['source_pins'])==expected_paths,'M1_HF5_EXTEND_SOURCE_PATHS')
+    for rel in sorted(expected_paths|{'research/active_recovery/iarl_v1_humanup_m1_admission.sh'}):
+        expected=plan['launcher_sha256'] if rel.endswith('.sh') else plan['source_pins'][rel]['sha256']
+        got=rt.sha(subprocess.check_output(['git','show',f'{head}:{rel}'],cwd=rt.ROOT,timeout=30))
+        need(got==expected,'M1_HF5_EXTEND_HIST_SRC:'+rel)
+        if u!=8:
+            need(got==rt.sha((rt.ROOT/rel).read_bytes()),'M1_HF5_EXTEND_SOURCE_CHANGED:'+rel)
+        hist_src[rel]=got
+    complete=json.loads(get('complete.json'));metrics=json.loads(get('training_metrics.json'))
+    eval_report=json.loads(get('eval_report.json'))
+    need(all(not eval_report[a]['decision_gates']['any_technical_fault'] for a in ('privileged','history'))
+         and rt.sha(get('eval_trajectories.npz'))==eval_report['eval_trajectories_receipt']['sha256'],
+         'M1_HF5_EXTEND_EVAL_TECHNICAL_OR_TRACE')
+    rows=8192*32;ctrl=u*32;trans=u*rows
+    updates=int(rt.HUMANUP_M1_PPO_EPOCHS*rt.HUMANUP_M1_PPO_MINIBATCHES)
+    h_calls=humanup_m1_hf5_history_calls(0,u)
+    count=humanup_m1_hf5_norm_count(8192,ctrl)
+    expected=dict(completed_unrolls=u,collected_unrolls=u+1,committed_ppo_trained_rows=trans,
+        committed_ppo_updates=u*updates,committed_history_updates=h_calls*updates,rma_counter=u+h_calls,
+        normalizer_updates=1+ctrl,committed_history_trained_rows=h_calls*rows,
+        physical_dispatched_controls=trans+rows,last_committed_checkpoint=f'U{u}',last_committed_unroll_after_cp=u)
+    for k,v in expected.items():
+        need(complete.get(k)==v and metrics['accounting'].get(k)==v,'M1_HF5_EXTEND_ACCOUNT:'+k)
+    need(complete['status']==metrics['status']=='RUN_COMPLETE_REVIEW_SCIENCE'
+         and complete['plan_sha256']==metrics['plan_sha256']==digest
+         and complete['phase']=='FINAL_EVAL' and not complete['collector_return_incomplete']
+         and not complete['u1_partial_commit'] and complete['parent_discarded_u5_rows']==rows,
+         'M1_HF5_EXTEND_COMPLETE')
+    lrn_name=f'cp_u{u}_{ctrl:04d}_{trans}.npz';col_name='collector_state_resume.npz'
+    cp_name=f'cp_u{u}_receipt.json';cp=json.loads(get(cp_name))
+    need(cp==complete['checkpoints'][f'U{u}']==metrics['checkpoints'][f'U{u}']
+         and cp['file']==lrn_name and cp['collector_file']==col_name and cp['checkpoint']==f'U{u}'
+         and cp['unroll']==u and cp['transitions']==trans and cp['control_counter']==ctrl
+         and cp['ppo_updates']==u*updates and cp['history_updates']==h_calls*updates
+         and cp['rma_counter']==u+h_calls and cp['normalizer_updates']==1+ctrl
+         and cp['normalizer_count']==count and cp['collector_receipt']['obs_oldest_old_history_saved']
+         and cp['collector_receipt']==complete['collector_resume']==metrics['collector_resume']
+         and cp['param_sha256']==complete['final_param_sha256']==metrics['final_param_sha256'],
+         'M1_HF5_EXTEND_CP_RECEIPT')
+    need(cp['receipt']==pin(get(lrn_name)) and all(cp['collector_receipt'][k]==v for k,v in pin(get(col_name)).items()),
+         'M1_HF5_EXTEND_CP_HASH')
+    with np.load(io.BytesIO(get(lrn_name)),allow_pickle=False) as a:
+        need(len(a.files)==104 and len(set(a.files))==104,'M1_HF5_EXTEND_LRN_KEYS')
+        lrn={k:a[k].copy() for k in a.files}
+    with np.load(io.BytesIO(get(col_name)),allow_pickle=False) as a:
+        need(len(a.files)==79 and set(a.files)==HUMANUP_M1_S1_HF5_U4_COL_EXPECTED_KEYS|{'obs_oldest_old_history'},
+             'M1_HF5_EXTEND_COL_KEYS')
+        col={k:a[k].copy() for k in a.files}
+    for arrays in (lrn,col):
+        for k,a in arrays.items():
+            need(a.dtype.kind in 'biuf' and bool(np.isfinite(a).all()),'M1_HF5_EXTEND_NONFINITE:'+k)
+    for k in ('norm_mean','norm_var','norm_count','reg_scale','term_heights','control_counter','rng_key','opt_key'):
+        need(np.array_equal(lrn[k],col[k]) and lrn[k].dtype==col[k].dtype,'M1_HF5_EXTEND_PAIR:'+k)
+    need(col['qpos'].shape==(8192,30) and col['qvel'].shape==(8192,29) and col['ctrl'].shape==(8192,23)
+         and col['m1_history'].shape==(8192,10,74) and col['obs_oldest_old_history'].shape==(8192,74)
+         and col['m1_index'].shape==col['m1_tick'].shape==(8192,) and np.all((col['m1_index']>=0)&(col['m1_index']<5))
+         and np.array_equal(col['episode_ticks'],col['m1_tick']) and np.array_equal(col['episode_steps'],col['m1_tick']),
+         'M1_HF5_EXTEND_COL_SHAPES')
+    for k,v in dict(unroll=u,control_counter=ctrl,ppo_updates=u*updates,hist_updates=h_calls*updates,
+                    rma_counter=u+h_calls,norm_updates=1+ctrl,norm_count=count).items():
+        need(lrn[k].ndim==0 and lrn[k].item()==v,'M1_HF5_EXTEND_LRN_COUNTER:'+k)
+    need(int(lrn['ppo_opt__step'])==u*updates and int(lrn['hist_opt__step'])==h_calls*updates
+         and np.all(lrn['params__std']>0) and np.all(lrn['norm_var']>=0)
+         and all(np.all(a>=0) for k,a in lrn.items() if k.startswith(('ppo_opt__v__','hist_opt__v__')))
+         and rt.sha(b''.join(lrn[k].tobytes() for k in sorted(lrn) if k.startswith('params__')))==cp['param_sha256'],
+         'M1_HF5_EXTEND_PARAM_OPT_PARITY')
+    hist=metrics['unrolls']
+    need([int(x['unroll']) for x in hist]==list(range(start+1,u+1)) and all(
+         x['finite'] and x['batch_integrity_ok'] and not x['technical_fault']
+         and x['monitor']['status']=='CONTINUE' and x['monitor']['nr_baseline_u1']==1
+         and x['history_actor']==bool((int(x['unroll'])-1)%rt.HUMANUP_M1_PPO_DAGGER_FREQ==0)
+         and x['ppo_updates_cum']==int(x['unroll'])*updates
+         and x['hist_updates_cum']==humanup_m1_hf5_history_calls(0,int(x['unroll']))*updates
+         and x['rma_counter']==int(x['unroll'])+humanup_m1_hf5_history_calls(0,int(x['unroll']))
+         and not any(x['row_conservation_violations'].values()) for x in hist),'M1_HF5_EXTEND_MONITOR_HISTORY')
+    # The monitor only consumes U1's baseline and the last 2 previous summaries. Preserve the exact original
+    # baseline (1) from the pinned U1..U8 evidence; don't mistake the first unroll of a new block for U1.
+    parent_hist=[dict(unroll=1,self_event_monitor=dict(lanes_near_rsum_unresolved_term_or_end=1))]+hist[-2:]
+    ev=dict(archive=pin(raw),source=head,plan_sha256=digest,complete_sha256=rt.sha(get('complete.json')),
+        training_metrics_sha256=rt.sha(get('training_metrics.json')),checkpoint_receipt_sha256=rt.sha(get(cp_name)),
+        eval_report_sha256=rt.sha(get('eval_report.json')),learner=dict(file=lrn_name,**pin(get(lrn_name))),
+        collector=dict(file=col_name,**pin(get(col_name))),param_sha256=cp['param_sha256'],
+        state=dict(unroll=u,control_counter=ctrl,committed_ppo_rows=trans,ppo_updates=u*updates,
+            history_updates=h_calls*updates,rma_counter=u+h_calls,normalizer_updates=1+ctrl,
+            normalizer_count=count,standing_lanes=int(np.sum(col['m1_index']==4))),
+        parent_accounting=dict(historical_status=complete['status'],parent_collected_unrolls=u+1,parent_completed_unrolls=u,
+            parent_committed_ppo_trained_rows=trans,parent_discarded_u5_rows=rows,
+            parent_physical_dispatched_controls=complete['physical_dispatched_controls'],
+            parent_physical_actual_substeps=complete['physical_actual_substeps'],
+            parent_ppo_updates=u*updates,parent_history_updates=h_calls*updates,
+            parent_rma_counter=u+h_calls,parent_normalizer_updates=1+ctrl),
+        historical_source_verified_via_git_show=hist_src,u1_near_rsum_baseline=1)
+    return (ev,lrn,col,parent_hist) if load_arrays else ev
+
+
 def humanup_m1_validate_learner_update(jax,params_before,opt_before,rma_before,params_after,opt_after,rma_after,
         metrics,*,mode='ppo',expected_updates=20,lr_bounds=(1e-5,1e-2),fixed_lr=None):
     """Pure host post-update validator for production PPORMA Adam updates (ZERO parameter mutation).
@@ -12649,7 +12840,7 @@ def humanup_m1_stage1_hf5_ppo_monitor(unroll_summaries,*,criteria=None):
 
 def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     """P1 — HumanUP Recovery Teacher PPO / Stage I Motion Discovery ("P1 Stage I PPO — admitted HF5").
-    Bounded continuous U8-max (8,192 envs x 32 ctrls x 8 unrolls = 2,097,152 transitions; 160 PPO + 20 hist
+    Historical bounded continuous U8-max (8,192 envs x 32 ctrls x 8 unrolls = 2,097,152 transitions; 160 PPO + 20 hist
     = 180 Adam updates, rma_counter 0->9, durable paired checkpoints + independent 68-episode eval).
     - mode='run-plan': STRICTLY ZERO NATIVE / ZERO GPU / ZERO OPTIMIZER dry plan & digest (fresh U1..U8).
     - mode='run': fresh U1..U8 execution from verified digest (standing initialized on FIRST 1638 lanes via
@@ -12661,12 +12852,15 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
       observation FIFO explicitly auditing tick 0..10 exact vs tick>=11 oldest 74D frame, executes global
       u=4..7 (U5..U8 privileged actor only; NO duplicate it0), saves paired U6/U8 checkpoints (with lossless
       obs_oldest_old_history), and runs 68-episode final eval on U8.
+    - extend-plan / extend-run: exact reviewed completed prefix pair, no more than 16 unrolls per
+      fresh one-use block, cap U128; global history/DAgger schedule and unchanged 68-episode evaluation.
     """
     import functools, math, time, warnings
-    need(mode in ('run-plan','run','resume-plan','resume-run'),'M1_S1_HF5_PPO_MODE')
-    is_resume=mode in ('resume-plan','resume-run')
-    is_plan=mode in ('run-plan','resume-plan')
-    expected_len=(8 if mode=='resume-plan' else (9 if mode=='resume-run' else (7 if mode=='run-plan' else 8)))
+    need(mode in ('run-plan','run','resume-plan','resume-run','extend-plan','extend-run'),'M1_S1_HF5_PPO_MODE')
+    is_extend=mode in ('extend-plan','extend-run')
+    is_resume=mode in ('resume-plan','resume-run') or is_extend
+    is_plan=mode in ('run-plan','resume-plan','extend-plan')
+    expected_len=(9+int(not is_plan) if is_extend else (8 if mode=='resume-plan' else (9 if mode=='resume-run' else (7 if mode=='run-plan' else 8))))
     need(len(args)==expected_len,
          'M1_S1_HF5_PPO_USAGE: R3 R2 UPSTREAM R5 HF5_P1 HF5_P2 HF5_FINAL [RESUME_ARCHIVE] [DIGEST]')
 
@@ -12694,7 +12888,13 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     p2_ref_ev=humanup_m1_s1_hf5_p2_ref(args[5],HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw))
     final_ref_ev=humanup_m1_s1_hf5_final_ref(args[6],HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw))
     u4_ref_ev=None;u4_lrn_arr=None;u4_col_arr=None;parent_u1_u4_hist=[]
-    if is_resume:
+    if is_extend:
+        args_ref=(args[7],args[8],HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw))
+        if is_plan:
+            u4_ref_ev=humanup_m1_hf5_extend_resume_ref(*args_ref)
+        else:
+            u4_ref_ev,u4_lrn_arr,u4_col_arr,parent_u1_u4_hist=humanup_m1_hf5_extend_resume_ref(*args_ref,load_arrays=True)
+    elif is_resume:
         if is_plan:
             u4_ref_ev=humanup_m1_s1_hf5_u4_resume_ref(
                 args[7],HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,
@@ -12717,23 +12917,29 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
 
     n_envs=rt.HUMANUP_M1_PPO_ENVS;n_fallen=rt.HUMANUP_M1_STAGE1_ENV_MAP_FALLEN;n_standing=rt.HUMANUP_M1_STAGE1_ENV_MAP_STANDING
     r_len=rt.HUMANUP_M1_PPO_ROLLOUT;max_u=HUMANUP_M1_S1_HF5_PPO_UNROLLS
-    start_u=(int(u4_ref_ev['u4_state']['unroll']) if is_resume else 0)
-    run_unrolls=max_u-start_u
+    start_u=(int(u4_ref_ev['state' if is_extend else 'u4_state']['unroll']) if is_resume else 0)
     sched_cps=(HUMANUP_M1_S1_HF5_PPO_RESUME_CHECKPOINTS if is_resume else HUMANUP_M1_S1_HF5_PPO_CHECKPOINTS)
+    if is_extend:
+        max_u,sched_cps=humanup_m1_hf5_extension_schedule(start_u)
+    run_unrolls=max_u-start_u
+    parent_param=(u4_ref_ev['param_sha256' if is_extend else 'u4_param_sha256'] if is_resume else HUMANUP_M1_S1_HF5_INIT_PARAM_SHA)
+    run_history_calls=humanup_m1_hf5_history_calls(start_u,max_u)
+    total_history_calls=humanup_m1_hf5_history_calls(0,max_u)
     exp_upd_per_u=int(rt.HUMANUP_M1_PPO_EPOCHS*rt.HUMANUP_M1_PPO_MINIBATCHES)
     plan=dict(
-        schema=('IARL_HUMANUP_M1_STAGE1_HF5_PPO_RESUME_1' if is_resume else 'IARL_HUMANUP_M1_STAGE1_HF5_PPO_RUN_1'),
+        schema=(HUMANUP_M1_S1_HF5_EXTEND_SCHEMA if is_extend else ('IARL_HUMANUP_M1_STAGE1_HF5_PPO_RESUME_1' if is_resume else 'IARL_HUMANUP_M1_STAGE1_HF5_PPO_RUN_1')),
         run_name='P1 Stage I PPO — admitted HF5',
         roadmap_stage='P1 — HumanUP Recovery Teacher PPO / Stage I Motion Discovery',
         roadmap_boundaries=dict(p0='DONE',p1_stage1_motion_discovery='ACTIVE',
             p1_stage2_refinement='NOT_STARTED',official_p2_teacher_qualification_dagger='NOT_STARTED'),
-        mode=('P1_STAGE1_HF5_DIRECT_GAUSSIAN_PPO_RESUME_U5_U8' if is_resume else 'P1_STAGE1_HF5_DIRECT_GAUSSIAN_PPO_U8'),
-        continuation_from_u4=bool(is_resume),
+        mode=(f'P1_STAGE1_HF5_DIRECT_GAUSSIAN_PPO_EXTEND_U{start_u+1}_U{max_u}' if is_extend else ('P1_STAGE1_HF5_DIRECT_GAUSSIAN_PPO_RESUME_U5_U8' if is_resume else 'P1_STAGE1_HF5_DIRECT_GAUSSIAN_PPO_U8')),
+        continuation_from_u4=bool(is_resume and not is_extend),
+        **(dict(extension_cap_unroll=128,continuation_from_unroll=start_u,explicit_review_each_block=True) if is_extend else {}),
         source=head,launcher_sha256=launcher,source_pins=source_pins,
         terrain_recovery_git_blob=tr_blob,
         prior_m1_r5=r5_ev,prior_s1_hf5_p1_ref=p1_ref_ev,
         prior_s1_hf5_p2_ref=p2_ref_ev,prior_s1_hf5_final_ref=final_ref_ev,
-        **(dict(parent_u4_resume_ref=u4_ref_ev) if is_resume else {}),
+        **(dict(parent_resume_ref=u4_ref_ev) if is_extend else (dict(parent_u4_resume_ref=u4_ref_ev) if is_resume else {})),
         prior_consumed_ppo_hold=dict(
             archive=HUMANUP_M1_S1_HF5_PPO_PRIOR_HOLD_ARCHIVE,
             sha256=HUMANUP_M1_S1_HF5_PPO_PRIOR_HOLD_SHA,
@@ -12762,24 +12968,25 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             mapped_self_gap_m=tr.HUMANUP_M1_STAGE1_HF5_MAPPED_SELF_GAP_M,
             mapped_self_includemargin_m=round(tr.HUMANUP_M1_STAGE1_HF5_MAPPED_SELF_MARGIN_M-tr.HUMANUP_M1_STAGE1_HF5_MAPPED_SELF_GAP_M,6),
             reset_bank_unmodified=True,unique_physical_reset_states=2,
-            init_standing_assignment=('preserved_exact_u4_lane_indices_no_shuffle_or_reset' if is_resume
+            init_standing_assignment=(f'preserved_exact_u{start_u}_lane_indices_no_shuffle_or_reset' if is_resume
                 else 'humanup_m1_reset_indices_standing_first_1638_lanes'),
             no_generalization_claim=True),
         policy_contract=dict(
-            kind=('resumed_u4_source_direct_gaussian_rma' if is_resume else 'fresh_source_direct_gaussian_rma'),
+            kind=(f'resumed_u{start_u}_source_direct_gaussian_rma' if is_resume else 'fresh_source_direct_gaussian_rma'),
             init_seed=int(rt.HUMANUP_M1_STAGE1_ENV_MAP_INIT_SEED),
             rollout_seed=int(rt.HUMANUP_M1_STAGE1_ENV_MAP_ROLLOUT_SEED),
             opt_seed=int(rt.HUMANUP_M1_SEED+500),
             expected_lineage_init_param_sha256=HUMANUP_M1_S1_HF5_INIT_PARAM_SHA,
             expected_lineage_init_norm_sha256=HUMANUP_M1_S1_HF5_INIT_NORM_SHA,
-            expected_start_param_sha256=(u4_ref_ev['u4_param_sha256'] if is_resume else HUMANUP_M1_S1_HF5_INIT_PARAM_SHA),
+            expected_start_param_sha256=parent_param,
             freeze_normalizer=False,
             source_std=1.0,raw_clip=10.0,q_target_clamp_retained=True,
             anchor_used=False,cp4_prior_used=False,residual_used=False,
             posture_conditioning_used=False,per_actuator_std_scaling_used=False,
             warm_start_from_legacy_checkpoint=False,
             it0_actor='history',it1_19_actor='privileged',
-            active_run_global_iterations=list(range(start_u,max_u))),
+            active_run_global_iterations=list(range(start_u,max_u)),
+            **(dict(history_actor_global_iterations=[u for u in range(start_u,max_u) if u%rt.HUMANUP_M1_PPO_DAGGER_FREQ==0]) if is_extend else {})),
         learner_contract=dict(
             architecture='868D_ELU_512_256_128_latent20_priv64_20_histConv1D',
             normalizer='float32_eps1e-5_clip5_running_moments_enabled',
@@ -12798,18 +13005,18 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             start_unroll=start_u,max_unrolls=max_u,run_max_unrolls=run_unrolls,
             run_max_new_transitions=int(n_envs*r_len*run_unrolls),
             run_max_new_ppo_updates=int(run_unrolls*exp_upd_per_u),
-            run_max_new_history_updates=(0 if is_resume else exp_upd_per_u),
+            run_max_new_history_updates=int(run_history_calls*exp_upd_per_u),
             max_transitions=int(n_envs*r_len*max_u),
             max_controls_per_lane=int(r_len*max_u),
             max_training_substeps=int(n_envs*r_len*max_u*20),
             max_ppo_updates=int(max_u*exp_upd_per_u),
-            max_history_updates=exp_upd_per_u,
-            max_optimizer_updates=int((max_u+1)*exp_upd_per_u),
-            max_rma_counter=int(max_u+1),
+            max_history_updates=int(total_history_calls*exp_upd_per_u),
+            max_optimizer_updates=int((max_u+total_history_calls)*exp_upd_per_u),
+            max_rma_counter=int(max_u+total_history_calls),
             expected_normalizer_update_steps=int(1+max_u*r_len),
             durable_checkpoints_unrolls=list(sched_cps),
             u1_pre_sgd_validation_on_same_rollout=(not is_resume),
-            auto_extend_past_u8=False),
+            **(dict(auto_extend_past_block=False,expected_normalizer_float32_count=humanup_m1_hf5_norm_count(n_envs,max_u*r_len)) if is_extend else dict(auto_extend_past_u8=False))),
         prospective_monitor=dict(
             monitor_fn='humanup_m1_stage1_hf5_ppo_monitor',
             statuses=['CONTINUE','HOLD_PPO_TECHNICAL','HOLD_PPO_NONFINITE','HOLD_EVAL_TECHNICAL',
@@ -12836,14 +13043,15 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             scheduled_checkpoint_pairs=[f'U{k}' for k in sched_cps],
             collector_state_file='collector_state_resume.npz',
             resume_fidelity='PARTIAL_COLLECTOR_STATE_NO_MJX_SOLVER_WARMSTART',
-            old_history_frame_reconstructed_at_u4_boundary=bool(is_resume),
+            old_history_frame_reconstructed_at_u4_boundary=bool(is_resume and not is_extend),
+            **(dict(saved_oldest_fifo_required=True,global_history_schedule=True) if is_extend else {}),
             future_checkpoints_save_lossless_oldest_old_history=True,
-            note=('Continuation from authenticated paired U4 (cp_u4_0128_1048576.npz + cp_u4_0128_1048576_collector.npz; '
+            note=('Continuation from authenticated paired checkpoint with exact saved FIFO; MJX solver warmstart is not serialized.' if is_extend else ('Continuation from authenticated paired U4 (cp_u4_0128_1048576.npz + cp_u4_0128_1048576_collector.npz; '
                   'rejected U5 collector_state_resume.npz strictly excluded). Non-bit-exact due to unserialized MJX solver '
                   'warmstart and approximated oldest 74D FIFO frame on tick>=11 first control only; future U6/U8 checkpoints '
                   'save obs_oldest_old_history (8192x74) for lossless obs boundary reconstruction.' if is_resume else
                   'Paired learner+collector snapshots written at U2/U4/U8 (saving obs_oldest_old_history for lossless obs boundary); '
-                  'MJX internal solver warmstart buffers are NOT serialized so future continuation is non-bit-exact')),
+                  'MJX internal solver warmstart buffers are NOT serialized so future continuation is non-bit-exact'))),
         resource_contract=dict(
             watchdog_s=7200,max_vram_mib=11673,max_vram_pct=95,
             max_output_mib=512,max_log_mib=16,min_free_disk_gib=4,min_avail_ram_gib=1))
@@ -12856,7 +13064,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         return
 
     # Strictly verify exact fresh PPO/resume plan digest BEFORE any native import!
-    req_dig=(args[8] if is_resume else args[7])
+    req_dig=args[-1]
     need(req_dig==digest,'M1_S1_HF5_PPO_DIGEST_MISMATCH')
     need(digest!=HUMANUP_M1_S1_HF5_FINAL_REF_DIGEST,'M1_S1_HF5_PPO_STALE_CHECK_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_U4_RESUME_DIGEST,'M1_S1_HF5_PPO_STALE_PARENT_DIGEST')
@@ -12891,7 +13099,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     physical_dispatched=0;physical_substeps=0
     technical_valid_rows=0;attempted_learner_rows=0
     committed_ppo_rows=0;committed_hist_rows=0
-    last_cp=('U4' if is_resume else None);last_committed_unroll_after_cp=start_u
+    last_cp=(f'U{start_u}' if is_resume else None);last_committed_unroll_after_cp=start_u
     last_committed_col_host=None;last_committed_norm_updates=p_norm_u
     u1_val_report=None;resume_obs_audit=None;resume_restore_audit=None
     resume_receipt=None;hold_learner_receipt=None;hold_pair_receipt=None
@@ -12910,7 +13118,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         cum_ppo=p_ppo_u+committed_ppo;cum_hist=p_hist_u+committed_hist
         cum_ppo_rows=p_comm_rows+committed_ppo_rows
         return dict(
-            continuation_from_u4=bool(is_resume),
+            continuation_from_u4=bool(is_resume and not is_extend),
+            **(dict(continuation_from_unroll=start_u,extension_cap_unroll=128) if is_extend else {}),
             # Per-invocation (this run only) counts
             run_collected_unrolls=int(collected_unrolls),
             run_completed_unrolls=int(completed_unrolls),
@@ -12942,7 +13151,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             technical_valid_rows=int(p_comm_rows+technical_valid_rows),
             attempted_learner_rows=int(p_comm_rows+attempted_learner_rows),
             committed_ppo_trained_rows=int(cum_ppo_rows),
-            committed_history_trained_rows=int((int(n_envs*r_len) if is_resume else 0)+committed_hist_rows),
+            committed_history_trained_rows=int(p_hist_u//exp_upd_per_u*n_envs*r_len+committed_hist_rows),
             attempted_ppo_updates=int(p_ppo_u+attempted_ppo),accepted_ppo_updates=int(p_ppo_u+accepted_ppo),
             committed_ppo_updates=int(cum_ppo),
             attempted_history_updates=int(p_hist_u+attempted_hist),accepted_history_updates=int(p_hist_u+accepted_hist),
@@ -13114,7 +13323,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             ppo_opt=humanup_m1_unflatten_pytree('ppo_opt',ppo_opt_tpl,u4_lrn_arr,xp=jp)
             hist_opt=humanup_m1_unflatten_pytree('hist_opt',hist_opt_tpl,u4_lrn_arr,xp=jp)
             start_param_sha=param_digest(params)
-            need(start_param_sha==u4_ref_ev['u4_param_sha256'],'M1_S1_HF5_RESUME_PARAM_SHA_DRIFT')
+            need(start_param_sha==parent_param,'M1_S1_HF5_RESUME_PARAM_SHA_DRIFT')
             need(int(ppo_opt['step'])==p_ppo_u and int(hist_opt['step'])==p_hist_u,'M1_S1_HF5_RESUME_OPT_STEP')
             rma_counter=jp.asarray(int(u4_lrn_arr['rma_counter']),jp.int32)
             need(int(rma_counter)==p_rma,'M1_S1_HF5_RESUME_RMA_COUNTER')
@@ -13122,7 +13331,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             nm=jp.asarray(u4_lrn_arr['norm_mean'],jp.float32)
             nv=jp.asarray(u4_lrn_arr['norm_var'],jp.float32)
             nc=jp.asarray(u4_lrn_arr['norm_count'],jp.float32)
-            need(abs(float(np.asarray(nc))-float(1+n_envs*(1+r_len*start_u)))<0.5,'M1_S1_HF5_RESUME_NORM_COUNT')
+            need(abs(float(np.asarray(nc))-humanup_m1_hf5_norm_count(n_envs,r_len*start_u))<0.5,'M1_S1_HF5_RESUME_NORM_COUNT')
             # Reconstruct MJX Data from exact saved U4 qpos/qvel/ctrl/time (ZERO mjx.step!)
             qpos_r=jp.asarray(u4_col_arr['qpos'],jp.float32)
             qvel_r=jp.asarray(u4_col_arr['qvel'],jp.float32)
@@ -13147,6 +13356,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             obs_rec_np,resume_obs_audit=rt.humanup_m1_reconstruct_obs_from_saved_history(
                 u4_col_arr['m1_history'],u4_col_arr['m1_tick'],u4_col_arr['m1_index'],fp_rst,sp_rst,
                 saved_oldest_old_history=u4_col_arr.get('obs_oldest_old_history'))
+            if is_extend:
+                need(resume_obs_audit['used_saved_oldest_old_history'] and resume_obs_audit['n_approx_oldest_74d_lanes']==0,'M1_HF5_EXTEND_FIFO_EXACT')
             obs_rec=jp.asarray(obs_rec_np,jp.float32)
             init_obs_n=tr.humanup_m1_normalize(jp,obs_rec,nm,nv) # FROZEN U4 moments; ZERO moments update!
             # Rebuild env_state preserving exact f_tpl_prod PyTree structure (zero XLA retrace!) & ALL persistent U4 fields
@@ -13310,7 +13521,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             # Pre-grad / pre-SGD batch & normalizer integrity checks (NO silent clipping or repair!)
             nm_np=np.asarray(cstate['norm_mean']);nv_np=np.asarray(cstate['norm_var'])
             nc_val=float(np.asarray(cstate['norm_count']))
-            exp_nc=float(1+n_envs*(1+r_len*(start_u+collected_unrolls)))
+            exp_nc=humanup_m1_hf5_norm_count(n_envs,r_len*(start_u+collected_unrolls))
             std_b_np=np.asarray(flat_batch['std']);p_std_np=np.asarray(params['std'])
             batch_check_reasons=[]
             for bk in ('obs','raw','mean','std','logp','value','returns','adv'):
@@ -13427,8 +13638,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                         last_committed_unroll_after_cp=u+1
                         t_upd=float(time.monotonic()-tu1);record_warnings(f'u{u+1}_update',cw)
                         u_sum.update(history_actor=bool(use_hist),update_wall_s=t_upd,finite=False,
-                            u1_partial_commit=True,history_update_validation_failed=h_reasons,
-                            ppo_updates_cum=committed_ppo,hist_updates_cum=committed_hist,rma_counter=rma_counter_int)
+                            u1_partial_commit=bool(u==0),partial_history_commit_unroll=u+1,history_update_validation_failed=h_reasons,
+                            ppo_updates_cum=p_ppo_u+committed_ppo,hist_updates_cum=p_hist_u+committed_hist,rma_counter=rma_counter_int)
                         unroll_logs.append(u_sum);status='HOLD_PPO_NONFINITE';stop_reason=f'u{u+1}_history_invalid:'+','.join(h_reasons);break
                     params,hist_opt,rma_counter=params_h,hist_opt_h,rma_c_h
                     accepted_hist+=int(hm['updates']);committed_hist+=int(hm['updates'])
@@ -13477,7 +13688,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 checkpoints[f'U{u1}']=cp_rec;last_cp=f'U{u1}'
                 last_committed_col_host=None
         else:
-            # 4) U8 completed cleanly (paired U8 CP + collector_state_resume.npz already durable!): run independent 68-episode eval
+            # 4) Block completed cleanly (paired final CP + collector_state_resume.npz already durable!): run independent 68-episode eval
             phase='FINAL_EVAL'
             last_committed_col_host=None
             del collector,ppo_step_jit,dag_step_jit;jax.clear_caches()
@@ -13504,15 +13715,15 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                                or eval_report['history']['decision_gates']['any_technical_fault'])
             if eval_any_tech:
                 status='HOLD_EVAL_TECHNICAL'
-                stop_reason='final_eval_technical_fault_training_u8_retained'
+                stop_reason=f'final_eval_technical_fault_training_u{max_u}_retained'
             else:
                 status='RUN_COMPLETE_REVIEW_SCIENCE'
-                stop_reason='u8_budget_completed_cleanly'
+                stop_reason=f'u{max_u}_budget_completed_cleanly'
             total_wall=float(time.monotonic()-t_all0)
             rt.record(slot/'training_metrics.json',dict(
                 schema='IARL_HUMANUP_M1_STAGE1_HF5_PPO_METRICS_1',
                 run_name=plan['run_name'],plan_sha256=digest,status=status,phase=phase,reason=stop_reason,
-                continuation_from_u4=bool(is_resume),
+                continuation_from_u4=bool(is_resume and not is_extend),
                 init_param_sha256=init_param_sha,init_norm_sha256=init_norm_sha,
                 start_param_sha256=start_param_sha,final_param_sha256=param_digest(params),
                 resume_restore_audit=resume_restore_audit,
@@ -13577,7 +13788,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         _safe_record_json('training_metrics.json','training_metrics_error.json',dict(
             schema='IARL_HUMANUP_M1_STAGE1_HF5_PPO_METRICS_1',
             run_name=plan['run_name'],plan_sha256=digest,status=status,phase=phase,reason=stop_reason,
-            continuation_from_u4=bool(is_resume),
+            continuation_from_u4=bool(is_resume and not is_extend),
             init_param_sha256=init_param_sha,init_norm_sha256=init_norm_sha,
             start_param_sha256=start_param_sha,final_param_sha256=param_digest(params),
             resume_restore_audit=resume_restore_audit,
@@ -13617,7 +13828,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             schema='IARL_HUMANUP_M1_STAGE1_HF5_PPO_METRICS_1',
             run_name=plan['run_name'],plan_sha256=digest,status='HOLD_PPO_TECHNICAL',phase=phase,
             error=type(exc).__name__,detail=str(exc)[:512],
-            continuation_from_u4=bool(is_resume),
+            continuation_from_u4=bool(is_resume and not is_extend),
             resume_restore_audit=resume_restore_audit,
             u1_pre_sgd_validation=u1_val_report,accounting=accounting_dict(),
             unrolls=unroll_logs,checkpoints=checkpoints,
@@ -13647,7 +13858,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
 
 if __name__=='__main__':
     if len(sys.argv)>1 and sys.argv[1]=='--humanup-m1-review':humanup_m1_review(sys.argv[2:])
-    elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-s1-hf5-run-plan','--humanup-m1-s1-hf5-run','--humanup-m1-s1-hf5-resume-plan','--humanup-m1-s1-hf5-resume-run'):
+    elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-s1-hf5-run-plan','--humanup-m1-s1-hf5-run','--humanup-m1-s1-hf5-resume-plan','--humanup-m1-s1-hf5-resume-run','--humanup-m1-s1-hf5-extend-plan','--humanup-m1-s1-hf5-extend-run'):
         humanup_m1_stage1_hf5_ppo(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-s1-hf5-',''))
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-s1-hf5-final-plan','--humanup-m1-s1-hf5-final-check'):
         humanup_m1_stage1_hf5_check(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-s1-hf5-final-',''),phase2_only=True,hf5_self_margin=True)
