@@ -12959,7 +12959,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         if target.exists() or target.is_symlink():
             target=slot/fallback_name
         if not (target.exists() or target.is_symlink()):
-            rt.record(target,obj)
+            rt.record(target,rt.humanup_m1_hf5_json_report_safe(obj))
         return target.name
 
     def _snapshot_collector_host(cstate_cur,opt_key_cur):
@@ -13159,7 +13159,9 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             reg_s=jp.asarray(u4_col_arr['reg_scale'],jp.float32)
             res_info={**base_info,
                 'm1_tick':jp.asarray(u4_col_arr['m1_tick'],jp.int32),
-                'steps':jp.asarray(u4_col_arr['episode_steps'],jp.int32),
+                # EpisodeWrapper steps is float32 in the real U4 snapshot/template.
+                # Match the template dtype to avoid a lax.scan carry dtype change after AutoReset.
+                'steps':jp.asarray(u4_col_arr['episode_steps'],dtype=f_tpl_prod.info['steps'].dtype),
                 'm1_index':jp.asarray(u4_col_arr['m1_index'],jp.int32),
                 'm1_history':jp.asarray(u4_col_arr['m1_history'],jp.float32),
                 'm1_raw':raw_r,
@@ -13180,6 +13182,9 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 'm1_tech_fault':jp.zeros((n_envs,),bool),
                 'm1_tech_cause_bits':jp.zeros((n_envs,),jp.int32),
                 'm1_first_tech_substep':jp.zeros((n_envs,),jp.int32)}
+            # tree_map also checks matching PyTree structure; the scan must preserve every leaf ABI.
+            info_abi=jax.tree_util.tree_map(lambda a,b:a.shape==b.shape and a.dtype==b.dtype,res_info,base_info)
+            need(all(jax.tree_util.tree_leaves(info_abi)),'M1_S1_HF5_RESUME_INFO_CARRY_ABI')
             init_env=f_tpl_prod.replace(
                 data=d_restored,obs=obs_rec,
                 reward=jp.zeros((n_envs,),jp.float32),
@@ -13265,6 +13270,19 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             physical_substeps+=int(np.sum(np.asarray(telem['fallen']['substeps']))
                                    +np.sum(np.asarray(telem['standing']['substeps'])))
 
+            # Persist raw pre-reset fault witness before derived GAE/summary work can fail.
+            if (bool(np.any(np.asarray(telem['technical'])))
+                    or any(bool(np.any(np.asarray(v))) for v in telem.get('hf5_row_violations',{}).values())):
+                tech_fault_report,wit_arrs=rt.humanup_m1_build_tech_fault_report(
+                    telem,tech_buf,unroll_idx=u+1,global_ctrl_start=g_ctrl_start,
+                    geom_names=geom_names_list,joints=act_b_run['joints'],
+                    ground_prim_names=raw_b_run.get('ground_prims'),
+                    mapped_self_pairs=raw_b_run.get('mapped_self_pairs'))
+                if wit_arrs:
+                    fault_witness_receipt=humanup_m1_save_checkpoint(slot,'fault_witness.npz',wit_arrs,compressed=True)
+                    tech_fault_report['fault_witness_receipt']=fault_witness_receipt
+                rt.record(slot/'technical_fault_report.json',tech_fault_report)
+
             valid_all=jp.ones((r_len,n_envs),jp.bool_)
             returns,adv_norm,adv_raw=rt.humanup_m1_gae(
                 jp,rollout['reward'],rollout['value'],rollout['next_value'],
@@ -13287,16 +13305,6 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 joints=act_b_run['joints'],mapped_self_pairs=raw_b_run.get('mapped_self_pairs'),
                 open_start_8=open_start_8,open_sev25_start_8=open_sev25_start_8,
                 standing_lanes_start=stand_start_n,curriculum_target_standing_frac=float(curr_stand_tgt))
-            if u_sum['technical_fault'] or any(int(v)>0 for v in u_sum.get('row_conservation_violations',{}).values()):
-                tech_fault_report,wit_arrs=rt.humanup_m1_build_tech_fault_report(
-                    telem,tech_buf,unroll_idx=u+1,global_ctrl_start=g_ctrl_start,
-                    geom_names=geom_names_list,joints=act_b_run['joints'],
-                    ground_prim_names=raw_b_run.get('ground_prims'),
-                    mapped_self_pairs=raw_b_run.get('mapped_self_pairs'))
-                rt.record(slot/'technical_fault_report.json',tech_fault_report)
-                if wit_arrs:
-                    fault_witness_receipt=humanup_m1_save_checkpoint(slot,'fault_witness.npz',wit_arrs,compressed=True)
-                    tech_fault_report['fault_witness_receipt']=fault_witness_receipt
             del rollout,telem,u_track,tech_buf
 
             # Pre-grad / pre-SGD batch & normalizer integrity checks (NO silent clipping or repair!)
@@ -13566,7 +13574,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                     resume_fidelity='PARTIAL_COLLECTOR_STATE_NO_MJX_SOLVER_WARMSTART')
                 rt.record(slot/'hold_committed_pair_receipt.json',hold_pair_receipt)
         total_wall=float(time.monotonic()-t_all0)
-        rt.record(slot/'training_metrics.json',dict(
+        _safe_record_json('training_metrics.json','training_metrics_error.json',dict(
             schema='IARL_HUMANUP_M1_STAGE1_HF5_PPO_METRICS_1',
             run_name=plan['run_name'],plan_sha256=digest,status=status,phase=phase,reason=stop_reason,
             continuation_from_u4=bool(is_resume),
@@ -13582,7 +13590,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             hold_committed_pair=hold_pair_receipt,
             collector_resume=resume_receipt,total_wall_s=total_wall,
             warning_count=len(warn_records),warning_origins=warn_records[:64]))
-        rt.record(slot/'complete.json',dict(
+        _safe_record_json('complete.json','complete_error.json',dict(
             status=status,phase=phase,reason=stop_reason,run_name=plan['run_name'],
             roadmap_stage=plan['roadmap_stage'],plan_sha256=digest,
             derived_model_sha256=model_run_sha,init_param_sha256=init_param_sha,

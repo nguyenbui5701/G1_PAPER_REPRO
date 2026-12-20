@@ -8407,7 +8407,7 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                        info,np.float32(0.),np.float32(0.))
         f_tpl=_mk_tpl(0,0.11);s_tpl=_mk_tpl(4,0.77)
         class _WT:
-            def __init__(self,inject=True):self.inject=inject;self.t=0
+            def __init__(self,inject=True,raw_only=False):self.inject=inject;self.raw_only=raw_only;self.t=0
             def step(self,st,act):
                 n=st.obs.shape[0];cur_t=self.t;self.t+=1
                 tk=st.info['m1_tick']+np.int32(1);sp=st.info['steps']+np.int32(1)
@@ -8436,14 +8436,17 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                     th['boundary_code'][2]=2;th['nf_mask'][2]=(1<<11)
                     th['udg_kind'][2]=1;th['udg_idx'][2]=0;th['udg_gap'][2]=-0.0045
                     th['frc_joint'][2]=4;th['frc_excess'][2]=12.5
+                    th['c_normal'][2]=np.nan;th['c_res_max_abs'][2]=np.inf
                     # Lane 3: collector-only row conservation breach (substeps=10 without gross_fault/tech_fault!)
                     sub[3]=10
                 rw_d={k:np.zeros(n,np.float32) for k in ('orientation','height','head_height','base_height','dof_pos_limits')}
                 rw_d['orientation']=np.where(ord_b,rew,np.float32(0.))
+                raw_rw={k:v.copy() for k,v in rw_d.items()}
+                if self.raw_only and cur_t==0:raw_rw['height'][0]=np.nan
                 info={**st.info,'m1_tick':tk,'steps':sp,'m1_substeps':sub,'m1_tech_fault':tech,
                       'm1_tech_cause_bits':tbits,'m1_first_tech_substep':tsub,'m1_physical_fault':phys,
                       'm1_ordinary_reward_called':ord_b,'m1_emergency_penalty_applied':emg_b,
-                      'm1_raw_reward':rw_d,'m1_weighted_reward':rw_d,'m1_hf5_tech':th,
+                      'm1_raw_reward':raw_rw,'m1_weighted_reward':rw_d,'m1_hf5_tech':th,
                       'm1_clipped':np.clip(act,-10.,10.).astype(np.float32),
                       'm1_target':act.astype(np.float32),'m1_last_torque':(0.5*act).astype(np.float32)}
                 return _WS(obs,_WD(end_qp,end_qv,st.data.ctrl,st.data.time+np.float32(0.02)),info,rew,done)
@@ -8490,6 +8493,12 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
         self.assertEqual(w1['unmapped_deep_gap_witness']['name'],'left_foot_p0')
         self.assertEqual(w1['force_command_witness']['force_joint_name'],'j4')
         self.assertIn('obs',w1['nonfinite_fields'])
+        self.assertIsNone(w1['contact_witness']['normal_n'])
+        self.assertIsNone(w1['contact_witness']['res_max_abs'])
+        self.assertTrue(np.isnan(wit1['slot_c_normal'][1]))
+        self.assertTrue(np.isposinf(wit1['slot_c_res_max_abs'][1]))
+        self.assertEqual({v['kind'] for v in rep1['nonfinite_json_fields']},{'NaN','+Inf'})
+        b.rt.canonical(rep1) # allow_nan=False: must succeed without destroying raw NPZ evidence
         # Witness 2: lane 3 collector-only row breach -> env_first_bits MUST remain 0 (no fabricated cause!)
         w2=rep1['detailed_witnesses'][2]
         self.assertEqual((w2['lane_id'],w2['env_first_bits'],w2['env_accum_bits']),(3,0,0))
@@ -8515,6 +8524,16 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
         self.assertEqual(u_sum_ok['standing_exposure']['standing_lanes_start'],1)
         self.assertEqual(u_sum_ok['standing_exposure']['standing_lanes_end'],1)
         self.assertEqual(u_sum_ok['standing_exposure']['standing_dispatched'],2)
+        # A raw-only nonfinite term (finite weighted/delivered reward) must trigger the actual HOLD flag.
+        col_raw=b.rt.humanup_m1_production_collector(
+            jax,jp,_WT(inject=False,raw_only=True),f_tpl,s_tpl,None,b.HUMANUP_M1_R2_GATES,
+            num_envs=4,rollout_len=2,direct_gaussian=True,stage1_hf5=True,
+            return_hf5_lane_trace=True,hf5_self_shadow_only=True,continuous_hf5_monitor=True)
+        _,_,tel_raw=col_raw(_mk_cstate(),params,np.bool_(False))
+        self.assertTrue(bool(np.any(tel_raw['technical'])))
+        self.assertTrue(int(tel_raw['hf5_lane']['col_tech_bits'][0,0])&(1<<1))
+        rep_raw,_=b.rt.humanup_m1_build_tech_fault_report(tel_raw,tel_raw['hf5_tech_buf'],unroll_idx=5,global_ctrl_start=128)
+        self.assertEqual(rep_raw['total_offending_rows'],1)
 
     def test_hf5_ppo_standing_init_assignment_and_resume_index_preservation(self):
         # (9c) Fresh init uses humanup_m1_reset_indices: standing on FIRST 1638 lanes, exact 6554/1638 counts!
@@ -8703,7 +8722,7 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                     m1_clipped=np.zeros((n_e,23),np.float32),m1_last_qd=np.zeros((n_e,23),np.float32),
                     m1_last_force=np.zeros((n_e,2,3),np.float32),m1_last_height=np.zeros((n_e,),np.float32),
                     m1_last_torque=np.zeros((n_e,23),np.float32),m1_chatter_run=np.zeros((n_e,23),np.int32),
-                    episode_steps=np.array([0,1,5,12],np.int32),episode_ticks=np.array([0,1,5,12],np.int32),
+                    episode_steps=np.array([0,1,5,12],np.float32),episode_ticks=np.array([0,1,5,12],np.int32),
                     term_heights=np.zeros(n_e,np.float32),control_counter=np.int32(8),reg_scale=np.float32(1.),
                     bilat_dwell=np.zeros(n_e,np.int32),rng_key=np.array([1,2],np.uint32),opt_key=np.array([3,4],np.uint32),
                     norm_mean=np.zeros(868,np.float32),norm_var=np.ones(868,np.float32),norm_count=nc_u4)
@@ -8770,7 +8789,7 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                             udg_kind=np.zeros(m,np.int32),udg_idx=np.full(m,-1,np.int32),udg_gap=np.zeros(m,np.float32),
                             frc_joint=np.full(m,-1,np.int32),frc_excess=np.zeros(m,np.float32),
                             cmd_joint=np.full(m,-1,np.int32),cmd_excess=np.zeros(m,np.float32),nf_mask=np.zeros(m,np.int32))
-                        info=dict(m1_index=np.arange(m,dtype=np.int32),m1_tick=np.zeros(m,np.int32),steps=np.zeros(m,np.int32),
+                        info=dict(m1_index=np.arange(m,dtype=np.int32),m1_tick=np.zeros(m,np.int32),steps=np.zeros(m,np.float32),
                             m1_history=np.zeros((m,10,74),np.float32),m1_raw=np.zeros((m,23),np.float32),
                             m1_clipped=np.zeros((m,23),np.float32),m1_target=np.zeros((m,23),np.float32),
                             m1_source_target=np.zeros((m,23),np.float32),m1_target_clamp=np.zeros((m,23),np.float32),
@@ -8796,7 +8815,8 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                     def step(self,st,act):
                         self.call_n+=1;n=st.obs.shape[0]
                         if self.call_n==1:seen_indices.append(st.info['m1_index'].copy())
-                        tk=st.info['m1_tick']+np.int32(1);sp=st.info['steps']+np.int32(1)
+                        assert st.info['steps'].dtype==np.float32, 'restored wrapper steps dtype drift'
+                        tk=st.info['m1_tick']+np.int32(1);sp=st.info['steps']+np.float32(1)
                         sub=np.full(n,20,np.int32);tech=np.zeros(n,bool);tbits=np.zeros(n,np.int32);tsub=np.zeros(n,np.int32)
                         phys=np.zeros(n,bool);done=np.zeros(n,np.float32);ord_b=np.ones(n,bool);emg_b=np.zeros(n,bool)
                         rew=np.full(n,0.1,np.float32)

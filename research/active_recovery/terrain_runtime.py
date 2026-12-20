@@ -6242,6 +6242,9 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                         |((~lane_clk).astype(jp.int32)<<2)
                         |(lane_wit_bad.astype(jp.int32)<<3)
                         |(lane_row_non_a.astype(jp.int32)<<4))
+                    # Every collector witness bit participates in the same pre-SGD fail-closed guard.
+                    # In particular raw (even zero-weight) nonfinite reward terms must not be trained on.
+                    technical=technical|jp.any(col_tech_bits_l!=0)
                     # Compact pre-reset witness capture (up to K=8 offending rows/unroll, up to 4/ctrl)
                     _K=8;_k_ids=jp.arange(_K,dtype=jp.int32)
                     _rem=(col_tech_bits_l!=0)
@@ -11041,6 +11044,23 @@ HUMANUP_M1_TECH_CONTACT_CATS={0:'none',1:'floor',2:'mapped_self',3:'other'}
 HUMANUP_M1_TECH_UDG_KINDS={0:'none',1:'floor_prim_15',2:'mapped_self_8'}
 
 
+def humanup_m1_hf5_json_report_safe(report):
+    """Losslessly label nonfinite scalar evidence in JSON; raw witness values remain in NPZ."""
+    import numpy as np
+    bad=[]
+    def visit(v,path):
+        if isinstance(v,np.generic):v=v.item()
+        if isinstance(v,float) and not math.isfinite(v):
+            bad.append(dict(path=path,kind=('NaN' if math.isnan(v) else '+Inf' if v>0 else '-Inf')))
+            return None
+        if isinstance(v,dict):return {k:visit(x,f'{path}.{k}' if path else str(k)) for k,x in v.items()}
+        if isinstance(v,(list,tuple)):return [visit(x,f'{path}[{i}]') for i,x in enumerate(v)]
+        return v
+    safe=visit(report,'')
+    if bad:safe['nonfinite_json_fields']=safe.get('nonfinite_json_fields',[])+bad
+    return safe
+
+
 def humanup_m1_build_tech_fault_report(telem,tech_buf,*,unroll_idx,global_ctrl_start,
         geom_names=None,joints=None,ground_prim_names=None,mapped_self_pairs=None,max_index_rows=256):
     """Build structured Cat A technical fault report & compact pre-reset witness arrays from
@@ -11148,6 +11168,10 @@ def humanup_m1_build_tech_fault_report(telem,tech_buf,*,unroll_idx,global_ctrl_s
             wit_arrays['slot_env_first_bits']=np.asarray([int(tb['env_first_bits'][i]) for i in valid_slots],dtype=np.int32)
             wit_arrays['slot_env_accum_bits']=np.asarray([int(tb['env_accum_bits'][i]) for i in valid_slots],dtype=np.int32)
             wit_arrays['slot_col_tech_bits']=np.asarray([int(tb['col_tech_bits'][i]) for i in valid_slots],dtype=np.int32)
+            # Preserve exact raw scalar contact/fault evidence even when JSON must use null.
+            for k in ('reward','end_time','c_dist','c_im','c_normal','c_rel_vn','c_row_mean_vn',
+                      'c_res_min','c_res_max_abs','udg_gap','frc_excess','cmd_excess'):
+                wit_arrays['slot_'+k]=tb[k][valid_slots].copy()
     report=dict(
         schema='IARL_HUMANUP_M1_STAGE1_HF5_TECH_FAULT_REPORT_1',
         unroll=int(unroll_idx),
@@ -11164,7 +11188,7 @@ def humanup_m1_build_tech_fault_report(telem,tech_buf,*,unroll_idx,global_ctrl_s
         captured_before_autoreset=True,
         reintegrated=False,
         detailed_witnesses=detailed)
-    return report,wit_arrays
+    return humanup_m1_hf5_json_report_safe(report),wit_arrays
 
 
 if __name__=='__main__':
