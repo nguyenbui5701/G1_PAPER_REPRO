@@ -3408,7 +3408,7 @@ class HumanUPM1PPOP3Test(unittest.TestCase):
 
     def test_p3_no_undefined_names_in_stage_b_and_runtime(self):
         import ast, builtins
-        for rel in ('research/active_recovery/stage_b_contact.py','research/active_recovery/terrain_runtime.py'):
+        for rel in ('research/active_recovery/stage_b_contact.py','research/active_recovery/terrain_runtime.py','research/active_recovery/terrain_recovery.py'):
             src=(b.rt.ROOT/rel).read_text(encoding='utf-8')
             tree=ast.parse(src,rel)
             top=set(dir(builtins))
@@ -3420,12 +3420,18 @@ class HumanUPM1PPOP3Test(unittest.TestCase):
                     for a in node.names:top.add(a.asname or a.name)
                 elif isinstance(node,ast.Assign):
                     for t in node.targets:
-                        if isinstance(t,ast.Name):top.add(t.id)
+                        for sub in ast.walk(t):
+                            if isinstance(sub,ast.Name) and isinstance(sub.ctx,ast.Store):top.add(sub.id)
             for node in tree.body:
                 if isinstance(node,ast.FunctionDef) and (
                     'p3' in node.name or 'body_ground' in node.name or 'classify_body' in node.name
-                    or 'stage1_env' in node.name or 'stage1_joint' in node.name
-                    or 'act_check' in node.name or 'native_environment' in node.name):
+                    or 'stage1_env' in node.name or 'stage1_joint' in node.name or 'stage1_hf' in node.name
+                    or 'act_check' in node.name or 'humanup_m1_native_environment' in node.name
+                    or 's1_env_baseline' in node.name or 'verify_guard_self' in node.name
+                    or 'analytic_capsule' in node.name or 'reset_bank_gap' in node.name
+                    or 'audit_and_repair' in node.name or 'classify_contact_lf0' in node.name
+                    or 'legacy_guard_geom' in node.name or 'humanup_m1_teacher_xml' in node.name
+                    or 'humanup_m1_compile_teacher' in node.name):
                     defined=set(top)
                     for n in ast.walk(node):
                         if isinstance(n,ast.arg):defined.add(n.arg)
@@ -4276,14 +4282,512 @@ class HumanUPM1Stage1EnvMapTest(unittest.TestCase):
             st=b.humanup_m1_stage1_env_map_score(make_probe(e_src=20,h_jnt=.50,**kw))
             self.assertEqual(st['status'],'HOLD_TECHNICAL')
         self.assertEqual(b.humanup_m1_stage1_env_map_score(make_probe(e_src=20),frozen_state_verified=False)['status'],'HOLD_TECHNICAL')
-        # 5) Launcher static contract: B-only --plan/--check, training HELD, terrain_recovery unchanged!
+        # 5) Launcher remains B-only --plan/--check and training HELD!
         sh=(b.rt.ROOT/'research/active_recovery/iarl_v1_humanup_m1_admission.sh').read_text(encoding='utf-8')
-        self.assertIn('--humanup-m1-s1-env-plan',sh);self.assertIn('--humanup-m1-s1-env-check',sh)
-        self.assertIn('TRAINING_HOLD_AWAITING_STAGE1_ENV_MAP_REVIEW',sh)
-        self.assertIn('IARL_HUMANUP_M1_S1_ENV_PLAN_SHA256',sh)
-        self.assertIn('parent=1673b10e5e1cbb8a533dc6af859721a915c845fb',sh)
-        self.assertIn('5c943fa5d053f36c04952e9386d4756d52090238',sh)
+        self.assertIn('TRAINING_HOLD_AWAITING_STAGE1_',sh)
         self.assertNotIn('--humanup-m1-ppo-p3-act-',sh)
+
+
+class HumanUPM1Stage1HardFaultMapTest(unittest.TestCase):
+    """Offline unit & static tests for P1 Stage I — Hard-fault mapping (Candidate B ONLY).
+    ZERO native simulation, ZERO GPU/MJX, ZERO PPO/optimizer execution.
+    """
+    @staticmethod
+    def _fake_jax():
+        return HumanUPM1PPOP3Test._fake_jax()
+
+    @staticmethod
+    def _g1_real_limits():
+        return HumanUPM1Stage1EnvMapTest._g1_real_limits()
+
+    def test_baseline_u0_archive_auth_and_tamper(self):
+        u0=os.environ.get('HUMANUP_M1_S1_ENV_BASE_ARCHIVE')
+        if not u0:self.skipTest('exact Stage I baseline B archive (u0fBB4dq) required')
+        msha='118fd146adcc6e67c853b1076e1d0f564b08359ccf820e1c8a91ee8e0369c517'
+        ssha='7c04ca73c8ea5fd3e60df5041a9cfe25e2e359512bed4d3efb309a4a876d6075'
+        ev=b.humanup_m1_s1_env_baseline_ref(u0,msha,ssha)
+        self.assertEqual(ev['status'],'HOLD_HARD_FAULT_DOMINATED')  # NEVER rewritten!
+        self.assertEqual(ev['source'],b.HUMANUP_M1_S1_HF_PARENT)
+        self.assertEqual(ev['plan_sha256'],b.HUMANUP_M1_S1_ENV_BASE_DIGEST)
+        self.assertTrue(ev['descriptive_historical_reference_not_causal_counterfactual'])
+        bs=ev['baseline_summary']
+        self.assertEqual(bs['fallen_ep1_pen_lanes'],6488)
+        self.assertEqual(bs['fallen_ep1_joint_lanes'],62)
+        self.assertEqual(bs['fallen_ep1_guard_lanes'],8)
+        self.assertEqual(bs['fallen_ep1_le5_lanes'],6552)
+        self.assertEqual(bs['standing_ep1_median'],5.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            bad=bytearray(Path(u0).read_bytes());bad[-23]^=1
+            bp=Path(tmp)/'bad_u0.tar.gz';bp.write_bytes(bad)
+            with self.assertRaisesRegex(RuntimeError,'M1_S1_HF_BASE_HASH'):
+                b.humanup_m1_s1_env_baseline_ref(bp,msha,ssha)
+        with self.assertRaisesRegex(RuntimeError,'M1_S1_HF_BASE_PIN:model.json'):
+            b.humanup_m1_s1_env_baseline_ref(u0,'0'*64,ssha)
+        act_p=os.environ.get('HUMANUP_M1_ACT_CHECK_ARCHIVE')
+        if act_p:
+            with self.assertRaisesRegex(RuntimeError,'M1_S1_HF_BASE_FILE'):
+                b.humanup_m1_s1_env_baseline_ref(act_p,msha,ssha)
+
+    def test_isolated_xml_overrides_floor_joint_solref_and_guard_coverage(self):
+        import xml.etree.ElementTree as ET
+        joints=list(b.tr.HUMANUP_JOINTS)
+        lim=self._g1_real_limits()
+        caps=np.full(23,50.,np.float64)
+        # Build minimal authentic kinematic XML tree covering all 23 hinges, 6 fixed wrists,
+        # 13 active source collision links (15 cylinders), and 4 legacy CP3 guard geoms.
+        chain_spec=[
+            ('pelvis',None,None),
+            ('left_hip_pitch_link','pelvis','left_hip_pitch_joint'),
+            ('left_hip_roll_link','left_hip_pitch_link','left_hip_roll_joint'),
+            ('left_hip_yaw_link','left_hip_roll_link','left_hip_yaw_joint'),
+            ('left_knee_link','left_hip_yaw_link','left_knee_joint'),
+            ('left_ankle_pitch_link','left_knee_link','left_ankle_pitch_joint'),
+            ('left_ankle_roll_link','left_ankle_pitch_link','left_ankle_roll_joint'),
+            ('right_hip_pitch_link','pelvis','right_hip_pitch_joint'),
+            ('right_hip_roll_link','right_hip_pitch_link','right_hip_roll_joint'),
+            ('right_hip_yaw_link','right_hip_roll_link','right_hip_yaw_joint'),
+            ('right_knee_link','right_hip_yaw_link','right_knee_joint'),
+            ('right_ankle_pitch_link','right_knee_link','right_ankle_pitch_joint'),
+            ('right_ankle_roll_link','right_ankle_pitch_link','right_ankle_roll_joint'),
+            ('waist_yaw_link','pelvis','waist_yaw_joint'),
+            ('waist_roll_link','waist_yaw_link','waist_roll_joint'),
+            ('torso_link','waist_roll_link','waist_pitch_joint'),
+            ('left_shoulder_pitch_link','torso_link','left_shoulder_pitch_joint'),
+            ('left_shoulder_roll_link','left_shoulder_pitch_link','left_shoulder_roll_joint'),
+            ('left_shoulder_yaw_link','left_shoulder_roll_link','left_shoulder_yaw_joint'),
+            ('left_elbow_link','left_shoulder_yaw_link','left_elbow_joint'),
+            ('left_wrist_roll_link','left_elbow_link','left_wrist_roll_joint'),
+            ('left_wrist_pitch_link','left_wrist_roll_link','left_wrist_pitch_joint'),
+            ('left_wrist_yaw_link','left_wrist_pitch_link','left_wrist_yaw_joint'),
+            ('right_shoulder_pitch_link','torso_link','right_shoulder_pitch_joint'),
+            ('right_shoulder_roll_link','right_shoulder_pitch_link','right_shoulder_roll_joint'),
+            ('right_shoulder_yaw_link','right_shoulder_roll_link','right_shoulder_yaw_joint'),
+            ('right_elbow_link','right_shoulder_yaw_link','right_elbow_joint'),
+            ('right_wrist_roll_link','right_elbow_link','right_wrist_roll_joint'),
+            ('right_wrist_pitch_link','right_wrist_roll_link','right_wrist_pitch_joint'),
+            ('right_wrist_yaw_link','right_wrist_pitch_link','right_wrist_yaw_joint'),
+        ]
+        root_el=ET.Element('mujoco');wb=ET.SubElement(root_el,'worldbody')
+        ET.SubElement(root_el,'contact');ET.SubElement(root_el,'actuator')
+        body_els={};src_joints={}
+        for bname,par,jname in chain_spec:
+            parent_el=wb if par is None else body_els[par]
+            bel=ET.SubElement(parent_el,'body',name=bname,pos='0 0 0',quat='1 0 0 0')
+            body_els[bname]=bel
+            if jname is not None:
+                ET.SubElement(bel,'joint',name=jname)
+                jtype='fixed' if 'wrist' in jname else 'revolute'
+                src_joints[jname]=dict(parent=par,child=bname,type=jtype,origin=dict(xyz='0 0 0',rpy='0 0 0'))
+        # Add legacy CP3 guard geoms on their exact links
+        ET.SubElement(body_els['left_ankle_roll_link'],'geom',name='left_foot',type='box',size='.08 .03 .01')
+        ET.SubElement(body_els['right_ankle_roll_link'],'geom',name='right_foot',type='box',size='.08 .03 .01')
+        ET.SubElement(body_els['left_knee_link'],'geom',name='left_shin',type='capsule',size='.03 .08')
+        ET.SubElement(body_els['right_knee_link'],'geom',name='right_shin',type='capsule',size='.03 .08')
+        cyl=lambda r,l:dict(type='cylinder',origin=dict(xyz='0 0 0',rpy='0 0 0'),parameters=dict(radius=r,length=l))
+        active_col={
+            'left_hip_yaw_link':[cyl(.03,.2)],'left_knee_link':[cyl(.03,.15)],
+            'left_ankle_roll_link':[cyl(.02,.15),cyl(.02,.15)],
+            'right_hip_yaw_link':[cyl(.03,.2)],'right_knee_link':[cyl(.03,.15)],
+            'right_ankle_roll_link':[cyl(.02,.15),cyl(.02,.15)],
+            'torso_link':[cyl(.08,.35)],
+            'left_shoulder_roll_link':[cyl(.03,.03)],'left_shoulder_yaw_link':[cyl(.03,.1)],'left_elbow_link':[cyl(.03,.15)],
+            'right_shoulder_roll_link':[cyl(.03,.03)],'right_shoulder_yaw_link':[cyl(.03,.1)],'right_elbow_link':[cyl(.03,.15)],
+        }
+        spec=dict(source_mechanical=dict(joints=src_joints,active_collision=active_col),
+                  head_frame=dict(parent='torso_link',joint_origin=dict(xyz='0 0 0',rpy='0 0 0'),
+                                  inertial_origin=dict(xyz='0 0 0.4',rpy='0 0 0')))
+        scene_raw=b'<mujoco><worldbody><geom name="floor" type="plane"/></worldbody></mujoco>'
+        # 1) Default stage1_hf_map=False preserves exact historical XML (115 pairs, no solref/solreflimit overrides)
+        rob0,_,rec0=b.tr.humanup_m1_teacher_xml(root_el,scene_raw,spec,lim,caps,stage1_hf_map=False)
+        t0=ET.fromstring(rob0)
+        p0=t0.find('contact').findall('pair')
+        self.assertEqual(len(p0),115);self.assertTrue(rec0['guard_pairs_active'])
+        self.assertTrue(all(x.get('solref') is None for x in p0))
+        self.assertTrue(all(j.get('solreflimit') is None for j in t0.iter('joint')))
+        # 2) Isolated stage1_hf_map=True applies ONLY 15 floor solref=[0.01,1], 23 joint solreflimit=[0.01,1], omits 3 guards (112 pairs)
+        rob1,_,rec1=b.tr.humanup_m1_teacher_xml(root_el,scene_raw,spec,lim,caps,stage1_hf_map=True)
+        t1=ET.fromstring(rob1)
+        p1=t1.find('contact').findall('pair')
+        self.assertEqual(len(p1),112);self.assertFalse(rec1['guard_pairs_active'])
+        self.assertTrue(rec1['guard_self_coverage_verified'])
+        self.assertEqual(len(rec1['mapped_self_pairs']),8)
+        fl_p=[x for x in p1 if x.get('name','').startswith('m1_floor_')]
+        sl_p=[x for x in p1 if x.get('name','').startswith('m1_self_')]
+        gd_p=[x for x in p1 if x.get('name','').startswith('m1_guard_')]
+        self.assertEqual(len(fl_p),15);self.assertEqual(len(sl_p),97);self.assertEqual(len(gd_p),0)
+        self.assertTrue(all(x.get('solref')=='0.01 1' for x in fl_p))
+        self.assertTrue(all(x.get('solref') is None for x in sl_p))
+        j1=list(t1.iter('joint'))
+        self.assertEqual(len(j1),23)
+        self.assertTrue(all(j.get('solreflimit')=='0.01 1' for j in j1))
+        # 3) Fail-closed guard coverage check: dropping 1 of the 8 cross-side foot/shin pairs fails coverage!
+        ok_full,mapped,ledger=b.tr.humanup_m1_verify_guard_self_coverage(rec0['primitives'],rec0['self_pairs'])
+        self.assertTrue(ok_full);self.assertEqual(len(mapped),8);self.assertEqual(len(ledger),3)
+        broken_self=[sp for sp in rec0['self_pairs'] if set(sp)!={'m1_left_ankle_roll_link_0','m1_right_knee_link_0'}]
+        ok_bad,_,bad_ledger=b.tr.humanup_m1_verify_guard_self_coverage(rec0['primitives'],broken_self)
+        self.assertFalse(ok_bad)
+        self.assertFalse(bad_ledger[1]['coverage_complete'])
+        self.assertEqual(len(bad_ledger[1]['missing_self_pairs']),1)
+
+    def test_lf0_analytic_capsule_gap_conditional_reset_repair_and_contact_class(self):
+        # 1) Exact tilted-capsule analytic plane gap
+        th=np.pi/4.
+        R_vert=np.eye(3,dtype=np.float64)
+        R_horiz=np.array([[0.,0.,1.],[0.,1.,0.],[-1.,0.,0.]],dtype=np.float64)
+        R_45=np.array([[np.cos(th),0.,np.sin(th)],[0.,1.,0.],[-np.sin(th),0.,np.cos(th)]],dtype=np.float64)
+        pos=np.array([[0.,0.,.20],[0.,0.,.20],[0.,0.,.20]],dtype=np.float64)
+        mats=np.stack([R_vert,R_horiz,R_45],axis=0)
+        sz=np.array([[.03,.10],[.03,.10],[.03,.10]],dtype=np.float64)
+        gaps=b.tr.humanup_m1_analytic_capsule_plane_gap(np,pos,mats,sz,0.0)
+        np.testing.assert_allclose(gaps,[.20-.03-.10,.20-.03,.20-.03-.10*np.cos(th)],atol=1e-7)
+        gaps_f=b.tr.humanup_m1_analytic_capsule_plane_gap(np,pos,mats,sz,0.05)
+        np.testing.assert_allclose(gaps_f,gaps-0.05,atol=1e-7)
+        # 2) Conditional LF0 minimal root-Z-only reset repair: NO-OP when within 3mm!
+        qp=np.zeros((5,30),np.float64);qp[:4,2]=.0626;qp[4,2]=.7886;qp[:,3]=1.;qp[:,7:]=.123
+        qp_noop,dec_noop=b.tr.humanup_m1_reset_bank_gap_decision([-.0012,-.0012,-.0012,-.0012,.0001],qp)
+        self.assertFalse(dec_noop['correction_applied'])
+        self.assertEqual(dec_noop['status'],'VALID_NO_CORRECTION_NEEDED')
+        np.testing.assert_array_equal(qp_noop,qp)
+        # Violating fallen slot (-4.2mm < -3mm) gets minimal +2.2mm Z-only shift to -2mm; standing untouched!
+        qp_fix,dec_fix=b.tr.humanup_m1_reset_bank_gap_decision([-.0042,-.0042,-.0042,-.0042,.0001],qp)
+        self.assertTrue(dec_fix['correction_applied'])
+        self.assertEqual(dec_fix['status'],'MINIMAL_ROOT_Z_ONLY_APPLIED')
+        np.testing.assert_allclose(qp_fix[:4,2]-qp[:4,2],.0022,atol=1e-9)
+        self.assertEqual(qp_fix[4,2],qp[4,2])
+        np.testing.assert_array_equal(qp_fix[:,:2],qp[:,:2])
+        np.testing.assert_array_equal(qp_fix[:,3:],qp[:,3:])
+        # Excessive shift (>10mm) MUST fail closed!
+        with self.assertRaisesRegex(RuntimeError,'M1_RESET_REPAIR_EXCESSIVE_SHIFT'):
+            b.tr.humanup_m1_reset_bank_gap_decision([-.025,-.025,-.025,-.025,.0],qp)
+        # 3) LF0-R8 contact classifier (absent=0, loaded=1, proven_unloaded=2, invalid=3)
+        dist=np.array([.002,-.001,-.0002,-.001,-.001,-.002,-.001],np.float32)
+        nrm=np.array([0.,45.,0.,0.,-2.,0.,10.],np.float32)
+        rvn=np.array([0.,-.05,0.,.05,0.,-.01,0.],np.float32)
+        val=np.array([True,True,True,True,True,True,False])
+        unk=np.array([False,False,False,False,False,False,True])
+        c=b.tr.humanup_m1_classify_contact_lf0(np,dist,nrm,rvn,val,unk)
+        np.testing.assert_array_equal(c['cls'],[0,1,2,2,3,3,3])
+        # 4) Legacy geometric shadow kernel (box-box SAT + box-capsule)
+        gpos=np.array([[0.,0.,0.],[.30,0.,0.],[0.,.30,0.],[.30,.30,0.]],np.float32)
+        gmat=np.tile(np.eye(3,dtype=np.float32).reshape(1,9),(4,1))
+        gsz=np.array([[.08,.03,.01],[.08,.03,.01],[.03,.08,0.],[.03,.08,0.]],np.float32)
+        gids=np.array([[0,1],[0,3],[1,2]],np.int32)
+        mg_sep,pg_sep=b.tr.humanup_m1_legacy_guard_geom_shadow(np,gpos,gmat,gsz,gids)
+        self.assertGreater(float(mg_sep),0.10)  # well separated
+        gpos_ov=gpos.copy();gpos_ov[1]=[.15,0.,0.]  # two boxes half-x=0.08 -> 1cm overlap!
+        mg_ov,pg_ov=b.tr.humanup_m1_legacy_guard_geom_shadow(np,gpos_ov,gmat,gsz,gids)
+        self.assertAlmostEqual(float(pg_ov[0]),-.01,places=5);self.assertLess(float(mg_ov),0.)
+
+    def test_stage1_hf_native_env_pen_joint_mapped_self_and_lf0_fail_closed(self):
+        from dataclasses import dataclass, replace
+        import sys, types
+        from unittest import mock
+        jax=self._fake_jax()
+        def _scan_len(f,init,xs,length=None):
+            c=init;ys=[]
+            seq=[None]*length if xs is None else xs
+            for x in seq:c,y=f(c,x);ys.append(y)
+            return c,ys
+        jax.lax=SimpleNamespace(
+            cond=lambda pred,tf,ff,operand=None:tf(operand) if bool(pred) else ff(operand),
+            scan=_scan_len,stop_gradient=lambda x:x)
+        jax.random.randint=lambda k,sh,lo,hi:np.zeros(sh,np.int32)+lo
+        joints=list(b.tr.HUMANUP_JOINTS);lim=self._g1_real_limits()
+        j_abort,_=b.rt.humanup_m1_stage1_joint_envelope(joints,lim)
+        mid=.5*(lim[:,0]+lim[:,1])
+
+        @dataclass
+        class FakeContact:
+            geom:object;dim:object;efc_address:object;dist:object;includemargin:object;frame:object;friction:object;pos:object
+        @dataclass
+        class FakeData:
+            qpos:object;qvel:object;ctrl:object;time:object;qfrc_actuator:object;qfrc_applied:object
+            xfrc_applied:object;qacc:object;qfrc_bias:object;qfrc_passive:object;qfrc_constraint:object
+            qfrc_smooth:object;subtree_com:object;geom_xpos:object;geom_xmat:object;xpos:object
+            xmat:object;cvel:object;site_xpos:object;site_xmat:object;efc_force:object;efc_type:object;contact:object
+            def replace(self,**kw):return replace(self,**kw)
+        @dataclass
+        class FakeState:
+            data:object;obs:object;reward:object;done:object;metrics:object;info:object
+            def replace(self,**kw):return replace(self,**kw)
+        class FakeMjxEnv:
+            def __init__(self,cfg):self._cfg=cfg
+
+        # Geoms: 0=floor, 1=ground_cap, 2=left_foot(box), 3=right_foot(box), 4=left_shin(cap), 5=right_shin(cap), 6..7=mapped self pair
+        def make_data(qpos=None,t=0.,ggap=.01,ms_dist=.05,ms_norm=0.,ms_vn=0.,lf_overlap=False,jlim_f=0.):
+            qp=np.concatenate([np.array([0.,0.,.5,1.,0.,0.,0.],np.float32),mid.copy()]) if qpos is None else qpos.copy()
+            qv=np.zeros(29,np.float32);ct=np.zeros(23,np.float32)
+            g_xpos=np.zeros((8,3),np.float32);g_xpos[1,2]=ggap+.02
+            g_xpos[2]=[0.,0.,.1];g_xpos[3]=[.05 if lf_overlap else .5,0.,.1]
+            g_xpos[4]=[0.,.5,.2];g_xpos[5]=[.5,.5,.2]
+            g_xmat=np.tile(np.eye(3,dtype=np.float32).reshape(1,9),(8,1))
+            xpos=np.zeros((8,3),np.float32);xpos[1,2]=qp[2]
+            xmat=np.tile(np.eye(3,dtype=np.float32).reshape(1,9),(8,1))
+            cvel=np.zeros((8,6),np.float32);cvel[7,3]=ms_vn  # rel_vn along frame[1,0] = [1,0,0]
+            s_xpos=np.zeros((4,3),np.float32);s_xpos[2,2]=qp[2]+.1;s_xpos[3,2]=qp[2]+.15
+            s_xmat=np.tile(np.eye(3,dtype=np.float32).reshape(1,9),(4,1))
+            frame1=np.eye(3,dtype=np.float32)
+            contact=FakeContact(
+                geom=np.array([[0,1],[6,7]],np.int32),dim=np.array([3,3],np.int32),
+                efc_address=np.array([0,4],np.int32),dist=np.array([ggap,ms_dist],np.float32),
+                includemargin=np.zeros(2,np.float32),
+                frame=np.stack([frame1,frame1],axis=0).reshape(2,9),
+                friction=np.ones((2,5),np.float32),pos=np.zeros((2,3),np.float32))
+            efc_f=np.zeros(10,np.float32);efc_f[4]=ms_norm/4.;efc_f[5]=ms_norm/4.;efc_f[6]=ms_norm/4.;efc_f[7]=ms_norm/4.;efc_f[8]=jlim_f
+            efc_t=np.array([6,6,6,6,6,6,6,6,3,0],np.int32)
+            return FakeData(qpos=qp,qvel=qv,ctrl=ct,time=np.float32(t),
+                qfrc_actuator=np.zeros(29,np.float32),qfrc_applied=np.zeros(29,np.float32),
+                xfrc_applied=np.zeros((8,6),np.float32),qacc=np.zeros(29,np.float32),
+                qfrc_bias=np.zeros(29,np.float32),qfrc_passive=np.zeros(29,np.float32),
+                qfrc_constraint=np.zeros(29,np.float32),qfrc_smooth=np.zeros(29,np.float32),
+                subtree_com=np.zeros((8,3),np.float32),geom_xpos=g_xpos,geom_xmat=g_xmat,
+                xpos=xpos,xmat=xmat,cvel=cvel,site_xpos=s_xpos,site_xmat=s_xmat,
+                efc_force=efc_f,efc_type=efc_t,contact=contact)
+
+        sc={'name':'ok','sub':0}
+        def fake_step(mm,d):
+            sc['sub']+=1;s=sc['sub'];nm=sc['name']
+            if nm=='pen_ok':return make_data(d.qpos,float(d.time)+.001,ggap=-.0029,jlim_f=11.5)
+            if nm=='pen_bad' and s==4:return make_data(d.qpos,float(d.time)+.001,ggap=-.0031)
+            if nm=='self_shallow':return make_data(d.qpos,float(d.time)+.001,ms_dist=-.0015,ms_norm=24.,lf_overlap=True)
+            if nm=='self_deep' and s==5:return make_data(d.qpos,float(d.time)+.001,ms_dist=-.0035,ms_norm=80.)
+            if nm=='self_invalid' and s==3:return make_data(d.qpos,float(d.time)+.001,ms_dist=-.0020,ms_norm=0.,ms_vn=-.1)
+            return make_data(d.qpos,float(d.time)+.001)
+
+        fake_mjx=SimpleNamespace(put_model=lambda m:m,step=fake_step,forward=lambda mm,d:d)
+        fake_mjx_env=SimpleNamespace(MjxEnv=FakeMjxEnv,State=FakeState,
+            init=lambda mm,qpos,qvel,ctrl:make_data(qpos,0.))
+        fake_cfg=SimpleNamespace(ConfigDict=lambda d:d)
+        fake_model=SimpleNamespace(
+            opt=SimpleNamespace(timestep=b.tr.HUMANUP_M1_PHYSICS_DT),
+            nbody=8,ngeom=8,body_rootid=np.zeros(8,np.int32),geom_bodyid=np.arange(8,dtype=np.int32),
+            geom_size=np.array([[0.,0.,0.],[.02,0.,0.],[.08,.03,.01],[.08,.03,.01],
+                                [.03,.08,0.],[.03,.08,0.],[.02,.075,0.],[.02,.075,0.]],np.float32),
+            geom_pos=np.zeros((8,3),np.float32))
+        q0=np.concatenate([np.array([0.,0.,.5,1.,0.,0.,0.],np.float32),mid.copy()])
+        bank=dict(qpos=q0[None,:],qvel=np.zeros((1,29),np.float32),ctrl=np.zeros((1,23),np.float32))
+        receipt=dict(
+            physics_clock=dict(sim_dt=b.tr.HUMANUP_M1_PHYSICS_DT,decimation=20,control_dt=b.tr.HUMANUP_M1_CONTROL_DT),
+            limits=lim,source_reward_limits=lim,caps=np.full(23,50.,np.float32),
+            kp=np.full(23,10.,np.float32),kd=np.full(23,1.,np.float32),
+            floor_id=0,ground_ids=[1],guard_ids=[[2,3],[2,5],[3,4]],
+            legacy_guard_ordered_ids=[[2,3],[2,5],[3,4]],
+            mapped_self_ids=[[6,7]]*8,
+            foot_bodies=[2,3],foot_sites=[0,1],head_sites=[2,3],pelvis_body=1,bodyweight_n=327.)
+        def fake_contact(jp,efc_f,geom,dim,addr,dist,margin,frame,fric,gb,nbody):
+            n=len(geom);nrm=np.array([0.,float(np.sum(efc_f[4:8]))],np.float32)
+            return dict(body_net=np.zeros((nbody,3),np.float32),unknown_active=np.zeros(n,bool),
+                valid=np.ones(n,bool),normal=nrm)
+        fake_mp=types.ModuleType('mujoco_playground');fake_mp_src=types.ModuleType('mujoco_playground._src')
+        fake_mp_src.mjx_env=fake_mjx_env;fake_mp._src=fake_mp_src
+        fake_mlc=types.ModuleType('ml_collections');fake_mlc.config_dict=fake_cfg
+        mods={'mujoco_playground':fake_mp,'mujoco_playground._src':fake_mp_src,
+              'mujoco_playground._src.mjx_env':fake_mjx_env,'ml_collections':fake_mlc}
+        with mock.patch.dict(sys.modules,mods):
+            env,_=b.rt.humanup_m1_native_environment(jax,np,fake_mjx,fake_model,bank,receipt,
+                fake_contact,b.HUMANUP_M1_R2_GATES,r5=True,stage1_env_mapping=True,
+                joint_abort_vec=j_abort,stage1_hf_map=True)
+            st0=env.reset(jax.random.PRNGKey(0));act0=np.zeros(23,np.float32)
+            # (a) Exact 3mm boundary: -2.9mm passes & records efc_type==3 limit force; -3.1mm aborts at substep 4
+            sc.update(name='pen_ok',sub=0);s1=env.step(st0,act0)
+            self.assertEqual(int(s1.info['m1_substeps']),20);self.assertEqual(float(s1.done),0.0)
+            self.assertAlmostEqual(float(s1.info['m1_jlim_efc_max']),11.5,places=4)
+            sc.update(name='pen_bad',sub=0);s2=env.step(st0,act0)
+            self.assertEqual(int(s2.info['m1_substeps']),4);self.assertTrue(bool(s2.info['m1_hard_pen_fault']))
+            # (b) Shallow active loaded mapped self contact (-1.5mm, +24N) does NOT abort even with legacy shadow <0!
+            sc.update(name='self_shallow',sub=0);s3=env.step(st0,act0)
+            self.assertEqual(int(s3.info['m1_substeps']),20);self.assertEqual(float(s3.done),0.0)
+            self.assertTrue(bool(s3.info['m1_mapped_self_active']));self.assertTrue(bool(s3.info['m1_mapped_self_loaded']))
+            self.assertFalse(bool(s3.info['m1_hard_self_fault']));self.assertFalse(bool(s3.info['m1_hard_guard_fault']))
+            self.assertLess(float(s3.info['m1_legacy_guard_shadow_gap']),0.)
+            # (c) Deep mapped self overlap (-3.5mm < -3mm) aborts immediately at substep 5!
+            sc.update(name='self_deep',sub=0);s4=env.step(st0,act0)
+            self.assertEqual(int(s4.info['m1_substeps']),5);self.assertTrue(bool(s4.info['m1_hard_self_fault']))
+            self.assertEqual(float(s4.done),1.0)
+            # (d) Invalid deep unloaded non-separating mapped self contact -> FAIL CLOSED tech_fault!
+            sc.update(name='self_invalid',sub=0);s5=env.step(st0,act0)
+            self.assertEqual(int(s5.info['m1_substeps']),3);self.assertTrue(bool(s5.info['m1_tech_fault']))
+
+    def test_stage1_hf_probe_telemetry_scorer_precedence_and_launcher(self):
+        def make_probe(*,ep1_med=20.,ep1_nf_med=18.,ge32=.25,st_med=12.,e_src=0,m_src=0,
+                       h_le5=.05,h_jnt=.02,h_self=.01,h_cht=0.,h_sr=0.,fl_inv=0,
+                       tech=False,part_ok=True,reset_ok=True,clk_ok=True,disp_ok=True,
+                       mode='CANDIDATE_B_ONLY_STAGE1_HARD_FAULT_MAPPING'):
+            curve={f'ge_{k}':dict(lanes=int(ge32*6554),rate=ge32) for k in (1,5,10,20,32,64)}
+            return dict(
+                mode=mode,technical_fault=tech,partition_conservation_ok=part_ok,reset_abi_verified=reset_ok,
+                clock_and_substeps_verified=clk_ok,dispatched_controls_exact=disp_ok,
+                strata=dict(
+                    fallen=dict(
+                        controls=dict(completed_20sub=10000,fatal_rate=.05,source_boundary_terminal=10),
+                        dof_pos_limits_reward=dict(unscaled_raw_max=.05),
+                        hard_fault_mapping_diagnostics=dict(floor_lf0_invalid_controls=fl_inv),
+                        first_episode=dict(
+                            survival_controls_dist=dict(median=ep1_med),
+                            valid_nonfatal_controls_dist=dict(median=ep1_nf_med),
+                            nf_survival_curve=curve,
+                            hard_phys_abort_le5_rate=h_le5,hard_joint_abort_rate=h_jnt,
+                            hard_self_abort_rate=h_self,hard_chatter_abort_rate=h_cht,hard_severe_root_abort_rate=h_sr,
+                            milestones_source_learning_valid=dict(E_dwell3_lanes=e_src,M_dwell3_lanes=m_src),
+                            milestones_legacy_strict_valid=dict(status='UNKNOWN_LEGACY_GUARD_PAIR_REMOVED',E_dwell3_lanes=0,M_dwell3_lanes=0))),
+                    standing=dict(
+                        controls=dict(fatal_rate=.02,source_boundary_terminal=1),
+                        nf_bilateral_rate=.75,max_bilat_dwell=64,hard_abort_causes=dict(hard_joint_abort=0),
+                        hard_fault_mapping_diagnostics=dict(floor_lf0_invalid_controls=0),
+                        first_episode=dict(survival_controls_dist=dict(median=st_med),
+                            valid_nonfatal_controls_dist=dict(median=st_med),survived_full_horizon_lanes=1200))))
+        # 1) GO_REVIEW_STAGE_I_TRAINING: EARLY, MICRO, OPPORTUNITY_ONLY (training_authorized=False ALWAYS)
+        se=b.humanup_m1_stage1_hf_map_score(make_probe(e_src=5,ep1_nf_med=6.,ge32=.02))
+        self.assertEqual(se['status'],'GO_REVIEW_STAGE_I_TRAINING');self.assertEqual(se['evidence_tag'],'EARLY')
+        self.assertFalse(se['training_authorized']);self.assertFalse(se['scientific_recovery'])
+        sm=b.humanup_m1_stage1_hf_map_score(make_probe(m_src=5,ep1_nf_med=6.,ge32=.02))
+        self.assertEqual(sm['status'],'GO_REVIEW_STAGE_I_TRAINING');self.assertEqual(sm['evidence_tag'],'MICRO')
+        so=b.humanup_m1_stage1_hf_map_score(make_probe(ep1_nf_med=10.,ge32=.10,st_med=5.))
+        self.assertEqual(so['status'],'GO_REVIEW_STAGE_I_TRAINING');self.assertEqual(so['evidence_tag'],'OPPORTUNITY_ONLY')
+        # 2) Below engineering screen & <5 E/M -> HOLD_ENVIRONMENT_NO_PROGRESS
+        for kw in (dict(ep1_nf_med=9.5,ge32=.20),dict(ep1_nf_med=15.,ge32=.09),dict(ep1_nf_med=15.,ge32=.20,st_med=2.0)):
+            snp=b.humanup_m1_stage1_hf_map_score(make_probe(**kw))
+            self.assertEqual(snp['status'],'HOLD_ENVIRONMENT_NO_PROGRESS')
+        # 3) Hard-fault dominance & migration override strong E/M!
+        for kw in (dict(ep1_med=4.,h_le5=.91),dict(h_jnt=.25),dict(h_self=.25),dict(h_cht=.25),dict(h_sr=.25)):
+            shf=b.humanup_m1_stage1_hf_map_score(make_probe(e_src=20,**kw))
+            self.assertEqual(shf['status'],'HOLD_HARD_FAULT_DOMINATED')
+        # 4) Technical / LF0-invalid / mapping-evidence / frozen / mode breaches have highest precedence -> HOLD_TECHNICAL
+        for kw in (dict(tech=True),dict(part_ok=False),dict(reset_ok=False),dict(clk_ok=False),
+                   dict(disp_ok=False),dict(fl_inv=1),dict(mode='WRONG_MODE')):
+            st=b.humanup_m1_stage1_hf_map_score(make_probe(e_src=20,h_self=.50,**kw))
+            self.assertEqual(st['status'],'HOLD_TECHNICAL')
+        self.assertEqual(b.humanup_m1_stage1_hf_map_score(make_probe(e_src=20),frozen_state_verified=False)['status'],'HOLD_TECHNICAL')
+        self.assertEqual(b.humanup_m1_stage1_hf_map_score(make_probe(e_src=20),mapping_evidence_ok=False)['status'],'HOLD_TECHNICAL')
+        # 5) Launcher static contract: B-only --humanup-m1-s1-hf-plan/check, training HELD, exact parent & baseline env var!
+        sh=(b.rt.ROOT/'research/active_recovery/iarl_v1_humanup_m1_admission.sh').read_text(encoding='utf-8')
+        self.assertIn('--humanup-m1-s1-hf-plan',sh);self.assertIn('--humanup-m1-s1-hf-check',sh)
+        self.assertIn('TRAINING_HOLD_AWAITING_STAGE1_HF_MAP_REVIEW',sh)
+        self.assertIn('IARL_HUMANUP_M1_S1_HF_PLAN_SHA256',sh)
+        self.assertIn('IARL_HUMANUP_M1_S1_ENV_BASE_ARCHIVE',sh)
+        self.assertIn('parent=f893f81daaa47a86e185da7fef193cd78daa8198',sh)
+        self.assertIn('research/active_recovery/terrain_recovery.py',sh)
+
+    def test_stage1_hf_probe_e2e_unknown_legacy_strict_and_cooccurrence(self):
+        from dataclasses import dataclass, replace
+        from unittest import mock
+        jax=self._fake_jax()
+        joints=list(b.tr.HUMANUP_JOINTS);lim=self._g1_real_limits()
+        j_abort,_=b.rt.humanup_m1_stage1_joint_envelope(joints,lim)
+        params=dict(std=np.ones(23,np.float32))
+        nm=np.zeros(868,np.float32);nv=np.ones(868,np.float32)
+        gates={**b.HUMANUP_M1_R2_GATES,'cap_vec':np.full(23,50.,np.float32)}
+        @dataclass
+        class Data:
+            qpos:object;qvel:object;ctrl:object;time:object
+        @dataclass
+        class State:
+            data:object;obs:object;reward:object;done:object;info:object
+            def replace(self,**kw):return replace(self,**kw)
+        def make_tpl(idx,rz,hz):
+            obs=np.zeros(868,np.float32);obs[3]=0. if idx==4 else 1.5
+            gload=np.array([320.,0.,0.,0.,0.,0.,0.] if idx==4 else [0.,0.,120.,200.,0.,0.,0.],np.float32)
+            fload=np.array([160.,160.] if idx==4 else [0.,0.],np.float32)
+            oload=np.float32(0. if idx==4 else 320.)
+            w=dict(valid=np.asarray(True),unknown=np.asarray(0,np.int32),no_external=np.asarray(True),
+                force_excess=np.asarray(0.,np.float32),command_excess=np.asarray(0.,np.float32),
+                joint_excess=np.asarray(0.,np.float32),ground_gap=np.asarray(0.,np.float32),
+                guard_gap=np.asarray(1.,np.float32),root_speed=np.asarray(0.,np.float32),
+                root_height=np.asarray(rz,np.float32),head=np.asarray([hz,hz],np.float32),
+                com_z=np.asarray(rz+.02,np.float32),up=np.asarray(1. if idx==4 else .44,np.float32),
+                foot_load=fload,other_load=oload,ground_load=np.float32(320.),
+                ground_group_load=gload,bw=np.asarray(327.,np.float32))
+            qpos=np.concatenate([np.array([0.,0.,rz,1.,0.,0.,0.],np.float32),np.asarray(b.tr.HUMANUP_M1_DEFAULT,np.float32)])
+            return State(Data(qpos,np.zeros(29,np.float32),np.zeros(23,np.float32),np.float32(0.)),
+                obs,np.float32(0.),np.float32(0.),
+                dict(steps=np.float32(0.),m1_tick=np.int32(0),m1_index=np.int32(idx),
+                    m1_substeps=np.int32(20),m1_physical_fault=np.asarray(False),m1_source_fault=np.asarray(False),
+                    truncation=np.float32(0.),m1_regularization=np.float32(1.),
+                    m1_clipped=np.zeros(23,np.float32),m1_last_torque=np.zeros(23,np.float32),
+                    m1_target=np.zeros(23,np.float32),m1_source_target=np.zeros(23,np.float32),
+                    m1_target_clamp=np.zeros(23,np.float32),
+                    m1_raw_reward=dict(dof_pos_limits=np.float32(0.)),
+                    m1_weighted_reward=dict(dof_pos_limits=np.float32(0.)),
+                    m1_work_signed=np.zeros(23,np.float32),m1_work_pos=np.zeros(23,np.float32),
+                    m1_work_abs=np.zeros(23,np.float32),
+                    m1_tech_fault=np.asarray(False),m1_hard_joint_fault=np.asarray(False),
+                    m1_hard_pen_fault=np.asarray(False),m1_hard_guard_fault=np.asarray(False),
+                    m1_hard_self_fault=np.asarray(False),m1_hard_chatter_fault=np.asarray(False),
+                    m1_hard_severe_root_fault=np.asarray(False),
+                    m1_mapped_self_gap=np.float32(1.),m1_mapped_self_normal_max=np.float32(0.),
+                    m1_mapped_self_active=np.asarray(False),m1_mapped_self_loaded=np.asarray(False),
+                    m1_legacy_guard_shadow_gap=np.float32(1.),m1_ground_deepest_idx=np.int32(8),
+                    m1_floor_loaded_any=np.asarray(True),m1_floor_unloaded_any=np.asarray(False),
+                    m1_floor_invalid_any=np.asarray(False),m1_jlim_efc_max=np.float32(0.),
+                    m1_shadow_first_substep=np.int32(0),m1_shadow_first_reason=np.int32(0),
+                    m1_shadow_first_joint=np.int32(-1),m1_shadow_joint_substeps=np.int32(0),
+                    m1_shadow_task_substeps=np.int32(0),m1_shadow_joint_max_vec=np.zeros(23,np.float32),
+                    m1_witness=w))
+        f_tpl=make_tpl(0,.062,.090);s_tpl=make_tpl(4,.78,.95)
+        call_t=[0]
+        def step(st,a_raw):
+            t=call_t[0];call_t[0]+=1
+            ticks=st.info['m1_tick']+1;n=len(ticks)
+            w={k:np.array(v,copy=True) for k,v in st.info['m1_witness'].items()}
+            phys=np.zeros(n,bool);src=np.zeros(n,bool);sub=np.full(n,20,np.int32)
+            hj=np.zeros(n,bool);hp=np.zeros(n,bool);hg=np.zeros(n,bool);hs=np.zeros(n,bool)
+            hc=np.zeros(n,bool);hr=np.zeros(n,bool);ht=np.zeros(n,bool)
+            ms_g=np.ones(n,np.float32);ms_n=np.zeros(n,np.float32);ms_a=np.zeros(n,bool);ms_l=np.zeros(n,bool)
+            lg_g=np.ones(n,np.float32);g_di=np.full(n,8,np.int32)
+            sh_sub=np.zeros(n,np.int32);sh_rsn=np.zeros(n,np.int32);sh_jnt=np.full(n,-1,np.int32)
+            # Lane 0: survives all 8 controls with E+M dwell4 & shallow legal mapped self contact!
+            if t in (2,3,4,5):
+                w['root_height'][0]=.095;w['head'][0,1]=.145
+                ms_g[0]=-.0012;ms_n[0]=18.;ms_a[0]=True;ms_l[0]=True;lg_g[0]=-.005
+            # Lane 1: strict-joint shadow at t=0, then pen+self co-occurrence abort at t=2!
+            if t==0:sh_sub[1]=5;sh_rsn[1]=1;sh_jnt[1]=14
+            if t==2:
+                phys[1]=True;hp[1]=True;hs[1]=True;sub[1]=11;w['ground_gap'][1]=-.0034;ms_g[1]=-.0036;g_di[1]=8
+            done=(phys|src).astype(np.float32)
+            d=Data(st.data.qpos.copy(),np.full_like(st.data.qvel,.1),st.data.ctrl,st.data.time+.02)
+            return State(d,st.obs,np.full(n,.1,np.float32),done,
+                {**st.info,'steps':ticks.astype(np.float32),'m1_tick':ticks,'m1_substeps':sub,
+                 'm1_physical_fault':phys,'m1_source_fault':src,'truncation':np.zeros(n,np.float32),
+                 'm1_clipped':np.clip(a_raw,-10.,10.),'m1_last_torque':np.full((n,23),3.,np.float32),
+                 'm1_raw_reward':dict(dof_pos_limits=np.zeros(n,np.float32)),
+                 'm1_weighted_reward':dict(dof_pos_limits=np.zeros(n,np.float32)),
+                 'm1_work_signed':np.full((n,23),.01,np.float32),'m1_work_pos':np.full((n,23),.01,np.float32),
+                 'm1_work_abs':np.full((n,23),.01,np.float32),
+                 'm1_tech_fault':ht,'m1_hard_joint_fault':hj,'m1_hard_pen_fault':hp,'m1_hard_guard_fault':hg,
+                 'm1_hard_self_fault':hs,'m1_hard_chatter_fault':hc,'m1_hard_severe_root_fault':hr,
+                 'm1_mapped_self_gap':ms_g,'m1_mapped_self_normal_max':ms_n,
+                 'm1_mapped_self_active':ms_a,'m1_mapped_self_loaded':ms_l,
+                 'm1_legacy_guard_shadow_gap':lg_g,'m1_ground_deepest_idx':g_di,
+                 'm1_floor_loaded_any':np.ones(n,bool),'m1_floor_unloaded_any':np.zeros(n,bool),
+                 'm1_floor_invalid_any':np.zeros(n,bool),'m1_jlim_efc_max':np.full(n,9.5,np.float32),
+                 'm1_shadow_first_substep':sh_sub,'m1_shadow_first_reason':sh_rsn,'m1_shadow_first_joint':sh_jnt,
+                 'm1_shadow_joint_substeps':np.zeros(n,np.int32),'m1_shadow_task_substeps':np.zeros(n,np.int32),
+                 'm1_shadow_joint_max_vec':np.zeros((n,23),np.float32),'m1_witness':w})
+        def fake_rma(jx,jp,p,o,uh):
+            n=len(o)
+            return np.zeros((n,23),np.float32),np.zeros(n,np.float32),np.zeros((n,20),np.float32),np.zeros((n,20),np.float32)
+        with mock.patch.object(b.rt,'humanup_m1_rma_apply_flag',side_effect=fake_rma):
+            out=b.rt.humanup_m1_stage1_env_map_probe(
+                jax,np,SimpleNamespace(step=step),f_tpl,s_tpl,lim,gates,params,nm,nv,j_abort,
+                n_fallen=6,n_standing=2,horizon=8,chunk_len=4,seed=1,joints=joints,stage1_hf_map=True)
+        self.assertEqual(out['mode'],'CANDIDATE_B_ONLY_STAGE1_HARD_FAULT_MAPPING')
+        self.assertFalse(out['technical_fault'])
+        f=out['strata']['fallen'];f1=f['first_episode']
+        # Legacy strict MUST be UNKNOWN (never fake strict PASS when legacy guard pairs are omitted!)
+        self.assertEqual(f1['milestones_source_learning_valid']['E_dwell3_lanes'],1)
+        self.assertEqual(f1['milestones_legacy_strict_valid']['status'],'UNKNOWN_LEGACY_GUARD_PAIR_REMOVED')
+        self.assertEqual(f1['milestones_legacy_strict_valid']['E_dwell3_lanes'],0)
+        # Co-occurrence & strict-joint cross-tab & survival curve verified
+        self.assertEqual(f1['hard_reason_cooccurrence']['pen_and_self'],1)
+        self.assertEqual(f1['hard_reason_cooccurrence']['multi_hard_overlap'],1)
+        self.assertEqual(f1['strict_joint_first_trigger_crosstab']['trigger_lanes'],1)
+        self.assertEqual(f1['strict_joint_first_trigger_crosstab']['final_pen'],1)
+        self.assertEqual(f1['strict_joint_first_trigger_crosstab']['final_self'],1)
+        self.assertEqual(f1['nf_survival_curve']['ge_5']['lanes'],5)
+        self.assertGreater(f['hard_fault_mapping_diagnostics']['mapped_self_loaded_controls'],0)
+        self.assertGreater(f['hard_fault_mapping_diagnostics']['legacy_guard_shadow_neg_controls'],0)
+        wtags={row['lane_id']:row['tags'] for row in out['witness_traces_index']}
+        self.assertIn('fallen_first_hard_self_witness',wtags[1])
 
 
 if __name__=='__main__':unittest.main()

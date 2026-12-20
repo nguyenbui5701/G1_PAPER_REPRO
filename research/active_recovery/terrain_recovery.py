@@ -360,7 +360,7 @@ def redesign_hip_roll_model(mujoco,m,gain):
 
 CP3_PD_SHA='740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643'
 
-def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None,r3_hip_geometry=None,m1_spec=None):
+def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None,r3_hip_geometry=None,m1_spec=None,m1_stage1_hf_map=False):
     """Compile an isolated derived model; never mutate original assets/model.
 
     Existing explicit pair semantics, body/joint/actuator/sensor ABI and
@@ -531,7 +531,8 @@ def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None,
             mujoco,m,tree,raw,assets,r3_hip_geometry,invariant)
     if m1_spec is not None:
         need(not to_mjx and cp3_pd is not None and r3_hip_geometry is None,'M1_ISOLATED_CP3')
-        m,env._humanup_m1_receipt=humanup_m1_compile_teacher(mujoco,m,tree,raw,assets,m1_spec)
+        m,env._humanup_m1_receipt=humanup_m1_compile_teacher(
+            mujoco,m,tree,raw,assets,m1_spec,stage1_hf_map=bool(m1_stage1_hf_map))
     env._mj_model=m
     if to_mjx:
         env._mjx_model=mjx.put_model(m)
@@ -542,7 +543,250 @@ def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None,
 
 
 
-def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps):
+HUMANUP_M1_STAGE1_HF_BASE_SOLREF=(.02,1.)
+HUMANUP_M1_STAGE1_HF_FLOOR_SOLREF=(.01,1.)
+HUMANUP_M1_STAGE1_HF_JOINT_SOLREF=(.01,1.)
+HUMANUP_M1_STAGE1_HF_MAPPED_SELF_SPEC=(
+    ('left_foot_right_foot',('left_foot','right_foot'),('left_ankle_roll_link','right_ankle_roll_link'),
+     (('m1_left_ankle_roll_link_0','m1_right_ankle_roll_link_0'),
+      ('m1_left_ankle_roll_link_0','m1_right_ankle_roll_link_1'),
+      ('m1_left_ankle_roll_link_1','m1_right_ankle_roll_link_0'),
+      ('m1_left_ankle_roll_link_1','m1_right_ankle_roll_link_1'))),
+    ('left_foot_right_shin',('left_foot','right_shin'),('left_ankle_roll_link','right_knee_link'),
+     (('m1_left_ankle_roll_link_0','m1_right_knee_link_0'),
+      ('m1_left_ankle_roll_link_1','m1_right_knee_link_0'))),
+    ('right_foot_left_shin',('right_foot','left_shin'),('right_ankle_roll_link','left_knee_link'),
+     (('m1_left_knee_link_0','m1_right_ankle_roll_link_0'),
+      ('m1_left_knee_link_0','m1_right_ankle_roll_link_1'))),
+)
+
+
+def humanup_m1_verify_guard_self_coverage(primitives,self_pairs,legacy_geom_info=None):
+    """Exhaustively prove whether all 3 legacy CP3 foot/shin guard pairs are covered by
+    active source-inspired cross-side capsule self-collision pairs (2x2 foot-foot +
+    2x1 left-foot/right-shin + 1x2 left-shin/right-foot = 8 pairs).
+    Fail-closed: returns coverage_ok=False if any expected pair or body mapping is missing.
+    """
+    prim_by_name={p['name']:p for p in primitives}
+    self_idx={frozenset(sp):i for i,sp in enumerate(self_pairs)}
+    mapped_pair_names=[]
+    ledger=[]
+    all_ok=True
+    for role,leg_names,exp_bodies,exp_pairs in HUMANUP_M1_STAGE1_HF_MAPPED_SELF_SPEC:
+        matched=[]
+        missing=[]
+        for ga,gb in exp_pairs:
+            pa=prim_by_name.get(ga);pb=prim_by_name.get(gb)
+            idx=self_idx.get(frozenset((ga,gb)))
+            body_ok=(pa is not None and pb is not None and {pa['body'],pb['body']}==set(exp_bodies))
+            if idx is not None and body_ok:
+                matched.append(dict(self_pair_index=int(idx),geom1=ga,geom2=gb,
+                    body1=pa['body'],body2=pb['body'],physical_condim=3,physical_enabled=True))
+                mapped_pair_names.append([ga,gb])
+            else:
+                missing.append(dict(geom1=ga,geom2=gb,present_in_self_pairs=(idx is not None),body_ok=body_ok))
+                all_ok=False
+        leg_meta=(
+            {n:legacy_geom_info[n] for n in leg_names if n in legacy_geom_info}
+            if legacy_geom_info is not None else None)
+        ledger.append(dict(
+            legacy_role=role,legacy_pair=list(leg_names),expected_bodies=list(exp_bodies),
+            legacy_geom_info=leg_meta,expected_mapped_count=len(exp_pairs),
+            matched_mapped_count=len(matched),matched_self_pairs=matched,missing_self_pairs=missing,
+            coverage_complete=(len(missing)==0 and len(matched)==len(exp_pairs)),
+            stage1_hf_legacy_pair_omitted=(len(missing)==0 and len(matched)==len(exp_pairs)),
+            stage1_hf_task_fatal_semantics='retired legacy <0 boolean kill; physical condim=3 self-collision retained with conservative 3mm overlap cap + LF0 active/valid constraint check'))
+    # Verify exact deduplication: 8 distinct mapped pairs
+    if len({frozenset(p) for p in mapped_pair_names})!=8:
+        all_ok=False
+    return all_ok,mapped_pair_names,ledger
+
+
+def humanup_m1_analytic_capsule_plane_gap(xp,geom_xpos,geom_xmat,geom_size,floor_z):
+    """Exact signed vertical clearance between tilted capsule(s) and horizontal z=floor_z plane:
+    gap = center_z - floor_z - radius - half_length * |R[2, 2]|.
+    Works for single capsule (3,)/(3,3)/(2,) or batch (N,3)/(N,3,3)/(N,2+).
+    """
+    pos=xp.asarray(geom_xpos);mat=xp.asarray(geom_xmat);sz=xp.asarray(geom_size)
+    if mat.ndim==1:
+        axis_z=mat[8]
+        return pos[2]-floor_z-sz[0]-sz[1]*xp.abs(axis_z)
+    if mat.ndim==2 and mat.shape==(3,3):
+        axis_z=mat[2,2]
+        return pos[2]-floor_z-sz[0]-sz[1]*xp.abs(axis_z)
+    R=mat.reshape(-1,3,3)
+    return pos[:,2]-floor_z-sz[:,0]-sz[:,1]*xp.abs(R[:,2,2])
+
+
+def humanup_m1_reset_bank_gap_decision(slot_min_gaps,qpos,*,pen_gate_m=.003,target_pen_m=.002,max_z_shift_m=.010):
+    """LF0-inspired conditional minimal root-Z-only reset bank repair decision.
+    - If ALL slots already satisfy min_gap >= -pen_gate_m (-3mm): strict NO-OP, byte-identical qpos.
+    - If any slot violates min_gap < -pen_gate_m: apply smallest upward root-Z-only shift to reach
+      -target_pen_m (-2mm; 1mm margin inside 3mm gate). Fail closed if required shift > max_z_shift_m.
+    - Never modifies qpos[:, :2], orientation, joints, qvel, or ctrl; never intervenes mid-episode.
+    """
+    import numpy as np
+    gaps=np.asarray(slot_min_gaps,dtype=np.float64)
+    qp=np.asarray(qpos,dtype=np.float64).copy()
+    if gaps.ndim!=1 or qp.ndim!=2 or qp.shape[0]!=gaps.shape[0] or qp.shape[1]<7:
+        raise ValueError('M1_RESET_REPAIR_ABI')
+    if not (np.isfinite(gaps).all() and np.isfinite(qp).all()):
+        raise ValueError('M1_RESET_REPAIR_NONFINITE')
+    viol=gaps<-float(pen_gate_m)
+    if not bool(np.any(viol)):
+        return qp,dict(
+            correction_applied=False,status='VALID_NO_CORRECTION_NEEDED',
+            pen_gate_m=float(pen_gate_m),target_pen_m=float(target_pen_m),
+            max_z_shift_m=float(max_z_shift_m),
+            old_min_gap_m=[float(g) for g in gaps],new_expected_min_gap_m=[float(g) for g in gaps],
+            dz_per_slot_m=[0.0]*int(gaps.shape[0]),max_dz_m=0.0)
+    dz=np.where(viol,np.maximum(0.0,(-float(target_pen_m))-gaps),0.0)
+    if float(np.max(dz))>float(max_z_shift_m):
+        raise RuntimeError(f'M1_RESET_REPAIR_EXCESSIVE_SHIFT:{float(np.max(dz)):.6f}m>{float(max_z_shift_m):.6f}m')
+    qp[:,2]+=dz
+    return qp,dict(
+        correction_applied=True,status='MINIMAL_ROOT_Z_ONLY_APPLIED',
+        pen_gate_m=float(pen_gate_m),target_pen_m=float(target_pen_m),
+        max_z_shift_m=float(max_z_shift_m),
+        old_min_gap_m=[float(g) for g in gaps],
+        new_expected_min_gap_m=[float(g+d) for g,d in zip(gaps,dz)],
+        dz_per_slot_m=[float(d) for d in dz],max_dz_m=float(np.max(dz)))
+
+
+def humanup_m1_audit_and_repair_reset_bank(mj,model,bank,receipt,*,pen_gate_m=.003,target_pen_m=.002,max_z_shift_m=.010):
+    """Static CPU FK audit of authenticated 5-slot reset bank against compiled floor & 15 capsules
+    (0 dynamics steps). Applies conditional minimal root-Z-only repair ONLY if a slot violates
+    strict 3mm gate; otherwise preserves byte-identical bank (NO-OP) with provenance receipt.
+    """
+    import hashlib
+    import numpy as np
+    def bank_sha(b):
+        h=hashlib.sha256()
+        for k in ('qpos','qvel','ctrl'):
+            a=np.asarray(b[k],dtype=np.float64)
+            h.update(k.encode()+b':'+str(a.shape).encode()+a.tobytes())
+        return h.hexdigest()
+    parent_sha=bank_sha(bank)
+    ground=np.asarray(receipt['ground_ids'],dtype=np.int32)
+    floor=int(receipt['floor_id']);floor_z=float(model.geom_pos[floor,2])
+    gnames=[p['name'] for p in receipt['primitives']]
+    qp_in=np.asarray(bank['qpos'],dtype=np.float64)
+    qv_in=np.asarray(bank['qvel'],dtype=np.float64)
+    ct_in=np.asarray(bank['ctrl'],dtype=np.float64)
+    d=mj.MjData(model)
+    def eval_slots(qp):
+        slot_rows=[];mins=[]
+        for si in range(qp.shape[0]):
+            d.qpos[:]=qp[si];d.qvel[:]=qv_in[si];d.ctrl[:]=ct_in[si]
+            mj.mj_forward(model,d)
+            gaps=humanup_m1_analytic_capsule_plane_gap(
+                np,d.geom_xpos[ground],d.geom_xmat[ground],model.geom_size[ground],floor_z)
+            # Cross-check active floor contacts in d.contact
+            c_dists=[]
+            for ci in range(int(d.ncon)):
+                g1=int(d.contact[ci].geom1);g2=int(d.contact[ci].geom2)
+                if g1==floor or g2==floor:
+                    c_dists.append(float(d.contact[ci].dist))
+            mg=float(np.min(gaps));mi=int(np.argmin(gaps))
+            mins.append(mg)
+            slot_rows.append(dict(
+                slot=si,root_xyz=qp[si,:3].tolist(),
+                analytic_min_gap_m=mg,deepest_geom=gnames[mi],deepest_geom_id=int(ground[mi]),
+                analytic_gaps_m=[float(x) for x in gaps],
+                active_floor_contacts=len(c_dists),
+                active_floor_contact_min_dist_m=(min(c_dists) if c_dists else None)))
+        return mins,slot_rows
+    old_mins,old_rows=eval_slots(qp_in)
+    new_qp,dec=humanup_m1_reset_bank_gap_decision(
+        old_mins,qp_in,pen_gate_m=pen_gate_m,target_pen_m=target_pen_m,max_z_shift_m=max_z_shift_m)
+    if dec['correction_applied']:
+        out_bank={**bank,'qpos':new_qp.astype(bank['qpos'].dtype)}
+        new_mins,new_rows=eval_slots(new_qp)
+        if any(g<-float(target_pen_m)-1e-5 for g in new_mins):
+            raise RuntimeError('M1_RESET_REPAIR_POST_VERIFY_FAILED')
+        derived_sha=bank_sha(out_bank)
+    else:
+        out_bank=bank
+        new_mins,new_rows=old_mins,old_rows
+        derived_sha=parent_sha
+    report=dict(
+        **dec,
+        parent_bank_sha256=parent_sha,derived_bank_sha256=derived_sha,
+        byte_identical_to_parent=(not dec['correction_applied'] and derived_sha==parent_sha),
+        floor_id=floor,floor_z_m=floor_z,
+        pre_audit_slots=old_rows,post_audit_slots=new_rows)
+    return out_bank,report
+
+
+def humanup_m1_classify_contact_lf0(xp,dist,normal,rel_vn,valid,unknown_active,*,depth_eps=5e-4,force_eps=1e-6,sep_vn_eps=1e-3):
+    """LF0-R8 contact-classification taxonomy (pure NumPy/JAX):
+      0 = absent_or_separated (dist > 0 and normal <= force_eps, valid)
+      1 = loaded_active (valid, dist <= 0, normal > force_eps)
+      2 = proven_unloaded (valid, dist <= 0, 0 <= normal <= force_eps, shallow >= -depth_eps OR separating rel_vn > sep_vn_eps)
+      3 = invalid_or_unknown (unknown_active, ~valid, negative normal on active contact, or deep non-separating zero-force overlap)
+    Neither proven_unloaded nor negative residual is declared safe by itself.
+    """
+    active=dist<=0.
+    neg_force=active&(normal<-force_eps)
+    deep_unloaded=active&(dist<-depth_eps)&(normal<=force_eps)&(rel_vn<=sep_vn_eps)
+    invalid=unknown_active|(~valid)|neg_force|deep_unloaded
+    loaded=(~invalid)&active&(normal>force_eps)
+    unloaded=(~invalid)&active&(~loaded)
+    cls=xp.where(invalid,3,xp.where(loaded,1,xp.where(unloaded,2,0))).astype(xp.int32)
+    return dict(cls=cls,loaded=loaded,proven_unloaded=unloaded,invalid=invalid)
+
+
+def humanup_m1_legacy_guard_geom_shadow(xp,geom_xpos,geom_xmat,geom_size,guard_ids):
+    """Pure geometric shadow distance (ZERO physics injected) for the 3 omitted legacy CP3 guard pairs:
+      [0] left_foot (box) <-> right_foot (box): 15-axis SAT signed distance
+      [1] left_foot (box) <-> right_shin (capsule): analytical segment-to-OBB distance minus radius
+      [2] right_foot (box) <-> left_shin (capsule): analytical segment-to-OBB distance minus radius
+    Returns (min_gap, per_pair_gaps[3]). Diagnostic shadow ONLY; never certifies legacy active-contact PASS.
+    """
+    pos=xp.asarray(geom_xpos);Rall=xp.asarray(geom_xmat).reshape(-1,3,3);sz=xp.asarray(geom_size)
+    eps=xp.asarray(1e-8,pos.dtype)
+    def box_box_sat(i,j):
+        pi,pj=pos[i],pos[j];Ri,Rj=Rall[i],Rall[j];hi,hj=sz[i],sz[j]
+        d=pj-pi
+        # 6 face axes + 9 edge cross-product axes
+        faces=xp.concatenate([Ri.T,Rj.T],axis=0)  # (6, 3)
+        crosses=xp.stack([xp.cross(Ri[:,a],Rj[:,b]) for a in range(3) for b in range(3)],axis=0)  # (9, 3)
+        axes=xp.concatenate([faces,crosses],axis=0)  # (15, 3)
+        norms=xp.linalg.norm(axes,axis=-1)
+        valid_ax=norms>1e-5
+        u=axes/xp.maximum(norms[:,None],eps)
+        center_proj=xp.abs(u@d)
+        rad_i=xp.abs(u@Ri)@hi
+        rad_j=xp.abs(u@Rj)@hj
+        sep=center_proj-(rad_i+rad_j)
+        # Degenerate parallel cross-product axes ignored via -1e9 sentinel before max
+        return xp.max(xp.where(valid_ax,sep,xp.asarray(-1e9,pos.dtype)))
+    def box_capsule_dist(bi,ci):
+        pb,pc=pos[bi],pos[ci];Rb,Rc=Rall[bi],Rall[ci];hb=sz[bi];rc,hc=sz[ci,0],sz[ci,1]
+        # Capsule segment endpoints in box local frame: p0 + t*dir, t in [-hc, hc]
+        p0=Rb.T@(pc-pb);d_loc=Rb.T@Rc[:,2]
+        # Candidate t values: endpoints, midpoint, 9 uniform samples, and analytical face-plane intersections
+        t_grid=xp.linspace(-hc,hc,9)
+        safe_d=xp.where(xp.abs(d_loc)>1e-6,d_loc,xp.asarray(1.,pos.dtype))
+        t_pos=xp.clip((hb-p0)/safe_d,-hc,hc)
+        t_neg=xp.clip((-hb-p0)/safe_d,-hc,hc)
+        t_zero=xp.clip(-p0/safe_d,-hc,hc)
+        ts=xp.concatenate([t_grid,t_pos,t_neg,t_zero],axis=0)  # (18,)
+        pts=p0[None,:]+ts[:,None]*d_loc[None,:]  # (18, 3)
+        # Signed distance from each segment point to AABB [-hb, hb]
+        q=xp.abs(pts)-hb[None,:]
+        out_d=xp.linalg.norm(xp.maximum(q,0.),axis=-1)
+        in_d=xp.minimum(xp.max(q,axis=-1),0.)
+        sd=out_d+in_d-rc
+        return xp.min(sd)
+    g0=box_box_sat(guard_ids[0,0],guard_ids[0,1])
+    g1=box_capsule_dist(guard_ids[1,0],guard_ids[1,1])
+    g2=box_capsule_dist(guard_ids[2,0],guard_ids[2,1])
+    pair_gaps=xp.stack([g0,g1,g2])
+    return xp.min(pair_gaps),pair_gaps
+
+
+def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps,*,stage1_hf_map=False):
     """Isolated, authored source-geometry transfer on the CP3 skeleton.
 
     The input tree is a fresh, already CP3-authenticated in-memory tree.
@@ -550,6 +794,12 @@ def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps):
     target body. Retain the target skeleton/inertia and six real fixed wrists;
     no claim of exact PhysX import or identical waist pivots. The source
     capsule replacement is an explicit straight-cylinder-section convention.
+    When stage1_hf_map=True (isolated Stage I hard-fault mapping ONLY; default False
+    preserves 100% historical XML bytes & receipts):
+      (A) 15 floor capsule pairs get isolated solref="0.01 1" (preserving solimp/friction/margin/gap),
+      (B) 23 limited hinge joints get isolated solreflimit="0.01 1" (preserving range/solimplimit/caps),
+      (C) 3 redundant legacy CP3 guard pairs omitted ONLY after exhaustive 8/8 mapped cross-side
+          foot/shin source self-pair coverage proof (97 source self pairs unchanged).
     """
     import xml.etree.ElementTree as ET
     import numpy as np
@@ -614,6 +864,8 @@ def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps):
             nodes[0].set('range',fmt(limits[i]))
             nodes[0].set('actuatorfrcrange',fmt([-caps[i],caps[i]]))
             nodes[0].set('actuatorfrclimited','true')
+            if stage1_hf_map:
+                nodes[0].set('solreflimit',fmt(HUMANUP_M1_STAGE1_HF_JOINT_SOLREF))
         rows.append(dict(joint=name,source_parent=j['parent'],target_parent=parents[body],
                          local_translation_delta_m=translation,local_rotation_delta_rad=angle,
                          neutral_translation_delta_m=neutral,fixed=j['type']=='fixed'))
@@ -648,8 +900,11 @@ def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps):
             name='m1_'+body+'_'+str(i)
             ET.SubElement(bodies[body],'geom',name=name,type='capsule',pos=fmt(p),quat=fmt(quat(R)),
                 size=fmt([radius,half]),mass='0',contype='0',conaffinity='0',condim='3',group='3')
-            ET.SubElement(contact,'pair',name='m1_floor_'+name,geom1=name,geom2='floor',
+            pair_kw=dict(name='m1_floor_'+name,geom1=name,geom2='floor',
                 condim='3',friction='1 1',margin='0',gap='0')
+            if stage1_hf_map:
+                pair_kw['solref']=fmt(HUMANUP_M1_STAGE1_HF_FLOOR_SOLREF)
+            ET.SubElement(contact,'pair',**pair_kw)
             primitives.append(dict(name=name,body=body,radius_m=radius,cylinder_half_length_m=half,
                 target_local_pos=p.tolist(),target_local_quat=quat(R).tolist()))
     need(len(primitives)==15,'COLLISION_COUNT')
@@ -666,8 +921,13 @@ def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps):
                           condim='3',friction='1 1',margin='0',gap='0')
             self_pairs.append([a['name'],b['name']])
     guards=[['left_foot','right_foot'],['left_foot','right_shin'],['right_foot','left_shin']]
-    for i,(a,b) in enumerate(guards):
-        ET.SubElement(contact,'pair',name='m1_guard_'+str(i),geom1=a,geom2=b,condim='1',margin='0',gap='0')
+    guard_cov_ok=False;mapped_self_pairs=[];guard_ledger=[]
+    if stage1_hf_map:
+        guard_cov_ok,mapped_self_pairs,guard_ledger=humanup_m1_verify_guard_self_coverage(primitives,self_pairs)
+        need(guard_cov_ok,'HOLD_MAPPING_EVIDENCE_INCOMPLETE_GUARD_SELF_COVERAGE')
+    else:
+        for i,(a,b) in enumerate(guards):
+            ET.SubElement(contact,'pair',name='m1_guard_'+str(i),geom1=a,geom2=b,condim='1',margin='0',gap='0')
     # Source head URDF link origin is near pelvis. Record both link origin
     # and inertial center: actual Isaac fixed-link body-state ABI unavailable.
     # The inertial center is an explicitly selected teacher proxy because
@@ -688,13 +948,27 @@ def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps):
         head_choice='URDF head inertial COM proxy, link origin also measured; Isaac collapse/body-state semantics unverified',
         friction=1.,self_filter='explicit all named active primitive pairs except same link/direct parent',
         physical_wrist='remove six hinges/actuators; retain fixed inertial bodies at verified neutral local transforms',
-        removed_old_ground_pairs=True,guard_pairs_active=True)
+        removed_old_ground_pairs=True,guard_pairs_active=(not stage1_hf_map))
+    if stage1_hf_map:
+        receipt.update(
+            stage1_hf_map=True,
+            floor_pair_solref=list(HUMANUP_M1_STAGE1_HF_FLOOR_SOLREF),
+            joint_limit_solref=list(HUMANUP_M1_STAGE1_HF_JOINT_SOLREF),
+            self_pair_solref=list(HUMANUP_M1_STAGE1_HF_BASE_SOLREF),
+            legacy_guards_remapped=True,
+            guard_self_coverage_verified=guard_cov_ok,
+            mapped_self_pairs=mapped_self_pairs,
+            guard_mapping_ledger=guard_ledger)
     return ET.tostring(tree,encoding='utf-8'),ET.tostring(scene,encoding='utf-8'),receipt
 
 
-def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec):
+def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec,*,stage1_hf_map=False):
     """Compile new 23 motor derivative only after exact CP3 receipt.
     Never mutate base, source repository, or CP3 assets. No forward/step.
+    When stage1_hf_map=True (default False preserves 100% historical model/hashes):
+    verifies base jnt_solref == [0.02, 1.0] before applying isolated [0.01, 1.0] on
+    the 15 floor pairs and 23 limited hinges, and verifies 8/8 mapped cross-side
+    foot/shin self-pair coverage before omitting the 3 redundant legacy guard pairs.
     """
     import numpy as np
     import hashlib
@@ -714,7 +988,11 @@ def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec):
     need(np.all(limits[:,0]<limits[:,1]) and np.all(default>=limits[:,0]) and np.all(default<=limits[:,1]),'TARGET_BOUNDS')
     caps=np.array([rows[n]['proposed_isolated_cap_nm'] for n in HUMANUP_JOINTS])
     need(np.all(caps>0) and np.all(caps<=base.jnt_actfrcrange[ids,1]) and np.all(caps<=-base.jnt_actfrcrange[ids,0]),'CAPS')
-    robot,scene,receipt=humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps)
+    if stage1_hf_map:
+        # Mandatory pre-override baseline audit: refuse to overwrite specialized non-[0.02, 1.0] joint solref!
+        need(np.allclose(base.jnt_solref[ids],HUMANUP_M1_STAGE1_HF_BASE_SOLREF,atol=1e-9,rtol=0),
+             'UNEXPECTED_BASE_JNT_SOLREF')
+    robot,scene,receipt=humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps,stage1_hf_map=stage1_hf_map)
     new_assets=dict(assets);new_assets['g1_mjx_feetonly.xml']=robot
     m=mj.MjModel.from_xml_string(scene.decode(),assets=new_assets)
     # R1: source clock on isolated derivative only (CP3 stays 2 ms).
@@ -744,14 +1022,18 @@ def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec):
         need(np.array_equal(getattr(m,k)[6:],getattr(base,k)[base.jnt_dofadr[ids]]),'DOF_'+k)
     for k in ('gravity','cone','integrator','solver','iterations','ls_iterations','disableflags','enableflags'):
         need(np.array_equal(getattr(m.opt,k),getattr(base.opt,k)),'SOLVER_'+k)
-    need(m.opt.timestep==HUMANUP_M1_PHYSICS_DT and int(m.opt.cone)==0 and m.npair==15+len(receipt['self_pairs'])+3,'PAIR_COUNT')
+    expected_npair=15+len(receipt['self_pairs'])+(0 if stage1_hf_map else 3)
+    need(m.opt.timestep==HUMANUP_M1_PHYSICS_DT and int(m.opt.cone)==0 and m.npair==expected_npair,'PAIR_COUNT')
     need(np.all(m.geom_contype==0) and np.all(m.geom_conaffinity==0),'NO_IMPLICIT_CONTACT')
     ground=[m.geom(x['name']).id for x in receipt['primitives']]
     floor=m.geom('floor').id
     guards=[sorted([m.geom(a).id,m.geom(b).id]) for a,b in receipt['guard_pairs']]
-    # All three old negative-gap witnesses are explicitly in the new model.
     pairs={tuple(sorted([int(a),int(b)])):i for i,(a,b) in enumerate(zip(m.pair_geom1,m.pair_geom2))}
-    need(all(tuple(x) in pairs and m.pair_dim[pairs[tuple(x)]]==1 for x in guards),'GUARD_PAIRS')
+    if stage1_hf_map:
+        need(all(tuple(x) not in pairs for x in guards),'LEGACY_GUARD_PAIR_STILL_ACTIVE')
+    else:
+        # All three old negative-gap witnesses are explicitly in the new model.
+        need(all(tuple(x) in pairs and m.pair_dim[pairs[tuple(x)]]==1 for x in guards),'GUARD_PAIRS')
     need(all(tuple(sorted([floor,g])) in pairs and m.pair_dim[pairs[tuple(sorted([floor,g]))]]==3 and
              np.all(m.pair_friction[pairs[tuple(sorted([floor,g]))],:2]==1.) for g in ground),'GROUND_PAIRS')
     need(int(m.geom_type[floor])==int(mj.mjtGeom.mjGEOM_PLANE) and np.allclose(m.geom_quat[floor],[1,0,0,0]),'FLOOR_FRAME')
@@ -765,6 +1047,57 @@ def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec):
         pair=tuple(sorted([int(m.geom(a).id),int(m.geom(b).id)]))
         need(pair in pairs and m.pair_dim[pairs[pair]]==3 and np.all(m.pair_friction[pairs[pair],:2]==1.),'SELF_PAIR')
     need(np.all(m.pair_margin==0) and np.all(m.pair_gap==0),'PAIR_MARGIN')
+    if stage1_hf_map:
+        fl_pidx=[pairs[tuple(sorted([floor,g]))] for g in ground]
+        sl_pidx=[pairs[tuple(sorted([int(m.geom(a).id),int(m.geom(b).id)]))] for a,b in receipt['self_pairs']]
+        need(np.allclose(m.pair_solref[fl_pidx],HUMANUP_M1_STAGE1_HF_FLOOR_SOLREF,atol=1e-9,rtol=0),'FLOOR_SOLREF')
+        need(np.allclose(m.pair_solref[sl_pidx],HUMANUP_M1_STAGE1_HF_BASE_SOLREF,atol=1e-9,rtol=0),'SELF_SOLREF')
+        need(np.allclose(m.pair_solimp,[.9,.95,.001,.5,2.],atol=1e-9,rtol=0),'PAIR_SOLIMP')
+        need(np.allclose(m.jnt_solref[1:],HUMANUP_M1_STAGE1_HF_JOINT_SOLREF,atol=1e-9,rtol=0),'JNT_SOLREF')
+        need(np.array_equal(m.jnt_solimp[1:],base.jnt_solimp[ids]),'JNT_SOLIMP')
+        need(np.array_equal(m.jnt_margin[1:],base.jnt_margin[ids]),'JNT_MARGIN')
+        # Verify legacy foot=box, shin=capsule geom types for geometric shadow kernel
+        for fn in ('left_foot','right_foot'):
+            need(int(m.geom_type[m.geom(fn).id])==int(mj.mjtGeom.mjGEOM_BOX),'LEGACY_FOOT_TYPE')
+        for sn in ('left_shin','right_shin'):
+            need(int(m.geom_type[m.geom(sn).id])==int(mj.mjtGeom.mjGEOM_CAPSULE),'LEGACY_SHIN_TYPE')
+        legacy_geom_info={}
+        for gname in ('left_foot','right_foot','left_shin','right_shin'):
+            gid=int(m.geom(gname).id);bid=int(m.geom_bodyid[gid])
+            legacy_geom_info[gname]=dict(
+                geom_id=gid,body_id=bid,body_name=mj.mj_id2name(m,mj.mjtObj.mjOBJ_BODY,bid),
+                geom_type=int(m.geom_type[gid]),size=m.geom_size[gid].tolist(),
+                pos=m.geom_pos[gid].tolist(),quat=m.geom_quat[gid].tolist())
+        cov_ok,_,full_ledger=humanup_m1_verify_guard_self_coverage(
+            receipt['primitives'],receipt['self_pairs'],legacy_geom_info=legacy_geom_info)
+        need(cov_ok,'COMPILED_GUARD_COVERAGE')
+        mapped_self_ids=[sorted([int(m.geom(a).id),int(m.geom(b).id)]) for a,b in receipt['mapped_self_pairs']]
+        need(all(tuple(x) in pairs for x in mapped_self_ids),'COMPILED_MAPPED_SELF_IDS')
+        joint_audit_table=[]
+        for ji,jname in enumerate(names):
+            lo_j,hi_j=float(limits[ji,0]),float(limits[ji,1]);span_j=hi_j-lo_j;mid_j=.5*(lo_j+hi_j)
+            joint_audit_table.append(dict(
+                index=ji,joint=jname,urdf_range=[float(hard[ji,0]),float(hard[ji,1])],
+                compiled_range=[lo_j,hi_j],
+                soft_reward_bounds=[mid_j-.475*span_j,mid_j+.475*span_j],
+                target_bounds=[lo_j,hi_j],
+                hard_abort_rad=float(min(.020,.015*span_j)),
+                old_solreflimit=base.jnt_solref[ids[ji]].tolist(),
+                new_solreflimit=m.jnt_solref[1+ji].tolist(),
+                solimplimit=m.jnt_solimp[1+ji].tolist(),
+                axis=m.jnt_axis[1+ji].tolist(),limited=bool(m.jnt_limited[1+ji]),
+                cap_nm=float(caps[ji])))
+        receipt.update(
+            mapped_self_ids=mapped_self_ids,
+            legacy_guard_ordered_ids=[[int(m.geom(a).id),int(m.geom(b).id)] for a,b in receipt['guard_pairs']],
+            legacy_guard_geom_info=legacy_geom_info,
+            guard_mapping_ledger=full_ledger,
+            joint_audit_table=joint_audit_table,
+            solver_options=dict(
+                integrator=int(m.opt.integrator),solver=int(m.opt.solver),
+                iterations=int(m.opt.iterations),ls_iterations=int(m.opt.ls_iterations),
+                disableflags=int(m.opt.disableflags),enableflags=int(m.opt.enableflags),
+                refsafe_enabled=(not bool(int(m.opt.disableflags)&int(mj.mjtDisableBit.mjDSBL_REFSAFE)))))
 
     receipt.update(robot_sha256=hashlib.sha256(robot).hexdigest(),scene_sha256=hashlib.sha256(scene).hexdigest(),
         joints=names,limits=limits.tolist(),source_reward_limits=hard.tolist(),caps=caps.tolist(),
@@ -778,11 +1111,14 @@ def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec):
         pelvis_body=int(m.body('pelvis').id),model_arrays={},
         physics_clock=dict(cp3_dt=float(base.opt.timestep),sim_dt=float(m.opt.timestep),
             decimation=HUMANUP_M1_DECIMATION,control_dt=HUMANUP_M1_CONTROL_DT))
-    for key in ('qpos0','body_mass','body_inertia','body_pos','body_quat','jnt_range','jnt_axis','jnt_qposadr',
+    array_keys=('qpos0','body_mass','body_inertia','body_pos','body_quat','jnt_range','jnt_axis','jnt_qposadr',
                 'jnt_dofadr','actuator_gear','actuator_ctrlrange','actuator_forcerange','geom_pos','geom_quat',
                 'geom_size','geom_type','geom_bodyid','pair_geom1','pair_geom2','pair_dim','pair_friction',
                 'pair_margin','pair_gap','pair_solref','pair_solimp','actuator_trntype','actuator_gaintype',
-                'actuator_biastype','actuator_dyntype','site_pos','site_quat','site_bodyid','dof_armature','dof_damping','dof_frictionloss'):
+                'actuator_biastype','actuator_dyntype','site_pos','site_quat','site_bodyid','dof_armature','dof_damping','dof_frictionloss')
+    if stage1_hf_map:
+        array_keys=array_keys+('jnt_solref','jnt_solimp','jnt_limited','jnt_margin')
+    for key in array_keys:
         a=np.asarray(getattr(m,key));receipt['model_arrays'][key]=dict(shape=list(a.shape),dtype=str(a.dtype),
             sha256=hashlib.sha256(a.tobytes()).hexdigest())
     return m,receipt
