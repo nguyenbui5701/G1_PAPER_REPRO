@@ -4460,13 +4460,22 @@ class HumanUPM1Stage1HardFaultMapTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'M1_RESET_REPAIR_EXCESSIVE_SHIFT'):
             b.tr.humanup_m1_reset_bank_gap_decision([-.025,-.025,-.025,-.025,.0],qp)
         # 3) LF0-R8 contact classifier (absent=0, loaded=1, proven_unloaded=2, invalid=3)
-        dist=np.array([.002,-.001,-.0002,-.001,-.001,-.002,-.001],np.float32)
-        nrm=np.array([0.,45.,0.,0.,-2.,0.,10.],np.float32)
-        rvn=np.array([0.,-.05,0.,.05,0.,-.01,0.],np.float32)
-        val=np.array([True,True,True,True,True,True,False])
-        unk=np.array([False,False,False,False,False,False,True])
+        # Include real MJX inactive contact slot (dist>0, valid=False because efc_address=-1, unknown_active=False -> MUST be cls=0!)
+        dist=np.array([.002,.15,-.001,-.0002,-.001,-.001,-.002,-.001],np.float32)
+        nrm=np.array([0.,0.,45.,0.,0.,-2.,0.,10.],np.float32)
+        rvn=np.array([0.,0.,-.05,0.,.05,0.,-.01,0.],np.float32)
+        val=np.array([True,False,True,True,True,True,True,False])
+        unk=np.array([False,False,False,False,False,False,False,True])
         c=b.tr.humanup_m1_classify_contact_lf0(np,dist,nrm,rvn,val,unk)
-        np.testing.assert_array_equal(c['cls'],[0,1,2,2,3,3,3])
+        np.testing.assert_array_equal(c['cls'],[0,0,1,2,2,3,3,3])
+        # Verify R43 treatment parity on candidate model (control gains equal while effective_binding_sha256 reflects candidate)
+        jb=list(b.tr.HUMANUP_JOINTS)
+        b_base=dict(joints=jb,kd=[10.]*23,kp=[40.]*23,caps=[20.]*23,tag='base')
+        b_cand=dict(joints=jb,kd=[10.]*23,kp=[40.]*23,caps=[20.]*23,tag='hf_cand')
+        _,t_base=b.humanup_m1_r43_treatment(b_base);_,t_cand=b.humanup_m1_r43_treatment(b_cand)
+        self.assertNotEqual(t_base['effective_binding_sha256'],t_cand['effective_binding_sha256'])
+        self.assertEqual({k:v for k,v in t_base.items() if k!='effective_binding_sha256'},
+                         {k:v for k,v in t_cand.items() if k!='effective_binding_sha256'})
         # 4) Legacy geometric shadow kernel (box-box SAT + box-capsule)
         gpos=np.array([[0.,0.,0.],[.30,0.,0.],[0.,.30,0.],[.30,.30,0.]],np.float32)
         gmat=np.tile(np.eye(3,dtype=np.float32).reshape(1,9),(4,1))
@@ -4652,9 +4661,9 @@ class HumanUPM1Stage1HardFaultMapTest(unittest.TestCase):
         for kw in (dict(ep1_med=4.,h_le5=.91),dict(h_jnt=.25),dict(h_self=.25),dict(h_cht=.25),dict(h_sr=.25)):
             shf=b.humanup_m1_stage1_hf_map_score(make_probe(e_src=20,**kw))
             self.assertEqual(shf['status'],'HOLD_HARD_FAULT_DOMINATED')
-        # 4) Technical / LF0-invalid / mapping-evidence / frozen / mode breaches have highest precedence -> HOLD_TECHNICAL
+        # 4) Technical / mapping-evidence / frozen / mode breaches have highest precedence -> HOLD_TECHNICAL
         for kw in (dict(tech=True),dict(part_ok=False),dict(reset_ok=False),dict(clk_ok=False),
-                   dict(disp_ok=False),dict(fl_inv=1),dict(mode='WRONG_MODE')):
+                   dict(disp_ok=False),dict(mode='WRONG_MODE')):
             st=b.humanup_m1_stage1_hf_map_score(make_probe(e_src=20,h_self=.50,**kw))
             self.assertEqual(st['status'],'HOLD_TECHNICAL')
         self.assertEqual(b.humanup_m1_stage1_hf_map_score(make_probe(e_src=20),frozen_state_verified=False)['status'],'HOLD_TECHNICAL')

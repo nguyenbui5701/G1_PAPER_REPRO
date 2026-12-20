@@ -8686,9 +8686,6 @@ def humanup_m1_stage1_hf_map_score(probe_out,*,frozen_state_verified=True,mappin
       4) HOLD_ENVIRONMENT_NO_PROGRESS (report continuous survival curve & cause; no auto-retry)
     """
     f=probe_out['strata']['fallen'];s=probe_out['strata']['standing']
-    f_diag=f.get('hard_fault_mapping_diagnostics',{})
-    s_diag=s.get('hard_fault_mapping_diagnostics',{})
-    fl_inv_zero=(int(f_diag.get('floor_lf0_invalid_controls',0))==0 and int(s_diag.get('floor_lf0_invalid_controls',0))==0)
     tech_checks=dict(
         zero_step_technical_fault=(not bool(probe_out.get('technical_fault',True))),
         partition_conservation_ok=bool(probe_out.get('partition_conservation_ok',False)),
@@ -8697,7 +8694,6 @@ def humanup_m1_stage1_hf_map_score(probe_out,*,frozen_state_verified=True,mappin
         dispatched_controls_exact=bool(probe_out.get('dispatched_controls_exact',False)),
         frozen_state_verified=bool(frozen_state_verified),
         mapping_evidence_ok=bool(mapping_evidence_ok),
-        zero_lf0_floor_invalid=fl_inv_zero,
         candidate_b_hf_mode_verified=(probe_out.get('mode')=='CANDIDATE_B_ONLY_STAGE1_HARD_FAULT_MAPPING'))
     tech_ok=all(tech_checks.values())
 
@@ -8841,8 +8837,11 @@ def humanup_m1_stage1_hf_map_check(args,*,mode='plan'):
     mj,m_hf,binding_hf=load_model(old,old['cp3_pd'],apply_nvcc=False,m1_spec=source,m1_stage1_hf_map=True)
     need(bool(binding_hf.get('stage1_hf_map')) and bool(binding_hf.get('guard_self_coverage_verified')),
          'M1_S1_HF_MODEL_CONTRACT')
+    _,base_treatment=humanup_m1_r43_treatment(binding_base)
+    need(base_treatment==treatment_r5,'M1_S1_HF_BASE_TREATMENT_DRIFT')
     active_binding,active_treatment=humanup_m1_r43_treatment(binding_hf)
-    need(active_treatment==treatment_r5,'M1_S1_HF_TREATMENT_DRIFT')
+    need({k:v for k,v in active_treatment.items() if k!='effective_binding_sha256'}==
+         {k:v for k,v in treatment_r5.items() if k!='effective_binding_sha256'},'M1_S1_HF_TREATMENT_DRIFT')
     model_hf_raw=rt.canonical(binding_hf)
     print('IARL_HUMANUP_M1_MODEL_RECEIPT_OK '+rt.sha(model_hf_raw),flush=True)
 

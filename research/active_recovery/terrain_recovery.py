@@ -720,16 +720,16 @@ def humanup_m1_audit_and_repair_reset_bank(mj,model,bank,receipt,*,pen_gate_m=.0
 
 def humanup_m1_classify_contact_lf0(xp,dist,normal,rel_vn,valid,unknown_active,*,depth_eps=5e-4,force_eps=1e-6,sep_vn_eps=1e-3):
     """LF0-R8 contact-classification taxonomy (pure NumPy/JAX):
-      0 = absent_or_separated (dist > 0 and normal <= force_eps, valid)
+      0 = absent_or_separated (dist > 0 and not unknown_active; MJX inactive slots have efc_address=-1 -> valid=False)
       1 = loaded_active (valid, dist <= 0, normal > force_eps)
       2 = proven_unloaded (valid, dist <= 0, 0 <= normal <= force_eps, shallow >= -depth_eps OR separating rel_vn > sep_vn_eps)
-      3 = invalid_or_unknown (unknown_active, ~valid, negative normal on active contact, or deep non-separating zero-force overlap)
+      3 = invalid_or_unknown (unknown_active, active & ~valid, negative normal on active contact, or deep non-separating zero-force overlap)
     Neither proven_unloaded nor negative residual is declared safe by itself.
     """
     active=dist<=0.
     neg_force=active&(normal<-force_eps)
     deep_unloaded=active&(dist<-depth_eps)&(normal<=force_eps)&(rel_vn<=sep_vn_eps)
-    invalid=unknown_active|(~valid)|neg_force|deep_unloaded
+    invalid=unknown_active|(active&(~valid))|neg_force|deep_unloaded
     loaded=(~invalid)&active&(normal>force_eps)
     unloaded=(~invalid)&active&(~loaded)
     cls=xp.where(invalid,3,xp.where(loaded,1,xp.where(unloaded,2,0))).astype(xp.int32)
