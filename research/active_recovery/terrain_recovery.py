@@ -360,7 +360,7 @@ def redesign_hip_roll_model(mujoco,m,gain):
 
 CP3_PD_SHA='740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643'
 
-def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None,r3_hip_geometry=None,m1_spec=None,m1_stage1_hf_map=False):
+def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None,r3_hip_geometry=None,m1_spec=None,m1_stage1_hf_map=False,m1_stage1_hf_profile=None):
     """Compile an isolated derived model; never mutate original assets/model.
 
     Existing explicit pair semantics, body/joint/actuator/sensor ABI and
@@ -532,7 +532,8 @@ def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None,
     if m1_spec is not None:
         need(not to_mjx and cp3_pd is not None and r3_hip_geometry is None,'M1_ISOLATED_CP3')
         m,env._humanup_m1_receipt=humanup_m1_compile_teacher(
-            mujoco,m,tree,raw,assets,m1_spec,stage1_hf_map=bool(m1_stage1_hf_map))
+            mujoco,m,tree,raw,assets,m1_spec,stage1_hf_map=bool(m1_stage1_hf_map),
+            stage1_hf_profile=m1_stage1_hf_profile)
     env._mj_model=m
     if to_mjx:
         env._mjx_model=mjx.put_model(m)
@@ -546,6 +547,55 @@ def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None,
 HUMANUP_M1_STAGE1_HF_BASE_SOLREF=(.02,1.)
 HUMANUP_M1_STAGE1_HF_FLOOR_SOLREF=(.01,1.)
 HUMANUP_M1_STAGE1_HF_JOINT_SOLREF=(.01,1.)
+# HF3 isolated Stage I dynamic contact & waist-limit response profiles (explicit whitelist ONLY).
+# Default stage1_hf_profile=None or 'hf2_base' preserves 100% byte-identical HF2 XML & model hashes.
+HUMANUP_M1_STAGE1_HF3_FOOT_PRIMS=(
+    'm1_left_ankle_roll_link_0','m1_left_ankle_roll_link_1',
+    'm1_right_ankle_roll_link_0','m1_right_ankle_roll_link_1')
+HUMANUP_M1_STAGE1_HF3_WAIST_JOINT='waist_pitch_joint'
+HUMANUP_M1_STAGE1_HF3_PROFILES={
+    'hf2_base':dict(
+        foot_floor_solref=(.01,1.),other_floor_solref=(.01,1.),
+        waist_pitch_solreflimit=(.01,1.),waist_pitch_margin_rad=0.,
+        sim_dt=.001,decimation=20,
+        conditional=False,description='HF2 baseline unchanged (foot/other floor 10ms, waist 10ms margin 0)'),
+    'hf3_foot_only':dict(
+        foot_floor_solref=(.004,1.),other_floor_solref=(.01,1.),
+        waist_pitch_solreflimit=(.01,1.),waist_pitch_margin_rad=0.,
+        sim_dt=.001,decimation=20,
+        conditional=False,description='P0 foot-only: 4 explicit foot-floor pairs 10ms->4ms (dampratio 1); torso/other floor & joints unchanged'),
+    'hf3_waist_only':dict(
+        foot_floor_solref=(.01,1.),other_floor_solref=(.01,1.),
+        waist_pitch_solreflimit=(.005,1.),waist_pitch_margin_rad=.015,
+        sim_dt=.001,decimation=20,
+        conditional=False,description='P1 waist-only: waist_pitch_joint margin 0->0.015rad & solreflimit 10ms->5ms (dampratio 1); ranges/PD/caps/other joints/floor unchanged'),
+    'hf3_combined':dict(
+        foot_floor_solref=(.004,1.),other_floor_solref=(.01,1.),
+        waist_pitch_solreflimit=(.005,1.),waist_pitch_margin_rad=.015,
+        sim_dt=.001,decimation=20,
+        conditional=False,description='P0+P1 combined: 4 foot-floor pairs 4ms + waist_pitch margin 0.015rad & 5ms'),
+    'hf3_foot_dt05':dict(
+        foot_floor_solref=(.004,1.),other_floor_solref=(.01,1.),
+        waist_pitch_solreflimit=(.01,1.),waist_pitch_margin_rad=0.,
+        sim_dt=.0005,decimation=40,
+        conditional=True,description='CONDITIONAL diagnostic only: hf3_foot_only at sim_dt=0.5ms, decimation=40 (control_dt=20ms preserved)'),
+    'hf3_waist_m020':dict(
+        foot_floor_solref=(.01,1.),other_floor_solref=(.01,1.),
+        waist_pitch_solreflimit=(.005,1.),waist_pitch_margin_rad=.020,
+        sim_dt=.001,decimation=20,
+        conditional=True,description='CONDITIONAL diagnostic only: waist_pitch margin 0.020rad & solreflimit 5ms'),
+}
+
+
+def humanup_m1_resolve_hf_profile(stage1_hf_map,stage1_hf_profile=None):
+    """Fail-closed whitelist resolver for isolated Stage I HF3 contact/joint-limit profiles."""
+    if stage1_hf_profile is None:
+        return None,None
+    if not stage1_hf_map:
+        raise RuntimeError('M1_XML_HF_PROFILE_REQUIRES_STAGE1_HF_MAP')
+    if stage1_hf_profile not in HUMANUP_M1_STAGE1_HF3_PROFILES:
+        raise RuntimeError('M1_XML_UNKNOWN_HF_PROFILE:'+str(stage1_hf_profile))
+    return str(stage1_hf_profile),dict(HUMANUP_M1_STAGE1_HF3_PROFILES[stage1_hf_profile])
 HUMANUP_M1_STAGE1_HF_MAPPED_SELF_SPEC=(
     ('left_foot_right_foot',('left_foot','right_foot'),('left_ankle_roll_link','right_ankle_roll_link'),
      (('m1_left_ankle_roll_link_0','m1_right_ankle_roll_link_0'),
@@ -875,7 +925,7 @@ def humanup_m1_legacy_guard_geom_shadow(xp,geom_xpos,geom_xmat,geom_size,guard_i
     return xp.min(pair_gaps),pair_gaps
 
 
-def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps,*,stage1_hf_map=False):
+def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps,*,stage1_hf_map=False,stage1_hf_profile=None):
     """Isolated, authored source-geometry transfer on the CP3 skeleton.
 
     The input tree is a fresh, already CP3-authenticated in-memory tree.
@@ -889,12 +939,20 @@ def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps,*,stage1_hf_map=False
       (B) 23 limited hinge joints get isolated solreflimit="0.01 1" (preserving range/solimplimit/caps),
       (C) 3 redundant legacy CP3 guard pairs omitted ONLY after exhaustive 8/8 mapped cross-side
           foot/shin source self-pair coverage proof (97 source self pairs unchanged).
+    When stage1_hf_profile is set (requires stage1_hf_map=True; whitelisted in
+    HUMANUP_M1_STAGE1_HF3_PROFILES; 'hf2_base'/None preserves 100% byte-identical HF2 XML):
+      - 'hf3_foot_only': ONLY the 4 explicit foot-floor capsule pairs get solref="0.004 1".
+      - 'hf3_waist_only': ONLY waist_pitch_joint gets margin="0.015" & solreflimit="0.005 1".
+      - 'hf3_combined': exact union of foot-only + waist-only.
     """
     import xml.etree.ElementTree as ET
     import numpy as np
     from scipy.spatial.transform import Rotation
     def need(ok,label):
         if not bool(ok):raise RuntimeError('M1_XML_'+label)
+    prof_name,prof=humanup_m1_resolve_hf_profile(stage1_hf_map,stage1_hf_profile)
+    hf3_active=(prof is not None and prof_name!='hf2_base')
+    foot_set=set(HUMANUP_M1_STAGE1_HF3_FOOT_PRIMS)
     def fmt(x):return ' '.join(format(float(v),'.17g') for v in np.ravel(x))
     def vec(attrs,key,default):return np.array(list(map(float,attrs.get(key,default).split())))
     def rot(attrs):
@@ -954,7 +1012,12 @@ def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps,*,stage1_hf_map=False
             nodes[0].set('actuatorfrcrange',fmt([-caps[i],caps[i]]))
             nodes[0].set('actuatorfrclimited','true')
             if stage1_hf_map:
-                nodes[0].set('solreflimit',fmt(HUMANUP_M1_STAGE1_HF_JOINT_SOLREF))
+                if hf3_active and name==HUMANUP_M1_STAGE1_HF3_WAIST_JOINT:
+                    nodes[0].set('solreflimit',fmt(prof['waist_pitch_solreflimit']))
+                    if float(prof['waist_pitch_margin_rad'])>0.:
+                        nodes[0].set('margin',fmt([prof['waist_pitch_margin_rad']]))
+                else:
+                    nodes[0].set('solreflimit',fmt(HUMANUP_M1_STAGE1_HF_JOINT_SOLREF))
         rows.append(dict(joint=name,source_parent=j['parent'],target_parent=parents[body],
                          local_translation_delta_m=translation,local_rotation_delta_rad=angle,
                          neutral_translation_delta_m=neutral,fixed=j['type']=='fixed'))
@@ -992,7 +1055,10 @@ def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps,*,stage1_hf_map=False
             pair_kw=dict(name='m1_floor_'+name,geom1=name,geom2='floor',
                 condim='3',friction='1 1',margin='0',gap='0')
             if stage1_hf_map:
-                pair_kw['solref']=fmt(HUMANUP_M1_STAGE1_HF_FLOOR_SOLREF)
+                if hf3_active and name in foot_set:
+                    pair_kw['solref']=fmt(prof['foot_floor_solref'])
+                else:
+                    pair_kw['solref']=fmt(HUMANUP_M1_STAGE1_HF_FLOOR_SOLREF)
             ET.SubElement(contact,'pair',**pair_kw)
             primitives.append(dict(name=name,body=body,radius_m=radius,cylinder_half_length_m=half,
                 target_local_pos=p.tolist(),target_local_quat=quat(R).tolist()))
@@ -1048,21 +1114,41 @@ def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps,*,stage1_hf_map=False
             guard_self_coverage_verified=guard_cov_ok,
             mapped_self_pairs=mapped_self_pairs,
             guard_mapping_ledger=guard_ledger)
+        if hf3_active:
+            foot_pairs_found=['m1_floor_'+p['name'] for p in primitives if p['name'] in foot_set]
+            need(len(foot_pairs_found)==4,'HF3_FOOT_PAIR_COUNT')
+            receipt.update(
+                stage1_hf_profile=prof_name,
+                hf3_profile_spec=prof,
+                foot_floor_pair_names=foot_pairs_found,
+                foot_floor_solref=list(prof['foot_floor_solref']),
+                other_floor_solref=list(prof['other_floor_solref']),
+                waist_pitch_joint_name=HUMANUP_M1_STAGE1_HF3_WAIST_JOINT,
+                waist_pitch_solreflimit=list(prof['waist_pitch_solreflimit']),
+                waist_pitch_margin_rad=float(prof['waist_pitch_margin_rad']))
     return ET.tostring(tree,encoding='utf-8'),ET.tostring(scene,encoding='utf-8'),receipt
 
 
-def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec,*,stage1_hf_map=False):
+def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec,*,stage1_hf_map=False,stage1_hf_profile=None):
     """Compile new 23 motor derivative only after exact CP3 receipt.
     Never mutate base, source repository, or CP3 assets. No forward/step.
     When stage1_hf_map=True (default False preserves 100% historical model/hashes):
     verifies base jnt_solref == [0.02, 1.0] before applying isolated [0.01, 1.0] on
     the 15 floor pairs and 23 limited hinges, and verifies 8/8 mapped cross-side
     foot/shin self-pair coverage before omitting the 3 redundant legacy guard pairs.
+    When stage1_hf_profile is set (whitelisted in HUMANUP_M1_STAGE1_HF3_PROFILES):
+    verifies compiled pair_solref for the 4 explicit foot-floor pairs vs 11 other floor pairs
+    vs 97 self pairs, and compiled jnt_solref/jnt_margin for waist_pitch_joint vs other 22 hinges.
     """
     import numpy as np
     import hashlib
     def need(ok,label):
         if not bool(ok):raise RuntimeError('M1_MODEL_'+label)
+    prof_name,prof=humanup_m1_resolve_hf_profile(stage1_hf_map,stage1_hf_profile)
+    hf3_active=(prof is not None and prof_name!='hf2_base')
+    sim_dt=float(prof['sim_dt']) if hf3_active else float(HUMANUP_M1_PHYSICS_DT)
+    decim=int(prof['decimation']) if hf3_active else int(HUMANUP_M1_DECIMATION)
+    need(abs(sim_dt*decim-HUMANUP_M1_CONTROL_DT)<1e-12,'HF3_CLOCK_PRODUCT')
     source=spec['source_mechanical'];rows={r['name']:r for r in spec['mechanical_comparison']['joints']}
     ids=np.array([base.joint(n).id for n in HUMANUP_JOINTS])
     orig_a=np.array([int(np.flatnonzero(base.actuator_trnid[:,0]==i)[0]) for i in ids])
@@ -1078,15 +1164,18 @@ def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec,*,stage1_hf_ma
     caps=np.array([rows[n]['proposed_isolated_cap_nm'] for n in HUMANUP_JOINTS])
     need(np.all(caps>0) and np.all(caps<=base.jnt_actfrcrange[ids,1]) and np.all(caps<=-base.jnt_actfrcrange[ids,0]),'CAPS')
     if stage1_hf_map:
-        # Mandatory pre-override baseline audit: refuse to overwrite specialized non-[0.02, 1.0] joint solref!
+        # Mandatory pre-override baseline audit: refuse to overwrite specialized non-[0.02, 1.0] joint solref or nonzero margin!
         need(np.allclose(base.jnt_solref[ids],HUMANUP_M1_STAGE1_HF_BASE_SOLREF,atol=1e-9,rtol=0),
              'UNEXPECTED_BASE_JNT_SOLREF')
-    robot,scene,receipt=humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps,stage1_hf_map=stage1_hf_map)
+        if hf3_active:
+            need(np.allclose(base.jnt_margin[ids],0.,atol=1e-12,rtol=0),'UNEXPECTED_BASE_JNT_MARGIN')
+    robot,scene,receipt=humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps,
+        stage1_hf_map=stage1_hf_map,stage1_hf_profile=stage1_hf_profile)
     new_assets=dict(assets);new_assets['g1_mjx_feetonly.xml']=robot
     m=mj.MjModel.from_xml_string(scene.decode(),assets=new_assets)
     # R1: source clock on isolated derivative only (CP3 stays 2 ms).
     need(base.opt.timestep==.002,'CP3_CLOCK')
-    m.opt.timestep=HUMANUP_M1_PHYSICS_DT
+    m.opt.timestep=sim_dt
     need((m.nq,m.nv,m.nu,m.njnt)==(30,29,23,24) and m.nbody==base.nbody,'23_DOF')
     names=[mj.mj_id2name(m,mj.mjtObj.mjOBJ_JOINT,int(j)) for j in m.actuator_trnid[:,0]]
     need(tuple(names)==HUMANUP_JOINTS and np.array_equal(m.actuator_trnid[:,0],np.arange(1,24)) and
@@ -1112,7 +1201,7 @@ def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec,*,stage1_hf_ma
     for k in ('gravity','cone','integrator','solver','iterations','ls_iterations','disableflags','enableflags'):
         need(np.array_equal(getattr(m.opt,k),getattr(base.opt,k)),'SOLVER_'+k)
     expected_npair=15+len(receipt['self_pairs'])+(0 if stage1_hf_map else 3)
-    need(m.opt.timestep==HUMANUP_M1_PHYSICS_DT and int(m.opt.cone)==0 and m.npair==expected_npair,'PAIR_COUNT')
+    need(m.opt.timestep==sim_dt and int(m.opt.cone)==0 and m.npair==expected_npair,'PAIR_COUNT')
     need(np.all(m.geom_contype==0) and np.all(m.geom_conaffinity==0),'NO_IMPLICIT_CONTACT')
     ground=[m.geom(x['name']).id for x in receipt['primitives']]
     floor=m.geom('floor').id
@@ -1139,12 +1228,28 @@ def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec,*,stage1_hf_ma
     if stage1_hf_map:
         fl_pidx=[pairs[tuple(sorted([floor,g]))] for g in ground]
         sl_pidx=[pairs[tuple(sorted([int(m.geom(a).id),int(m.geom(b).id)]))] for a,b in receipt['self_pairs']]
-        need(np.allclose(m.pair_solref[fl_pidx],HUMANUP_M1_STAGE1_HF_FLOOR_SOLREF,atol=1e-9,rtol=0),'FLOOR_SOLREF')
+        if hf3_active:
+            foot_set=set(HUMANUP_M1_STAGE1_HF3_FOOT_PRIMS)
+            foot_fl_pidx=[pairs[tuple(sorted([floor,int(m.geom(p['name']).id)]))] for p in receipt['primitives'] if p['name'] in foot_set]
+            other_fl_pidx=[pairs[tuple(sorted([floor,int(m.geom(p['name']).id)]))] for p in receipt['primitives'] if p['name'] not in foot_set]
+            need(len(foot_fl_pidx)==4 and len(other_fl_pidx)==11,'HF3_FLOOR_SPLIT')
+            need(np.allclose(m.pair_solref[foot_fl_pidx],prof['foot_floor_solref'],atol=1e-9,rtol=0),'HF3_FOOT_FLOOR_SOLREF')
+            need(np.allclose(m.pair_solref[other_fl_pidx],prof['other_floor_solref'],atol=1e-9,rtol=0),'HF3_OTHER_FLOOR_SOLREF')
+        else:
+            need(np.allclose(m.pair_solref[fl_pidx],HUMANUP_M1_STAGE1_HF_FLOOR_SOLREF,atol=1e-9,rtol=0),'FLOOR_SOLREF')
         need(np.allclose(m.pair_solref[sl_pidx],HUMANUP_M1_STAGE1_HF_BASE_SOLREF,atol=1e-9,rtol=0),'SELF_SOLREF')
         need(np.allclose(m.pair_solimp,[.9,.95,.001,.5,2.],atol=1e-9,rtol=0),'PAIR_SOLIMP')
-        need(np.allclose(m.jnt_solref[1:],HUMANUP_M1_STAGE1_HF_JOINT_SOLREF,atol=1e-9,rtol=0),'JNT_SOLREF')
+        if hf3_active:
+            wp_i=names.index(HUMANUP_M1_STAGE1_HF3_WAIST_JOINT)
+            other_j=[ji for ji in range(len(names)) if ji!=wp_i]
+            need(np.allclose(m.jnt_solref[1+wp_i],prof['waist_pitch_solreflimit'],atol=1e-9,rtol=0),'HF3_WAIST_SOLREF')
+            need(np.allclose(m.jnt_solref[1+np.asarray(other_j)],HUMANUP_M1_STAGE1_HF_JOINT_SOLREF,atol=1e-9,rtol=0),'HF3_OTHER_JNT_SOLREF')
+            need(abs(float(m.jnt_margin[1+wp_i])-float(prof['waist_pitch_margin_rad']))<=1e-9,'HF3_WAIST_MARGIN')
+            need(np.array_equal(m.jnt_margin[1+np.asarray(other_j)],base.jnt_margin[ids[other_j]]),'HF3_OTHER_JNT_MARGIN')
+        else:
+            need(np.allclose(m.jnt_solref[1:],HUMANUP_M1_STAGE1_HF_JOINT_SOLREF,atol=1e-9,rtol=0),'JNT_SOLREF')
+            need(np.array_equal(m.jnt_margin[1:],base.jnt_margin[ids]),'JNT_MARGIN')
         need(np.array_equal(m.jnt_solimp[1:],base.jnt_solimp[ids]),'JNT_SOLIMP')
-        need(np.array_equal(m.jnt_margin[1:],base.jnt_margin[ids]),'JNT_MARGIN')
         # Verify legacy foot=box, shin=capsule geom types for geometric shadow kernel
         for fn in ('left_foot','right_foot'):
             need(int(m.geom_type[m.geom(fn).id])==int(mj.mjtGeom.mjGEOM_BOX),'LEGACY_FOOT_TYPE')
@@ -1165,7 +1270,7 @@ def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec,*,stage1_hf_ma
         joint_audit_table=[]
         for ji,jname in enumerate(names):
             lo_j,hi_j=float(limits[ji,0]),float(limits[ji,1]);span_j=hi_j-lo_j;mid_j=.5*(lo_j+hi_j)
-            joint_audit_table.append(dict(
+            jrow=dict(
                 index=ji,joint=jname,urdf_range=[float(hard[ji,0]),float(hard[ji,1])],
                 compiled_range=[lo_j,hi_j],
                 soft_reward_bounds=[mid_j-.475*span_j,mid_j+.475*span_j],
@@ -1175,7 +1280,15 @@ def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec,*,stage1_hf_ma
                 new_solreflimit=m.jnt_solref[1+ji].tolist(),
                 solimplimit=m.jnt_solimp[1+ji].tolist(),
                 axis=m.jnt_axis[1+ji].tolist(),limited=bool(m.jnt_limited[1+ji]),
-                cap_nm=float(caps[ji])))
+                cap_nm=float(caps[ji]))
+            if hf3_active:
+                jrow.update(old_margin_rad=float(base.jnt_margin[ids[ji]]),new_margin_rad=float(m.jnt_margin[1+ji]))
+            joint_audit_table.append(jrow)
+        if hf3_active:
+            receipt.update(
+                foot_floor_pair_ids=[int(x) for x in foot_fl_pidx],
+                other_floor_pair_ids=[int(x) for x in other_fl_pidx],
+                waist_pitch_joint_id=int(1+wp_i))
         receipt.update(
             mapped_self_ids=mapped_self_ids,
             legacy_guard_ordered_ids=[[int(m.geom(a).id),int(m.geom(b).id)] for a,b in receipt['guard_pairs']],
@@ -1199,7 +1312,7 @@ def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec,*,stage1_hf_ma
         foot_bodies=[int(m.body(s+'_ankle_roll_link').id) for s in ('left','right')],
         pelvis_body=int(m.body('pelvis').id),model_arrays={},
         physics_clock=dict(cp3_dt=float(base.opt.timestep),sim_dt=float(m.opt.timestep),
-            decimation=HUMANUP_M1_DECIMATION,control_dt=HUMANUP_M1_CONTROL_DT))
+            decimation=decim,control_dt=HUMANUP_M1_CONTROL_DT))
     array_keys=('qpos0','body_mass','body_inertia','body_pos','body_quat','jnt_range','jnt_axis','jnt_qposadr',
                 'jnt_dofadr','actuator_gear','actuator_ctrlrange','actuator_forcerange','geom_pos','geom_quat',
                 'geom_size','geom_type','geom_bodyid','pair_geom1','pair_geom2','pair_dim','pair_friction',
