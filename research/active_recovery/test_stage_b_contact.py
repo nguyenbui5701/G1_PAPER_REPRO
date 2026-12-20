@@ -3422,7 +3422,7 @@ class HumanUPM1PPOP3Test(unittest.TestCase):
                     for t in node.targets:
                         if isinstance(t,ast.Name):top.add(t.id)
             for node in tree.body:
-                if isinstance(node,ast.FunctionDef) and 'p3' in node.name:
+                if isinstance(node,ast.FunctionDef) and ('p3' in node.name or 'body_ground' in node.name or 'classify_body' in node.name):
                     defined=set(top)
                     for n in ast.walk(node):
                         if isinstance(n,ast.arg):defined.add(n.arg)
@@ -3436,6 +3436,353 @@ class HumanUPM1PPOP3Test(unittest.TestCase):
                     undef=sorted({(n.lineno,n.id) for n in ast.walk(node)
                                   if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Load) and n.id not in defined})
                     self.assertEqual(undef,[],f'{rel}:{node.name} has undefined names: {undef}')
+
+
+class HumanUPM1PPOP3ActuatorCheckTest(unittest.TestCase):
+    """Offline unit & static tests for P1 Stage I — Actuator-targeted exploration check.
+    ZERO native simulation, ZERO GPU/MJX, ZERO PPO/optimizer execution.
+    """
+    @staticmethod
+    def _fake_jax():
+        return HumanUPM1PPOP3Test._fake_jax()
+
+    def test_p3_run_archive_auth_tamper_and_104key_cp4_loader(self):
+        p3=os.environ.get('HUMANUP_M1_P3_RUN_ARCHIVE')
+        if not p3:self.skipTest('exact M1-PPO-P3 run archive (a6IICtSh) required')
+        ev,cp4,bank,treat,model,source,plan=b.humanup_m1_ppo_p3_run_prior(p3)
+        self.assertEqual(ev['status'],'HOLD_MOTION_DISCOVERY')
+        self.assertEqual(ev['source'],b.HUMANUP_M1_PPO_P3_ACT_PARENT)
+        self.assertEqual(ev['cp4_param_sha256'],b.HUMANUP_M1_PPO_P3_RUN_CP4_PARAM_SHA)
+        self.assertEqual(ev['prior_head_sha256'],b.HUMANUP_M1_PPO_P3_RUN_PRIOR_HEAD_SHA)
+        self.assertEqual(len(cp4),104)
+        self.assertFalse(ev['scientific_recovery'])
+        jax=self._fake_jax()
+        st=b.humanup_m1_ppo_p3_load_cp4(cp4,jax,np)
+        self.assertEqual(st['param_sha256'],b.HUMANUP_M1_PPO_P3_RUN_CP4_PARAM_SHA)
+        self.assertEqual(st['prior_head_sha256'],b.HUMANUP_M1_PPO_P3_RUN_PRIOR_HEAD_SHA)
+        self.assertEqual(float(st['norm_count']),10493953.0)
+        self.assertEqual(st['ppo_updates'],400);self.assertEqual(st['hist_updates'],20)
+        self.assertEqual(st['rma_counter'],21)
+        self.assertGreater(st['std_summary']['min'],.90)
+        self.assertLess(st['std_summary']['max'],1.10)
+        # Tamper archive rejected
+        with tempfile.TemporaryDirectory() as tmp:
+            bad=bytearray(Path(p3).read_bytes());bad[-17]^=1
+            bp=Path(tmp)/'bad_p3_run.tar.gz';bp.write_bytes(bad)
+            with self.assertRaisesRegex(RuntimeError,'M1_PPO_P3_RUN_HASH'):
+                b.humanup_m1_ppo_p3_run_prior(bp)
+        # P1 archive rejected as substitute
+        p1=os.environ.get('HUMANUP_M1_P1_RUN_ARCHIVE')
+        if p1:
+            with self.assertRaisesRegex(RuntimeError,'M1_PPO_P3_RUN_FILE'):
+                b.humanup_m1_ppo_p3_run_prior(p1)
+        # Tampered CP4 arrays rejected (param drift, head drift, nonpositive std, NaN, norm_count)
+        bad_p=dict(cp4);bad_p['params__std']=cp4['params__std']+1e-3
+        with self.assertRaisesRegex(RuntimeError,'M1_PPO_P3_CP4_PARAM_HASH'):
+            b.humanup_m1_ppo_p3_load_cp4(bad_p,jax,np)
+        bad_h=dict(cp4);bad_h['cp4_prior_head__b']=cp4['cp4_prior_head__b']+1e-3
+        with self.assertRaisesRegex(RuntimeError,'M1_PPO_P3_CP4_HEAD_HASH'):
+            b.humanup_m1_ppo_p3_load_cp4(bad_h,jax,np)
+        bad_nan=dict(cp4);arr=cp4['norm_mean'].copy();arr[0]=np.nan;bad_nan['norm_mean']=arr
+        with self.assertRaisesRegex(RuntimeError,'M1_PPO_P3_CP4_FINITE'):
+            b.humanup_m1_ppo_p3_load_cp4(bad_nan,jax,np)
+        bad_nc=dict(cp4);bad_nc['norm_count']=np.asarray(5251073.0,np.float32)
+        with self.assertRaisesRegex(RuntimeError,'M1_PPO_P3_CP4_NORM_COUNT'):
+            b.humanup_m1_ppo_p3_load_cp4(bad_nc,jax,np)
+
+    def test_actuator_scale_vector_prior_condition_and_vector_losses(self):
+        from unittest import mock
+        joints=list(b.tr.HUMANUP_JOINTS)
+        vec,exp_m,ret_m,meta=b.rt.humanup_m1_p3_actuator_scale_vector(joints)
+        expected=np.asarray([
+            .25,.25,.25,.15,.15,.15,
+            .25,.25,.25,.15,.15,.15,
+            .15,.15,.15,
+            .25,.25,.25,.25,.25,.25,.25,.25],dtype=np.float32)
+        np.testing.assert_array_equal(vec,expected)
+        self.assertEqual(int(exp_m.sum()),14);self.assertEqual(int(ret_m.sum()),9)
+        self.assertTrue(meta['lr_symmetric']);self.assertTrue(meta['source_order_verified'])
+        # Invalid joint names, duplicates, or wrong order rejected
+        with self.assertRaisesRegex(ValueError,'M1_P3_ACT_UNKNOWN_JOINT'):
+            b.rt.humanup_m1_p3_actuator_scale_vector(['bad_joint']+joints[1:])
+        with self.assertRaisesRegex(ValueError,'M1_P3_ACT_SOURCE_ORDER_MISMATCH'):
+            b.rt.humanup_m1_p3_actuator_scale_vector(list(reversed(joints)))
+        # Exact A legacy parity vs B vector at b=0, 0.5, 1
+        raw_obs=np.zeros((3,868),np.float32)
+        raw_obs[0,3]=np.arccos(.45)    # b=0 fallen
+        raw_obs[1,3]=np.arccos(.775)   # b=0.5 mid
+        raw_obs[2,3]=0.                # b=1 standing
+        anchor=np.linspace(-1.2,1.0,23,dtype=np.float32)
+        ba,ca,sa=b.rt.humanup_m1_p3_prior_condition(np,raw_obs,anchor)
+        bb,cb,sb=b.rt.humanup_m1_p3_prior_condition(np,raw_obs,anchor,fallen_std_scale=vec)
+        np.testing.assert_array_equal(ba,bb)
+        np.testing.assert_array_equal(ca,cb)
+        self.assertEqual(sa.shape,(3,1));self.assertEqual(sb.shape,(3,23))
+        # b=1: A and B bit-identical (0.25 everywhere)
+        np.testing.assert_allclose(sb[2],np.full(23,.25,np.float32),atol=1e-7)
+        np.testing.assert_allclose(sa[2,0],.25,atol=1e-7)
+        # b=0: retained 9 unchanged (0.15), expanded 14 == 0.25
+        np.testing.assert_allclose(sb[0,ret_m],.15,atol=1e-7)
+        np.testing.assert_allclose(sb[0,exp_m],.25,atol=1e-7)
+        # b=0.5: linear interpolation (.20 retained, .25 expanded)
+        np.testing.assert_allclose(sb[1,ret_m],.20,atol=1e-6)
+        np.testing.assert_allclose(sb[1,exp_m],.25,atol=1e-6)
+        # Vector (B, 23) condition_sigma_scale in rma_losses & microbatch 4 vs 1 parity
+        jax=self._fake_jax()
+        prior_head=dict(w=np.full((128,23),.01,np.float32),b=np.full(23,.2,np.float32))
+        b_cond=np.array([[0.],[0.],[.5],[1.]],np.float32)
+        sig_s=(1.-b_cond)*vec[None,:]+b_cond*.25
+        self.assertEqual(sig_s.shape,(4,23))
+        res_v=np.full((4,23),.08,np.float32);old_v=np.full((4,23),-.4,np.float32)
+        mu_z=(1.-b_cond)*.1*old_v+res_v
+        src_std=np.linspace(.96,1.03,23,dtype=np.float32)
+        z_std=sig_s*src_std[None,:]
+        z_s=mu_z+z_std*np.linspace(-1.,1.,4*23,dtype=np.float32).reshape(4,23)
+        old_lp,old_ent=b.rt.humanup_m1_gaussian(np,mu_z,z_std,z_s)
+        batch=dict(obs=np.zeros((4,868),np.float32),latent_z=z_s,condition_b=b_cond,
+            condition_sigma_scale=sig_s,mean=mu_z,std=z_std,logp=old_lp,
+            adv=np.array([1.,-1.,2.,-2.],np.float32),value=np.zeros(4,np.float32),
+            returns=np.zeros(4,np.float32),valid=np.ones(4,bool),
+            fallen_mask=np.array([True,True,True,False]))
+        def fake_prior(jx,jp,p,o,uh,oh):
+            n=len(o)
+            return np.full((n,23),.08,np.float32),np.full((n,23),-.4,np.float32),np.zeros(n,np.float32),np.zeros((n,20),np.float32),np.zeros((n,20),np.float32)
+        with mock.patch.object(b.rt,'humanup_m1_rma_apply_prior',side_effect=fake_prior):
+            l,h,parts=b.rt.humanup_m1_rma_losses(jax,np,{'std':src_std},batch,0,prior_head=prior_head)
+            self.assertAlmostEqual(float(parts['surrogate']),0.,places=6)
+            self.assertAlmostEqual(float(parts['kl']),23*np.log(1+1e-5),places=5)
+            self.assertAlmostEqual(float(parts['entropy']),float(np.mean(old_ent)),places=5)
+            def fake_vag(fn,has_aux=False):
+                def go(p,idx):
+                    val,aux=fn(p,idx)
+                    return (val,aux),{k:np.full_like(v,float(np.mean(idx))*0.01) for k,v in p.items()}
+                return go
+            jax.value_and_grad=fake_vag
+            big={k:np.concatenate([v]*4,axis=0) for k,v in batch.items()}
+            idx=np.arange(16,dtype=np.int32)
+            l1,p1,g1=b.rt.humanup_m1_rma_minibatch_grad(jax,np,{'std':src_std},big,idx,0,mode='ppo',microbatches=1,prior_head=prior_head)
+            l4,p4,g4=b.rt.humanup_m1_rma_minibatch_grad(jax,np,{'std':src_std},big,idx,0,mode='ppo',microbatches=4,prior_head=prior_head)
+            np.testing.assert_allclose(l1,l4,atol=1e-6);np.testing.assert_allclose(g1['std'],g4['std'],atol=1e-6)
+        # Source target clamp & PD parity intact (no bypass)
+        qdef=np.concatenate([np.asarray(b.tr.HUMANUP_M1_DEFAULT,np.float32),np.zeros(6,np.float32)])
+        lo=np.full(29,-1.0,np.float32);hi=np.full(29,1.0,np.float32)
+        act=b.tr.humanup_m1_action(np,np.full(23,12.0,np.float32),qdef,np.arange(23,dtype=np.int32),lo,hi)
+        np.testing.assert_allclose(act['clipped'],10.,atol=1e-6)
+        np.testing.assert_allclose(act['target'][:23],1.0,atol=1e-6)
+        self.assertTrue(np.all(act['clamp_excess'][:23]>0.))
+
+    def test_ground_body_group_partition_and_conservation(self):
+        # Full G1 body roster including all 15 authenticated ground primitives
+        body_names=[
+            'world','pelvis',
+            'left_hip_pitch_link','left_hip_roll_link','left_hip_yaw_link','left_knee_link',
+            'left_ankle_pitch_link','left_ankle_roll_link',
+            'right_hip_pitch_link','right_hip_roll_link','right_hip_yaw_link','right_knee_link',
+            'right_ankle_pitch_link','right_ankle_roll_link',
+            'waist_yaw_link','waist_roll_link','torso_link',
+            'left_shoulder_pitch_link','left_shoulder_roll_link','left_shoulder_yaw_link','left_elbow_link',
+            'right_shoulder_pitch_link','right_shoulder_roll_link','right_shoulder_yaw_link','right_elbow_link',
+            'head_link']
+        fake_mj=SimpleNamespace(mjtObj=SimpleNamespace(mjOBJ_BODY=1),
+            mj_id2name=lambda m,t,i:body_names[i])
+        fake_model=SimpleNamespace(nbody=len(body_names))
+        ids,manifest=b.rt.humanup_m1_body_ground_groups(fake_mj,fake_model,dict(foot_bodies=[7,13]))
+        self.assertEqual(ids.shape,(len(body_names),))
+        self.assertTrue(manifest['unique_exhaustive_partition'])
+        self.assertEqual({i for i,g in enumerate(ids) if g==0},{7,13})
+        self.assertEqual(manifest['body_to_group']['1']['group'],'hip_thigh_pelvis')
+        self.assertEqual(manifest['body_to_group']['5']['group'],'shin_knee')
+        self.assertEqual(manifest['body_to_group']['16']['group'],'torso')
+        self.assertEqual(manifest['body_to_group']['18']['group'],'shoulder_upper_arm')
+        self.assertEqual(manifest['body_to_group']['20']['group'],'elbow_forearm')
+        self.assertEqual(manifest['body_to_group']['25']['group'],'remainder')
+        # Exact ground-only normal conservation over synthetic ground contacts
+        ob=np.array([7,13,5,16,18,20,25],dtype=np.int32)
+        normals=np.array([45.2,38.1,12.5,110.0,30.4,19.8,1.2],dtype=np.float32)
+        og=ids[ob]
+        gload=np.stack([np.sum(np.where(og==gi,normals,0.)) for gi in range(7)])
+        foot_load=np.array([np.sum(np.where(ob==7,normals,0.)),np.sum(np.where(ob==13,normals,0.))],dtype=np.float32)
+        ground_load=float(np.sum(normals));other_load=ground_load-float(np.sum(foot_load))
+        self.assertAlmostEqual(float(np.sum(gload)),ground_load,places=4)
+        self.assertAlmostEqual(float(gload[0]),float(np.sum(foot_load)),places=4)
+        self.assertAlmostEqual(float(np.sum(gload[1:])),other_load,places=4)
+
+    def test_paired_actuator_probe_crn_ep1_freeze_and_partition_fail_closed(self):
+        from dataclasses import dataclass, replace
+        from unittest import mock
+        jax=self._fake_jax()
+        joints=list(b.tr.HUMANUP_JOINTS)
+        b_vec,_,_,_=b.rt.humanup_m1_p3_actuator_scale_vector(joints)
+        lim=HumanUPM1PPOP3Test._synthetic_limits()
+        anchor=np.full(23,.4,np.float32)
+        prior_head=dict(w=np.full((128,23),.01,np.float32),b=np.full(23,.1,np.float32))
+        params=dict(std=np.ones(23,np.float32))
+        nm=np.zeros(868,np.float32);nv=np.ones(868,np.float32)
+        gates={**b.HUMANUP_M1_R2_GATES,'cap_vec':np.full(23,50.,np.float32)}
+        @dataclass
+        class Data:
+            qpos:object;qvel:object;ctrl:object;time:object
+        @dataclass
+        class State:
+            data:object;obs:object;reward:object;done:object;info:object
+            def replace(self,**kw):return replace(self,**kw)
+        def make_tpl(idx,rz,hz):
+            obs=np.zeros(868,np.float32);obs[3]=0. if idx==4 else 1.5
+            gload=np.array([320.,0.,0.,0.,0.,0.,0.] if idx==4 else [0.,0.,120.,200.,0.,0.,0.],np.float32)
+            fload=np.array([160.,160.] if idx==4 else [0.,0.],np.float32)
+            oload=np.float32(0. if idx==4 else 320.)
+            w=dict(valid=np.asarray(True),unknown=np.asarray(0,np.int32),no_external=np.asarray(True),
+                force_excess=np.asarray(0.,np.float32),command_excess=np.asarray(0.,np.float32),
+                joint_excess=np.asarray(0.,np.float32),ground_gap=np.asarray(0.,np.float32),
+                guard_gap=np.asarray(.1,np.float32),root_speed=np.asarray(0.,np.float32),
+                root_height=np.asarray(rz,np.float32),head=np.asarray([hz,hz],np.float32),
+                com_z=np.asarray(rz+.02,np.float32),up=np.asarray(1. if idx==4 else .44,np.float32),
+                foot_load=fload,other_load=oload,ground_load=np.float32(320.),
+                ground_group_load=gload,bw=np.asarray(327.,np.float32))
+            qpos=np.concatenate([np.array([0.,0.,rz,1.,0.,0.,0.],np.float32),np.asarray(b.tr.HUMANUP_M1_DEFAULT,np.float32)])
+            return State(Data(qpos,np.zeros(29,np.float32),np.zeros(23,np.float32),np.float32(0.)),
+                obs,np.float32(0.),np.float32(0.),
+                dict(steps=np.float32(0.),m1_tick=np.int32(0),m1_index=np.int32(idx),
+                    m1_substeps=np.int32(20),m1_physical_fault=np.asarray(False),m1_source_fault=np.asarray(False),
+                    truncation=np.float32(0.),m1_chatter_peak=np.int32(0),m1_regularization=np.float32(1.),
+                    m1_last_torque=np.zeros(23,np.float32),m1_target=np.zeros(23,np.float32),
+                    m1_source_target=np.zeros(23,np.float32),m1_target_clamp=np.zeros(23,np.float32),m1_witness=w))
+        f_tpl=make_tpl(0,.062,.090);s_tpl=make_tpl(4,.78,.95)
+        call_t=[0];seen_a=[]
+        def make_task(break_partition=False):
+            call_t[0]=0;seen_a.clear()
+            def step(st,a_env):
+                t=call_t[0];call_t[0]+=1;seen_a.append(a_env.copy())
+                ticks=st.info['m1_tick']+1;n=len(ticks)
+                w={k:np.array(v,copy=True) for k,v in st.info['m1_witness'].items()}
+                phys=np.zeros(n,bool);sub=np.full(n,20,np.int32)
+                # Pair 1 Arm B (lane 3): sustained E & M lift across ticks 2,3,4,5 (crosses chunk boundary 4!), drops at t>=6
+                if t in (2,3,4,5):
+                    w['root_height'][3]=.095;w['head'][3,1]=.145;w['com_z'][3]=.110
+                    w['ground_group_load'][3]=np.array([0.,40.,80.,100.,60.,40.,0.],np.float32)
+                else:
+                    w['root_height'][3]=.062;w['head'][3,1]=.090;w['com_z'][3]=.082
+                    w['ground_group_load'][3]=np.array([0.,0.,120.,200.,0.,0.,0.],np.float32)
+                # Pair 2 Arm B (lane 5): fatal at tick 2 (joint_excess>0.1), then post-reset tick 4 lifts high -> MUST NOT credit ep1!
+                if t==2:
+                    w['joint_excess'][5]=.2;phys[5]=True;sub[5]=10
+                    w['root_height'][5]=.12;w['head'][5,1]=.18  # fatal step must NEVER credit E/M!
+                if t>=4:
+                    # Post-reset ep2 lift on lane 5 must NEVER credit ep1!
+                    w['root_height'][5]=.12;w['head'][5,1]=.18
+                if break_partition and t==1:
+                    w['ground_group_load'][0,0]+=5.0  # breaks sum == ground_load
+                done=phys.astype(np.float32)
+                d=Data(st.data.qpos.copy(),np.full_like(st.data.qvel,.1),st.data.ctrl,st.data.time+.02)
+                return State(d,st.obs,np.full(n,.1,np.float32),done,
+                    {**st.info,'steps':ticks.astype(np.float32),'m1_tick':ticks,'m1_substeps':sub,
+                     'm1_physical_fault':phys,'m1_source_fault':np.zeros(n,bool),'truncation':np.zeros(n,np.float32),
+                     'm1_last_torque':np.full((n,23),5.,np.float32),'m1_witness':w})
+            return SimpleNamespace(step=step)
+        def fake_prior(jx,jp,p,o,uh,oh):
+            n=len(o)
+            return np.zeros((n,23),np.float32),np.zeros((n,23),np.float32),np.zeros(n,np.float32),np.zeros((n,20),np.float32),np.zeros((n,20),np.float32)
+        with mock.patch.object(b.rt,'humanup_m1_rma_apply_prior',side_effect=fake_prior):
+            out=b.rt.humanup_m1_p3_paired_actuator_probe(
+                jax,np,make_task(False),f_tpl,s_tpl,anchor,lim,gates,
+                params,prior_head,nm,nv,np.float32(1.),b_vec,
+                n_fallen_pairs=6,n_standing_pairs=2,horizon=8,chunk_len=4,
+                seed=b.rt.HUMANUP_M1_P3_ACT_CRN_SEED,joints=joints)
+            self.assertFalse(out['technical_fault'])
+            self.assertTrue(out['partition_conservation_ok'])
+            self.assertTrue(out['standing_tick0_parity_ok'])
+            self.assertEqual(out['standing_tick0_max_abs_a_env'],0.)
+            self.assertEqual(out['dispatched_controls'],16*8)
+            # Verify CRN on fallen tick 0: retained 9 joints have IDENTICAL a_env between A and B!
+            ret_m=b_vec<.20;exp_m=~ret_m
+            np.testing.assert_allclose(seen_a[0][0:12:2][:,ret_m],seen_a[0][1:12:2][:,ret_m],atol=1e-6)
+            # Expanded 14 joints have exact ratio 0.25/0.15 = 5/3 on deviation from center (.9*anchor)!
+            dev_a=seen_a[0][0:12:2][:,exp_m]-.9*anchor[exp_m]
+            dev_b=seen_a[0][1:12:2][:,exp_m]-.9*anchor[exp_m]
+            np.testing.assert_allclose(dev_b,dev_a*(.25/.15),atol=1e-5)
+            # Pair 1 Arm B sustained E & M across chunk boundary (4 consecutive controls -> dwell 4 >= 3)
+            pr=out['pair_records']
+            self.assertTrue(bool(pr['b_ep1_e_dwell3'][1]));self.assertEqual(int(pr['b_ep1_e_max_dwell'][1]),4)
+            self.assertTrue(bool(pr['b_ep1_m_dwell3'][1]));self.assertEqual(int(pr['b_ep1_m_max_dwell'][1]),4)
+            self.assertEqual(int(pr['b_ep1_len'][1]),8)  # ZERO blanket reset at step 4!
+            # Pair 2 Arm B fatal at tick 2 (3rd control): ep1_len==3, ep1_nf_len==2, fatal & post-reset NEVER credited!
+            self.assertTrue(bool(pr['b_ep1_fatal'][2]));self.assertEqual(int(pr['b_ep1_len'][2]),3)
+            self.assertEqual(int(pr['b_ep1_nf_len'][2]),2)
+            self.assertFalse(bool(pr['b_ep1_e_dwell3'][2]));self.assertEqual(int(pr['b_ep1_e_hits'][2]),0)
+            self.assertLess(float(pr['b_ep1_nf_max_root_z'][2]),.07)
+            self.assertGreater(out['cells']['B_fallen']['secondary_episodes']['dispatched_controls'],0)
+            # Verify matched traces include best valid B lift (pair 1) and B fatal sample (pair 2)
+            tag_map={row['pair_id']:row['tags'] for row in out['matched_traces_index']}
+            self.assertIn('fallen_best_valid_B_lift',tag_map[1])
+            self.assertIn('fallen_B_fatal_A_survived_sample',tag_map[2])
+            # Partition conservation breach MUST fail-closed as technical fault!
+            bad_out=b.rt.humanup_m1_p3_paired_actuator_probe(
+                jax,np,make_task(True),f_tpl,s_tpl,anchor,lim,gates,
+                params,prior_head,nm,nv,np.float32(1.),b_vec,
+                n_fallen_pairs=6,n_standing_pairs=2,horizon=8,chunk_len=4,
+                seed=b.rt.HUMANUP_M1_P3_ACT_CRN_SEED,joints=joints)
+            self.assertTrue(bad_out['technical_fault'])
+            self.assertFalse(bad_out['partition_conservation_ok'])
+
+    def test_paired_prospective_scorer_all_outcomes_and_fail_closed(self):
+        def make_probe(*,n_f=3277,e_a=0,e_b=0,e_both=0,m_a=0,m_b=0,m_both=0,
+                       ff_a=.02,ff_b=.03,sf_a=.03,sf_b=.035,sb_a=.65,sb_b=.64,
+                       tech=False,part_ok=True,st0_ok=True,pair_ok=True,clk_ok=True,disp_ok=True):
+            ea=np.zeros(n_f,bool);eb=np.zeros(n_f,bool)
+            ma=np.zeros(n_f,bool);mb=np.zeros(n_f,bool)
+            ea[:e_both]=True;eb[:e_both]=True
+            ea[e_both:e_both+e_a]=True;eb[e_both+e_a:e_both+e_a+e_b]=True
+            ma[:m_both]=True;mb[:m_both]=True
+            ma[m_both:m_both+m_a]=True;mb[m_both+m_a:m_both+m_a+m_b]=True
+            return dict(
+                technical_fault=tech,partition_conservation_ok=part_ok,standing_tick0_parity_ok=st0_ok,
+                pair_init_and_crn_verified=pair_ok,clock_and_substeps_verified=clk_ok,
+                dispatched_controls_exact=disp_ok,n_fallen_pairs=n_f,
+                pair_records=dict(a_ep1_e_dwell3=ea,b_ep1_e_dwell3=eb,a_ep1_m_dwell3=ma,b_ep1_m_dwell3=mb,
+                    a_ep1_e_hits=ea.astype(np.int16),b_ep1_e_hits=eb.astype(np.int16),
+                    a_ep1_m_hits=ma.astype(np.int16),b_ep1_m_hits=mb.astype(np.int16)),
+                cells=dict(
+                    A_fallen=dict(fatal_rate=ff_a),B_fallen=dict(fatal_rate=ff_b),
+                    A_standing=dict(fatal_rate=sf_a,nf_bilateral_rate=sb_a),
+                    B_standing=dict(fatal_rate=sf_b,nf_bilateral_rate=sb_b)))
+        # 1) EARLY pass -> GO_REVIEW_STAGE_I_TRAINING (tag EARLY, training_authorized=False)
+        s_e=b.humanup_m1_p3_paired_score(make_probe(e_a=1,e_b=6,e_both=2))
+        self.assertEqual(s_e['status'],'GO_REVIEW_STAGE_I_TRAINING')
+        self.assertEqual(s_e['progress_tag'],'EARLY')
+        self.assertFalse(s_e['training_authorized']);self.assertFalse(s_e['scientific_recovery'])
+        self.assertEqual(s_e['progress']['E_dwell3']['b_only'],6)
+        self.assertEqual(s_e['progress']['E_dwell3']['a_only'],1)
+        # 2) MICRO pass when E ties (0 vs 0) and M has B-only>=5, B-only - A-only>=5
+        s_m=b.humanup_m1_p3_paired_score(make_probe(m_a=2,m_b=7))
+        self.assertEqual(s_m['status'],'GO_REVIEW_STAGE_I_TRAINING')
+        self.assertEqual(s_m['progress_tag'],'MICRO')
+        # 3) E regression (E: A=1, B=0) blocks MICRO even when M has B-only=10!
+        s_reg=b.humanup_m1_p3_paired_score(make_probe(e_a=1,e_b=0,m_b=10))
+        self.assertEqual(s_reg['status'],'HOLD_NO_VALID_PROGRESS')
+        self.assertFalse(s_reg['progress']['e_no_regression'])
+        # 4) A-only motion flagged cleanly without forcing B
+        s_a=b.humanup_m1_p3_paired_score(make_probe(e_a=6,e_b=0))
+        self.assertEqual(s_a['status'],'HOLD_NO_VALID_PROGRESS')
+        self.assertTrue(s_a['progress']['a_alone_motion_flag'])
+        # 5) Zero progress -> HOLD_NO_VALID_PROGRESS
+        s_0=b.humanup_m1_p3_paired_score(make_probe())
+        self.assertEqual(s_0['status'],'HOLD_NO_VALID_PROGRESS')
+        # 6) Large discordant count (>1000) McNemar p-value does not overflow float64!
+        s_big=b.humanup_m1_p3_paired_score(make_probe(m_a=600,m_b=605))
+        self.assertEqual(s_big['status'],'GO_REVIEW_STAGE_I_TRAINING')
+        self.assertTrue(0.<=s_big['progress']['M_dwell3']['mcnemar_exact_p']<=1.)
+        # 7) Every relative safety breach -> HOLD_RELATIVE_SAFETY even with strong EARLY progress
+        for kw in (dict(ff_a=.02,ff_b=.051),dict(ff_a=.08,ff_b=.101),
+                   dict(sf_a=.03,sf_b=.041),dict(sb_a=.65,sb_b=.629)):
+            sr=b.humanup_m1_p3_paired_score(make_probe(e_b=10,**kw))
+            self.assertEqual(sr['status'],'HOLD_RELATIVE_SAFETY')
+            self.assertFalse(sr['relative_safety_ok'])
+        # 8) Technical / frozen-state faults have highest precedence -> HOLD_TECHNICAL
+        for kw in (dict(tech=True),dict(part_ok=False),dict(st0_ok=False),dict(pair_ok=False),dict(clk_ok=False),dict(disp_ok=False)):
+            st=b.humanup_m1_p3_paired_score(make_probe(e_b=10,ff_b=.20,**kw))
+            self.assertEqual(st['status'],'HOLD_TECHNICAL')
+        st_frz=b.humanup_m1_p3_paired_score(make_probe(e_b=10),frozen_state_verified=False)
+        self.assertEqual(st_frz['status'],'HOLD_TECHNICAL')
 
 
 if __name__=='__main__':unittest.main()

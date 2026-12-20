@@ -7724,8 +7724,490 @@ def humanup_m1_ppo_p3(args,*,mode='plan'):
             warning_count=len(warn_records)))
         raise
 
+
+# Stage I — Actuator-targeted exploration check (HELD, 0 optimizer updates, parent = final P3 CP4)
+HUMANUP_M1_PPO_P3_ACT_PARENT='eb5eed9a90dcb7d43fcbc5b431097d96b2f977b3'
+HUMANUP_M1_PPO_P3_RUN_SIZE=63228361
+HUMANUP_M1_PPO_P3_RUN_SHA='b0c61670db43b743d7cca4795e920f397547752087d2a4597c07f06b8175f29f'
+HUMANUP_M1_PPO_P3_RUN_DIGEST='865219dda21b69a7aab8ed1940e7ca823af19fe660121178ddcbf32b99d34740'
+HUMANUP_M1_PPO_P3_RUN_COMPLETE_SHA='83de59db7c8efd75473ba954521e0dac3c3cfbf7a239d303d58b1bcb754b042b'
+HUMANUP_M1_PPO_P3_RUN_CP4_SHA='24f0beba85a487147f026b9b304f8599810277d51a1426f7d1999b30229bd3c9'
+HUMANUP_M1_PPO_P3_RUN_CP4_PARAM_SHA='97b532aa53d3d3fbf7df117c226ed865b276730a193bc26938003692dd238f1a'
+HUMANUP_M1_PPO_P3_RUN_PRIOR_HEAD_SHA='c5a2546d956428449a9139cb03649a138e891b6a5092b796c7a03d44a702be59'
+HUMANUP_M1_PPO_P3_RUN_CSR_SHA='9558ec8514561feb6bc6cfc6c352eacdfebea3d08a8eb2293a8be3471d6ac184'
+HUMANUP_M1_PPO_P3_RUN_BANK_SHA='de2aa9ac0b8b6978384ae9eefdfbb65bb1c67c70fae9824241ad830533bf0c99'
+HUMANUP_M1_PPO_P3_RUN_MODEL_SHA='118fd146adcc6e67c853b1076e1d0f564b08359ccf820e1c8a91ee8e0369c517'
+HUMANUP_M1_PPO_P3_RUN_SOURCE_SHA='7c04ca73c8ea5fd3e60df5041a9cfe25e2e359512bed4d3efb309a4a876d6075'
+HUMANUP_M1_PPO_P3_RUN_TREATMENT_SHA='e66de5fef1d42c06806906054ee0ab21ad2f1784526a36ef64108e4e8ab63b2f'
+HUMANUP_M1_PPO_P3_RUN_EVAL_TRAJ_SHA='894330d97f13050e8817afbef0d44e0f7992ffe80b91d44d5ad975ccbb792826'
+HUMANUP_M1_PPO_P3_RUN_EVAL_REP_SHA='a9972ee96852f240bbb64c312b9c69b4ff20937eb0c3745fa612120949dee310'
+HUMANUP_M1_PPO_P3_RUN_METRICS_SHA='92d6f2cacb05e5846b422f252786df6f85584478b939ddcf7f23d9f8bdef68b1'
+
+
+def humanup_m1_ppo_p3_run_prior(p3_run_path):
+    """Authenticate consumed P3 run archive iarl_humanup_m1_ppo_p3_run_a6IICtSh.tar.gz
+    (HOLD_MOTION_DISCOVERY) and extract its final 104-key P3 CP4 checkpoint + reset bank.
+    Never accepts P1 CP4 or P2 HOLD as substitute; never uses allow_pickle=True.
+    """
+    path=Path(p3_run_path)
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size==HUMANUP_M1_PPO_P3_RUN_SIZE,
+         'M1_PPO_P3_RUN_FILE')
+    raw=path.read_bytes();need(rt.sha(raw)==HUMANUP_M1_PPO_P3_RUN_SHA,'M1_PPO_P3_RUN_HASH')
+    prefix='iarl_humanup_m1_ppo_p3_run_'+HUMANUP_M1_PPO_P3_RUN_DIGEST
+    files={}
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        for member in tf:
+            need(not member.name.startswith('/') and '..' not in member.name.split('/')
+                 and not member.issym() and not member.islnk(),'M1_PPO_P3_RUN_UNSAFE')
+            if member.isfile():
+                need(member.size<64*1024**2,'M1_PPO_P3_RUN_MEMBER_SIZE')
+                files[member.name]=tf.extractfile(member).read()
+    expected_pins={
+        'plan.json':HUMANUP_M1_PPO_P3_RUN_DIGEST,
+        'complete.json':HUMANUP_M1_PPO_P3_RUN_COMPLETE_SHA,
+        'p3_cp4_0640_5242880.npz':HUMANUP_M1_PPO_P3_RUN_CP4_SHA,
+        'p3_collector_state_resume.npz':HUMANUP_M1_PPO_P3_RUN_CSR_SHA,
+        'teacher_reset_bank.npz':HUMANUP_M1_PPO_P3_RUN_BANK_SHA,
+        'model.json':HUMANUP_M1_PPO_P3_RUN_MODEL_SHA,
+        'source_contract.json':HUMANUP_M1_PPO_P3_RUN_SOURCE_SHA,
+        'control_treatment.json':HUMANUP_M1_PPO_P3_RUN_TREATMENT_SHA,
+        'eval_trajectories.npz':HUMANUP_M1_PPO_P3_RUN_EVAL_TRAJ_SHA,
+        'eval_report.json':HUMANUP_M1_PPO_P3_RUN_EVAL_REP_SHA,
+        'training_metrics.json':HUMANUP_M1_PPO_P3_RUN_METRICS_SHA}
+    for req,hpin in expected_pins.items():
+        key=prefix+'/'+req
+        need(key in files and rt.sha(files[key])==hpin,'M1_PPO_P3_RUN_PIN:'+req)
+    plan=json.loads(files[prefix+'/plan.json'])
+    complete=json.loads(files[prefix+'/complete.json'])
+    model=json.loads(files[prefix+'/model.json'])
+    source=json.loads(files[prefix+'/source_contract.json'])
+    treatment=json.loads(files[prefix+'/control_treatment.json'])
+    need(plan.get('schema')=='IARL_HUMANUP_M1_PPO_P3_TRAIN_2'
+         and plan.get('source')==HUMANUP_M1_PPO_P3_ACT_PARENT
+         and plan.get('treatment_mode')==HUMANUP_M1_PPO_P3_TREATMENT_MODE
+         and complete.get('plan_sha256')==HUMANUP_M1_PPO_P3_RUN_DIGEST
+         and complete.get('status')=='HOLD_MOTION_DISCOVERY'
+         and complete.get('ppo_updates')==400 and complete.get('history_updates')==20
+         and complete.get('local_rma_counter')==21 and complete.get('transitions')==5242880
+         and not complete.get('scientific_recovery')
+         and complete['checkpoints']['P3_CP4']['param_sha256']==HUMANUP_M1_PPO_P3_RUN_CP4_PARAM_SHA
+         and complete['checkpoints']['P3_CP4']['cp4_head_sha256']==HUMANUP_M1_PPO_P3_RUN_PRIOR_HEAD_SHA,
+         'M1_PPO_P3_RUN_CONTRACT')
+    with np.load(io.BytesIO(files[prefix+'/p3_cp4_0640_5242880.npz']),allow_pickle=False) as z:
+        cp4={k:np.array(z[k]) for k in z.files}
+    need(len(cp4)==104,'M1_PPO_P3_CP4_KEY_COUNT')
+    with np.load(io.BytesIO(files[prefix+'/teacher_reset_bank.npz']),allow_pickle=False) as z:
+        bank={k:np.array(z[k]) for k in z.files}
+    evidence=dict(
+        archive=pin(raw),source=HUMANUP_M1_PPO_P3_ACT_PARENT,
+        plan_sha256=HUMANUP_M1_PPO_P3_RUN_DIGEST,
+        complete_sha256=HUMANUP_M1_PPO_P3_RUN_COMPLETE_SHA,
+        cp4_sha256=HUMANUP_M1_PPO_P3_RUN_CP4_SHA,
+        cp4_param_sha256=HUMANUP_M1_PPO_P3_RUN_CP4_PARAM_SHA,
+        prior_head_sha256=HUMANUP_M1_PPO_P3_RUN_PRIOR_HEAD_SHA,
+        collector_resume_sha256=HUMANUP_M1_PPO_P3_RUN_CSR_SHA,
+        bank_sha256=HUMANUP_M1_PPO_P3_RUN_BANK_SHA,
+        model_sha256=HUMANUP_M1_PPO_P3_RUN_MODEL_SHA,
+        source_contract_sha256=HUMANUP_M1_PPO_P3_RUN_SOURCE_SHA,
+        treatment_sha256=HUMANUP_M1_PPO_P3_RUN_TREATMENT_SHA,
+        eval_trajectories_sha256=HUMANUP_M1_PPO_P3_RUN_EVAL_TRAJ_SHA,
+        eval_report_sha256=HUMANUP_M1_PPO_P3_RUN_EVAL_REP_SHA,
+        training_metrics_sha256=HUMANUP_M1_PPO_P3_RUN_METRICS_SHA,
+        status=complete['status'],transitions=5242880,
+        ppo_updates=400,history_updates=20,rma_counter=21,
+        scientific_recovery=False,consumed=True)
+    return evidence,cp4,bank,treatment,model,source,plan
+
+
+def humanup_m1_ppo_p3_load_cp4(cp4_arrays,jax,jp):
+    """Restore frozen final P3 CP4 checkpoint (104-key NPZ) with strict pin verification:
+    trained params (including unchanged params['std'] > 0), frozen P1 CP4 prior head,
+    normalizer (mean, var > 0, count == 10493953.0), reg_scale, and Adam/RMA counter integrity.
+    """
+    need(len(cp4_arrays)==104,'M1_PPO_P3_CP4_SCHEMA_COUNT')
+    for k,v in cp4_arrays.items():
+        arr=np.asarray(v)
+        if np.issubdtype(arr.dtype,np.floating):
+            need(bool(np.isfinite(arr).all()),'M1_PPO_P3_CP4_FINITE:'+k)
+    tpl_params=rt.humanup_m1_rma_init(jax,jp,jax.random.PRNGKey(rt.HUMANUP_M1_SEED+1))
+    tpl_ppo=rt.humanup_m1_adam_init(jax,jp,tpl_params,rt.HUMANUP_M1_PPO_GROUPS,rt.HUMANUP_M1_PPO_LR)
+    tpl_hist=rt.humanup_m1_adam_init(jax,jp,tpl_params,rt.HUMANUP_M1_HIST_GROUPS,rt.HUMANUP_M1_PPO_LR)
+    params=humanup_m1_unflatten_pytree('params',tpl_params,cp4_arrays,xp=jp)
+    ppo_opt=humanup_m1_unflatten_pytree('ppo_opt',tpl_ppo,cp4_arrays,xp=jp)
+    hist_opt=humanup_m1_unflatten_pytree('hist_opt',tpl_hist,cp4_arrays,xp=jp)
+    param_sha=rt.sha(b''.join(np.asarray(x).tobytes() for x in jax.tree_util.tree_leaves(params)))
+    need(param_sha==HUMANUP_M1_PPO_P3_RUN_CP4_PARAM_SHA,'M1_PPO_P3_CP4_PARAM_HASH')
+    std_np=np.asarray(params['std'],dtype=np.float32)
+    need(std_np.shape==(23,) and bool(np.isfinite(std_np).all()) and bool(np.all(std_np>0.)),
+         'M1_PPO_P3_CP4_STD_POSITIVE')
+    for k in ('cp4_prior_head__w','cp4_prior_head__b','norm_mean','norm_var','norm_count',
+              'reg_scale','control_counter','rma_counter','rng_key','opt_key','unroll',
+              'ppo_updates','hist_updates'):
+        need(k in cp4_arrays,'M1_PPO_P3_CP4_KEY:'+k)
+    hw=np.asarray(cp4_arrays['cp4_prior_head__w']);hb=np.asarray(cp4_arrays['cp4_prior_head__b'])
+    need(hw.shape==(128,23) and hw.dtype==np.float32 and hb.shape==(23,) and hb.dtype==np.float32,
+         'M1_PPO_P3_CP4_HEAD_SHAPE')
+    head_sha=rt.sha(hw.tobytes()+hb.tobytes())
+    need(head_sha==HUMANUP_M1_PPO_P3_RUN_PRIOR_HEAD_SHA,'M1_PPO_P3_CP4_HEAD_HASH')
+    nm=np.asarray(cp4_arrays['norm_mean']);nv=np.asarray(cp4_arrays['norm_var'])
+    nc=np.asarray(cp4_arrays['norm_count']);reg=np.asarray(cp4_arrays['reg_scale'])
+    ctrl_cnt=int(cp4_arrays['control_counter']);rma_cnt=int(cp4_arrays['rma_counter'])
+    unroll=int(cp4_arrays['unroll']);ppo_u=int(cp4_arrays['ppo_updates']);hist_u=int(cp4_arrays['hist_updates'])
+    need(nm.shape==(868,) and nm.dtype==np.float32 and bool(np.isfinite(nm).all()),'M1_PPO_P3_CP4_NORM_MEAN')
+    need(nv.shape==(868,) and nv.dtype==np.float32 and bool(np.isfinite(nv).all()) and bool(np.all(nv>0.)),
+         'M1_PPO_P3_CP4_NORM_VAR')
+    need(nc.shape==() and nc.dtype==np.float32 and float(nc)==10493953.0,'M1_PPO_P3_CP4_NORM_COUNT')
+    need(reg.shape==() and reg.dtype==np.float32 and bool(np.isfinite(reg)) and .8<=float(reg)<=2.,
+         'M1_PPO_P3_CP4_REG_SCALE')
+    need(int(ppo_opt['step'])==400 and ppo_u==400 and int(hist_opt['step'])==20 and hist_u==20
+         and unroll==20 and ctrl_cnt==640 and rma_cnt==21,'M1_PPO_P3_CP4_COUNTERS')
+    return dict(
+        params=params,
+        prior_head=dict(w=jp.asarray(hw,jp.float32),b=jp.asarray(hb,jp.float32)),
+        norm_mean=jp.asarray(nm,jp.float32),norm_var=jp.asarray(nv,jp.float32),norm_count=jp.asarray(nc,jp.float32),
+        reg_scale=jp.asarray(reg,jp.float32),
+        param_sha256=param_sha,prior_head_sha256=head_sha,
+        norm_sha256=rt.sha(nm.tobytes()+nv.tobytes()+nc.tobytes()+reg.tobytes()),
+        ppo_updates=ppo_u,hist_updates=hist_u,rma_counter=rma_cnt,
+        control_counter=ctrl_cnt,unroll=unroll,
+        std_summary=dict(min=float(std_np.min()),mean=float(std_np.mean()),max=float(std_np.max()),
+            vector=[float(x) for x in std_np]))
+
+
+def humanup_m1_p3_paired_score(probe_out,*,frozen_state_verified=True):
+    """Prospective pre-declared scorer for Stage I actuator-targeted exploration check.
+    Evaluates ALL n_fallen_pairs (failures = no witness, never excluded) on first-episode E and M
+    simultaneous >=3-control dwell witnesses, paired A-only/B-only/both/neither contingency +
+    exact two-sided McNemar p-value, TECH gate, and relative safety of B vs A.
+    Strict fail-closed status precedence:
+      1) HOLD_TECHNICAL
+      2) HOLD_RELATIVE_SAFETY
+      3) GO_REVIEW_STAGE_I_TRAINING (progress_tag = EARLY | MICRO; never authorizes training)
+      4) HOLD_NO_VALID_PROGRESS (progress_tag = NONE)
+    """
+    import math
+    def mcnemar_exact_p(a_only,b_only):
+        n=int(a_only+b_only)
+        if n<=0:return 1.
+        k=int(min(a_only,b_only))
+        if n<=1000:
+            tail=sum(math.comb(n,i) for i in range(k+1))/float(1<<n)
+        else:
+            log2=math.log(2.)
+            tail=sum(math.exp(math.lgamma(n+1)-math.lgamma(i+1)-math.lgamma(n-i+1)-n*log2) for i in range(k+1))
+        return float(min(1.,2.*tail))
+    def contingency(a_flag,b_flag):
+        a=np.asarray(a_flag,dtype=bool);b=np.asarray(b_flag,dtype=bool)
+        n=int(a.size)
+        both=int(np.sum(a&b));a_only=int(np.sum(a&~b))
+        b_only=int(np.sum((~a)&b));neither=int(np.sum((~a)&(~b)))
+        a_tot=both+a_only;b_tot=both+b_only
+        denom=max(n,1)
+        return dict(n_pairs=n,both=both,a_only=a_only,b_only=b_only,neither=neither,
+            a_total=a_tot,b_total=b_tot,b_minus_a=b_only-a_only,
+            a_rate=float(a_tot/denom),b_rate=float(b_tot/denom),
+            rate_diff=float((b_tot-a_tot)/denom),
+            mcnemar_exact_p=mcnemar_exact_p(a_only,b_only))
+
+    pr=probe_out['pair_records']
+    nf_pairs=int(probe_out['n_fallen_pairs'])
+    e_tbl=contingency(pr['a_ep1_e_dwell3'][:nf_pairs],pr['b_ep1_e_dwell3'][:nf_pairs])
+    m_tbl=contingency(pr['a_ep1_m_dwell3'][:nf_pairs],pr['b_ep1_m_dwell3'][:nf_pairs])
+    e1_tbl=contingency(pr['a_ep1_e_hits'][:nf_pairs]>0,pr['b_ep1_e_hits'][:nf_pairs]>0)
+    m1_tbl=contingency(pr['a_ep1_m_hits'][:nf_pairs]>0,pr['b_ep1_m_hits'][:nf_pairs]>0)
+
+    early_pass=bool(e_tbl['b_only']>=5 and (e_tbl['b_only']-e_tbl['a_only'])>=5)
+    e_no_regression=bool(e_tbl['b_total']>=e_tbl['a_total'])
+    micro_pass=bool((not early_pass) and m_tbl['b_only']>=5 and (m_tbl['b_only']-m_tbl['a_only'])>=5 and e_no_regression)
+    progress_pass=bool(early_pass or micro_pass)
+    a_alone_motion=bool(e_tbl['a_only']>=5 or m_tbl['a_only']>=5)
+
+    tech_checks=dict(
+        zero_step_technical_fault=(not bool(probe_out.get('technical_fault',True))),
+        partition_conservation_ok=bool(probe_out.get('partition_conservation_ok',False)),
+        standing_tick0_parity_ok=bool(probe_out.get('standing_tick0_parity_ok',False)),
+        frozen_state_verified=bool(frozen_state_verified),
+        pair_init_and_crn_verified=bool(probe_out.get('pair_init_and_crn_verified',False)),
+        clock_and_substeps_verified=bool(probe_out.get('clock_and_substeps_verified',False)),
+        dispatched_controls_exact=bool(probe_out.get('dispatched_controls_exact',False)))
+    tech_ok=all(tech_checks.values())
+
+    cells=probe_out['cells']
+    af=cells['A_fallen'];bf=cells['B_fallen']
+    ast=cells['A_standing'];bst=cells['B_standing']
+    ff_a=float(af['fatal_rate']);ff_b=float(bf['fatal_rate'])
+    sf_a=float(ast['fatal_rate']);sf_b=float(bst['fatal_rate'])
+    sb_a=float(ast['nf_bilateral_rate']);sb_b=float(bst['nf_bilateral_rate'])
+    safety_checks=dict(
+        fallen_fatal_rel_le_plus_003=(ff_b<=ff_a+.03+1e-12),
+        fallen_fatal_abs_le_010=(ff_b<=.10+1e-12),
+        standing_fatal_rel_le_plus_001=(sf_b<=sf_a+.01+1e-12),
+        standing_nf_bilateral_ge_minus_002=(sb_b>=sb_a-.02-1e-12))
+    relative_safety_ok=all(safety_checks.values())
+
+    if not tech_ok:
+        status='HOLD_TECHNICAL';progress_tag='NONE'
+        reason='technical invariant breach (fail-closed)'
+    elif not relative_safety_ok:
+        status='HOLD_RELATIVE_SAFETY'
+        progress_tag='EARLY' if early_pass else ('MICRO' if micro_pass else 'NONE')
+        reason='relative safety tolerance exceeded by candidate B'
+    elif progress_pass:
+        status='GO_REVIEW_STAGE_I_TRAINING'
+        progress_tag='EARLY' if early_pass else 'MICRO'
+        reason='technical PASS + relative safety PASS + paired physical progress witness (trace review & separate owner training GO required)'
+    else:
+        status='HOLD_NO_VALID_PROGRESS';progress_tag='NONE'
+        reason=('A-only motion detected without B advantage; report A, do not force B'
+            if a_alone_motion else 'no predeclared paired E/M physical progress advantage for B over A')
+
+    return dict(
+        status=status,progress_tag=progress_tag,reason=reason,
+        training_authorized=False,scientific_recovery=False,
+        tech_ok=tech_ok,tech_checks=tech_checks,
+        relative_safety_ok=relative_safety_ok,
+        relative_safety=dict(
+            checks=safety_checks,
+            fallen_fatal_A=ff_a,fallen_fatal_B=ff_b,fallen_fatal_diff=ff_b-ff_a,
+            standing_fatal_A=sf_a,standing_fatal_B=sf_b,standing_fatal_diff=sf_b-sf_a,
+            standing_nf_bilateral_A=sb_a,standing_nf_bilateral_B=sb_b,standing_nf_bilateral_diff=sb_b-sb_a),
+        progress=dict(
+            early_pass=early_pass,micro_pass=micro_pass,e_no_regression=e_no_regression,
+            progress_pass=progress_pass,a_alone_motion_flag=a_alone_motion,
+            E_dwell3=e_tbl,M_dwell3=m_tbl,E_any_1ctrl=e1_tbl,M_any_1ctrl=m1_tbl))
+
+
+def humanup_m1_ppo_p3_actuator_check(args,*,mode='plan'):
+    """P1 — HumanUP Recovery Teacher PPO / Stage I — Actuator-targeted exploration check.
+    HELD paired CRN check (0 optimizer/DAgger/normalizer updates) comparing Arm A (isotropic 0.15)
+    vs Arm B (14/9 actuator-targeted 0.25/0.15) on frozen final P3 CP4 (a6IICtSh).
+    Supports --plan and --check ONLY; training code remains HOLD pending review + separate owner GO.
+    """
+    import time, warnings
+    need(mode in ('plan','check'),'M1_PPO_P3_ACT_MODE')
+    expected_len=5 if mode=='plan' else 6
+    need(len(args)==expected_len,
+         'M1_PPO_P3_ACT_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT M1_R5_ARCHIVE M1_P3_RUN_ARCHIVE [DIGEST]')
+    r5_ev,bank_r5,anchor,treatment_r5,r5_model,r5_source,r5_plan=humanup_m1_ppo_p1_prior(args[3])
+    p3_ev,p3_cp4_raw,bank_p3,treatment_p3,p3_model,p3_source,p3_plan=humanup_m1_ppo_p3_run_prior(args[4])
+    need(all(np.array_equal(bank_r5[k],bank_p3[k]) for k in bank_r5)
+         and treatment_r5==treatment_p3
+         and rt.canonical(r5_model)==rt.canonical(p3_model)
+         and rt.canonical(r5_source)==rt.canonical(p3_source),'M1_PPO_P3_ACT_R5_P3_DRIFT')
+    evidence,_,old_model=humanup_m1_m0_evidence(*args[:2])
+    old,*_=humanup_r3_archive(args[1])
+    checkout=Path(args[2]).resolve()
+    def git(*a):return subprocess.check_output(['git','-C',str(checkout),*a],timeout=30)
+    need(git('rev-parse',HUMANUP_COMMIT+'^{commit}').decode().strip()==HUMANUP_COMMIT,'M1_PPO_P3_ACT_UPSTREAM')
+    read=lambda path:git('show',HUMANUP_COMMIT+':'+path)
+    source=humanup_m1_binding_source(read,old_model)
+    source['fallen_reset']=humanup_m1_r2_source_reset(read)
+    source['status']='R2_SOURCE_RESET_NATIVE_CANDIDATE_RUNTIME_UNVERIFIED'
+    need(rt.canonical(source)==rt.canonical(r5_source),'M1_PPO_P3_ACT_SOURCE_DRIFT')
+    head=rt.git('rev-parse','HEAD')
+    need(rt.git('symbolic-ref','--short','HEAD')==rt.BRANCH and
+         not rt.git('status','--porcelain','--untracked-files=no') and
+         subprocess.run(['git','merge-base','--is-ancestor',HUMANUP_M1_PPO_P3_ACT_PARENT,head],cwd=rt.ROOT).returncode==0,
+         'M1_PPO_P3_ACT_TREE')
+    launcher=os.environ.get('IARL_HUMANUP_M1_LAUNCHER_SHA256','')
+    need(len(launcher)==64 and all(c in '0123456789abcdef' for c in launcher),'M1_PPO_P3_ACT_LAUNCHER')
+    native,jax,jp,mjx,episode,vmap=humanup_m1_native_import(old)
+    mj,m,binding=load_model(old,old['cp3_pd'],apply_nvcc=False,m1_spec=source)
+    need(rt.canonical(binding)==rt.canonical(r5_model) and
+         rt.canonical(native)==rt.canonical(r5_plan['native']),'M1_PPO_P3_ACT_MODEL_DRIFT')
+    active_binding,active_treatment=humanup_m1_r43_treatment(binding)
+    need(active_treatment==treatment_r5,'M1_PPO_P3_ACT_TREATMENT_DRIFT')
+    model_raw=rt.canonical(binding);source_raw=rt.canonical(source)
+    print('IARL_HUMANUP_M1_MODEL_RECEIPT_OK '+rt.sha(model_raw),flush=True)
+
+    cp4_state=humanup_m1_ppo_p3_load_cp4(p3_cp4_raw,jax,jp)
+    b_scale_vec,_,_,scale_meta=rt.humanup_m1_p3_actuator_scale_vector(active_binding['joints'])
+    body_group_ids,body_group_manifest=rt.humanup_m1_body_ground_groups(mj,m,active_binding)
+
+    def param_digest(p):
+        return rt.sha(b''.join(np.asarray(x).tobytes() for x in jax.tree_util.tree_leaves(p)))
+    def head_digest(h):
+        return rt.sha(np.asarray(h['w'],np.float32).tobytes()+np.asarray(h['b'],np.float32).tobytes())
+    def norm_digest(nm,nv,nc,rg):
+        return rt.sha(np.asarray(nm,np.float32).tobytes()+np.asarray(nv,np.float32).tobytes()
+            +np.asarray(nc,np.float32).tobytes()+np.asarray(rg,np.float32).tobytes())
+
+    source_pins={f:rt.receipt(rt.ROOT/f) for f in (
+        'research/active_recovery/stage_b_contact.py',
+        'research/active_recovery/terrain_recovery.py',
+        'research/active_recovery/terrain_runtime.py')}
+    n_f_pairs=rt.HUMANUP_M1_P3_ACT_FALLEN_PAIRS
+    n_s_pairs=rt.HUMANUP_M1_P3_ACT_STANDING_PAIRS
+    n_pairs=n_f_pairs+n_s_pairs
+    n_lanes=2*n_pairs
+    horizon=rt.HUMANUP_M1_P3_ACT_HORIZON
+    chunk_len=rt.HUMANUP_M1_P3_ACT_CHUNK
+    max_controls=n_lanes*horizon
+    plan=dict(
+        schema='IARL_HUMANUP_M1_PPO_P3_ACTUATOR_CHECK_1',
+        roadmap_stage='P1 — HumanUP Recovery Teacher PPO / Stage I — Actuator-targeted exploration check',
+        treatment_mode=HUMANUP_M1_PPO_P3_TREATMENT_MODE,
+        hypothesis='Selective exploration of actuator reserve (14 hip/shoulder/elbow @ 0.25 vs 9 knee/ankle/waist @ 0.15) increases valid useful whole-body motion vs isotropic 0.15 baseline on frozen P3 CP4',
+        source=head,launcher_sha256=launcher,source_pins=source_pins,
+        prior_m1_r5=r5_ev,prior_m1_p3_run=p3_ev,evidence=evidence,native=native,
+        model_receipt_sha256=rt.sha(model_raw),source_contract_sha256=rt.sha(source_raw),
+        treatment=active_treatment,clock=binding['physics_clock'],gates=HUMANUP_M1_R2_GATES,
+        parent_checkpoint=dict(
+            name='p3_cp4_0640_5242880.npz',
+            param_sha256=cp4_state['param_sha256'],
+            prior_head_sha256=cp4_state['prior_head_sha256'],
+            norm_sha256=cp4_state['norm_sha256'],
+            norm_count=float(cp4_state['norm_count']),
+            reg_scale=float(cp4_state['reg_scale']),
+            std_summary=cp4_state['std_summary'],
+            frozen=True),
+        scale_contract=dict(
+            arm_A_fallen_std_scale=float(rt.HUMANUP_M1_P3_FALLEN_STD),
+            arm_B_fallen_std_scale=scale_meta,
+            standing_std_scale=float(rt.HUMANUP_M1_P3_STANDING_STD),
+            local_adaptation_not_source_exact=True,
+            cap_unchanged=True),
+        body_ground_partition=body_group_manifest,
+        paired_probe=dict(
+            actor='privileged',
+            vectorized_batch_lanes=n_lanes,
+            total_pairs=n_pairs,fallen_pairs=n_f_pairs,standing_pairs=n_s_pairs,
+            fallen_lanes=2*n_f_pairs,standing_lanes=2*n_s_pairs,
+            horizon_controls_per_lane=horizon,chunk_controls=chunk_len,chunks=horizon//chunk_len,
+            blanket_reset_at_32=False,
+            max_dispatched_controls=max_controls,
+            max_actual_native_substeps=20*max_controls,
+            crn_seed=int(rt.HUMANUP_M1_P3_ACT_CRN_SEED),
+            unique_physical_reset_states=2),
+        prospective_scorer=dict(
+            e_root_z_ge=float(rt.HUMANUP_M1_P2_EARLY_ROOT_Z),
+            e_head_z_ge=float(rt.HUMANUP_M1_P2_EARLY_HEAD_Z),
+            m_root_z_delta_m=float(rt.HUMANUP_M1_P3_ACT_MICRO_ROOT_DELTA),
+            m_head_z_delta_m=float(rt.HUMANUP_M1_P3_ACT_MICRO_HEAD_DELTA),
+            simultaneous_dwell_controls=int(rt.HUMANUP_M1_P3_ACT_DWELL_CONTROLS),
+            min_b_only_pairs=5,min_b_minus_a_pairs=5,
+            micro_requires_no_e_regression=True,
+            relative_safety=dict(
+                fallen_fatal_rel_tol=.03,fallen_fatal_abs_cap=.10,
+                standing_fatal_rel_tol=.01,standing_nf_bilateral_rel_tol=.02)),
+        resource_contract=dict(
+            watchdog_s=1800,max_vram_mib=11673,max_vram_pct=95,
+            max_output_mib=512,max_log_mib=16,min_disk_free_gib=4,min_ram_avail_gib=1),
+        optimizer_updates=0,normalizer_updates=0,
+        training_code_status='HOLD',training_authorized=False,scientific_recovery=False)
+    digest=rt.sha(rt.canonical(plan))
+    print('IARL_HUMANUP_M1_P3_ACT_PLAN_SHA256='+digest,flush=True)
+    print('IARL_HUMANUP_M1_SCOPE=P1_STAGE1_ACTUATOR_EXPLORATION_CHECK_4096PAIRS_64CTRL_ZERO_OPTIMIZER',flush=True)
+    if mode=='plan':return
+    need(args[5]==digest,'M1_PPO_P3_ACT_CHECK_DIGEST')
+    slot=rt.STORAGE/('iarl_humanup_m1_ppo_p3_act_check_'+digest);slot.mkdir(mode=0o700)
+    rt.record(slot/'plan.json',plan);rt.write(slot/'source_contract.json',source_raw);rt.write(slot/'model.json',model_raw)
+    rt.record(slot/'control_treatment.json',active_treatment);save_npz(slot,'teacher_reset_bank.npz',bank_r5)
+
+    status='HOLD_TECHNICAL';warn_records=[]
+    def record_warnings(stage,caught):
+        for w in caught:
+            warn_records.append(dict(stage=stage,category=w.category.__name__,
+                message=str(w.message),filename=str(w.filename),lineno=int(w.lineno)))
+    try:
+        gates_run={**HUMANUP_M1_R2_GATES,'cap_vec':active_binding['caps']}
+        env,_=rt.humanup_m1_native_environment(jax,jp,mjx,m,bank_r5,active_binding,humanup_m1_world_contact,
+            HUMANUP_M1_R2_GATES,r5=True,body_group_ids=body_group_ids)
+        task=episode(vmap(env),episode_length=rt.HUMANUP_M1_TIMEOUT,action_repeat=1)
+        keys5=humanup_m1_key_bank(jax,jp)
+        with warnings.catch_warnings(record=True) as cw:
+            warnings.simplefilter('always')
+            tpl5=jax.jit(task.reset)(keys5)
+        record_warnings('template_reset',cw)
+        need(np.array_equal(np.asarray(tpl5.info['m1_index']),np.arange(5)),'M1_PPO_P3_ACT_TEMPLATE_IDX')
+        fallen_tpl=jax.tree_util.tree_map(lambda x:x[0] if x.ndim and x.shape[0]==5 else x,tpl5)
+        standing_tpl=jax.tree_util.tree_map(lambda x:x[4] if x.ndim and x.shape[0]==5 else x,tpl5)
+        del tpl5;jax.clear_caches()
+
+        t0=time.monotonic()
+        with warnings.catch_warnings(record=True) as cw:
+            warnings.simplefilter('always')
+            probe_out=rt.humanup_m1_p3_paired_actuator_probe(
+                jax,jp,task,fallen_tpl,standing_tpl,anchor,active_binding['limits'],gates_run,
+                cp4_state['params'],cp4_state['prior_head'],
+                cp4_state['norm_mean'],cp4_state['norm_var'],cp4_state['reg_scale'],b_scale_vec,
+                n_fallen_pairs=n_f_pairs,n_standing_pairs=n_s_pairs,
+                horizon=horizon,chunk_len=chunk_len,seed=rt.HUMANUP_M1_P3_ACT_CRN_SEED,
+                joints=active_binding['joints'])
+        t_probe=float(time.monotonic()-t0)
+        record_warnings('paired_actuator_probe',cw)
+
+        frozen_ok=bool(
+            param_digest(cp4_state['params'])==cp4_state['param_sha256']
+            and head_digest(cp4_state['prior_head'])==cp4_state['prior_head_sha256']
+            and norm_digest(cp4_state['norm_mean'],cp4_state['norm_var'],cp4_state['norm_count'],cp4_state['reg_scale'])==cp4_state['norm_sha256'])
+        score=humanup_m1_p3_paired_score(probe_out,frozen_state_verified=frozen_ok)
+        status=score['status']
+
+        ep1_receipt=humanup_m1_save_checkpoint(slot,'paired_first_episode.npz',probe_out['pair_records'])
+        traces_receipt=humanup_m1_save_checkpoint(slot,'matched_traces.npz',probe_out['matched_traces'])
+        rt.record(slot/'matched_traces_index.json',dict(
+            receipt=traces_receipt,crn_seed=int(rt.HUMANUP_M1_P3_ACT_CRN_SEED),
+            reset_witness=probe_out['reset_witness'],
+            body_ground_groups=list(rt.HUMANUP_M1_GROUND_LOAD_GROUPS),
+            traces=probe_out['matched_traces_index']))
+        probe_report=dict(
+            schema='IARL_HUMANUP_M1_PPO_P3_ACTUATOR_CHECK_REPORT_1',
+            roadmap_stage=plan['roadmap_stage'],
+            plan_sha256=digest,
+            wall_s=t_probe,
+            effective_sps=float(probe_out['dispatched_controls']/max(t_probe,1e-6)),
+            dispatched_controls=probe_out['dispatched_controls'],
+            expected_dispatched_controls=probe_out['expected_dispatched_controls'],
+            actual_mjx_substeps=probe_out['actual_mjx_substeps'],
+            max_allowed_substeps=probe_out['max_allowed_substeps'],
+            crn_seed=probe_out['crn_seed'],
+            frozen_state_verified=frozen_ok,
+            technical_fault=probe_out['technical_fault'],
+            raw_step_technical_fault=probe_out['raw_step_technical_fault'],
+            partition_errors=probe_out['partition_errors'],
+            standing_tick0_parity_ok=probe_out['standing_tick0_parity_ok'],
+            standing_tick0_max_abs_a_env=probe_out['standing_tick0_max_abs_a_env'],
+            standing_tick0_max_abs_qpos=probe_out['standing_tick0_max_abs_qpos'],
+            reset_witness=probe_out['reset_witness'],
+            decision=score,
+            cells=probe_out['cells'],
+            paired_first_episode=ep1_receipt,
+            matched_traces=traces_receipt,
+            optimizer_updates=0,normalizer_updates=0,
+            training_authorized=False,scientific_recovery=False,
+            warning_count=len(warn_records),warning_origins=warn_records[:64])
+        rt.record(slot/'paired_probe_report.json',probe_report)
+        rt.record(slot/'complete.json',dict(
+            status=status,progress_tag=score['progress_tag'],reason=score['reason'],
+            plan_sha256=digest,roadmap_stage=plan['roadmap_stage'],
+            parent_cp4_param_sha256=cp4_state['param_sha256'],
+            parent_prior_head_sha256=cp4_state['prior_head_sha256'],
+            dispatched_controls=probe_out['dispatched_controls'],
+            actual_mjx_substeps=probe_out['actual_mjx_substeps'],
+            wall_s=t_probe,
+            decision=score,
+            paired_probe_report=rt.receipt(slot/'paired_probe_report.json'),
+            paired_first_episode=ep1_receipt,
+            matched_traces=traces_receipt,
+            optimizer_updates=0,normalizer_updates=0,
+            training_authorized=False,scientific_recovery=False,
+            warning_count=len(warn_records)))
+        print('IARL_HUMANUP_M1_STATUS='+status,flush=True)
+    except Exception as exc:
+        rt.record(slot/'complete.json',dict(
+            status='HOLD_TECHNICAL',stage=status,error=type(exc).__name__,
+            detail=str(exc)[:512],plan_sha256=digest,roadmap_stage=plan['roadmap_stage'],
+            optimizer_updates=0,normalizer_updates=0,
+            training_authorized=False,scientific_recovery=False,
+            warning_count=len(warn_records)))
+        raise
+
+
 if __name__=='__main__':
     if len(sys.argv)>1 and sys.argv[1]=='--humanup-m1-review':humanup_m1_review(sys.argv[2:])
+    elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-ppo-p3-act-plan','--humanup-m1-ppo-p3-act-check'):
+        humanup_m1_ppo_p3_actuator_check(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-ppo-p3-act-',''))
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-ppo-p3-plan','--humanup-m1-ppo-p3-check','--humanup-m1-ppo-p3-run-plan','--humanup-m1-ppo-p3-run'):
         humanup_m1_ppo_p3(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-ppo-p3-',''))
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-ppo-p2-plan','--humanup-m1-ppo-p2-check','--humanup-m1-ppo-p2-run-plan','--humanup-m1-ppo-p2-run'):

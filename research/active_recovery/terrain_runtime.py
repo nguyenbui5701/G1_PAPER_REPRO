@@ -4135,6 +4135,121 @@ HUMANUP_M1_P3_SEVERE_SINGLE_FOOT=.01
 HUMANUP_M1_P3_ADMIT_FALLEN_FATAL=.10
 HUMANUP_M1_P3_ADMIT_STANDING_FATAL=.07
 HUMANUP_M1_P3_ADMIT_STANDING_BILAT=.50
+HUMANUP_M1_GROUND_LOAD_GROUPS=(
+    'feet','shin_knee','hip_thigh_pelvis','torso',
+    'shoulder_upper_arm','elbow_forearm','remainder')
+HUMANUP_M1_P3_ACT_EXPANDED_JOINTS=(
+    'left_hip_pitch_joint','left_hip_roll_joint','left_hip_yaw_joint',
+    'right_hip_pitch_joint','right_hip_roll_joint','right_hip_yaw_joint',
+    'left_shoulder_pitch_joint','left_shoulder_roll_joint','left_shoulder_yaw_joint','left_elbow_joint',
+    'right_shoulder_pitch_joint','right_shoulder_roll_joint','right_shoulder_yaw_joint','right_elbow_joint')
+HUMANUP_M1_P3_ACT_RETAINED_JOINTS=(
+    'left_knee_joint','left_ankle_pitch_joint','left_ankle_roll_joint',
+    'right_knee_joint','right_ankle_pitch_joint','right_ankle_roll_joint',
+    'waist_yaw_joint','waist_roll_joint','waist_pitch_joint')
+HUMANUP_M1_P3_ACT_EXPANDED_STD=.25
+HUMANUP_M1_P3_ACT_RETAINED_STD=.15
+HUMANUP_M1_P3_ACT_FALLEN_PAIRS=3277
+HUMANUP_M1_P3_ACT_STANDING_PAIRS=819
+HUMANUP_M1_P3_ACT_HORIZON=64
+HUMANUP_M1_P3_ACT_CHUNK=32
+HUMANUP_M1_P3_ACT_CRN_SEED=HUMANUP_M1_SEED+310
+HUMANUP_M1_P3_ACT_DWELL_CONTROLS=3
+HUMANUP_M1_P3_ACT_MICRO_ROOT_DELTA=.0075
+HUMANUP_M1_P3_ACT_MICRO_HEAD_DELTA=.010
+HUMANUP_M1_P3_ACT_EXPECTED_VECTOR=(
+    .25,.25,.25,.15,.15,.15,
+    .25,.25,.25,.15,.15,.15,
+    .15,.15,.15,
+    .25,.25,.25,.25,.25,.25,.25,.25)
+
+
+def humanup_m1_p3_actuator_scale_vector(joints):
+    """Resolve Stage I actuator-targeted fallen exploration scale by authenticated joint names.
+    14 joints @ 0.25 (bilateral hip pitch/roll/yaw + shoulder pitch/roll/yaw + elbow);
+    9 joints @ 0.15 (bilateral knee + ankle pitch/roll + waist yaw/roll/pitch).
+    Asserts exact 14/9 partition, exact L/R symmetry, and exact source joint order.
+    """
+    import numpy as np
+    jlist=list(joints)
+    if len(jlist)!=23 or len(set(jlist))!=23:raise ValueError('M1_P3_ACT_JOINT_COUNT')
+    exp_set=set(HUMANUP_M1_P3_ACT_EXPANDED_JOINTS)
+    ret_set=set(HUMANUP_M1_P3_ACT_RETAINED_JOINTS)
+    if (exp_set&ret_set) or len(exp_set)!=14 or len(ret_set)!=9:raise ValueError('M1_P3_ACT_GROUP_DEF')
+    scales=[]
+    exp_mask=[]
+    ret_mask=[]
+    by_name={}
+    for name in jlist:
+        if name in exp_set:
+            s=HUMANUP_M1_P3_ACT_EXPANDED_STD;exp_mask.append(True);ret_mask.append(False)
+        elif name in ret_set:
+            s=HUMANUP_M1_P3_ACT_RETAINED_STD;exp_mask.append(False);ret_mask.append(True)
+        else:
+            raise ValueError(f'M1_P3_ACT_UNKNOWN_JOINT:{name}')
+        scales.append(s);by_name[name]=s
+    if sum(exp_mask)!=14 or sum(ret_mask)!=9:raise ValueError('M1_P3_ACT_PARTITION_COUNT')
+    # Verify exact L/R symmetry on every paired limb joint
+    for name,val in by_name.items():
+        if name.startswith('left_'):
+            other='right_'+name[len('left_'):]
+            if other not in by_name or by_name[other]!=val:
+                raise ValueError(f'M1_P3_ACT_LR_ASYMMETRY:{name}')
+    vec=np.asarray(scales,dtype=np.float32)
+    expected=np.asarray(HUMANUP_M1_P3_ACT_EXPECTED_VECTOR,dtype=np.float32)
+    if not np.array_equal(vec,expected):
+        raise ValueError('M1_P3_ACT_SOURCE_ORDER_MISMATCH')
+    meta=dict(
+        joints=jlist,
+        scale_vector=[float(x) for x in vec],
+        expanded_count=14,retained_count=9,
+        expanded_scale=float(HUMANUP_M1_P3_ACT_EXPANDED_STD),
+        retained_scale=float(HUMANUP_M1_P3_ACT_RETAINED_STD),
+        expanded_joints=[j for j,m in zip(jlist,exp_mask) if m],
+        retained_joints=[j for j,m in zip(jlist,ret_mask) if m],
+        lr_symmetric=True,source_order_verified=True)
+    return vec,np.asarray(exp_mask,dtype=bool),np.asarray(ret_mask,dtype=bool),meta
+
+
+def humanup_m1_classify_body_group(name,*,is_foot=False):
+    """Unique anatomical ground-contact group for one MuJoCo body name."""
+    if is_foot:return 'feet'
+    s=str(name or '').lower()
+    if ('knee' in s) or ('shin' in s) or ('ankle_pitch' in s):return 'shin_knee'
+    if ('hip' in s) or ('thigh' in s) or ('pelvis' in s):return 'hip_thigh_pelvis'
+    if ('torso' in s) or ('waist' in s):return 'torso'
+    if ('shoulder' in s) or ('upper_arm' in s):return 'shoulder_upper_arm'
+    if ('elbow' in s) or ('forearm' in s) or ('wrist' in s) or ('hand' in s):return 'elbow_forearm'
+    return 'remainder'
+
+
+def humanup_m1_body_ground_groups(mj,model,receipt):
+    """Build exhaustive 7-group unique partition over all bodies 0..model.nbody-1
+    for ground-only contact normal decomposition. Foot bodies map exclusively to group 0 ('feet').
+    """
+    import numpy as np
+    foot_set=set(int(b) for b in receipt['foot_bodies'])
+    g_idx={g:i for i,g in enumerate(HUMANUP_M1_GROUND_LOAD_GROUPS)}
+    ids=np.zeros((model.nbody,),dtype=np.int32)
+    body_to_group={};group_bodies={g:[] for g in HUMANUP_M1_GROUND_LOAD_GROUPS}
+    for bid in range(model.nbody):
+        bname=mj.mj_id2name(model,mj.mjtObj.mjOBJ_BODY,bid) or f'body_{bid}'
+        grp=humanup_m1_classify_body_group(bname,is_foot=(bid in foot_set))
+        ids[bid]=g_idx[grp]
+        body_to_group[str(bid)]=dict(body_id=bid,name=bname,group=grp,group_id=g_idx[grp])
+        group_bodies[grp].append(dict(body_id=bid,name=bname))
+    # Verify exact foot_bodies == group 0 membership
+    feet_ids={bid for bid in range(model.nbody) if ids[bid]==0}
+    if feet_ids!=foot_set:raise ValueError('M1_BODY_GROUP_FEET_MISMATCH')
+    manifest=dict(
+        groups=list(HUMANUP_M1_GROUND_LOAD_GROUPS),
+        nbody=int(model.nbody),
+        foot_bodies=sorted(foot_set),
+        group_bodies=group_bodies,
+        unclassified_bodies=group_bodies['remainder'],
+        body_to_group=body_to_group,
+        unique_exhaustive_partition=True)
+    return ids,manifest
 
 
 def humanup_m1_p3_bounds(xp,limits,default=tr.HUMANUP_M1_DEFAULT):
@@ -4175,17 +4290,19 @@ def humanup_m1_p3_transform(xp,z,c,lo,hi,*,arm):
     raise ValueError(f'M1_P3_ARM:{arm}')
 
 
-def humanup_m1_p3_prior_condition(xp,raw_obs,anchor):
+def humanup_m1_p3_prior_condition(xp,raw_obs,anchor,*,fallen_std_scale=HUMANUP_M1_P3_FALLEN_STD):
     """Observable posture conditioning for corrected P3 direct-Gaussian B (CP4 fallen prior + full residual):
     b = clip((up - 0.65) / 0.25, 0, 1); center = 0.9*(1 - b)*R43_anchor (NO interior margin clipping);
-    sigma_scale = (1 - b)*0.15 + b*0.25. At b=0 & zero residual, effective mean == 0.9*anchor + 0.1*CP4_head(h);
-    at b=1 & zero residual, effective mean == 0 (q_default). Observable posture only; no hidden stratum ID.
+    sigma_scale = (1 - b)*fallen_std_scale + b*0.25. Supports scalar (legacy isotropic 0.15, returns (...,1))
+    and per-joint vector (23,) or (...,23) for actuator-targeted exploration. At b=1, sigma_scale==0.25 for all joints.
     """
     if raw_obs.shape[-1]!=868 or anchor.shape!=(23,):raise ValueError('M1_CONDITION_ABI')
     up=xp.cos(raw_obs[...,3])*xp.cos(raw_obs[...,4])
     b=xp.clip((up-.65)/.25,0.,1.)[...,None]
     center=.9*(1.-b)*anchor
-    sigma_scale=(1.-b)*HUMANUP_M1_P3_FALLEN_STD+b*HUMANUP_M1_P3_STANDING_STD
+    f_scale=xp.asarray(fallen_std_scale,xp.float32)
+    if f_scale.ndim>=1 and f_scale.shape[-1]!=23:raise ValueError('M1_CONDITION_STD_SCALE_ABI')
+    sigma_scale=(1.-b)*f_scale+b*HUMANUP_M1_P3_STANDING_STD
     return b,center,sigma_scale
 
 
@@ -4377,10 +4494,12 @@ def humanup_m1_reset_indices(xp,lane_ids,standing_fraction,num_envs,fallen_draws
     return xp.where(lane_ids<xp.floor(num_envs*standing_fraction),4,fallen_draws)
 
 
-def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False):
+def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None):
     """MJX-native 23 motor, 50Hz task. No hidden pushes, reset or reference.
     Caller wraps with the pinned EpisodeWrapper(VmapWrapper) at 500 controls.
     State is a Playground State; finished lanes are not re-integrated.
+    When body_group_ids (length model.nbody, values in 0..6) is provided, witness adds
+    ground-only 7-group contact normal decomposition (ground_group_load) and com_z from subtree_com.
     """
     from mujoco_playground._src import mjx_env
     from ml_collections import config_dict
@@ -4388,6 +4507,13 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
     need(model.opt.timestep==clock['sim_dt']==tr.HUMANUP_M1_PHYSICS_DT and
          clock['decimation']==tr.HUMANUP_M1_DECIMATION and clock['control_dt']==tr.HUMANUP_M1_CONTROL_DT,
          'M1_R1_CLOCK_BINDING')
+    bg_ids=None
+    if body_group_ids is not None:
+        import numpy as _np
+        bg_np=_np.asarray(body_group_ids,dtype=_np.int32)
+        need(bg_np.shape==(model.nbody,) and int(bg_np.min())>=0 and int(bg_np.max())<len(HUMANUP_M1_GROUND_LOAD_GROUPS),
+             'M1_BODY_GROUP_IDS_ABI')
+        bg_ids=jp.asarray(bg_np,jp.int32)
     mm=mjx.put_model(model)
     lim=jp.asarray(receipt['limits'],jp.float32);source_lim=jp.asarray(receipt['source_reward_limits'],jp.float32)
     cap=jp.asarray(receipt['caps'],jp.float32);kp=jp.asarray(receipt['kp'],jp.float32);kd=jp.asarray(receipt['kd'],jp.float32)
@@ -4446,7 +4572,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
         fpos=d.site_xpos[foot_sites];frot=d.site_xmat[foot_sites].reshape(2,3,3)
         ft=d.cvel[bodies]
         fvel=ft[:,3:]+jp.cross(ft[:,:3],fpos-d.subtree_com[root_ids[bodies]])
-        return dict(fault=fault,valid=valid,no_external=no_external,ground_gap=jp.min(gap),
+        res_w=dict(fault=fault,valid=valid,no_external=no_external,ground_gap=jp.min(gap),
             guard_gap=guard_gap,joint_excess=joint,force_excess=excess,command_excess=command,
             foot_force=z['body_net'][bodies],body_net=z['body_net'],foot_load=foot_load,
             other_load=other_load,ground_load=jp.sum(normal),head=d.site_xpos[head_sites,2],
@@ -4455,6 +4581,11 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
             root_linear=root_v,root_speed=root_speed,root_height=d.qpos[2],up=R[2,2],unknown=jp.sum(z['unknown_active']),
             # raw contact operands remain available from the same Data.
             bw=jp.asarray(bw,jp.float32))
+        if bg_ids is not None:
+            og=bg_ids[ob]
+            res_w['ground_group_load']=jp.stack([jp.sum(jp.where(og==gi,normal,0.)) for gi in range(len(HUMANUP_M1_GROUND_LOAD_GROUPS))])
+            res_w['com_z']=d.subtree_com[root_ids[pelvis],2]
+        return res_w
     def observation(d,action,hist,tick,w):
         return tr.humanup_m1_observation(jp,gyro=w['base_angular'],quaternion_wxyz=d.qpos[3:7],
             q=pad(d.qpos[7:]),qd=pad(d.qvel[6:]),default=qdefault,ids=ids,raw_action=action,history=hist,tick=tick)
@@ -5408,6 +5539,591 @@ def humanup_m1_p3_probe(jax,jp,task,fallen_tpl,standing_tpl,anchor,limits,gates,
             sample_traces[f'{arm}_{k[2:]}']=tr_d[k]
     sample_traces['sample_lanes']=sample_idx
     return arm_reports,sample_traces
+
+
+def humanup_m1_p3_paired_actuator_probe(jax,jp,task,fallen_tpl,standing_tpl,anchor,limits,gates,
+        params,prior_head,norm_mean,norm_var,reg_scale,b_scale_vec,*,
+        n_fallen_pairs=HUMANUP_M1_P3_ACT_FALLEN_PAIRS,n_standing_pairs=HUMANUP_M1_P3_ACT_STANDING_PAIRS,
+        horizon=HUMANUP_M1_P3_ACT_HORIZON,chunk_len=HUMANUP_M1_P3_ACT_CHUNK,
+        seed=HUMANUP_M1_P3_ACT_CRN_SEED,joints=None,
+        micro_root_delta=HUMANUP_M1_P3_ACT_MICRO_ROOT_DELTA,
+        micro_head_delta=HUMANUP_M1_P3_ACT_MICRO_HEAD_DELTA,
+        dwell_controls=HUMANUP_M1_P3_ACT_DWELL_CONTROLS):
+    """Single vectorized 8,192-lane (4,096 A/B pairs: 3,277 fallen + 819 standing) continuous
+    2x32=64-control CRN probe (seed 2602233) on frozen P3 CP4.
+    Zero optimizer/DAgger/normalizer updates; exact pair-matched initial state & CRN noise;
+    no blanket reset at step 32; ground-only 7-group contact load partition conservation;
+    compact streaming aggregates, all-pair first-episode record, and matched 64-step traces.
+    """
+    import numpy as np
+    if horizon<=0 or chunk_len<=0 or horizon%chunk_len!=0:raise ValueError('M1_P3_ACT_HORIZON_CHUNK')
+    if n_fallen_pairs<1 or n_standing_pairs<0:raise ValueError('M1_P3_ACT_PAIR_COUNTS')
+    n_chunks=horizon//chunk_len
+    n_pairs=n_fallen_pairs+n_standing_pairs
+    n_lanes=2*n_pairs
+    b_scale_np=np.asarray(b_scale_vec,dtype=np.float32)
+    if b_scale_np.shape!=(23,) or not np.isfinite(b_scale_np).all() or not np.all(b_scale_np>0.):
+        raise ValueError('M1_P3_ACT_SCALE_VEC')
+    exp_mask_np=b_scale_np>.20
+    ret_mask_np=~exp_mask_np
+    if int(exp_mask_np.sum())!=14 or int(ret_mask_np.sum())!=9:raise ValueError('M1_P3_ACT_SCALE_GROUPS')
+    # Authenticate actual native reset heights from fallen & standing templates (never guessed).
+    fw0=fallen_tpl.info['m1_witness'];sw0=standing_tpl.info['m1_witness']
+    if 'ground_group_load' not in fw0 or 'com_z' not in fw0:raise ValueError('M1_P3_ACT_WITNESS_FIELDS')
+    reset_fallen_root_z=float(np.asarray(fw0['root_height']))
+    reset_fallen_head_z=float(np.asarray(fw0['head'])[1])
+    reset_fallen_com_z=float(np.asarray(fw0['com_z']))
+    reset_standing_root_z=float(np.asarray(sw0['root_height']))
+    reset_standing_head_z=float(np.asarray(sw0['head'])[1])
+    reset_standing_com_z=float(np.asarray(sw0['com_z']))
+    m_root_thr=float(reset_fallen_root_z+micro_root_delta)
+    m_head_thr=float(reset_fallen_head_z+micro_head_delta)
+    m_root_thr_j=jp.asarray(m_root_thr,jp.float32)
+    m_head_thr_j=jp.asarray(m_head_thr,jp.float32)
+
+    anchor_a=jp.asarray(anchor,jp.float32)
+    lim_a=jp.asarray(limits,jp.float32)
+    nm=jp.asarray(norm_mean,jp.float32);nv=jp.asarray(norm_var,jp.float32)
+    reg_vec=jp.full((n_lanes,),jp.asarray(reg_scale,jp.float32),jp.float32)
+    force_cap=jp.asarray(gates['force_nm'],jp.float32)
+    joint_cap=jp.asarray(gates['joint_rad'],jp.float32)
+    pen_cap=jp.asarray(-gates['contact_penetration_m'],jp.float32)
+    guard_cap=jp.asarray(gates['forbidden_gap_m'],jp.float32)
+    has_cap_vec='cap_vec' in gates
+    cap_vec=jp.asarray(gates['cap_vec'],jp.float32) if has_cap_vec else None
+
+    is_stand_pair_np=np.arange(n_pairs)>=n_fallen_pairs
+    is_stand_np=np.repeat(is_stand_pair_np,2)
+    is_arm_b_np=(np.arange(n_lanes)%2)==1
+    is_stand=jp.asarray(is_stand_np)
+    is_arm_b=jp.asarray(is_arm_b_np)
+    b_scale_j=jp.asarray(b_scale_np,jp.float32)
+    lane_f_scale=jp.where(is_arm_b[:,None],
+        jp.broadcast_to(b_scale_j[None,:],(n_lanes,23)),
+        jp.full((n_lanes,23),HUMANUP_M1_P3_FALLEN_STD,jp.float32))
+    init_env=jax.tree_util.tree_map(
+        lambda f,s:jp.where(is_stand.reshape((n_lanes,)+(1,)*f.ndim),
+            jp.broadcast_to(s[None],(n_lanes,)+s.shape),
+            jp.broadcast_to(f[None],(n_lanes,)+f.shape)),fallen_tpl,standing_tpl)
+    init_env=init_env.replace(info={**init_env.info,'m1_index':jp.where(is_stand,4,0).astype(jp.int32),
+        'm1_regularization':reg_vec})
+    # Verify exact pair-matched initial physical state before dispatching any physics.
+    qpos0=np.asarray(init_env.data.qpos);qvel0=np.asarray(init_env.data.qvel)
+    ctrl0=np.asarray(init_env.data.ctrl);obs0=np.asarray(init_env.obs)
+    idx0=np.asarray(init_env.info['m1_index'])
+    pair_init_ok=bool(
+        np.array_equal(qpos0[0::2],qpos0[1::2]) and np.array_equal(qvel0[0::2],qvel0[1::2])
+        and np.array_equal(ctrl0[0::2],ctrl0[1::2]) and np.array_equal(obs0[0::2],obs0[1::2])
+        and np.array_equal(idx0[0::2],idx0[1::2]))
+    del qpos0,qvel0,ctrl0,obs0,idx0
+
+    cell_masks=(
+        ('A_fallen',(~is_stand)&(~is_arm_b)),
+        ('B_fallen',(~is_stand)&is_arm_b),
+        ('A_standing',is_stand&(~is_arm_b)),
+        ('B_standing',is_stand&is_arm_b))
+
+    def run_chunk(carry_in,eps_pair_chunk):
+        def step_fn(carry,eps_pair_t):
+            env_s,ep_ticks,bilat_run,ep1_done,ep1_e_run,ep1_m_run=carry
+            obs_n=tr.humanup_m1_normalize(jp,env_s.obs,nm,nv)
+            # Privileged actor on frozen P3 CP4 (params, prior_head, normalizer, reg_scale all frozen).
+            res,old_out,_,_,_=humanup_m1_rma_apply_prior(jax,jp,params,obs_n,jp.asarray(False),prior_head)
+            b_cond,c_ctr,sigma_scale=humanup_m1_p3_prior_condition(jp,env_s.obs,anchor_a,fallen_std_scale=lane_f_scale)
+            mu_z=(1.-b_cond)*.1*old_out+res
+            z_std=sigma_scale*jp.broadcast_to(params['std'],mu_z.shape)
+            eps_t=jp.repeat(eps_pair_t,2,axis=0)
+            z_sample=mu_z+z_std*eps_t
+            a_env=c_ctr+z_sample
+            env_in=env_s.replace(info={**env_s.info,'m1_regularization':reg_vec})
+            delivered=task.step(env_in,a_env)
+            w=delivered.info['m1_witness']
+            substeps=delivered.info['m1_substeps']
+            done_b=delivered.done!=0
+            timeout_b=delivered.info['truncation']!=0
+            phys_b=delivered.info['m1_physical_fault']
+            src_b=delivered.info['m1_source_fault']
+            fatal_b=phys_b|src_b
+            chatter=delivered.info['m1_chatter_peak']
+            next_ticks=ep_ticks+jp.asarray(1,jp.int32)
+            j_f=w['joint_excess']>joint_cap
+            p_f=w['ground_gap']<pen_cap
+            g_f=w['guard_gap']<guard_cap
+            envp=(w['root_speed']>2.5)|(w['root_height']<0.)|(w['root_height']>1.2)
+            wit=j_f|p_f|g_f|envp
+            n_causes=j_f.astype(jp.int32)+p_f.astype(jp.int32)+g_f.astype(jp.int32)+envp.astype(jp.int32)
+            multi_fault=n_causes>=2
+            gload=w['ground_group_load']
+            com_z=w['com_z']
+            gsum=jp.sum(gload,axis=-1)
+            part_abs=jp.abs(gsum-w['ground_load'])
+            part_rel=part_abs/jp.maximum(w['ground_load'],jp.asarray(1.,jp.float32))
+            foot_abs=jp.abs(gload[:,0]-jp.sum(w['foot_load'],axis=-1))
+            other_abs=jp.abs(jp.sum(gload[:,1:],axis=-1)-w['other_load'])
+            part_ok=(jp.all((part_abs<=1e-3)|(part_rel<=1e-5))&
+                     jp.all(foot_abs<=1e-3)&jp.all(other_abs<=1e-3))
+            finite=(jp.all(jp.isfinite(delivered.obs))&jp.all(jp.isfinite(delivered.reward))&
+                jp.all(jp.isfinite(delivered.data.qpos))&jp.all(jp.isfinite(delivered.data.qvel))&
+                jp.all(jp.isfinite(mu_z))&jp.all(jp.isfinite(z_std))&
+                jp.all(jp.isfinite(z_sample))&jp.all(jp.isfinite(a_env))&
+                jp.all(jp.isfinite(gload))&jp.all(jp.isfinite(com_z)))
+            clock_ok=(jp.all(delivered.info['steps']==next_ticks)&
+                jp.all(delivered.info['m1_tick']==next_ticks)&
+                jp.all(timeout_b==((next_ticks==HUMANUP_M1_TIMEOUT)&~fatal_b)))
+            technical=(~finite|~clock_ok|~part_ok|~jp.all(w['valid'])|jp.any(w['unknown']>0)|
+                ~jp.all(w['no_external'])|jp.any(w['force_excess']>force_cap)|
+                jp.any(w['command_excess']>force_cap)|jp.any(chatter>=tr.HUMANUP_M1_CHATTER_EDGES)|
+                jp.any((substeps<1)|(substeps>20))|jp.any(phys_b&~wit)|jp.any(wit&~phys_b)|
+                jp.any((substeps<20)&~phys_b)|jp.any(fatal_b&~done_b)|jp.any(fatal_b&timeout_b))
+            # Preserve exact per-lane stratum on real done; zero blanket reset at chunk boundary.
+            next_env=humanup_m1_merge_two_templates(jax,jp,fallen_tpl,standing_tpl,delivered,done_b,is_stand)
+            next_env=next_env.replace(info={**next_env.info,'m1_index':jp.where(is_stand,4,0).astype(jp.int32),
+                'm1_regularization':reg_vec})
+            bw=w['bw']
+            l_f=w['foot_load'][:,0]>=.10*bw;r_f=w['foot_load'][:,1]>=.10*bw;oc=w['other_load']>.01*bw
+            nf_all=~fatal_b
+            bilat=nf_all&l_f&r_f&~oc;sfoot=nf_all&(l_f^r_f)&~oc;any_f=nf_all&(l_f|r_f)
+            bilat_cur=jp.where(bilat,bilat_run+jp.asarray(1,jp.int32),jp.asarray(0,jp.int32))
+            bilat_nxt=jp.where(done_b,jp.asarray(0,jp.int32),bilat_cur)
+            ep_nxt=jp.where(done_b,jp.asarray(0,jp.int32),next_ticks)
+            # First-episode witness tracking (before reset; fatal/post-reset NEVER credited).
+            rz=w['root_height'];hz=w['head'][:,1];up_v=w['up']
+            in_ep1=~ep1_done
+            ep1_nf=in_ep1&nf_all
+            e_hit=ep1_nf&(rz>=HUMANUP_M1_P2_EARLY_ROOT_Z)&(hz>=HUMANUP_M1_P2_EARLY_HEAD_Z)
+            m_hit=ep1_nf&(rz>=m_root_thr_j)&(hz>=m_head_thr_j)
+            ep1_e_cur=jp.where(e_hit,ep1_e_run+jp.asarray(1,jp.int32),jp.asarray(0,jp.int32))
+            ep1_m_cur=jp.where(m_hit,ep1_m_run+jp.asarray(1,jp.int32),jp.asarray(0,jp.int32))
+            ep1_done_nxt=ep1_done|done_b
+            ep1_e_nxt=jp.where(done_b,jp.asarray(0,jp.int32),ep1_e_cur)
+            ep1_m_nxt=jp.where(done_b,jp.asarray(0,jp.int32),ep1_m_cur)
+
+            # Actuation & kinematic quantities (endpoint-matched at end of control).
+            q_j=delivered.data.qpos[:,7:];qd_j=delivered.data.qvel[:,6:]
+            req_t=delivered.info.get('m1_source_target',jp.zeros((n_lanes,23),jp.float32))
+            exec_t=delivered.info.get('m1_target',jp.zeros((n_lanes,23),jp.float32))
+            tclamp=delivered.info.get('m1_target_clamp',jp.zeros((n_lanes,23),jp.float32))
+            tclamp_hit=(tclamp>0.).astype(jp.float32)
+            tclamp_any=jp.any(tclamp>0.,axis=-1)
+            tau=delivered.info.get('m1_last_torque',jp.zeros((n_lanes,23),jp.float32))
+            tau_sat_j=((jp.abs(tau)>=.99*cap_vec).astype(jp.float32)
+                if has_cap_vec else jp.zeros((n_lanes,23),jp.float32))
+            tau_sat_lane=jp.mean(tau_sat_j,axis=-1)
+            mech_p=tau*qd_j
+            j_exc=jp.maximum(jp.maximum(lim_a[:,0]-q_j,q_j-lim_a[:,1]),0.)
+            j_fault_vec=(j_exc>joint_cap).astype(jp.float32)
+            raw_clip_lane=jp.mean((jp.abs(a_env)>=10.).astype(jp.float32),axis=-1)
+            act_spread_lane=jp.sqrt(jp.mean((a_env-c_ctr)**2,axis=-1))
+            early_all=nf_all&(rz>=HUMANUP_M1_P2_EARLY_ROOT_Z)&(hz>=HUMANUP_M1_P2_EARLY_HEAD_Z)
+            micro_all=nf_all&(rz>=m_root_thr_j)&(hz>=m_head_thr_j)
+            motion_all=nf_all&(rz>=.15)&(hz>=.25)
+
+            def cell_agg(cm):
+                cnt=jp.sum(cm.astype(jp.float32))
+                nf=cm&nf_all;nf_c=jp.sum(nf.astype(jp.float32))
+                dd=cm&done_b;ep2=cm&ep1_done
+                c2=cm[:,None];nf2=nf[:,None]
+                return dict(
+                    count=cnt,substeps=jp.sum(jp.where(cm,substeps,0)),
+                    valid_nf=nf_c,done=jp.sum(dd.astype(jp.float32)),
+                    fatal=jp.sum((cm&fatal_b).astype(jp.float32)),
+                    timeout=jp.sum((cm&timeout_b).astype(jp.float32)),
+                    true_resets=jp.sum(dd.astype(jp.float32)),
+                    ep1_count=jp.sum((cm&in_ep1).astype(jp.float32)),
+                    ep1_nf=jp.sum((cm&ep1_nf).astype(jp.float32)),
+                    ep1_fatal=jp.sum((cm&in_ep1&fatal_b).astype(jp.float32)),
+                    ep2_count=jp.sum(ep2.astype(jp.float32)),
+                    ep2_nf=jp.sum((ep2&nf_all).astype(jp.float32)),
+                    ep2_fatal=jp.sum((ep2&fatal_b).astype(jp.float32)),
+                    joint_fault=jp.sum((cm&j_f).astype(jp.float32)),
+                    pen_fault=jp.sum((cm&p_f).astype(jp.float32)),
+                    guard_fault=jp.sum((cm&g_f).astype(jp.float32)),
+                    env_fault=jp.sum((cm&envp).astype(jp.float32)),
+                    multi_fault_overlap=jp.sum((cm&multi_fault).astype(jp.float32)),
+                    joint_fault_vec=jp.sum(jp.where(c2,j_fault_vec,0.),axis=0),
+                    done_len_sum=jp.sum(jp.where(dd,next_ticks.astype(jp.float32),0.)),
+                    rew_nonterm_sum=jp.sum(jp.where(cm&~done_b,delivered.reward,0.)),
+                    rew_term_sum=jp.sum(jp.where(dd,delivered.reward,0.)),
+                    nf_rz_sum=jp.sum(jp.where(nf,rz,0.)),nf_rz_max=jp.max(jp.where(nf,rz,-1e9)),
+                    nf_hz_sum=jp.sum(jp.where(nf,hz,0.)),nf_hz_max=jp.max(jp.where(nf,hz,-1e9)),
+                    nf_comz_sum=jp.sum(jp.where(nf,com_z,0.)),nf_comz_max=jp.max(jp.where(nf,com_z,-1e9)),
+                    nf_up_sum=jp.sum(jp.where(nf,up_v,0.)),nf_up_max=jp.max(jp.where(nf,up_v,-1e9)),
+                    nf_early_sum=jp.sum((cm&early_all).astype(jp.float32)),
+                    nf_micro_sum=jp.sum((cm&micro_all).astype(jp.float32)),
+                    nf_motion_ms_sum=jp.sum((cm&motion_all).astype(jp.float32)),
+                    nf_up_065_sum=jp.sum((nf&(up_v>=.65)).astype(jp.float32)),
+                    nf_up_090_sum=jp.sum((nf&(up_v>=.90)).astype(jp.float32)),
+                    nf_bilat_sum=jp.sum((cm&bilat).astype(jp.float32)),
+                    nf_sfoot_sum=jp.sum((cm&sfoot).astype(jp.float32)),
+                    nf_any_foot_sum=jp.sum((cm&any_f).astype(jp.float32)),
+                    nf_other_c_sum=jp.sum((nf&oc).astype(jp.float32)),
+                    max_bilat_dwell=jp.max(jp.where(cm,bilat_cur,0)),
+                    raw_clip_sum=jp.sum(jp.where(cm,raw_clip_lane,0.)),
+                    tclamp_any_sum=jp.sum((cm&tclamp_any).astype(jp.float32)),
+                    tau_sat_sum=jp.sum(jp.where(cm,tau_sat_lane,0.)),
+                    act_spread_sum=jp.sum(jp.where(cm,act_spread_lane,0.)),
+                    # Per-joint 23D passive summaries (all dispatched controls in cell)
+                    q_sum=jp.sum(jp.where(c2,q_j,0.),axis=0),
+                    q_min=jp.min(jp.where(c2,q_j,1e9),axis=0),
+                    q_max=jp.max(jp.where(c2,q_j,-1e9),axis=0),
+                    qd_abs_sum=jp.sum(jp.where(c2,jp.abs(qd_j),0.),axis=0),
+                    qd_abs_max=jp.max(jp.where(c2,jp.abs(qd_j),0.),axis=0),
+                    req_t_sum=jp.sum(jp.where(c2,req_t,0.),axis=0),
+                    exec_t_sum=jp.sum(jp.where(c2,exec_t,0.),axis=0),
+                    tclamp_hits=jp.sum(jp.where(c2,tclamp_hit,0.),axis=0),
+                    tclamp_mag_sum=jp.sum(jp.where(c2,tclamp,0.),axis=0),
+                    tclamp_max=jp.max(jp.where(c2,tclamp,0.),axis=0),
+                    tau_abs_sum=jp.sum(jp.where(c2,jp.abs(tau),0.),axis=0),
+                    tau_abs_max=jp.max(jp.where(c2,jp.abs(tau),0.),axis=0),
+                    tau_sat_j_sum=jp.sum(jp.where(c2,tau_sat_j,0.),axis=0),
+                    power_sum=jp.sum(jp.where(c2,mech_p,0.),axis=0),
+                    power_abs_sum=jp.sum(jp.where(c2,jp.abs(mech_p),0.),axis=0),
+                    power_pos_sum=jp.sum(jp.where(c2,jp.maximum(mech_p,0.),0.),axis=0),
+                    power_abs_max=jp.max(jp.where(c2,jp.abs(mech_p),0.),axis=0),
+                    mu_z_abs_sum=jp.sum(jp.where(c2,jp.abs(mu_z),0.),axis=0),
+                    res_abs_sum=jp.sum(jp.where(c2,jp.abs(res),0.),axis=0),
+                    z_std_sum=jp.sum(jp.where(c2,z_std,0.),axis=0),
+                    sigma_scale_sum=jp.sum(jp.where(c2,sigma_scale,0.),axis=0),
+                    # Ground-only 7-group contact load decomposition (valid nonfatal + all)
+                    nf_foot_load_sum=jp.sum(jp.where(nf2,w['foot_load'],0.),axis=0),
+                    nf_other_load_sum=jp.sum(jp.where(nf,w['other_load'],0.)),
+                    nf_ground_load_sum=jp.sum(jp.where(nf,w['ground_load'],0.)),
+                    nf_gload_sum=jp.sum(jp.where(nf2,gload,0.),axis=0),
+                    nf_gload_max=jp.max(jp.where(nf2,gload,0.),axis=0),
+                    nf_gload_active_sum=jp.sum(jp.where(nf2,(gload>.01*bw[:,None]).astype(jp.float32),0.),axis=0))
+
+            cells={cname:cell_agg(cm) for cname,cm in cell_masks}
+            diag=dict(technical=technical,part_ok=part_ok,
+                part_max_abs_err=jp.max(part_abs),part_max_rel_err=jp.max(part_rel),
+                foot_max_abs_err=jp.max(foot_abs),other_max_abs_err=jp.max(other_abs),
+                clock_ok=clock_ok,finite=finite,cells=cells)
+            # Compact per-lane trace (~179 MiB per 32-step chunk on GPU; moved to host RAM per chunk).
+            lane_t=dict(
+                qpos=delivered.data.qpos,qvel=delivered.data.qvel,
+                a_env=a_env,req_target=req_t,exec_target=exec_t,torque=tau,
+                ground_group_load=gload,foot_load=w['foot_load'],
+                other_load=w['other_load'],ground_load=w['ground_load'],
+                rz=rz,hz=hz,com_z=com_z,up=up_v,reward=delivered.reward,
+                in_ep1=in_ep1,done=done_b,fatal=fatal_b,timeout=timeout_b,
+                bilat=bilat,single_foot=sfoot,e_hit=e_hit,m_hit=m_hit,
+                ep1_e_cur=ep1_e_cur.astype(jp.int16),ep1_m_cur=ep1_m_cur.astype(jp.int16),
+                bilat_cur=bilat_cur.astype(jp.int16),ep_tick=next_ticks.astype(jp.int16),
+                substeps=substeps.astype(jp.int16))
+            nxt=(next_env,ep_nxt,bilat_nxt,ep1_done_nxt,ep1_e_nxt,ep1_m_nxt)
+            return nxt,(diag,lane_t)
+        return jax.lax.scan(step_fn,carry_in,eps_pair_chunk)
+
+    run_chunk_jit=jax.jit(run_chunk)
+    chunk_keys=jax.random.split(jax.random.PRNGKey(seed),n_chunks)
+    carry=(init_env,jp.zeros((n_lanes,),jp.int32),jp.zeros((n_lanes,),jp.int32),
+           jp.zeros((n_lanes,),jp.bool_),jp.zeros((n_lanes,),jp.int32),jp.zeros((n_lanes,),jp.int32))
+    diag_chunks=[];lane_chunks=[]
+    for ci in range(n_chunks):
+        eps_pair_chunk=jax.random.normal(chunk_keys[ci],(chunk_len,n_pairs,23),dtype=jp.float32)
+        carry,(d_out,l_out)=run_chunk_jit(carry,eps_pair_chunk)
+        diag_chunks.append(jax.tree_util.tree_map(np.asarray,d_out))
+        lane_chunks.append(jax.tree_util.tree_map(np.asarray,l_out))
+        del d_out,l_out,eps_pair_chunk
+
+    # Concatenate host NumPy arrays across continuous 2x32=64 horizon (ZERO blanket reset at 32).
+    def cat_tree(chunks):
+        return jax.tree_util.tree_map(lambda *xs:np.concatenate(xs,axis=0),*chunks)
+    diag_all=cat_tree(diag_chunks);del diag_chunks
+    lane_all=cat_tree(lane_chunks);del lane_chunks
+
+    tech_any=bool(np.any(diag_all['technical']))
+    part_ok_all=bool(np.all(diag_all['part_ok']))
+    clock_ok_all=bool(np.all(diag_all['clock_ok']))
+    finite_all=bool(np.all(diag_all['finite']))
+    part_err=dict(
+        partition_conservation_ok=part_ok_all,
+        max_ground_partition_abs_err_n=float(np.max(diag_all['part_max_abs_err'])),
+        max_ground_partition_rel_err=float(np.max(diag_all['part_max_rel_err'])),
+        max_foot_group_abs_err_n=float(np.max(diag_all['foot_max_abs_err'])),
+        max_other_group_abs_err_n=float(np.max(diag_all['other_max_abs_err'])))
+
+    # Verify standing tick-0 A==B parity (at b=1, A and B distributions & CRN noise are identical!).
+    if n_standing_pairs>0:
+        s_a=2*np.arange(n_fallen_pairs,n_pairs)
+        s_b=s_a+1
+        st0_a_err=float(np.max(np.abs(lane_all['a_env'][0,s_b]-lane_all['a_env'][0,s_a])))
+        st0_q_err=float(np.max(np.abs(lane_all['qpos'][0,s_b]-lane_all['qpos'][0,s_a])))
+        standing_tick0_parity_ok=bool(st0_a_err<=1e-5 and st0_q_err<=1e-5)
+    else:
+        st0_a_err=0.;st0_q_err=0.;standing_tick0_parity_ok=True
+
+    # Aggregate streaming cell reports across all 64 steps.
+    j_names=list(joints) if (joints is not None and len(joints)==23) else [f'j{i}' for i in range(23)]
+    caps_np=np.asarray(gates['cap_vec'],dtype=np.float32) if has_cap_vec else np.ones(23,dtype=np.float32)
+    cell_reports={}
+    total_substeps=0;total_dispatched=0
+    for cname,_ in cell_masks:
+        cd=diag_all['cells'][cname]
+        cnt=int(round(float(np.sum(cd['count']))))
+        sub=int(np.sum(cd['substeps']))
+        nf_cnt=int(round(float(np.sum(cd['valid_nf']))))
+        done_c=int(round(float(np.sum(cd['done']))))
+        fat_c=int(round(float(np.sum(cd['fatal']))))
+        to_c=int(round(float(np.sum(cd['timeout']))))
+        total_substeps+=sub;total_dispatched+=cnt
+        denom=max(cnt,1);nf_d=max(nf_cnt,1)
+        # Per-joint summaries
+        q_mean=np.sum(cd['q_sum'],axis=0)/denom
+        q_min=np.min(cd['q_min'],axis=0)
+        q_max=np.max(cd['q_max'],axis=0)
+        qd_abs_mean=np.sum(cd['qd_abs_sum'],axis=0)/denom
+        qd_abs_max=np.max(cd['qd_abs_max'],axis=0)
+        req_mean=np.sum(cd['req_t_sum'],axis=0)/denom
+        exec_mean=np.sum(cd['exec_t_sum'],axis=0)/denom
+        tc_rate=np.sum(cd['tclamp_hits'],axis=0)/denom
+        tc_mag_mean=np.sum(cd['tclamp_mag_sum'],axis=0)/denom
+        tc_max=np.max(cd['tclamp_max'],axis=0)
+        tau_abs_mean=np.sum(cd['tau_abs_sum'],axis=0)/denom
+        tau_abs_max=np.max(cd['tau_abs_max'],axis=0)
+        tau_sat_j=np.sum(cd['tau_sat_j_sum'],axis=0)/denom
+        p_mean=np.sum(cd['power_sum'],axis=0)/denom
+        p_abs_mean=np.sum(cd['power_abs_sum'],axis=0)/denom
+        p_pos_mean=np.sum(cd['power_pos_sum'],axis=0)/denom
+        p_abs_max=np.max(cd['power_abs_max'],axis=0)
+        mu_abs_mean=np.sum(cd['mu_z_abs_sum'],axis=0)/denom
+        res_abs_mean=np.sum(cd['res_abs_sum'],axis=0)/denom
+        zstd_mean=np.sum(cd['z_std_sum'],axis=0)/denom
+        sscale_mean=np.sum(cd['sigma_scale_sum'],axis=0)/denom
+        jf_vec=np.sum(cd['joint_fault_vec'],axis=0)
+        per_joint=[dict(
+            joint=j_names[i],group=('expanded_14' if exp_mask_np[i] else 'retained_9'),
+            cap_nm=float(caps_np[i]),
+            sigma_scale_mean=float(sscale_mean[i]),z_std_mean=float(zstd_mean[i]),
+            mu_z_abs_mean=float(mu_abs_mean[i]),residual_abs_mean=float(res_abs_mean[i]),
+            q_mean=float(q_mean[i]),q_min=float(q_min[i]),q_max=float(q_max[i]),
+            qd_abs_mean=float(qd_abs_mean[i]),qd_abs_max=float(qd_abs_max[i]),
+            requested_target_mean=float(req_mean[i]),executed_target_mean=float(exec_mean[i]),
+            target_clamp_rate=float(tc_rate[i]),target_clamp_mean_rad=float(tc_mag_mean[i]),
+            target_clamp_max_rad=float(tc_max[i]),
+            torque_abs_mean_nm=float(tau_abs_mean[i]),torque_abs_max_nm=float(tau_abs_max[i]),
+            torque_sat_rate=float(tau_sat_j[i]),
+            mech_power_endpoint_mean_w=float(p_mean[i]),mech_power_endpoint_abs_mean_w=float(p_abs_mean[i]),
+            mech_power_endpoint_pos_mean_w=float(p_pos_mean[i]),mech_power_endpoint_abs_max_w=float(p_abs_max[i]),
+            joint_fault_count=int(round(float(jf_vec[i])))) for i in range(23)]
+        def grp_sum(mask):
+            return dict(
+                joint_count=int(mask.sum()),
+                sigma_scale_mean=float(np.mean(sscale_mean[mask])),
+                z_std_mean=float(np.mean(zstd_mean[mask])),
+                mu_z_abs_mean=float(np.mean(mu_abs_mean[mask])),
+                residual_abs_mean=float(np.mean(res_abs_mean[mask])),
+                target_clamp_rate_mean=float(np.mean(tc_rate[mask])),
+                torque_abs_mean_nm=float(np.mean(tau_abs_mean[mask])),
+                torque_sat_rate_mean=float(np.mean(tau_sat_j[mask])),
+                mech_power_endpoint_abs_mean_w=float(np.mean(p_abs_mean[mask])),
+                joint_fault_total=int(round(float(np.sum(jf_vec[mask])))))
+        gload_mean=np.sum(cd['nf_gload_sum'],axis=0)/nf_d
+        gload_max=np.max(cd['nf_gload_max'],axis=0)
+        gload_act=np.sum(cd['nf_gload_active_sum'],axis=0)/nf_d
+        ground_groups={g:dict(
+            nf_mean_n=float(gload_mean[gi]),nf_max_n=float(gload_max[gi]),
+            nf_active_rate=float(gload_act[gi])) for gi,g in enumerate(HUMANUP_M1_GROUND_LOAD_GROUPS)}
+        ep1_c=int(round(float(np.sum(cd['ep1_count']))))
+        ep1_nf_c=int(round(float(np.sum(cd['ep1_nf']))))
+        ep1_f_c=int(round(float(np.sum(cd['ep1_fatal']))))
+        ep2_c=int(round(float(np.sum(cd['ep2_count']))))
+        ep2_nf_c=int(round(float(np.sum(cd['ep2_nf']))))
+        ep2_f_c=int(round(float(np.sum(cd['ep2_fatal']))))
+        cell_reports[cname]=dict(
+            dispatched_controls=cnt,actual_mjx_substeps=sub,
+            valid_nonfatal_controls=nf_cnt,done=done_c,fatal=fat_c,
+            fatal_rate=float(fat_c/denom),timeout=to_c,true_resets=int(round(float(np.sum(cd['true_resets'])))),
+            first_episode=dict(dispatched_controls=ep1_c,valid_nonfatal_controls=ep1_nf_c,
+                fatal=ep1_f_c,fatal_rate=float(ep1_f_c/max(ep1_c,1))),
+            secondary_episodes=dict(dispatched_controls=ep2_c,valid_nonfatal_controls=ep2_nf_c,
+                fatal=ep2_f_c,fatal_rate=float(ep2_f_c/max(ep2_c,1))),
+            fault_causes=dict(
+                joint_fault=int(round(float(np.sum(cd['joint_fault'])))),
+                pen_fault=int(round(float(np.sum(cd['pen_fault'])))),
+                guard_fault=int(round(float(np.sum(cd['guard_fault'])))),
+                env_fault=int(round(float(np.sum(cd['env_fault'])))),
+                multi_fault_overlap=int(round(float(np.sum(cd['multi_fault_overlap']))))),
+            mean_done_ep_len=float(np.sum(cd['done_len_sum'])/done_c) if done_c>0 else None,
+            nonterminal_mean_reward=float(np.sum(cd['rew_nonterm_sum'])/(cnt-done_c)) if cnt>done_c else None,
+            terminal_mean_reward=float(np.sum(cd['rew_term_sum'])/done_c) if done_c>0 else None,
+            nf_mean_root_z=float(np.sum(cd['nf_rz_sum'])/nf_d) if nf_cnt>0 else 0.,
+            nf_max_root_z=float(np.max(cd['nf_rz_max'])) if nf_cnt>0 else 0.,
+            nf_mean_head_z=float(np.sum(cd['nf_hz_sum'])/nf_d) if nf_cnt>0 else 0.,
+            nf_max_head_z=float(np.max(cd['nf_hz_max'])) if nf_cnt>0 else 0.,
+            nf_mean_com_z=float(np.sum(cd['nf_comz_sum'])/nf_d) if nf_cnt>0 else 0.,
+            nf_max_com_z=float(np.max(cd['nf_comz_max'])) if nf_cnt>0 else 0.,
+            nf_mean_up=float(np.sum(cd['nf_up_sum'])/nf_d) if nf_cnt>0 else 0.,
+            nf_max_up=float(np.max(cd['nf_up_max'])) if nf_cnt>0 else 0.,
+            nf_early_e_controls=int(round(float(np.sum(cd['nf_early_sum'])))),
+            nf_micro_m_controls=int(round(float(np.sum(cd['nf_micro_sum'])))),
+            nf_motion_ms_controls=int(round(float(np.sum(cd['nf_motion_ms_sum'])))),
+            nf_up_065_controls=int(round(float(np.sum(cd['nf_up_065_sum'])))),
+            nf_up_090_controls=int(round(float(np.sum(cd['nf_up_090_sum'])))),
+            nf_bilateral_rate=float(np.sum(cd['nf_bilat_sum'])/nf_d),
+            nf_single_foot_rate=float(np.sum(cd['nf_sfoot_sum'])/nf_d),
+            nf_any_foot_rate=float(np.sum(cd['nf_any_foot_sum'])/nf_d),
+            nf_other_ground_rate=float(np.sum(cd['nf_other_c_sum'])/nf_d),
+            max_bilat_dwell=int(np.max(cd['max_bilat_dwell'])) if cnt>0 else 0,
+            nf_mean_foot_load_n=[float(x/nf_d) for x in np.sum(cd['nf_foot_load_sum'],axis=0)],
+            nf_mean_other_load_n=float(np.sum(cd['nf_other_load_sum'])/nf_d),
+            nf_mean_ground_load_n=float(np.sum(cd['nf_ground_load_sum'])/nf_d),
+            ground_group_load=ground_groups,
+            raw_clip_rate=float(np.sum(cd['raw_clip_sum'])/denom),
+            target_clamp_any_rate=float(np.sum(cd['tclamp_any_sum'])/denom),
+            torque_sat_rate=float(np.sum(cd['tau_sat_sum'])/denom),
+            action_spread_rms=float(np.sum(cd['act_spread_sum'])/denom),
+            actuator_groups=dict(expanded_14=grp_sum(exp_mask_np),retained_9=grp_sum(ret_mask_np)),
+            mech_power_note='endpoint proxy tau*qdot at end of each 20-substep control (not substep integral)',
+            per_joint=per_joint)
+
+    # Compact exact per-lane & per-pair first-episode record across ALL n_pairs (failures=False, never excluded).
+    in1=lane_all['in_ep1']
+    nf1=in1&(~lane_all['fatal'])
+    ep1_len=np.sum(in1,axis=0).astype(np.int16)
+    ep1_nf_len=np.sum(nf1,axis=0).astype(np.int16)
+    ep1_fatal=np.any(in1&lane_all['fatal'],axis=0)
+    ep1_timeout=np.any(in1&lane_all['timeout'],axis=0)
+    ep1_e_hits=np.sum(lane_all['e_hit'],axis=0).astype(np.int16)
+    ep1_m_hits=np.sum(lane_all['m_hit'],axis=0).astype(np.int16)
+    ep1_e_max_dwell=np.max(lane_all['ep1_e_cur'],axis=0).astype(np.int16)
+    ep1_m_max_dwell=np.max(lane_all['ep1_m_cur'],axis=0).astype(np.int16)
+    ep1_e_dwell3=ep1_e_max_dwell>=dwell_controls
+    ep1_m_dwell3=ep1_m_max_dwell>=dwell_controls
+    ep1_nf_max_rz=np.where(np.any(nf1,axis=0),np.max(np.where(nf1,lane_all['rz'],-1e9),axis=0),0.).astype(np.float32)
+    ep1_nf_max_hz=np.where(np.any(nf1,axis=0),np.max(np.where(nf1,lane_all['hz'],-1e9),axis=0),0.).astype(np.float32)
+    ep1_nf_max_comz=np.where(np.any(nf1,axis=0),np.max(np.where(nf1,lane_all['com_z'],-1e9),axis=0),0.).astype(np.float32)
+    ep1_nf_max_up=np.where(np.any(nf1,axis=0),np.max(np.where(nf1,lane_all['up'],-1e9),axis=0),0.).astype(np.float32)
+    ep1_max_bilat_dwell=np.max(np.where(in1,lane_all['bilat_cur'],0),axis=0).astype(np.int16)
+    ep1_bilat_ctrl=np.sum(in1&lane_all['bilat'],axis=0).astype(np.int16)
+    ep1_sfoot_ctrl=np.sum(in1&lane_all['single_foot'],axis=0).astype(np.int16)
+
+    # First-episode survival summary for both strata & arms
+    for cname,sl_idx in (('A_fallen',2*np.arange(n_fallen_pairs)),
+                         ('B_fallen',2*np.arange(n_fallen_pairs)+1),
+                         ('A_standing',2*np.arange(n_fallen_pairs,n_pairs)),
+                         ('B_standing',2*np.arange(n_fallen_pairs,n_pairs)+1)):
+        if len(sl_idx)>0:
+            cell_reports[cname]['first_episode'].update(
+                lanes=int(len(sl_idx)),
+                mean_survival_controls=float(np.mean(ep1_len[sl_idx])),
+                survived_full_horizon_count=int(np.sum((ep1_len[sl_idx]==horizon)&(~ep1_fatal[sl_idx]))),
+                fatal_episode_count=int(np.sum(ep1_fatal[sl_idx])),
+                mean_nf_max_root_z=float(np.mean(ep1_nf_max_rz[sl_idx])),
+                max_nf_max_root_z=float(np.max(ep1_nf_max_rz[sl_idx])),
+                max_nf_max_head_z=float(np.max(ep1_nf_max_hz[sl_idx])),
+                e_any_1ctrl_lanes=int(np.sum(ep1_e_hits[sl_idx]>0)),
+                e_dwell3_lanes=int(np.sum(ep1_e_dwell3[sl_idx])),
+                m_any_1ctrl_lanes=int(np.sum(ep1_m_hits[sl_idx]>0)),
+                m_dwell3_lanes=int(np.sum(ep1_m_dwell3[sl_idx])))
+
+    pair_records=dict(
+        pair_id=np.arange(n_pairs,dtype=np.int32),
+        is_standing=is_stand_pair_np.astype(np.bool_),
+        a_ep1_len=ep1_len[0::2],b_ep1_len=ep1_len[1::2],
+        a_ep1_nf_len=ep1_nf_len[0::2],b_ep1_nf_len=ep1_nf_len[1::2],
+        a_ep1_fatal=ep1_fatal[0::2],b_ep1_fatal=ep1_fatal[1::2],
+        a_ep1_timeout=ep1_timeout[0::2],b_ep1_timeout=ep1_timeout[1::2],
+        a_ep1_e_hits=ep1_e_hits[0::2],b_ep1_e_hits=ep1_e_hits[1::2],
+        a_ep1_m_hits=ep1_m_hits[0::2],b_ep1_m_hits=ep1_m_hits[1::2],
+        a_ep1_e_max_dwell=ep1_e_max_dwell[0::2],b_ep1_e_max_dwell=ep1_e_max_dwell[1::2],
+        a_ep1_m_max_dwell=ep1_m_max_dwell[0::2],b_ep1_m_max_dwell=ep1_m_max_dwell[1::2],
+        a_ep1_e_dwell3=ep1_e_dwell3[0::2],b_ep1_e_dwell3=ep1_e_dwell3[1::2],
+        a_ep1_m_dwell3=ep1_m_dwell3[0::2],b_ep1_m_dwell3=ep1_m_dwell3[1::2],
+        a_ep1_nf_max_root_z=ep1_nf_max_rz[0::2],b_ep1_nf_max_root_z=ep1_nf_max_rz[1::2],
+        a_ep1_nf_max_head_z=ep1_nf_max_hz[0::2],b_ep1_nf_max_head_z=ep1_nf_max_hz[1::2],
+        a_ep1_nf_max_com_z=ep1_nf_max_comz[0::2],b_ep1_nf_max_com_z=ep1_nf_max_comz[1::2],
+        a_ep1_nf_max_up=ep1_nf_max_up[0::2],b_ep1_nf_max_up=ep1_nf_max_up[1::2],
+        a_ep1_max_bilat_dwell=ep1_max_bilat_dwell[0::2],b_ep1_max_bilat_dwell=ep1_max_bilat_dwell[1::2],
+        a_ep1_bilat_ctrl=ep1_bilat_ctrl[0::2],b_ep1_bilat_ctrl=ep1_bilat_ctrl[1::2],
+        a_ep1_sfoot_ctrl=ep1_sfoot_ctrl[0::2],b_ep1_sfoot_ctrl=ep1_sfoot_ctrl[1::2])
+
+    # Select matched 64-step traces (predetermined baseline, global best valid B lift, E/M witness,
+    # best A lift, B fatal + matching A, standing baseline & standing fatal). No reward cherry-picking.
+    picked={}
+    def pick(pid,tag):
+        pid=int(pid)
+        if 0<=pid<n_pairs:
+            picked.setdefault(pid,[]).append(tag)
+    for pid in range(min(3,n_fallen_pairs)):pick(pid,'fallen_predetermined_baseline')
+    f_b_rz=pair_records['b_ep1_nf_max_root_z'][:n_fallen_pairs]
+    f_a_rz=pair_records['a_ep1_nf_max_root_z'][:n_fallen_pairs]
+    pick(int(np.argmax(f_b_rz)),'fallen_best_valid_B_lift')
+    pick(int(np.argmax(f_a_rz)),'fallen_best_valid_A_lift')
+    e_b_idx=np.flatnonzero(pair_records['b_ep1_e_dwell3'][:n_fallen_pairs])
+    if len(e_b_idx)>0:
+        best_e=e_b_idx[int(np.argmax(f_b_rz[e_b_idx]))]
+        pick(int(best_e),'fallen_best_B_E_witness')
+    m_b_idx=np.flatnonzero(pair_records['b_ep1_m_dwell3'][:n_fallen_pairs])
+    if len(m_b_idx)>0:
+        best_m=m_b_idx[int(np.argmax(f_b_rz[m_b_idx]))]
+        pick(int(best_m),'fallen_best_B_M_witness')
+    b_fat_a_surv=np.flatnonzero(pair_records['b_ep1_fatal'][:n_fallen_pairs]&(~pair_records['a_ep1_fatal'][:n_fallen_pairs]))
+    if len(b_fat_a_surv)>0:
+        pick(int(b_fat_a_surv[0]),'fallen_B_fatal_A_survived_sample')
+    else:
+        b_fat_any=np.flatnonzero(pair_records['b_ep1_fatal'][:n_fallen_pairs])
+        if len(b_fat_any)>0:pick(int(b_fat_any[0]),'fallen_B_fatal_sample')
+    for k in range(min(2,n_standing_pairs)):pick(n_fallen_pairs+k,'standing_predetermined_baseline')
+    if n_standing_pairs>0:
+        sb_fat=np.flatnonzero(pair_records['b_ep1_fatal'][n_fallen_pairs:])
+        if len(sb_fat)>0:pick(int(n_fallen_pairs+sb_fat[0]),'standing_B_fatal_sample')
+
+    trace_arrays={};trace_index=[]
+    export_keys=('qpos','qvel','a_env','req_target','exec_target','torque',
+        'ground_group_load','foot_load','other_load','ground_load',
+        'rz','hz','com_z','up','reward','in_ep1','done','fatal','timeout',
+        'bilat','single_foot','e_hit','m_hit','ep1_e_cur','ep1_m_cur','bilat_cur','ep_tick','substeps')
+    for pid,tags in picked.items():
+        la=2*pid;lb=2*pid+1
+        st_name='standing' if is_stand_pair_np[pid] else 'fallen'
+        pfx=f'pair{pid:04d}_{st_name}'
+        for arm_lbl,ln in (('A',la),('B',lb)):
+            for k in export_keys:
+                trace_arrays[f'{pfx}_{arm_lbl}__{k}']=np.asarray(lane_all[k][:,ln])
+        trace_index.append(dict(
+            pair_id=pid,stratum=st_name,tags=tags,key_prefix=pfx,
+            crn_seed=int(seed),a_lane=la,b_lane=lb,
+            a_ep1=dict(len=int(ep1_len[la]),nf_len=int(ep1_nf_len[la]),fatal=bool(ep1_fatal[la]),
+                nf_max_root_z=float(ep1_nf_max_rz[la]),nf_max_head_z=float(ep1_nf_max_hz[la]),
+                nf_max_com_z=float(ep1_nf_max_comz[la]),nf_max_up=float(ep1_nf_max_up[la]),
+                e_max_dwell=int(ep1_e_max_dwell[la]),m_max_dwell=int(ep1_m_max_dwell[la]),
+                e_dwell3=bool(ep1_e_dwell3[la]),m_dwell3=bool(ep1_m_dwell3[la])),
+            b_ep1=dict(len=int(ep1_len[lb]),nf_len=int(ep1_nf_len[lb]),fatal=bool(ep1_fatal[lb]),
+                nf_max_root_z=float(ep1_nf_max_rz[lb]),nf_max_head_z=float(ep1_nf_max_hz[lb]),
+                nf_max_com_z=float(ep1_nf_max_comz[lb]),nf_max_up=float(ep1_nf_max_up[lb]),
+                e_max_dwell=int(ep1_e_max_dwell[lb]),m_max_dwell=int(ep1_m_max_dwell[lb]),
+                e_dwell3=bool(ep1_e_dwell3[lb]),m_dwell3=bool(ep1_m_dwell3[lb]))))
+    del lane_all
+
+    dispatched_expected=n_lanes*horizon
+    return dict(
+        technical_fault=bool(tech_any or (not part_ok_all) or (not standing_tick0_parity_ok) or (not pair_init_ok) or (total_dispatched!=dispatched_expected)),
+        raw_step_technical_fault=tech_any,
+        clock_and_substeps_verified=bool(clock_ok_all and finite_all and total_substeps<=20*dispatched_expected),
+        partition_conservation_ok=part_ok_all,
+        partition_errors=part_err,
+        standing_tick0_parity_ok=standing_tick0_parity_ok,
+        standing_tick0_max_abs_a_env=st0_a_err,
+        standing_tick0_max_abs_qpos=st0_q_err,
+        pair_init_and_crn_verified=pair_init_ok,
+        dispatched_controls_exact=(total_dispatched==dispatched_expected),
+        dispatched_controls=total_dispatched,
+        expected_dispatched_controls=dispatched_expected,
+        actual_mjx_substeps=total_substeps,
+        max_allowed_substeps=20*dispatched_expected,
+        n_fallen_pairs=n_fallen_pairs,n_standing_pairs=n_standing_pairs,n_pairs=n_pairs,n_lanes=n_lanes,
+        horizon=horizon,chunk_len=chunk_len,n_chunks=n_chunks,crn_seed=int(seed),
+        reset_witness=dict(
+            fallen_root_z=reset_fallen_root_z,fallen_head_z=reset_fallen_head_z,fallen_com_z=reset_fallen_com_z,
+            standing_root_z=reset_standing_root_z,standing_head_z=reset_standing_head_z,standing_com_z=reset_standing_com_z,
+            e_root_thr=float(HUMANUP_M1_P2_EARLY_ROOT_Z),e_head_thr=float(HUMANUP_M1_P2_EARLY_HEAD_Z),
+            m_root_thr=m_root_thr,m_head_thr=m_head_thr,
+            micro_root_delta=float(micro_root_delta),micro_head_delta=float(micro_head_delta),
+            dwell_controls=int(dwell_controls)),
+        cells=cell_reports,
+        pair_records=pair_records,
+        matched_traces=trace_arrays,
+        matched_traces_index=trace_index)
 
 
 if __name__=='__main__':
