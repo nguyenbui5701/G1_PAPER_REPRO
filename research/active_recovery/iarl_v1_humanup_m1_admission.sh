@@ -73,15 +73,15 @@ research/active_recovery/iarl_v1_humanup_m1_admission.sh
 research/active_recovery/stage_b_contact.py
 research/active_recovery/terrain_runtime.py
 research/active_recovery/test_stage_b_contact.py' ]] || fail UNREVIEWED_DIFF
-[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 0694a79a599074e942d420c8dabf818e95d39ffe ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
-[[ $(git hash-object docs/research_rules/CHANGELOG.md) == 1f4d51af77857ec2f25fb2a4be71094afdad40ae ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
-[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == a8833560d3769805692342441a4de491e01cbd8e ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
-[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == deef4c3cf929d2405a2fa4c420e0562e10212ec9 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
-[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == 4210d08f7f00a8d491fc5ffa73f5a271fc72c4a1 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
-[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 9a1cb8c5d80c2b2f98a5bce581eb70cea26d03fd ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
+[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == bbe8a818a9b7c0ab2db2e6ca4b88564df676040b ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
+[[ $(git hash-object docs/research_rules/CHANGELOG.md) == 402de40641492d8a072fcc31b90a019dcd4b2269 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
+[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == a937eb20d4b0136484ea733b80094a475943906e ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
+[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 13e15627d980a9f2a6863e3c61f9ca413b1d18dc ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
+[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == 3b57e280c27fcf7dc665899beb99cb4a772ecf67 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
+[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 9d8398d771deb4dbd1742b71a9b434b238171639 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
 [[ $(git hash-object research/active_recovery/terrain_recovery.py) == 64092e0e2dfd7cfb594907dae0b4254fe1821f97 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_recovery.py
-[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 448ec5d0ac0215dd6f847e8431e7f0b14870ff43 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
-[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 024f9833625444cd8f4bdfd42f65d43caddd666f ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
+[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 09d85fa74f36216cc6b096bef99eaa33718d2f64 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
+[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == b8bcbb057dd6eaf32e058c19fbaa9f767efa5e06 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
 [[ $(git hash-object "$launcher") == $(git rev-parse HEAD:research/active_recovery/iarl_v1_humanup_m1_admission.sh) ]] || fail LAUNCHER_BLOB_MISMATCH
 git rev-parse HEAD > "$work/source_head.txt"
 [[ -f "$r2" && ! -L "$r2" ]] || fail "R2 archive missing: $r2"
@@ -168,8 +168,11 @@ if [[ $rc == 0 ]]; then
    [[ -f "$slot/plan.json" && -f "$slot/complete.json" && -f "$slot/model.json" && -f "$slot/parent_f_model.json" && -f "$slot/model_diff_vs_f.json" && -f "$slot/source_contract.json" && -f "$slot/control_treatment.json" && -f "$slot/training_metrics.json" && -f "$slot/teacher_reset_bank.npz" ]] || fail RUN_RECEIPT_MISSING
    model_sha=$(sha256sum "$slot/model.json" | cut -d' ' -f1)
    grep -Fxq "IARL_HUMANUP_M1_MODEL_RECEIPT_OK $model_sha" "$work/runtime.log" || fail MODEL_RECEIPT_BYTE_MISMATCH
-   if grep -Fxq 'IARL_HUMANUP_M1_STATUS=RUN_COMPLETE_REVIEW_SCIENCE' "$work/runtime.log"; then
-     [[ -f "$slot/eval_report.json" && -f "$slot/cp_u2_0064_524288.npz" && -f "$slot/cp_u4_0128_1048576.npz" && -f "$slot/cp_u8_0256_2097152.npz" && -f "$slot/collector_state_resume.npz" ]] || fail RUN_COMPLETE_ARTIFACT_MISSING
+   emitted_status=$(grep -E '^IARL_HUMANUP_M1_STATUS=' "$work/runtime.log" | tail -n 1 | cut -d'=' -f2-)
+   complete_status=$("$python" -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$slot/complete.json") || fail COMPLETE_STATUS_PARSE_FAILED
+   [[ -n "$emitted_status" && "$emitted_status" == "$complete_status" ]] || fail COMPLETE_STATUS_MISMATCH
+   if [[ "$emitted_status" == RUN_COMPLETE_REVIEW_SCIENCE || "$emitted_status" == HOLD_EVAL_TECHNICAL ]]; then
+     [[ -f "$slot/eval_report.json" && -f "$slot/eval_trajectories.npz" && -f "$slot/cp_u2_0064_524288.npz" && -f "$slot/cp_u2_0064_524288_collector.npz" && -f "$slot/cp_u2_receipt.json" && -f "$slot/cp_u4_0128_1048576.npz" && -f "$slot/cp_u4_0128_1048576_collector.npz" && -f "$slot/cp_u4_receipt.json" && -f "$slot/cp_u8_0256_2097152.npz" && -f "$slot/collector_state_resume.npz" && -f "$slot/cp_u8_receipt.json" ]] || fail RUN_COMPLETE_ARTIFACT_MISSING
    fi
  fi
 fi
