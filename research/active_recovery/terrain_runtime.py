@@ -4209,6 +4209,18 @@ HUMANUP_M1_S1_HF3_ARM_PROFILES=(
     ('C_waist_only','hf3_waist_only'),
     ('D_combined','hf3_combined'),
 )
+# HF4 — 14-lane dual-mode matched verification rebased on D_combined (hf3_combined)
+HUMANUP_M1_S1_HF4_ARM_PROFILES=(
+    ('D_combined','hf3_combined'),
+    ('E_foot','hf4_foot_moderate'),
+    ('F_upper','hf4_upper_support'),
+    ('G_combined','hf4_combined'),
+)
+HUMANUP_M1_S1_HF4_TORSO_LANES=(0,1117,2,3194)
+HUMANUP_M1_S1_HF4_SHOULDER_LANES=(1,3426,18)
+HUMANUP_M1_S1_HF4_D_SURVIVOR_LANES=(7424,7293,6578)
+HUMANUP_M1_S1_HF4_FOOT_HARD_LANES=(6489,1901)
+HUMANUP_M1_S1_HF4_STANDING_RETENTION_LANES=(7698,7953)
 
 
 def humanup_m1_stage1_joint_envelope(joints,limits):
@@ -4661,12 +4673,17 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
     mapped_self=jp.asarray(receipt['mapped_self_ids'],jp.int32) if stage1_hf_map else None
     legacy_ord=jp.asarray(receipt['legacy_guard_ordered_ids'],jp.int32) if stage1_hf_map else None
     _foot_prim_idx_jp=None;_foot_geom_ids=None
+    _upper_prim_idx_jp=None;_upper_geom_ids=None
     if stage1_hf_map and 'primitives' in receipt:
         _prim_names=[p['name'] for p in receipt['primitives']]
         need(all(fn in _prim_names for fn in tr.HUMANUP_M1_STAGE1_HF3_FOOT_PRIMS),'M1_STAGE1_HF_FOOT_PRIMS_ABI')
         _foot_prim_idx=[_prim_names.index(fn) for fn in tr.HUMANUP_M1_STAGE1_HF3_FOOT_PRIMS]
         _foot_prim_idx_jp=jp.asarray(_foot_prim_idx,jp.int32)
         _foot_geom_ids=jp.asarray([int(receipt['ground_ids'][i]) for i in _foot_prim_idx],jp.int32)
+        if all(un in _prim_names for un in tr.HUMANUP_M1_STAGE1_HF4_UPPER_PRIMS):
+            _upper_prim_idx=[_prim_names.index(un) for un in tr.HUMANUP_M1_STAGE1_HF4_UPPER_PRIMS]
+            _upper_prim_idx_jp=jp.asarray(_upper_prim_idx,jp.int32)
+            _upper_geom_ids=jp.asarray([int(receipt['ground_ids'][i]) for i in _upper_prim_idx],jp.int32)
     foot_sites=jp.asarray(receipt['foot_sites'],jp.int32);head_sites=jp.asarray(receipt['head_sites'],jp.int32)
     pelvis=int(receipt['pelvis_body']);root_ids=jp.asarray(model.body_rootid)
     geom_bodies=jp.asarray(model.geom_bodyid);bw=receipt['bodyweight_n']
@@ -4817,6 +4834,23 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                     foot_contact_dist_4=jp.ones((4,),c.dist.dtype)
                     foot_contact_normal_4=jp.zeros((4,),z['normal'].dtype)
                     foot_contact_rel_vn_4=jp.zeros((4,),rel_vn.dtype)
+                # Explicit 3 upper-support floor pairs (torso + bilateral shoulder_yaw) reusing per-foot mask logic
+                if _upper_prim_idx_jp is not None:
+                    upper_ground_gaps_3=gap[_upper_prim_idx_jp]
+                    upper_pair_mat=fl_mask[:,None]&(other[:,None]==_upper_geom_ids[None,:])
+                    upper_contact_detected_3=jp.any(upper_pair_mat,axis=0)
+                    upper_constraint_active_3=jp.any(upper_pair_mat&lf0_proof['active'][:,None],axis=0)
+                    upper_contact_dist_3=jp.min(jp.where(upper_pair_mat,c.dist[:,None],jp.asarray(1.,c.dist.dtype)),axis=0)
+                    upper_contact_normal_3=jp.sum(jp.where(upper_pair_mat&z['valid'][:,None],z['normal'][:,None],jp.asarray(0.,z['normal'].dtype)),axis=0)
+                    _up_cnt=jp.maximum(jp.sum(upper_pair_mat.astype(rel_vn.dtype),axis=0),jp.asarray(1.,rel_vn.dtype))
+                    upper_contact_rel_vn_3=jp.sum(jp.where(upper_pair_mat,rel_vn[:,None],jp.asarray(0.,rel_vn.dtype)),axis=0)/_up_cnt
+                else:
+                    upper_ground_gaps_3=jp.zeros((3,),gap.dtype)
+                    upper_contact_detected_3=jp.zeros((3,),bool)
+                    upper_constraint_active_3=jp.zeros((3,),bool)
+                    upper_contact_dist_3=jp.ones((3,),c.dist.dtype)
+                    upper_contact_normal_3=jp.zeros((3,),z['normal'].dtype)
+                    upper_contact_rel_vn_3=jp.zeros((3,),rel_vn.dtype)
                 fault=tech_fault|pen_fault|self_pen_fault|severe_joint_fault|severe_root_fault
                 ground_deepest_idx=jp.argmin(gap).astype(jp.int32)
             else:
@@ -4888,7 +4922,13 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                     _diag_foot_contact_dist_4=foot_contact_dist_4,
                     _diag_foot_contact_normal_4=foot_contact_normal_4,
                     _diag_foot_contact_rel_vn_4=foot_contact_rel_vn_4,
-                    _diag_foot_world_vz_2=fvel[:,2])
+                    _diag_foot_world_vz_2=fvel[:,2],
+                    _diag_upper_ground_gaps_3=upper_ground_gaps_3,
+                    _diag_upper_contact_detected_3=upper_contact_detected_3,
+                    _diag_upper_constraint_active_3=upper_constraint_active_3,
+                    _diag_upper_contact_dist_3=upper_contact_dist_3,
+                    _diag_upper_contact_normal_3=upper_contact_normal_3,
+                    _diag_upper_contact_rel_vn_3=upper_contact_rel_vn_3)
         return res_w
     def observation(d,action,hist,tick,w):
         return tr.humanup_m1_observation(jp,gyro=w['base_angular'],quaternion_wxyz=d.qpos[3:7],
@@ -4933,6 +4973,12 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                 foot_contact_normal_4=mw['_diag_foot_contact_normal_4'],
                 foot_contact_rel_vn_4=mw['_diag_foot_contact_rel_vn_4'],
                 foot_world_vz_2=mw['_diag_foot_world_vz_2'],
+                upper_ground_gaps_3=mw['_diag_upper_ground_gaps_3'],
+                upper_contact_detected_3=mw['_diag_upper_contact_detected_3'],
+                upper_constraint_active_3=mw['_diag_upper_constraint_active_3'],
+                upper_contact_dist_3=mw['_diag_upper_contact_dist_3'],
+                upper_contact_normal_3=mw['_diag_upper_contact_normal_3'],
+                upper_contact_rel_vn_3=mw['_diag_upper_contact_rel_vn_3'],
                 jlim_gen_force_23=mw['jlim_gen_force_23'],
                 tech_bits=mw['tech_bits'])
         else:
@@ -7669,7 +7715,7 @@ def humanup_m1_stage1_hf_matched_diag(jax,jp,arms_tasks,params,norm_mean,norm_va
         joints=None,dhs_ep1_ref=None,ground_prim_names=None,
         execution_mode='closed_loop',baseline_arm='iter3',
         lane_horizons=None,fixed_actions=None,baseline_valid_controls=None,
-        sim_dt=None,compact_traces=False,return_raw_actions=False):
+        sim_dt=None,compact_traces=False,return_raw_actions=False,common_prefix_bodyweight_n=None):
     """Bounded matched 1ms (or conditional 0.5ms) attribution & multi-arm diagnostic.
     Backward-compatible with HF2 Block 1 (iter3 vs iter8, 8 lanes x 18 controls, closed_loop)
     and supports HF3 dual-mode 14-lane matched verification (A_hf2, B_foot_only, C_waist_only,
@@ -7743,6 +7789,12 @@ def humanup_m1_stage1_hf_matched_diag(jax,jp,arms_tasks,params,norm_mean,norm_va
     lim_lo=lim_np[:,0];lim_hi=lim_np[:,1]
     dt_eff=float(tr.HUMANUP_M1_PHYSICS_DT if sim_dt is None else sim_dt)
     gp_list=list(ground_prim_names) if ground_prim_names is not None else []
+    if common_prefix_bodyweight_n is not None:
+        if not (np.isfinite(common_prefix_bodyweight_n) and common_prefix_bodyweight_n>0
+                and len(gp_list)==15 and len(set(gp_list))==15
+                and set(tr.HUMANUP_M1_STAGE1_HF4_UPPER_PRIMS+tr.HUMANUP_M1_STAGE1_HF3_FOOT_PRIMS)<=set(gp_list)):
+            raise ValueError('M1_S1_HF4_COMMON_PREFIX_ABI')
+
 
     diag_export_fields=(
         'valid_step','physical_stop','time','qpos','qvel','qacc','ctrl','pre_step_applied_tau',
@@ -7756,6 +7808,8 @@ def humanup_m1_stage1_hf_matched_diag(jax,jp,arms_tasks,params,norm_mean,norm_va
         'ms_pair_analytic_neg_no_contact_8','other_constraint_force_23',
         'foot_ground_gaps_4','foot_contact_detected_4','foot_constraint_active_4',
         'foot_contact_dist_4','foot_contact_normal_4','foot_contact_rel_vn_4','foot_world_vz_2',
+        'upper_ground_gaps_3','upper_contact_detected_3','upper_constraint_active_3',
+        'upper_contact_dist_3','upper_contact_normal_3','upper_contact_rel_vn_3',
         'w_foot_load','w_other_load','w_ground_load','w_joint_exc_vec','w_ground_group_load',
         'jlim_gen_force_23','tech_bits')
     compact_keep_fields=(
@@ -7765,6 +7819,8 @@ def humanup_m1_stage1_hf_matched_diag(jax,jp,arms_tasks,params,norm_mean,norm_va
         'ms_pair_analytic_neg_no_contact_8','other_constraint_force_23',
         'foot_ground_gaps_4','foot_contact_detected_4','foot_constraint_active_4',
         'foot_contact_dist_4','foot_contact_normal_4','foot_contact_rel_vn_4','foot_world_vz_2',
+        'upper_ground_gaps_3','upper_contact_detected_3','upper_constraint_active_3',
+        'upper_contact_dist_3','upper_contact_normal_3','upper_contact_rel_vn_3',
         'w_foot_load','w_other_load','w_ground_load','w_joint_exc_vec','w_ground_group_load',
         'jlim_gen_force_23','tech_bits')
 
@@ -8014,6 +8070,33 @@ def humanup_m1_stage1_hf_matched_diag(jax,jp,arms_tasks,params,norm_mean,norm_va
             ms_p8_any=int(np.sum(np.any(ms_p8,axis=-1)))
         else:
             ms_p8_cnt=None;ms_p8_any=0
+        # Compact per-named-pair telemetry for the 3 upper-support floor pairs (reusing per-foot mask logic)
+        upper_pair_telem=None
+        if all(k in dm for k in ('upper_ground_gaps_3','upper_contact_detected_3',
+                                 'upper_constraint_active_3','upper_contact_normal_3','upper_contact_rel_vn_3')):
+            upper_pair_telem=dict(source='named_pair_lf0_contact_proof',load_timing='post-forward endpoint samples, not integrator impulse',pairs={})
+            if n_vs>0:
+                ug3=dm['upper_ground_gaps_3'][:,li][vs]
+                ud3=dm['upper_contact_detected_3'][:,li][vs].astype(bool)
+                ua3=dm['upper_constraint_active_3'][:,li][vs].astype(bool)
+                un3=dm['upper_contact_normal_3'][:,li][vs]
+                uv3=dm['upper_contact_rel_vn_3'][:,li][vs]
+                for ui,uname in enumerate(tr.HUMANUP_M1_STAGE1_HF4_UPPER_PRIMS):
+                    det_u=ud3[:,ui];act_u=ua3[:,ui]
+                    vn_u=uv3[det_u,ui]
+                    upper_pair_telem['pairs'][uname]=dict(
+                        min_gap_m=float(np.min(ug3[:,ui])),
+                        detected_substeps=int(np.sum(det_u)),
+                        active_substeps=int(np.sum(act_u)),
+                        first_active_substep=(int(np.argmax(act_u))+1 if np.any(act_u) else None),
+                        peak_normal_n=float(np.max(un3[:,ui])),
+                        endpoint_load_integral_ns=float(np.sum(un3[:,ui],dtype=np.float64)*dt_eff),
+                        min_rel_vn_mps=(float(np.min(vn_u)) if vn_u.size>0 else None),
+                        max_rel_vn_mps=(float(np.max(vn_u)) if vn_u.size>0 else None))
+        elif n_vs>0 and all(un in gp_list for un in tr.HUMANUP_M1_STAGE1_HF4_UPPER_PRIMS):
+            upper_pair_telem=dict(source='group_only_pair_contact_unavailable',
+                pairs={un:dict(min_gap_m=float(np.min(gg15[vs][:,gp_list.index(un)])))
+                       for un in tr.HUMANUP_M1_STAGE1_HF4_UPPER_PRIMS})
         return dict(
             ep1_len=ep_len,ep1_nf_len=ep_nf_len,ep1_substeps=ep_subs,valid_substeps=n_vs,
             lane_horizon=int(lh[li]),effective_cap=int(eff_cap[li]),
@@ -8035,6 +8118,7 @@ def humanup_m1_stage1_hf_matched_diag(jax,jp,arms_tasks,params,norm_mean,norm_va
             foot_impulse_ns=foot_imp_tot,foot_impulse_per_capsule_4_ns=foot_imp_4,
             foot_min_rel_vn_mps=foot_min_rvn,foot_max_rel_vn_mps=foot_max_rvn,
             foot_max_rebound_vz_mps=foot_max_reb,
+            upper_pair_telemetry=upper_pair_telem,
             peak_root_lin_acc_mps2=peak_r_lin_acc,peak_root_ang_acc_rads2=peak_r_ang_acc,
             max_ground_load_n=(float(np.max(r['ground_load'][al,li])) if ep_len>0 else 0.),
             max_root_z_m=(float(np.max(r['rz'][al,li])) if ep_len>0 else None),
@@ -8143,8 +8227,87 @@ def humanup_m1_stage1_hf_matched_diag(jax,jp,arms_tasks,params,norm_mean,norm_va
             worsened_self_gap=bool(d_ms<-1e-4),
             new_fault=bool(mig['new_fault']),
             new_tech_fault=bool(sum_c['tech_bits']!=0))
+        extra={}
+        if common_prefix_bodyweight_n is not None:
+            # Never compare maxima/loads over unequal physical exposure. Retain
+            # historical whole-trajectory metrics separately. Endpoint load sums
+            # approximate time-integrals; they are not integrator impulses.
+            if not (same_grid and n_both>0):
+                raise ValueError('M1_S1_HF4_NO_COMMON_PHYSICAL_PREFIX')
+            def prefix_values(di):
+                required=('time','ground_gaps_15','w_foot_load','w_joint_exc_vec',
+                          'mapped_self_analytic_8','qpos','qvel','other_constraint_force_23',
+                          'jlim_gen_force_23','pre_step_applied_tau')
+                missing=[k for k in required if k not in di]
+                if missing:raise ValueError('M1_S1_HF4_PREFIX_MISSING:'+','.join(missing))
+                vals={k:di[k][:,li].reshape((len(vb),)+di[k].shape[3:])[both] for k in required}
+                for opt_k in ('foot_world_vz_2','upper_contact_detected_3','upper_constraint_active_3',
+                              'upper_contact_normal_3','upper_contact_rel_vn_3'):
+                    if opt_k in di:
+                        vals[opt_k]=di[opt_k][:,li].reshape((len(vb),)+di[opt_k].shape[3:])[both]
+                if not all(np.isfinite(x).all() for x in vals.values()):
+                    raise ValueError('M1_S1_HF4_PREFIX_NONFINITE')
+                return vals
+            xb,xc=prefix_values(db),prefix_values(dc)
+            if not np.allclose(xb['time'],xc['time'],atol=1e-6,rtol=0):
+                raise ValueError('M1_S1_HF4_PREFIX_TIME_MISMATCH')
+            if not np.array_equal(np.flatnonzero(both),np.arange(n_both)):
+                raise ValueError('M1_S1_HF4_PREFIX_NONCONTIGUOUS')
+            if n_both>1 and not np.allclose(np.diff(xb['time']),dt_eff,atol=1e-6,rtol=0):
+                raise ValueError('M1_S1_HF4_PREFIX_TIME_GRID')
+            _f_pidx=[gp_list.index(fn) for fn in tr.HUMANUP_M1_STAGE1_HF3_FOOT_PRIMS]
+            def stats(x):
+                load=x['w_foot_load'].sum(axis=-1)
+                loaded=load>.1*common_prefix_bodyweight_n
+                late=x['time']>.4+1e-7
+                edges=np.diff(np.r_[False,~loaded,False].astype(np.int8))
+                starts=np.flatnonzero(edges==1);ends=np.flatnonzero(edges==-1)
+                joint=x['w_joint_exc_vec']
+                out_s=dict(
+                    foot_min_gap_m=float(x['ground_gaps_15'][:,_f_pidx].min()),
+                    foot_peak_normal_bw=float(load.max()/common_prefix_bodyweight_n),
+                    foot_endpoint_integral_ns=float(load.sum(dtype=np.float64)*dt_eff),
+                    foot_max_rebound_vz_mps=(float(x['foot_world_vz_2'].max()) if 'foot_world_vz_2' in x else None),
+                    support_sample_fraction=float(loaded.mean()),
+                    late_support_samples=int(late.sum()),
+                    late_support_fraction=(float(loaded[late].mean()) if late.any() else None),
+                    longest_low_support_ms=float((ends-starts).max()*dt_eff*1000.) if len(starts) else 0.,
+                    upper_min_gap_m={n:float(x['ground_gaps_15'][:,gp_list.index(n)].min())
+                                     for n in tr.HUMANUP_M1_STAGE1_HF4_UPPER_PRIMS},
+                    joint_excess_max_rad_23=joint.max(axis=0).tolist(),
+                    joint_excess_substeps_23=(joint>0.).sum(axis=0).astype(int).tolist(),
+                    joint_excess_endpoint_integral_rad_s_23=(joint.sum(axis=0,dtype=np.float64)*dt_eff).tolist(),
+                    other_constraint_peak_abs_23_nm=np.abs(x['other_constraint_force_23']).max(axis=0).tolist(),
+                    limit_constraint_peak_abs_23_nm=np.abs(x['jlim_gen_force_23']).max(axis=0).tolist(),
+                    applied_torque_peak_abs_23_nm=np.abs(x['pre_step_applied_tau']).max(axis=0).tolist(),
+                    min_mapped_self_gap_m=float(x['mapped_self_analytic_8'].min()),
+                    root_z_final_m=float(x['qpos'][-1,2]),
+                    root_speed_final_mps=float(np.linalg.norm(x['qvel'][-1,:3])),
+                    root_vz_final_mps=float(x['qvel'][-1,2]))
+                if all(k in x for k in ('upper_contact_detected_3','upper_constraint_active_3',
+                                        'upper_contact_normal_3','upper_contact_rel_vn_3')):
+                    ud=x['upper_contact_detected_3'].astype(bool)
+                    ua=x['upper_constraint_active_3'].astype(bool)
+                    un=x['upper_contact_normal_3'];uv=x['upper_contact_rel_vn_3']
+                    out_s['upper_pair_response']=dict(
+                        source='named_pair_lf0_contact_proof',
+                        pairs={uname:dict(
+                            active_substeps=int(ua[:,ui].sum()),
+                            peak_normal_n=float(un[:,ui].max()),
+                            endpoint_load_integral_ns=float(un[:,ui].sum(dtype=np.float64)*dt_eff),
+                            min_rel_vn_mps=(float(uv[ud[:,ui],ui].min()) if ud[:,ui].any() else None),
+                            max_rel_vn_mps=(float(uv[ud[:,ui],ui].max()) if ud[:,ui].any() else None))
+                            for ui,uname in enumerate(tr.HUMANUP_M1_STAGE1_HF4_UPPER_PRIMS)})
+                else:
+                    out_s['upper_pair_response']=dict(source='group_only_pair_contact_unavailable',pairs={})
+                return out_s
+            extra['common_prefix_response']=dict(
+                substeps=n_both,duration_ms=float(n_both*dt_eff*1000.),
+                bodyweight_n=float(common_prefix_bodyweight_n),
+                support_threshold_bw=.1,load_timing='post-forward endpoint samples, not integrator impulse',
+                baseline=stats(xb),candidate=stats(xc))
         return dict(
-            baseline_arm=arm_b,arm=arm_c,
+            **extra,baseline_arm=arm_b,arm=arm_c,
             shared_active_controls=n_al_both,
             ctrl0_identical_action_max_abs_diff=a0_diff,
             shared_controls_a_raw_max_abs_diff=sh_a_diff,
@@ -8229,8 +8392,11 @@ def humanup_m1_stage1_hf_matched_diag(jax,jp,arms_tasks,params,norm_mean,norm_va
             arms=per_arm,paired_vs_baseline=paired_vs_base,
             matched_iter3_vs_iter8=matched_cmp))
 
+    _schema=('IARL_HUMANUP_M1_STAGE1_HF2_MATCHED_DIAG_1' if baseline_arm=='iter3'
+             else ('IARL_HUMANUP_M1_STAGE1_HF4_MATCHED_DIAG_1' if baseline_arm=='D_combined'
+                   else 'IARL_HUMANUP_M1_STAGE1_HF3_MATCHED_DIAG_1'))
     out=dict(
-        schema=('IARL_HUMANUP_M1_STAGE1_HF2_MATCHED_DIAG_1' if baseline_arm=='iter3' else 'IARL_HUMANUP_M1_STAGE1_HF3_MATCHED_DIAG_1'),
+        schema=_schema,
         execution_mode=execution_mode,baseline_arm=baseline_arm,
         target_lanes=list(tlanes),lane_horizons=[int(x) for x in lh],
         effective_caps=[int(x) for x in eff_cap],
@@ -8240,11 +8406,13 @@ def humanup_m1_stage1_hf_matched_diag(jax,jp,arms_tasks,params,norm_mean,norm_va
         censoring_policy='strict stop at first hard/source terminal or per-lane cap; zero continuation past hard gate; zero replay past baseline terminal in fixed_action_replay; zero auto-reset',
         solver_ablation_note=('iter8 is an isolated numerical engineering ablation (iterations 3->8, ls_iterations=5 unchanged); NOT auto-selected for Block 2 full check and NOT a claim of optimality'
             if baseline_arm=='iter3' else
-            'HF3 matched verification runs baseline_arm in the exact same batch and execution_mode as candidate arms; no auto-selection or auto-promotion to population check'),
+            ('HF4 matched verification rebases E_foot/F_upper/G_combined on same-run D_combined with opt-in same-time common_prefix_response; no auto-selection or auto-promotion to population check'
+             if baseline_arm=='D_combined' else
+             'HF3 matched verification runs baseline_arm in the exact same batch and execution_mode as candidate arms; no auto-selection or auto-promotion to population check')),
         telemetry_timing_contract=dict(
             pre_step_applied_tau='pre-integration PD torque applied into mjx.step',
             qpos_qvel_qacc_efc_contact='post-forward same-state endpoint tensors; no across-time residual mixing',
-            contact_detected_vs_active='foot_contact_detected_4 marks slot presence; foot_constraint_active_4 marks strict dist<includemargin active constraint; analytic foot_ground_gaps_4 is always exact even when contact absent'),
+            contact_detected_vs_active='foot_contact_detected_4 and upper_contact_detected_3 mark slot presence; foot_constraint_active_4 and upper_constraint_active_3 mark strict dist<includemargin active constraint; analytic gaps are always exact even when contact absent'),
         lanes=lane_reports,
         traces=trace_arrays)
     if return_raw_actions:

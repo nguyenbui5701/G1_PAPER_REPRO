@@ -9777,111 +9777,563 @@ def humanup_m1_stage1_hf3_matched_score(closed_out,fixed_out,*,frozen_state_veri
         fixed_action_replay_summary=s_fx)
 
 
-def humanup_m1_stage1_hf3_check(args,*,mode='plan'):
-    """P1 — HumanUP Recovery Teacher PPO / Stage I — HF3: Dynamic Contact & Joint-Limit Response Correction.
-    Dual-mode 14-lane matched verification comparing 4 explicit arms on identical HF2 baseline
-    reset bank, frozen actor/normalizer, and RNG stream:
-      - A_hf2        (hf2_base):       HF2 unchanged (4 foot-floor 10ms, waist_pitch 10ms margin 0)
-      - B_foot_only  (hf3_foot_only):  P0 foot-only (ONLY 4 explicit foot-floor pairs 10ms->4ms, dampratio=1)
-      - C_waist_only (hf3_waist_only): P1 waist-only (ONLY waist_pitch_joint margin 0->0.015rad & solreflimit 10ms->5ms)
-      - D_combined   (hf3_combined):   exact union of B_foot_only + C_waist_only
-    14 pre-declared witness lanes:
-      - Ground (7):    0, 1, 1117, 7424, 2, 3194, 3426 (horizon 18 controls)
-      - Joint (3):     7293, 6578, 18                  (horizon 18 controls)
-      - Retention (4): 6489, 1901, 7698, 7953          (horizon 48 controls; raw HF2 valid controls 24,20,43,41)
-    Two matched execution modes:
-      (1) closed_loop: same actor/normalizer/sliced RNG eps (rollout_seed=2602333); obs/actions may diverge.
-      (2) fixed_action_replay: replays Arm A's exact closed-loop raw actions strictly within each lane's
-          valid baseline prefix (ctrl_idx < ep1_len_A[i]); NEVER replays past baseline terminal.
-    ZERO 8,192 population run, ZERO conditional dt05/m020 auto-trigger, ZERO optimizer/normalizer updates.
+# P1 Stage I — HF4: HF3 Rebase — Contact Response & Whole-Body Load Continuity
+# Authenticated real HF3 archive (iarl_humanup_m1_s1_hf3_check_Pz6bTdbm.tar.gz)
+HUMANUP_M1_S1_HF4_PARENT='b2df39c438505cf572901664dd7c52f35cffe823'
+HUMANUP_M1_S1_HF3_REF_SIZE=32108059
+HUMANUP_M1_S1_HF3_REF_SHA='b88349b0d8bb3c7cbb71d2ef69403a5284b273a0aa6a6976999150879667d8dd'
+HUMANUP_M1_S1_HF3_REF_DIGEST='8476b01c0c25b2a9c78cd71ac242bd028a4c2595d7612beb5cd3070ed0e196e3'
+HUMANUP_M1_S1_HF3_REF_COMPLETE_SHA='2f2064c65ac8c60e5fe4334f56f8a3bfda8c82ea039401f86def12761ba29f3e'
+HUMANUP_M1_S1_HF3_REF_REPORT_SHA='23ce5d8145eceda9f04a294b1a2f4390357445995fa78bc30837a94286446855'
+HUMANUP_M1_S1_HF3_REF_TRACES_SHA='5cff14600c08e0659d9cc2855ce606f935f3f995c6495701130c2457cb37f417'
+HUMANUP_M1_S1_HF3_REF_ARM_MODELS_SHA='666be66067947716eb28db828970266224ab1dc26387b193f390d534222bec31'
+HUMANUP_M1_S1_HF3_REF_MODEL_A_SHA='925e8ce60f477da8bf62f9ef70665c0838e40ee3b1d6b788bbb399481dd5b2ae'
+HUMANUP_M1_S1_HF3_REF_D_MODEL_SHA='310a8af2c817007aaa55fd02b843bc1c108fef55f701cc0b9c4bea67a384c59a'
+HUMANUP_M1_S1_HF3_REF_BANK_SHA='de2aa9ac0b8b6978384ae9eefdfbb65bb1c67c70fae9824241ad830533bf0c99'
+
+HUMANUP_M1_S1_HF4_CRITERIA=dict(
+    lane7698_min_nf_len_closed_loop=41,
+    lane7698_hf2_matched_nf_len=43,
+    lane7698_peak_normal_max_ratio_vs_d=.95,
+    lane7698_root_z_max_drop_m=.010,
+    lane7953_max_nf_drop_vs_d=2,
+    foot_hard_lanes_max_nf_drop_vs_d=0,
+    foot_hard_lanes_max_substep_drop_vs_d=2,
+    initial_fallen_min_substeps_preserved=100,
+    upper_min_repaired_lanes_per_group=1,
+    upper_repaired_min_substep_gain=10,
+    upper_group_min_median_substep_delta=1,
+    upper_common_prefix_gap_gain_m=1e-4,
+    upper_max_earlier_substep_drop_vs_d=1,
+    d_survivor_lanes_required_nf_len=18,
+    lane18_max_substep_drop_vs_d=1,
+    joint_common_prefix_materiality_report_rad=5e-4,
+    d_repro_a_raw_max_abs_diff=1e-5,
+)
+
+
+def humanup_m1_s1_hf3_ref(hf3_path,expected_d_model_sha,expected_hf2_model_sha,expected_source_sha):
+    """Authenticate completed Stage I HF3 archive (Pz6bTdbm) as immutable baseline reference
+    (preserving status=HOLD_MATCHED_REGRESSION_OR_INTERACTION verbatim; technical PASS; 0 updates).
+    Uses safe tar reader + NPZ allow_pickle=False + finite checks.
+    Binds D_combined raw model SHA256 from hf3_arm_models.json (NOT model.json which is HF2 A),
+    and extracts archived A_hf2/D_combined per-lane summaries + D closed-loop a_raw traces for
+    same-run D reproduction verification.
+    """
+    path=Path(hf3_path)
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size==HUMANUP_M1_S1_HF3_REF_SIZE,
+         'M1_S1_HF4_HF3_FILE')
+    raw=path.read_bytes();need(rt.sha(raw)==HUMANUP_M1_S1_HF3_REF_SHA,'M1_S1_HF4_HF3_HASH')
+    prefix='iarl_humanup_m1_s1_hf3_check_'+HUMANUP_M1_S1_HF3_REF_DIGEST
+    need_files={
+        prefix+'/plan.json':HUMANUP_M1_S1_HF3_REF_DIGEST,
+        prefix+'/complete.json':HUMANUP_M1_S1_HF3_REF_COMPLETE_SHA,
+        prefix+'/hf3_matched_report.json':HUMANUP_M1_S1_HF3_REF_REPORT_SHA,
+        prefix+'/hf3_matched_traces.npz':HUMANUP_M1_S1_HF3_REF_TRACES_SHA,
+        prefix+'/hf3_arm_models.json':HUMANUP_M1_S1_HF3_REF_ARM_MODELS_SHA,
+        prefix+'/model.json':expected_hf2_model_sha,
+        prefix+'/source_contract.json':expected_source_sha,
+        prefix+'/teacher_reset_bank.npz':HUMANUP_M1_S1_HF3_REF_BANK_SHA,
+    }
+    files={}
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        for member in tf:
+            need(not member.name.startswith('/') and '..' not in member.name.split('/')
+                 and not member.issym() and not member.islnk(),'M1_S1_HF4_HF3_UNSAFE')
+            if member.isfile():
+                need(member.size<256*1024**2,'M1_S1_HF4_HF3_MEMBER_SIZE')
+                if member.name in need_files:
+                    files[member.name]=tf.extractfile(member).read()
+    for req_k,hpin in need_files.items():
+        need(req_k in files and rt.sha(files[req_k])==hpin,'M1_S1_HF4_HF3_PIN:'+req_k.split('/')[-1])
+    plan=json.loads(files[prefix+'/plan.json'])
+    comp=json.loads(files[prefix+'/complete.json'])
+    rep=json.loads(files[prefix+'/hf3_matched_report.json'])
+    arms=json.loads(files[prefix+'/hf3_arm_models.json'])
+    need(plan.get('source')==HUMANUP_M1_S1_HF4_PARENT
+         and plan.get('schema')=='IARL_HUMANUP_M1_STAGE1_HF3_MATCHED_CHECK_1'
+         and comp.get('status')=='HOLD_MATCHED_REGRESSION_OR_INTERACTION'
+         and comp.get('plan_sha256')==HUMANUP_M1_S1_HF3_REF_DIGEST
+         and comp.get('optimizer_updates')==0 and not comp.get('training_authorized')
+         and not comp.get('population_authorized')
+         and bool(comp.get('decision',{}).get('tech_ok',False))
+         and arms.get('arm_model_receipt_sha256',{}).get('A_hf2')==expected_hf2_model_sha
+         and arms.get('arm_model_receipt_sha256',{}).get('D_combined')==expected_d_model_sha,
+         'M1_S1_HF4_HF3_CONTRACT')
+    d_a_raw={}
+    with np.load(io.BytesIO(files[prefix+'/teacher_reset_bank.npz']),allow_pickle=False) as zb:
+        for k in zb.files:
+            arr=np.asarray(zb[k])
+            if np.issubdtype(arr.dtype,np.floating):
+                need(bool(np.isfinite(arr).all()),'M1_S1_HF4_HF3_BANK_FINITE:'+k)
+    with np.load(io.BytesIO(files[prefix+'/hf3_matched_traces.npz']),allow_pickle=False) as zt:
+        for lid in rt.HUMANUP_M1_S1_HF3_ALL_LANES:
+            ak=f'closed_loop__lane{int(lid):04d}_D_combined__ctrl_a_raw'
+            need(ak in zt.files,'M1_S1_HF4_HF3_TRACE_MISSING:'+ak)
+            arr=np.asarray(zt[ak],dtype=np.float32)
+            need(arr.ndim==2 and arr.shape[1]==23 and bool(np.isfinite(arr).all()),'M1_S1_HF4_HF3_TRACE_ABI:'+ak)
+            d_a_raw[int(lid)]=arr.copy()
+    cl_lanes={int(l['lane_id']):l for l in rep['closed_loop']['lanes']}
+    need(set(cl_lanes.keys())==set(rt.HUMANUP_M1_S1_HF3_ALL_LANES),'M1_S1_HF4_HF3_LANES')
+    archived_lanes={}
+    for lid in rt.HUMANUP_M1_S1_HF3_ALL_LANES:
+        lr=cl_lanes[int(lid)]
+        archived_lanes[int(lid)]=dict(
+            A_hf2={k:lr['arms']['A_hf2'][k] for k in ('ep1_len','ep1_nf_len','ep1_substeps','final_reason','final_reason_name','min_ground_gap_m','foot_min_gap_m')},
+            D_combined={k:lr['arms']['D_combined'][k] for k in ('ep1_len','ep1_nf_len','ep1_substeps','final_reason','final_reason_name','min_ground_gap_m','foot_min_gap_m')})
+    ref_ev=dict(
+        archive=pin(raw),source=plan['source'],plan_sha256=HUMANUP_M1_S1_HF3_REF_DIGEST,
+        complete_sha256=HUMANUP_M1_S1_HF3_REF_COMPLETE_SHA,
+        report_sha256=HUMANUP_M1_S1_HF3_REF_REPORT_SHA,
+        traces_sha256=HUMANUP_M1_S1_HF3_REF_TRACES_SHA,
+        arm_models_sha256=HUMANUP_M1_S1_HF3_REF_ARM_MODELS_SHA,
+        model_a_sha256=HUMANUP_M1_S1_HF3_REF_MODEL_A_SHA,
+        model_d_sha256=HUMANUP_M1_S1_HF3_REF_D_MODEL_SHA,
+        bank_sha256=HUMANUP_M1_S1_HF3_REF_BANK_SHA,
+        status='HOLD_MATCHED_REGRESSION_OR_INTERACTION',
+        tech_ok=True,
+        historical_reference_preserved_verbatim=True,
+        total_active_controls_executed=int(comp['total_active_controls_executed']),
+        total_actual_mjx_substeps=int(comp['total_actual_mjx_substeps']),
+        wall_s=float(comp['wall_s']),
+        archived_closed_loop_lanes=archived_lanes)
+    return ref_ev,dict(lanes=archived_lanes,d_a_raw=d_a_raw)
+
+
+def humanup_m1_stage1_hf4_matched_score(closed_out,fixed_out,*,hf3_archived=None,d_repro_summary=None,frozen_state_verified=True):
+    """Prospective fail-closed scorer for HF4 14-lane dual-mode matched verification rebased on
+    D_combined (hf3_combined) vs E_foot (hf4_foot_moderate) vs F_upper (hf4_upper_support) vs
+    G_combined (hf4_combined).
+    - Separates equal-exposure common_prefix_response from extended/censored trajectory outcomes.
+    - Scores E_foot, F_upper, and G_combined independently; checks G interaction against E/F.
+    - NEVER auto-selects G or auto-authorizes population check / PPO training
+      (population_authorized=False, training_authorized=False, scientific_recovery=False ALWAYS).
+    """
+    crit=HUMANUP_M1_S1_HF4_CRITERIA
+    exp_arms=('D_combined','E_foot','F_upper','G_combined')
+    cand_arms=('E_foot','F_upper','G_combined')
+    exp_lanes=list(rt.HUMANUP_M1_S1_HF3_ALL_LANES)
+    torso_lanes=tuple(rt.HUMANUP_M1_S1_HF4_TORSO_LANES)
+    shoulder_lanes=tuple(rt.HUMANUP_M1_S1_HF4_SHOULDER_LANES)
+    surv_lanes=tuple(rt.HUMANUP_M1_S1_HF4_D_SURVIVOR_LANES)
+    foot_hard_lanes=tuple(rt.HUMANUP_M1_S1_HF4_FOOT_HARD_LANES)
+    init_fallen_lanes=(0,1)
+
+    modes_ok=(closed_out.get('execution_mode')=='closed_loop'
+        and fixed_out.get('execution_mode')=='fixed_action_replay'
+        and closed_out.get('baseline_arm')=='D_combined'
+        and fixed_out.get('baseline_arm')=='D_combined'
+        and tuple(closed_out.get('arm_names',()))==exp_arms
+        and tuple(fixed_out.get('arm_names',()))==exp_arms
+        and list(closed_out.get('target_lanes',[]))==exp_lanes
+        and list(fixed_out.get('target_lanes',[]))==exp_lanes)
+
+    zero_tech=True;zero_ms_aneg=True;replay_parity_ok=True;replay_no_overrun=True
+    base_self_consistent=True;common_prefix_ok=True
+    for mname,mout in (('closed_loop',closed_out),('fixed_action_replay',fixed_out)):
+        for lrec in mout.get('lanes',[]):
+            cap_i=int(lrec.get('effective_cap',0))
+            for aname in exp_arms:
+                ar=lrec['arms'][aname]
+                if int(ar.get('tech_bits',0))!=0:zero_tech=False
+                if int(ar.get('ms_analytic_neg_no_contact_substeps_any',0))!=0:zero_ms_aneg=False
+                if mname=='fixed_action_replay' and int(ar['ep1_len'])>cap_i:replay_no_overrun=False
+            for aname in cand_arms:
+                p=lrec['paired_vs_baseline'][aname]
+                cpr=p.get('common_prefix_response')
+                if not (isinstance(cpr,dict) and int(cpr.get('substeps',0))>0
+                        and 'baseline' in cpr and 'candidate' in cpr):
+                    common_prefix_ok=False
+                if mname=='fixed_action_replay':
+                    if (p['shared_controls_a_raw_max_abs_diff']>1e-6
+                        or p['shared_controls_req_target_max_abs_diff']>1e-6
+                        or p['shared_controls_exec_target_max_abs_diff']>1e-6):
+                        replay_parity_ok=False
+    if modes_ok:
+        for cl,fl in zip(closed_out['lanes'],fixed_out['lanes']):
+            cd=cl['arms']['D_combined'];fd=fl['arms']['D_combined']
+            if cd['ep1_len']!=fd['ep1_len'] or cd['ep1_substeps']!=fd['ep1_substeps'] or cd['final_reason']!=fd['final_reason']:
+                base_self_consistent=False
+    d_repro_ok=True if d_repro_summary is None else bool(d_repro_summary.get('exact_match',False))
+
+    tech_checks=dict(
+        frozen_state_verified=bool(frozen_state_verified),
+        modes_arms_lanes_verified=bool(modes_ok),
+        zero_technical_faults_all_arms_modes=bool(zero_tech),
+        zero_ms_pair_analytic_neg_no_contact=bool(zero_ms_aneg),
+        common_prefix_response_present_all_pairs=bool(common_prefix_ok),
+        fixed_replay_action_and_target_parity=bool(replay_parity_ok),
+        fixed_replay_no_post_terminal_overrun=bool(replay_no_overrun),
+        baseline_d_closed_vs_fixed_self_consistent=bool(base_self_consistent),
+        d_closed_loop_reproduction_vs_hf3_archive=bool(d_repro_ok))
+    tech_ok=all(tech_checks.values())
+
+    if not tech_ok:
+        return dict(
+            status='HOLD_TECHNICAL',
+            reason='technical integrity, common-prefix telemetry, replay parity, D reproduction, or accounting breach (fail-closed)',
+            recommended_candidate_for_review=None,
+            population_authorized=False,training_authorized=False,scientific_recovery=False,
+            tech_ok=False,tech_checks=tech_checks,
+            criteria=dict(crit),d_reproduction=d_repro_summary,
+            per_arm={},interaction_analysis=dict(checked=False))
+
+    cl_by={int(l['lane_id']):l for l in closed_out['lanes']}
+    fx_by={int(l['lane_id']):l for l in fixed_out['lanes']}
+    hf3_lanes=(hf3_archived.get('lanes',{}) if isinstance(hf3_archived,dict) else {})
+
+    def eval_arm(arm):
+        # 1) Foot & standing retention (7698, 7953, 6489, 1901, 0, 1)
+        l7698_cl=cl_by[7698];l7698_fx=fx_by[7698]
+        a7698_cl=l7698_cl['arms'][arm];d7698_cl=l7698_cl['arms']['D_combined']
+        p7698_cl=l7698_cl['paired_vs_baseline'][arm];p7698_fx=l7698_fx['paired_vs_baseline'][arm]
+        cpr7698_cl=p7698_cl['common_prefix_response'];cpr7698_fx=p7698_fx['common_prefix_response']
+        def _7698_phys_ok(cpr):
+            b0,c0=cpr['baseline'],cpr['candidate']
+            peak_ratio=(float(c0['foot_peak_normal_bw']/b0['foot_peak_normal_bw'])
+                if b0['foot_peak_normal_bw']>1e-9 else 1.0)
+            peak_ok=peak_ratio<=crit['lane7698_peak_normal_max_ratio_vs_d']
+            late_b=b0.get('late_support_fraction');late_c=c0.get('late_support_fraction')
+            cont_ok=bool(
+                (late_b is not None and late_c is not None and late_c>late_b+1e-6)
+                or (c0['longest_low_support_ms']<b0['longest_low_support_ms']-1e-6)
+                or (c0['foot_endpoint_integral_ns']>b0['foot_endpoint_integral_ns']+1e-6))
+            rz_ok=bool(c0['root_z_final_m']>=b0['root_z_final_m']-crit['lane7698_root_z_max_drop_m'])
+            return dict(ok=bool(peak_ok and cont_ok and rz_ok),peak_ratio=peak_ratio,
+                        peak_ok=peak_ok,continuity_ok=cont_ok,root_z_ok=rz_ok,
+                        base_peak_bw=b0['foot_peak_normal_bw'],cand_peak_bw=c0['foot_peak_normal_bw'],
+                        base_late_support=late_b,cand_late_support=late_c,
+                        base_low_supp_ms=b0['longest_low_support_ms'],cand_low_supp_ms=c0['longest_low_support_ms'],
+                        base_root_z_m=b0['root_z_final_m'],cand_root_z_m=c0['root_z_final_m'])
+        f7698_cl=_7698_phys_ok(cpr7698_cl);f7698_fx=_7698_phys_ok(cpr7698_fx)
+        reclaim_7698_nf=bool(a7698_cl['ep1_nf_len']>=crit['lane7698_min_nf_len_closed_loop'])
+        no_early_hard_7698=bool(not (a7698_cl['final_reason_name'] in ('hard_pen','hard_joint','hard_self')
+                                     and a7698_cl['ep1_nf_len']<crit['lane7698_min_nf_len_closed_loop'])
+                                and l7698_fx['paired_vs_baseline'][arm]['delta_ep1_substeps']>=-crit['foot_hard_lanes_max_substep_drop_vs_d'])
+        # Lane 7953 uses same-run D (820ms / 40 NF) as long reference
+        a7953_cl=cl_by[7953]['arms'][arm];d7953_cl=cl_by[7953]['arms']['D_combined']
+        ok_7953=bool(a7953_cl['ep1_nf_len']>=d7953_cl['ep1_nf_len']-crit['lane7953_max_nf_drop_vs_d']
+                     and fx_by[7953]['paired_vs_baseline'][arm]['delta_ep1_substeps']>=-crit['foot_hard_lanes_max_substep_drop_vs_d'])
+        # Foot hard-pen lanes 6489/1901 & initial fallen 0/1
+        fh_reg=[]
+        for lid in foot_hard_lanes:
+            pcl=cl_by[lid]['paired_vs_baseline'][arm];pfx=fx_by[lid]['paired_vs_baseline'][arm]
+            if (pcl['delta_ep1_nf_len']<-crit['foot_hard_lanes_max_nf_drop_vs_d']
+                or pcl['delta_ep1_substeps']<-crit['foot_hard_lanes_max_substep_drop_vs_d']
+                or pfx['delta_ep1_substeps']<-crit['foot_hard_lanes_max_substep_drop_vs_d']):
+                fh_reg.append(lid)
+        init_reg=[]
+        for lid in init_fallen_lanes:
+            acl=cl_by[lid]['arms'][arm]
+            if (acl['ep1_substeps']<crit['initial_fallen_min_substeps_preserved']
+                and cl_by[lid]['paired_vs_baseline'][arm]['delta_ep1_substeps']<-crit['foot_hard_lanes_max_substep_drop_vs_d']):
+                init_reg.append(lid)
+        foot_gain=bool(reclaim_7698_nf and no_early_hard_7698 and f7698_cl['ok'] and f7698_fx['ok']
+                       and ok_7953 and (not fh_reg) and (not init_reg))
+        foot_regressed=bool((not ok_7953) or bool(fh_reg) or bool(init_reg)
+                            or (a7698_cl['ep1_nf_len']<d7698_cl['ep1_nf_len']-2))
+
+        # 2) Upper support: torso (0,1117,2,3194) and shoulder (1,3426,18)
+        def _eval_upper_group(lanes_g,prim_name):
+            repaired=[];earlier=[];deltas_cl=[];deltas_fx=[];gap_gain_cl=[];gap_gain_fx=[]
+            for lid in lanes_g:
+                pcl=cl_by[lid]['paired_vs_baseline'][arm];pfx=fx_by[lid]['paired_vs_baseline'][arm]
+                ds_cl=int(pcl['delta_ep1_substeps']);ds_fx=int(pfx['delta_ep1_substeps'])
+                deltas_cl.append(ds_cl);deltas_fx.append(ds_fx)
+                if (ds_cl>=crit['upper_repaired_min_substep_gain']
+                    or pcl['delta_ep1_nf_len']>=1 or pcl['fault_migration']['resolved']):
+                    repaired.append(lid)
+                if ds_cl<-crit['upper_max_earlier_substep_drop_vs_d'] or ds_fx<-crit['upper_max_earlier_substep_drop_vs_d']:
+                    earlier.append(lid)
+                g_b_cl=pcl['common_prefix_response']['baseline']['upper_min_gap_m'][prim_name]
+                g_c_cl=pcl['common_prefix_response']['candidate']['upper_min_gap_m'][prim_name]
+                if g_c_cl-g_b_cl>crit['upper_common_prefix_gap_gain_m']:gap_gain_cl.append(lid)
+                g_b_fx=pfx['common_prefix_response']['baseline']['upper_min_gap_m'][prim_name]
+                g_c_fx=pfx['common_prefix_response']['candidate']['upper_min_gap_m'][prim_name]
+                if g_c_fx-g_b_fx>crit['upper_common_prefix_gap_gain_m']:gap_gain_fx.append(lid)
+            med_cl=float(np.median(deltas_cl)) if deltas_cl else 0.
+            ok_g=bool(len(repaired)>=crit['upper_min_repaired_lanes_per_group']
+                      and med_cl>=crit['upper_group_min_median_substep_delta']
+                      and len(gap_gain_cl)>=1 and len(gap_gain_fx)>=1
+                      and len(earlier)==0)
+            return dict(ok=ok_g,repaired_lanes=repaired,earlier_hard_fault_lanes=earlier,
+                        median_delta_substeps_cl=med_cl,deltas_substeps_cl=deltas_cl,deltas_substeps_fx=deltas_fx,
+                        common_prefix_gap_improved_cl=gap_gain_cl,common_prefix_gap_improved_fx=gap_gain_fx)
+        torso_eval=_eval_upper_group(torso_lanes,'m1_torso_link_0')
+        shoulder_eval=_eval_upper_group(shoulder_lanes,'m1_right_shoulder_yaw_link_0')
+        upper_gain=bool(torso_eval['ok'] and shoulder_eval['ok'])
+        upper_regressed=bool(torso_eval['earlier_hard_fault_lanes'] or shoulder_eval['earlier_hard_fault_lanes'])
+
+        # 3) Joint survivors (7424,7293,6578), lane 18, same-time 23-joint materiality, lane1 ankle, 3194/6578 self
+        lost_survivors=[]
+        for lid in surv_lanes:
+            acl=cl_by[lid]['arms'][arm];afx=fx_by[lid]['arms'][arm]
+            if (acl['ep1_nf_len']<crit['d_survivor_lanes_required_nf_len']
+                or acl['censored_at_hard_or_source_stop'] or afx['censored_at_hard_or_source_stop']):
+                lost_survivors.append(lid)
+        a18_cl=cl_by[18]['arms'][arm];p18_cl=cl_by[18]['paired_vs_baseline'][arm];p18_fx=fx_by[18]['paired_vs_baseline'][arm]
+        lane18_ok=bool(a18_cl['final_reason_name']!='hard_joint'
+                       and p18_cl['delta_ep1_substeps']>=-crit['lane18_max_substep_drop_vs_d']
+                       and p18_fx['delta_ep1_substeps']>=-crit['lane18_max_substep_drop_vs_d'])
+        new_hard_joint=[];new_hard_self=[];earlier_any_hard=[]
+        joint_mat_reports=[];migrations=[]
+        for lid in exp_lanes:
+            for mname,by_m in (('closed_loop',cl_by),('fixed_action_replay',fx_by)):
+                lr=by_m[lid];ar=lr['arms'][arm];ad=lr['arms']['D_combined'];p=lr['paired_vs_baseline'][arm]
+                mig=p['fault_migration']
+                if mname=='closed_loop' and (mig['migrated'] or mig['new_fault'] or mig['resolved']):
+                    migrations.append(dict(lane_id=lid,**mig))
+                if ar['final_reason_name']=='hard_joint' and ad['final_reason_name']!='hard_joint':
+                    new_hard_joint.append((mname,lid))
+                if ar['final_reason_name']=='hard_self' and ad['final_reason_name']!='hard_self':
+                    new_hard_self.append((mname,lid))
+                if (ar['final_reason_name'] in ('hard_pen','hard_joint','hard_self','hard_chatter','hard_sroot')
+                    and p['delta_ep1_substeps']<-crit['foot_hard_lanes_max_substep_drop_vs_d']):
+                    earlier_any_hard.append((mname,lid,int(p['delta_ep1_substeps']),ar['final_reason_name']))
+                cpr=p['common_prefix_response']
+                jb=np.asarray(cpr['baseline']['joint_excess_max_rad_23'])
+                jc=np.asarray(cpr['candidate']['joint_excess_max_rad_23'])
+                dj=jc-jb
+                mx_i=int(np.argmax(dj))
+                if float(dj[mx_i])>crit['joint_common_prefix_materiality_report_rad']:
+                    joint_mat_reports.append(dict(mode=mname,lane_id=lid,joint_idx=mx_i,
+                        delta_common_prefix_rad=float(dj[mx_i]),base_rad=float(jb[mx_i]),cand_rad=float(jc[mx_i])))
+
+        # Explicit witness inspections (1117, 3426, lane1 ankle, 3194 self, 6578 positive self gap)
+        def _w_delta_vs_hf2(lid):
+            a_hf2=hf3_lanes.get(lid,{}).get('A_hf2')
+            d_sub=cl_by[lid]['arms']['D_combined']['ep1_substeps']
+            c_sub=cl_by[lid]['arms'][arm]['ep1_substeps']
+            return dict(cand_substeps=c_sub,d_substeps=d_sub,delta_vs_d=c_sub-d_sub,
+                        hf2_matched_substeps=(a_hf2['ep1_substeps'] if a_hf2 else None),
+                        delta_vs_hf2=(c_sub-a_hf2['ep1_substeps'] if a_hf2 else None))
+        cpr1=cl_by[1]['paired_vs_baseline'][arm]['common_prefix_response']
+        cpr3194=cl_by[3194]['paired_vs_baseline'][arm]['common_prefix_response']
+        cpr6578=cl_by[6578]['paired_vs_baseline'][arm]['common_prefix_response']
+        special_witnesses=dict(
+            lane1117_recovery=_w_delta_vs_hf2(1117),
+            lane3426_recovery=_w_delta_vs_hf2(3426),
+            lane1_ankle_common_vs_whole=dict(
+                common_prefix_substeps=cpr1['substeps'],
+                common_prefix_ankle_max_base_rad=float(max(cpr1['baseline']['joint_excess_max_rad_23'][i] for i in (4,5,10,11))),
+                common_prefix_ankle_max_cand_rad=float(max(cpr1['candidate']['joint_excess_max_rad_23'][i] for i in (4,5,10,11))),
+                whole_traj_ankle_max_cand_rad=cl_by[1]['arms'][arm]['ankle_excess_max_rad']),
+            lane3194_self_overlap=dict(
+                common_prefix_min_self_base_m=cpr3194['baseline']['min_mapped_self_gap_m'],
+                common_prefix_min_self_cand_m=cpr3194['candidate']['min_mapped_self_gap_m'],
+                whole_traj_min_self_cand_m=cl_by[3194]['arms'][arm]['min_mapped_self_analytic_gap_m'],
+                within_3mm_hard_gate=bool(cl_by[3194]['arms'][arm]['min_mapped_self_gap_m']>=-.003)),
+            lane6578_positive_self_clearance=dict(
+                common_prefix_min_self_base_m=cpr6578['baseline']['min_mapped_self_gap_m'],
+                common_prefix_min_self_cand_m=cpr6578['candidate']['min_mapped_self_gap_m'],
+                positive_clearance_only_not_collision=bool(cpr6578['candidate']['min_mapped_self_gap_m']>0.)),
+            lane7953_reference_note=dict(
+                same_run_d_nf_len=d7953_cl['ep1_nf_len'],same_run_d_substeps=d7953_cl['ep1_substeps'],
+                cand_nf_len=a7953_cl['ep1_nf_len'],cand_substeps=a7953_cl['ep1_substeps'],
+                hf2_matched_substeps=(hf3_lanes.get(7953,{}).get('A_hf2',{}).get('ep1_substeps')),
+                note='D (820ms/40 NF) is long matched reference; 8192-lane population history is descriptive only'))
+
+        joint_ok=bool((not lost_survivors) and lane18_ok and (not new_hard_joint) and (not new_hard_self))
+        any_regression=bool(foot_regressed or upper_regressed or (not joint_ok) or bool(earlier_any_hard))
+        return dict(
+            foot_gain=foot_gain,upper_gain=upper_gain,joint_preserved=joint_ok,
+            any_regression=any_regression,
+            lane7698=dict(reclaim_nf_ok=reclaim_7698_nf,no_early_hard=no_early_hard_7698,
+                          cand_nf_len=a7698_cl['ep1_nf_len'],d_nf_len=d7698_cl['ep1_nf_len'],
+                          closed_loop_common_prefix=f7698_cl,fixed_replay_common_prefix=f7698_fx),
+            lane7953_ok=ok_7953,foot_hard_regressed_lanes=fh_reg,initial_fallen_regressed_lanes=init_reg,
+            torso_group=torso_eval,shoulder_group=shoulder_eval,
+            lost_d_survivors=lost_survivors,lane18_ok=lane18_ok,
+            new_hard_joint=new_hard_joint,new_hard_self=new_hard_self,earlier_hard_faults=earlier_any_hard,
+            common_prefix_joint_materiality_gt_0p5mrad=joint_mat_reports,
+            fault_migrations_closed_loop=migrations,
+            special_witnesses=special_witnesses)
+
+    per_arm={a:eval_arm(a) for a in cand_arms}
+    ev_e,ev_f,ev_g=per_arm['E_foot'],per_arm['F_upper'],per_arm['G_combined']
+    g_inter_reg=bool(
+        (ev_e['foot_gain'] and not ev_g['foot_gain'])
+        or (ev_f['upper_gain'] and not ev_g['upper_gain'])
+        or (ev_g['any_regression'] and not (ev_e['any_regression'] and ev_f['any_regression'])))
+    interaction=dict(
+        checked=True,
+        e_foot_gain=ev_e['foot_gain'],e_any_regression=ev_e['any_regression'],
+        f_upper_gain=ev_f['upper_gain'],f_any_regression=ev_f['any_regression'],
+        g_foot_gain=ev_g['foot_gain'],g_upper_gain=ev_g['upper_gain'],
+        g_joint_preserved=ev_g['joint_preserved'],g_any_regression=ev_g['any_regression'],
+        g_interaction_regression_vs_ef=g_inter_reg)
+
+    if ev_g['any_regression'] or g_inter_reg:
+        status='HOLD_MATCHED_REGRESSION_OR_INTERACTION';rec_cand=None
+        if g_inter_reg:
+            reason='G_combined regresses or loses isolated E_foot/F_upper gains (HOLD and review interaction; do not auto-select G)'
+        else:
+            reason='regression detected in G_combined vs D_combined (lost survivor, earlier hard fault, or 7953/foot-hard regression; HOLD)'
+    elif ev_g['foot_gain'] and ev_g['upper_gain'] and ev_g['joint_preserved']:
+        status='GO_REVIEW_HF4_POPULATION';rec_cand='G_combined'
+        reason='technical PASS + G_combined satisfies predeclared Foot (7698 reclaim + common-prefix load/peak/root), Upper (torso & shoulder groups), and Joint/Survivor criteria across closed_loop and fixed_action_replay without regression/interaction (ready for Owner/Reviewer sign-off on separate 8,192x64 population check; population_authorized=False, training_authorized=False)'
+    elif ev_e['foot_gain'] and (not ev_e['any_regression']) and ev_e['joint_preserved'] and (not ev_f['upper_gain']):
+        status='HOLD_MATCHED_INSUFFICIENT_GAIN';rec_cand='E_foot_partial_only'
+        reason='technical PASS: E_foot achieved foot criteria without regression, but upper-support gain not met (review whether isolated E_foot or follow-up upper diagnostic is warranted; no auto-promotion)'
+    elif ev_f['upper_gain'] and (not ev_f['any_regression']) and ev_f['joint_preserved'] and (not ev_e['foot_gain']):
+        status='HOLD_MATCHED_INSUFFICIENT_GAIN';rec_cand='F_upper_partial_only'
+        reason='technical PASS: F_upper achieved upper-support criteria without regression, but foot/7698 criteria not met (review whether conditional 0.5ms foot diagnostic or F_upper review is warranted; no auto-promotion)'
+    else:
+        status='HOLD_MATCHED_INSUFFICIENT_GAIN';rec_cand=None
+        reason='technical PASS with no severe G regression, but predeclared Foot and Upper criteria not simultaneously satisfied (retain evidence; no parameter sweep; review conditional 0.5ms foot diagnostic only if high-speed foot impact remains)'
+
+    return dict(
+        status=status,reason=reason,
+        recommended_candidate_for_review=rec_cand,
+        population_authorized=False,training_authorized=False,scientific_recovery=False,
+        tech_ok=True,tech_checks=tech_checks,
+        criteria=dict(crit),d_reproduction=d_repro_summary,
+        per_arm=per_arm,interaction_analysis=interaction)
+
+
+def humanup_m1_stage1_hf3_check(args,*,mode='plan',revision='hf3'):
+    """P1 — HumanUP Recovery Teacher PPO / Stage I — Matched Contact & Joint-Limit Response Check.
+    Supports revision='hf3' (default, 100% preserved legacy HF3 behavior: A_hf2/B_foot_only/C_waist_only/D_combined)
+    and revision='hf4' (HF3 rebase: D_combined/E_foot/F_upper/G_combined with same-time common_prefix_response,
+    compact per-named-upper-pair contact telemetry, and authenticated Pz6bTdbm D reproduction check).
+    ZERO 8,192 population run, ZERO conditional auto-trigger, ZERO optimizer/normalizer updates.
     Supports --plan and --check SHA256 ONLY; population_authorized=False, training_authorized=False ALWAYS.
     """
     import functools, time, warnings
     need(mode in ('plan','check'),'M1_S1_HF3_MODE')
-    expected_len=6 if mode=='plan' else 7
-    need(len(args)==expected_len,
-         'M1_S1_HF3_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT M1_R5_ARCHIVE U0_BASE_ARCHIVE HF2_ARCHIVE [DIGEST]')
+    need(revision in ('hf3','hf4'),'M1_S1_HF_REVISION:'+str(revision))
+    is_hf4=(revision=='hf4')
+    tag='M1_S1_HF4' if is_hf4 else 'M1_S1_HF3'
+    if is_hf4:
+        expected_len=7 if mode=='plan' else 8
+        need(len(args)==expected_len,
+             'M1_S1_HF4_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT M1_R5_ARCHIVE U0_BASE_ARCHIVE HF2_ARCHIVE HF3_ARCHIVE [DIGEST]')
+        req_parent=HUMANUP_M1_S1_HF4_PARENT
+        arm_prof_spec=rt.HUMANUP_M1_S1_HF4_ARM_PROFILES
+        base_arm='D_combined'
+    else:
+        expected_len=6 if mode=='plan' else 7
+        need(len(args)==expected_len,
+             'M1_S1_HF3_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT M1_R5_ARCHIVE U0_BASE_ARCHIVE HF2_ARCHIVE [DIGEST]')
+        req_parent=HUMANUP_M1_S1_HF3_PARENT
+        arm_prof_spec=rt.HUMANUP_M1_S1_HF3_ARM_PROFILES
+        base_arm='A_hf2'
     r5_ev,bank_r5,_,treatment_r5,r5_model,r5_source,r5_plan=humanup_m1_ppo_p1_prior(args[3])
     evidence,_,old_model=humanup_m1_m0_evidence(*args[:2])
     old,*_=humanup_r3_archive(args[1])
     checkout=Path(args[2]).resolve()
     def git(*a):return subprocess.check_output(['git','-C',str(checkout),*a],timeout=30)
-    need(git('rev-parse',HUMANUP_COMMIT+'^{commit}').decode().strip()==HUMANUP_COMMIT,'M1_S1_HF3_UPSTREAM')
+    need(git('rev-parse',HUMANUP_COMMIT+'^{commit}').decode().strip()==HUMANUP_COMMIT,tag+'_UPSTREAM')
     read=lambda path:git('show',HUMANUP_COMMIT+':'+path)
     source=humanup_m1_binding_source(read,old_model)
     source['fallen_reset']=humanup_m1_r2_source_reset(read)
     source['status']='R2_SOURCE_RESET_NATIVE_CANDIDATE_RUNTIME_UNVERIFIED'
-    need(rt.canonical(source)==rt.canonical(r5_source),'M1_S1_HF3_SOURCE_DRIFT')
+    need(rt.canonical(source)==rt.canonical(r5_source),tag+'_SOURCE_DRIFT')
     head=rt.git('rev-parse','HEAD')
     need(rt.git('symbolic-ref','--short','HEAD')==rt.BRANCH and
          not rt.git('status','--porcelain','--untracked-files=no') and
-         subprocess.run(['git','merge-base','--is-ancestor',HUMANUP_M1_S1_HF3_PARENT,head],cwd=rt.ROOT).returncode==0,
-         'M1_S1_HF3_TREE')
+         subprocess.run(['git','merge-base','--is-ancestor',req_parent,head],cwd=rt.ROOT).returncode==0,
+         tag+'_TREE')
     launcher=os.environ.get('IARL_HUMANUP_M1_LAUNCHER_SHA256','')
-    need(len(launcher)==64 and all(c in '0123456789abcdef' for c in launcher),'M1_S1_HF3_LAUNCHER')
+    need(len(launcher)==64 and all(c in '0123456789abcdef' for c in launcher),tag+'_LAUNCHER')
     native,jax,jp,mjx,episode,vmap=humanup_m1_native_import(old)
 
     # 1) Authenticate unmodified baseline model == R5 & u0fBB4dq
     mj,m_base,binding_base=load_model(old,old['cp3_pd'],apply_nvcc=False,m1_spec=source,m1_stage1_hf_map=False)
     need(rt.canonical(binding_base)==rt.canonical(r5_model) and
-         rt.canonical(native)==rt.canonical(r5_plan['native']),'M1_S1_HF3_BASE_MODEL_DRIFT')
+         rt.canonical(native)==rt.canonical(r5_plan['native']),tag+'_BASE_MODEL_DRIFT')
     base_model_raw=rt.canonical(binding_base);source_raw=rt.canonical(source)
     u0_hist_ev=humanup_m1_s1_env_baseline_ref(args[4],rt.sha(base_model_raw),rt.sha(source_raw))
     _,base_treatment=humanup_m1_r43_treatment(binding_base)
-    need(base_treatment==treatment_r5,'M1_S1_HF3_BASE_TREATMENT_DRIFT')
+    need(base_treatment==treatment_r5,tag+'_BASE_TREATMENT_DRIFT')
     del m_base
 
-    # 2) Compile & verify all 4 explicit HF3 matched arms (A_hf2, B_foot_only, C_waist_only, D_combined)
+    # 2) Compile & verify all 4 explicit matched arms
     arm_models={};raw_arm_bindings={};arm_bindings={};arm_treatments={};arm_model_shas={};arm_array_diffs={}
-    for aname,pname in rt.HUMANUP_M1_S1_HF3_ARM_PROFILES:
+    for aname,pname in arm_prof_spec:
         _,m_a,b_a=load_model(old,old['cp3_pd'],apply_nvcc=False,m1_spec=source,
                              m1_stage1_hf_map=True,m1_stage1_hf_profile=pname)
         need(bool(b_a.get('stage1_hf_map')) and bool(b_a.get('guard_self_coverage_verified')),
-             'M1_S1_HF3_ARM_CONTRACT_'+aname)
+             tag+'_ARM_CONTRACT_'+aname)
         need(int(m_a.opt.iterations)==3 and int(m_a.opt.ls_iterations)==5 and int(m_a.opt.cone)==0
-             and abs(float(m_a.opt.timestep)-tr.HUMANUP_M1_PHYSICS_DT)<1e-12,'M1_S1_HF3_ARM_SOLVER_ABI_'+aname)
+             and abs(float(m_a.opt.timestep)-tr.HUMANUP_M1_PHYSICS_DT)<1e-12,tag+'_ARM_SOLVER_ABI_'+aname)
         act_b,act_t=humanup_m1_r43_treatment(b_a)
         need({k:v for k,v in act_t.items() if k!='effective_binding_sha256'}==
-             {k:v for k,v in treatment_r5.items() if k!='effective_binding_sha256'},'M1_S1_HF3_ARM_TREATMENT_'+aname)
+             {k:v for k,v in treatment_r5.items() if k!='effective_binding_sha256'},tag+'_ARM_TREATMENT_'+aname)
         arm_models[aname]=m_a;raw_arm_bindings[aname]=b_a
         arm_bindings[aname]=act_b;arm_treatments[aname]=act_t
         arm_model_shas[aname]=rt.sha(rt.canonical(b_a))
-    model_hf2_raw=rt.canonical(raw_arm_bindings['A_hf2'])
-    need(arm_model_shas['A_hf2']==HUMANUP_M1_S1_HF2_REF_MODEL_SHA,'M1_S1_HF3_ARM_A_DRIFT_VS_HF2')
-    hf2_hist_ev,hf2_ep1_ref=humanup_m1_s1_hf2_ref(args[5],arm_model_shas['A_hf2'],rt.sha(source_raw))
-    print('IARL_HUMANUP_M1_MODEL_RECEIPT_OK '+arm_model_shas['A_hf2'],flush=True)
 
-    # Verify exact compiled array diff scope for B (pair_solref ONLY), C (jnt_solref+jnt_margin ONLY), D (union ONLY)!
-    base_arrs=raw_arm_bindings['A_hf2']['model_arrays']
-    expected_changed_keys={
-        'B_foot_only':{'pair_solref'},
-        'C_waist_only':{'jnt_solref','jnt_margin'},
-        'D_combined':{'pair_solref','jnt_solref','jnt_margin'},
-    }
-    for aname in ('B_foot_only','C_waist_only','D_combined'):
-        rb_a=raw_arm_bindings[aname]
-        changed={k:dict(hf2=base_arrs[k],arm=rb_a['model_arrays'][k])
-                 for k in base_arrs if rb_a['model_arrays'][k]!=base_arrs[k]}
-        need(set(changed.keys())==expected_changed_keys[aname],'M1_S1_HF3_ARRAY_SCOPE_'+aname)
-        arm_array_diffs[aname]=dict(
-            changed_arrays=changed,
-            unchanged_arrays_count=len(base_arrs)-len(changed),
-            foot_floor_pair_ids=rb_a.get('foot_floor_pair_ids'),
-            foot_floor_pair_names=rb_a.get('foot_floor_pair_names'),
-            foot_floor_solref=rb_a.get('foot_floor_solref'),
-            other_floor_solref=rb_a.get('other_floor_solref'),
-            waist_pitch_joint_id=rb_a.get('waist_pitch_joint_id'),
-            waist_pitch_solreflimit=rb_a.get('waist_pitch_solreflimit'),
-            waist_pitch_margin_rad=rb_a.get('waist_pitch_margin_rad'))
+    model_base_arm_raw=rt.canonical(raw_arm_bindings[base_arm])
+    if is_hf4:
+        need(arm_model_shas['D_combined']==HUMANUP_M1_S1_HF3_REF_D_MODEL_SHA,'M1_S1_HF4_ARM_D_DRIFT_VS_HF3')
+        hf2_hist_ev,hf2_ep1_ref=humanup_m1_s1_hf2_ref(args[5],HUMANUP_M1_S1_HF2_REF_MODEL_SHA,rt.sha(source_raw))
+        hf3_hist_ev,hf3_archived=humanup_m1_s1_hf3_ref(args[6],arm_model_shas['D_combined'],
+                                                       HUMANUP_M1_S1_HF2_REF_MODEL_SHA,rt.sha(source_raw))
+        print('IARL_HUMANUP_M1_MODEL_RECEIPT_OK '+arm_model_shas['D_combined'],flush=True)
+        base_arrs=raw_arm_bindings['D_combined']['model_arrays']
+        d_solref=np.asarray(arm_models['D_combined'].pair_solref)
+        for aname,exp_rows in (('E_foot',4),('F_upper',3),('G_combined',7)):
+            rb_a=raw_arm_bindings[aname]
+            changed={k:dict(hf3_d=base_arrs[k],arm=rb_a['model_arrays'][k])
+                     for k in base_arrs if rb_a['model_arrays'][k]!=base_arrs[k]}
+            need(set(changed.keys())=={'pair_solref'},'M1_S1_HF4_ARRAY_SCOPE_'+aname)
+            row_diff_ids=np.flatnonzero(np.any(~np.isclose(np.asarray(arm_models[aname].pair_solref),d_solref,atol=1e-12,rtol=0),axis=1)).tolist()
+            f_ids=list(rb_a.get('foot_floor_pair_ids') or [])
+            u_ids=list(rb_a.get('upper_floor_pair_ids') or [])
+            exp_id_set=set(f_ids if aname=='E_foot' else (u_ids if aname=='F_upper' else f_ids+u_ids))
+            need(len(row_diff_ids)==exp_rows and set(row_diff_ids)==exp_id_set,'M1_S1_HF4_ROW_SCOPE_'+aname)
+            arm_array_diffs[aname]=dict(
+                changed_arrays=changed,
+                unchanged_arrays_count=len(base_arrs)-len(changed),
+                changed_pair_solref_row_count=len(row_diff_ids),
+                changed_pair_solref_row_ids=[int(x) for x in row_diff_ids],
+                foot_floor_pair_ids=rb_a.get('foot_floor_pair_ids'),
+                foot_floor_pair_names=rb_a.get('foot_floor_pair_names'),
+                foot_floor_solref=rb_a.get('foot_floor_solref'),
+                upper_floor_pair_ids=rb_a.get('upper_floor_pair_ids'),
+                upper_floor_pair_names=rb_a.get('upper_floor_pair_names'),
+                upper_floor_solref=rb_a.get('upper_floor_solref'),
+                remaining_floor_pair_ids=rb_a.get('remaining_floor_pair_ids'),
+                other_floor_solref=rb_a.get('other_floor_solref'),
+                waist_pitch_joint_id=rb_a.get('waist_pitch_joint_id'),
+                waist_pitch_solreflimit=rb_a.get('waist_pitch_solreflimit'),
+                waist_pitch_margin_rad=rb_a.get('waist_pitch_margin_rad'))
+    else:
+        need(arm_model_shas['A_hf2']==HUMANUP_M1_S1_HF2_REF_MODEL_SHA,'M1_S1_HF3_ARM_A_DRIFT_VS_HF2')
+        hf2_hist_ev,hf2_ep1_ref=humanup_m1_s1_hf2_ref(args[5],arm_model_shas['A_hf2'],rt.sha(source_raw))
+        hf3_hist_ev=None;hf3_archived=None
+        print('IARL_HUMANUP_M1_MODEL_RECEIPT_OK '+arm_model_shas['A_hf2'],flush=True)
+        base_arrs=raw_arm_bindings['A_hf2']['model_arrays']
+        expected_changed_keys={
+            'B_foot_only':{'pair_solref'},
+            'C_waist_only':{'jnt_solref','jnt_margin'},
+            'D_combined':{'pair_solref','jnt_solref','jnt_margin'},
+        }
+        for aname in ('B_foot_only','C_waist_only','D_combined'):
+            rb_a=raw_arm_bindings[aname]
+            changed={k:dict(hf2=base_arrs[k],arm=rb_a['model_arrays'][k])
+                     for k in base_arrs if rb_a['model_arrays'][k]!=base_arrs[k]}
+            need(set(changed.keys())==expected_changed_keys[aname],'M1_S1_HF3_ARRAY_SCOPE_'+aname)
+            arm_array_diffs[aname]=dict(
+                changed_arrays=changed,
+                unchanged_arrays_count=len(base_arrs)-len(changed),
+                foot_floor_pair_ids=rb_a.get('foot_floor_pair_ids'),
+                foot_floor_pair_names=rb_a.get('foot_floor_pair_names'),
+                foot_floor_solref=rb_a.get('foot_floor_solref'),
+                other_floor_solref=rb_a.get('other_floor_solref'),
+                waist_pitch_joint_id=rb_a.get('waist_pitch_joint_id'),
+                waist_pitch_solreflimit=rb_a.get('waist_pitch_solreflimit'),
+                waist_pitch_margin_rad=rb_a.get('waist_pitch_margin_rad'))
 
-    # 3) Static reset bank audit (NO-OP; byte-identical to R5 & KwHuvg11), envelope, body groups, fresh frozen RMA
-    active_binding=arm_bindings['A_hf2'];active_treatment=arm_treatments['A_hf2']
+    # 3) Static reset bank audit (NO-OP; byte-identical to R5 & KwHuvg11 & Pz6bTdbm), envelope, body groups, fresh frozen RMA
+    active_binding=arm_bindings[base_arm];active_treatment=arm_treatments[base_arm]
     active_bank,reset_audit=tr.humanup_m1_audit_and_repair_reset_bank(
-        mj,arm_models['A_hf2'],bank_r5,active_binding,pen_gate_m=float(HUMANUP_M1_R2_GATES['contact_penetration_m']))
-    need((not reset_audit['correction_applied']) and reset_audit['byte_identical_to_parent'],'M1_S1_HF3_RESET_BANK_UNMODIFIED')
+        mj,arm_models[base_arm],bank_r5,active_binding,pen_gate_m=float(HUMANUP_M1_R2_GATES['contact_penetration_m']))
+    need((not reset_audit['correction_applied']) and reset_audit['byte_identical_to_parent'],tag+'_RESET_BANK_UNMODIFIED')
     joint_abort_vec,joint_envelope_manifest=rt.humanup_m1_stage1_joint_envelope(
         active_binding['joints'],active_binding['limits'])
-    body_group_ids,body_group_manifest=rt.humanup_m1_body_ground_groups(mj,arm_models['A_hf2'],active_binding)
+    body_group_ids,body_group_manifest=rt.humanup_m1_body_ground_groups(mj,arm_models[base_arm],active_binding)
     init_params=rt.humanup_m1_rma_init(jax,jp,jax.random.PRNGKey(rt.HUMANUP_M1_STAGE1_ENV_MAP_INIT_SEED))
     norm_mean=jp.zeros((868,),jp.float32);norm_var=jp.ones((868,),jp.float32);norm_count=jp.asarray(0.,jp.float32)
     def param_digest(p):
@@ -9906,75 +10358,152 @@ def humanup_m1_stage1_hf3_check(args,*,mode='plan'):
     supp_cap_mode=4*sum(max(h-rt.HUMANUP_M1_S1_HF3_CORE_CTRL,0) for h in lane_horizons)
     total_cap_mode=4*per_arm_cap
 
-    plan=dict(
-        schema='IARL_HUMANUP_M1_STAGE1_HF3_MATCHED_CHECK_1',
-        roadmap_stage='P1 — HumanUP Recovery Teacher PPO / Stage I — HF3 Dynamic Contact & Joint-Limit Response Correction',
-        mode='HF3_14_LANE_DUAL_MODE_MATCHED_VERIFICATION',
-        hypothesis='P0 foot-only contact response (4 explicit foot-floor pairs solref 10ms->4ms, dampratio=1) reduces dynamic foot penetration without instability/rebound regression; P1 waist-only limit response (waist_pitch_joint margin 0->0.015rad & solreflimit 10ms->5ms) reduces waist-pitch excess without losing torso mobility or causing standing/retention regression; D_combined preserves both gains without adverse interaction',
-        source=head,launcher_sha256=launcher,source_pins=source_pins,
-        prior_m1_r5=r5_ev,prior_s1_env_baseline_ref=u0_hist_ev,prior_s1_hf2_ref=hf2_hist_ev,
-        evidence=evidence,native=native,
-        baseline_unmodified_model_sha256=rt.sha(base_model_raw),
-        source_contract_sha256=rt.sha(source_raw),
-        arm_profiles=dict(rt.HUMANUP_M1_S1_HF3_ARM_PROFILES),
-        arm_model_receipt_sha256=arm_model_shas,
-        arm_model_array_diffs_vs_hf2=arm_array_diffs,
-        conditional_branches_held=dict(
-            hf3_foot_dt05=dict(enabled=False,auto_trigger=False,spec=tr.HUMANUP_M1_STAGE1_HF3_PROFILES['hf3_foot_dt05']),
-            hf3_waist_m020=dict(enabled=False,auto_trigger=False,spec=tr.HUMANUP_M1_STAGE1_HF3_PROFILES['hf3_waist_m020']),
-            population_8192x64=dict(enabled=False,auto_trigger=False,requires='separate Owner/Reviewer GO after HF3 matched review')),
-        reset_geometry_audit=reset_audit,
-        treatment=active_treatment,clock=active_binding['physics_clock'],gates=HUMANUP_M1_R2_GATES,
-        solver_options=active_binding['solver_options'],
-        joint_envelope=joint_envelope_manifest,
-        body_ground_partition=body_group_manifest,
-        per_pair_self_diagnostic_fix='ms_pair_analytic_neg_no_contact evaluated per pair (8,) before reduction; inactive negative pair A is never masked by active pair B',
-        policy_contract=dict(
-            kind='fresh_source_compatible_direct_gaussian_rma',
-            actor='privileged',init_seed=int(rt.HUMANUP_M1_STAGE1_ENV_MAP_INIT_SEED),
-            init_param_sha256=init_param_sha,init_norm_sha256=init_norm_sha,
-            normalizer_init='zeros(868)/ones(868)/count=0.0 (frozen, 0 updates)',
-            source_std=1.0,raw_clip=10.0,q_target_clamp_retained=True,
-            anchor_used=False,cp4_prior_used=False,posture_conditioning_used=False,
-            per_actuator_std_scaling_used=False,hidden_lane_id_used=False),
-        matched_design=dict(
-            arms=[a for a,_ in rt.HUMANUP_M1_S1_HF3_ARM_PROFILES],
-            baseline_arm='A_hf2',
-            ground_witness_lanes=list(rt.HUMANUP_M1_S1_HF3_GROUND_LANES),
-            joint_witness_lanes=list(rt.HUMANUP_M1_S1_HF3_JOINT_LANES),
-            retention_witness_lanes=list(rt.HUMANUP_M1_S1_HF3_RETENTION_LANES),
-            all_lanes=all_lanes,
-            lane_horizons=lane_horizons,
-            execution_modes=['closed_loop','fixed_action_replay'],
-            rollout_seed=int(rt.HUMANUP_M1_STAGE1_ENV_MAP_ROLLOUT_SEED),
-            core_controls_cap_per_mode=core_cap_mode,
-            supplementary_retention_controls_cap_per_mode=supp_cap_mode,
-            total_controls_cap_per_mode=total_cap_mode,
-            total_controls_cap_both_modes=2*total_cap_mode,
-            max_substeps_per_mode=20*total_cap_mode,
-            max_substeps_both_modes=40*total_cap_mode,
-            censoring_policy='strict stop at first hard/source terminal or per-lane horizon; fixed_action_replay stops at baseline ep1_len (zero post-terminal replay); zero auto-reset'),
-        prospective_decision_rules=dict(
-            statuses=['HOLD_TECHNICAL','HOLD_MATCHED_REGRESSION_OR_INTERACTION','GO_REVIEW_HF3_POPULATION','HOLD_MATCHED_INSUFFICIENT_GAIN'],
-            auto_promote_to_population=False,
-            auto_select_combined=False),
-        resource_contract=dict(
-            watchdog_s=1800,max_vram_mib=11673,max_vram_pct=95,
-            max_output_mib=512,max_log_mib=16,min_disk_free_gib=4,min_ram_avail_gib=1),
-        optimizer_updates=0,normalizer_updates=0,
-        population_authorized=False,training_code_status='HOLD',
-        training_authorized=False,scientific_recovery=False)
+    if is_hf4:
+        plan=dict(
+            schema='IARL_HUMANUP_M1_STAGE1_HF4_MATCHED_CHECK_1',
+            roadmap_stage='P1 — HumanUP Recovery Teacher PPO / Stage I — HF4 Contact Response & Whole-Body Load Continuity',
+            mode='HF4_14_LANE_DUAL_MODE_MATCHED_VERIFICATION',
+            hypothesis='Rebasing on HF3 D_combined (waist 5ms/0.015rad locked): P0 moderate foot timeconst 4ms->6ms (E_foot) reduces peak foot load/rebound and restores lane 7698 support continuity without losing foot penetration gains; P1 upper-support 10ms->7ms on ONLY m1_torso_link_0 and bilateral m1_{left,right}_shoulder_yaw_link_0 (F_upper) extends supine torso & shoulder-yaw survival without earlier hard faults; G_combined preserves both gains without regression or adverse interaction',
+            source=head,launcher_sha256=launcher,source_pins=source_pins,
+            prior_m1_r5=r5_ev,prior_s1_env_baseline_ref=u0_hist_ev,
+            prior_s1_hf2_ref=hf2_hist_ev,prior_s1_hf3_ref=hf3_hist_ev,
+            evidence=evidence,native=native,
+            baseline_unmodified_model_sha256=rt.sha(base_model_raw),
+            source_contract_sha256=rt.sha(source_raw),
+            arm_profiles=dict(arm_prof_spec),
+            arm_model_receipt_sha256=arm_model_shas,
+            arm_model_array_diffs_vs_d=arm_array_diffs,
+            conditional_branches_held=dict(
+                hf3_foot_dt05=dict(enabled=False,auto_trigger=False,spec=tr.HUMANUP_M1_STAGE1_HF3_PROFILES['hf3_foot_dt05']),
+                hf3_waist_m020=dict(enabled=False,auto_trigger=False,spec=tr.HUMANUP_M1_STAGE1_HF3_PROFILES['hf3_waist_m020']),
+                population_8192x64=dict(enabled=False,auto_trigger=False,requires='separate Owner/Reviewer GO after HF4 matched review')),
+            reset_geometry_audit=reset_audit,
+            treatment=active_treatment,clock=active_binding['physics_clock'],gates=HUMANUP_M1_R2_GATES,
+            solver_options=active_binding['solver_options'],
+            bodyweight_n=float(active_binding['bodyweight_n']),
+            joint_envelope=joint_envelope_manifest,
+            body_ground_partition=body_group_manifest,
+            per_pair_self_diagnostic_fix='ms_pair_analytic_neg_no_contact evaluated per pair (8,) before reduction; inactive negative pair A is never masked by active pair B',
+            upper_pair_telemetry_contract='compact per-named-pair detected/active/normal/rel_vn on m1_torso_link_0, m1_left_shoulder_yaw_link_0, m1_right_shoulder_yaw_link_0 reusing LF0 contact proof',
+            policy_contract=dict(
+                kind='fresh_source_compatible_direct_gaussian_rma',
+                actor='privileged',init_seed=int(rt.HUMANUP_M1_STAGE1_ENV_MAP_INIT_SEED),
+                init_param_sha256=init_param_sha,init_norm_sha256=init_norm_sha,
+                normalizer_init='zeros(868)/ones(868)/count=0.0 (frozen, 0 updates)',
+                source_std=1.0,raw_clip=10.0,q_target_clamp_retained=True,
+                anchor_used=False,cp4_prior_used=False,posture_conditioning_used=False,
+                per_actuator_std_scaling_used=False,hidden_lane_id_used=False),
+            matched_design=dict(
+                arms=[a for a,_ in arm_prof_spec],
+                baseline_arm='D_combined',
+                torso_failure_lanes=list(rt.HUMANUP_M1_S1_HF4_TORSO_LANES),
+                shoulder_failure_lanes=list(rt.HUMANUP_M1_S1_HF4_SHOULDER_LANES),
+                d_survivor_lanes=list(rt.HUMANUP_M1_S1_HF4_D_SURVIVOR_LANES),
+                foot_hard_lanes=list(rt.HUMANUP_M1_S1_HF4_FOOT_HARD_LANES),
+                standing_retention_lanes=list(rt.HUMANUP_M1_S1_HF4_STANDING_RETENTION_LANES),
+                all_lanes=all_lanes,
+                lane_horizons=lane_horizons,
+                execution_modes=['closed_loop','fixed_action_replay'],
+                common_prefix_bodyweight_n=float(active_binding['bodyweight_n']),
+                rollout_seed=int(rt.HUMANUP_M1_STAGE1_ENV_MAP_ROLLOUT_SEED),
+                core_controls_cap_per_mode=core_cap_mode,
+                supplementary_retention_controls_cap_per_mode=supp_cap_mode,
+                total_controls_cap_per_mode=total_cap_mode,
+                total_controls_cap_both_modes=2*total_cap_mode,
+                max_substeps_per_mode=20*total_cap_mode,
+                max_substeps_both_modes=40*total_cap_mode,
+                censoring_policy='strict stop at first hard/source terminal or per-lane horizon; fixed_action_replay stops at baseline D ep1_len (zero post-terminal replay); zero auto-reset'),
+            prospective_decision_rules=dict(
+                statuses=['HOLD_TECHNICAL','HOLD_MATCHED_REGRESSION_OR_INTERACTION','GO_REVIEW_HF4_POPULATION','HOLD_MATCHED_INSUFFICIENT_GAIN'],
+                criteria=dict(HUMANUP_M1_S1_HF4_CRITERIA),
+                auto_promote_to_population=False,
+                auto_select_combined=False),
+            resource_contract=dict(
+                watchdog_s=1800,max_vram_mib=11673,max_vram_pct=95,
+                max_output_mib=512,max_log_mib=16,min_disk_free_gib=4,min_ram_avail_gib=1),
+            optimizer_updates=0,normalizer_updates=0,
+            population_authorized=False,training_code_status='HOLD',
+            training_authorized=False,scientific_recovery=False)
+    else:
+        plan=dict(
+            schema='IARL_HUMANUP_M1_STAGE1_HF3_MATCHED_CHECK_1',
+            roadmap_stage='P1 — HumanUP Recovery Teacher PPO / Stage I — HF3 Dynamic Contact & Joint-Limit Response Correction',
+            mode='HF3_14_LANE_DUAL_MODE_MATCHED_VERIFICATION',
+            hypothesis='P0 foot-only contact response (4 explicit foot-floor pairs solref 10ms->4ms, dampratio=1) reduces dynamic foot penetration without instability/rebound regression; P1 waist-only limit response (waist_pitch_joint margin 0->0.015rad & solreflimit 10ms->5ms) reduces waist-pitch excess without losing torso mobility or causing standing/retention regression; D_combined preserves both gains without adverse interaction',
+            source=head,launcher_sha256=launcher,source_pins=source_pins,
+            prior_m1_r5=r5_ev,prior_s1_env_baseline_ref=u0_hist_ev,prior_s1_hf2_ref=hf2_hist_ev,
+            evidence=evidence,native=native,
+            baseline_unmodified_model_sha256=rt.sha(base_model_raw),
+            source_contract_sha256=rt.sha(source_raw),
+            arm_profiles=dict(arm_prof_spec),
+            arm_model_receipt_sha256=arm_model_shas,
+            arm_model_array_diffs_vs_hf2=arm_array_diffs,
+            conditional_branches_held=dict(
+                hf3_foot_dt05=dict(enabled=False,auto_trigger=False,spec=tr.HUMANUP_M1_STAGE1_HF3_PROFILES['hf3_foot_dt05']),
+                hf3_waist_m020=dict(enabled=False,auto_trigger=False,spec=tr.HUMANUP_M1_STAGE1_HF3_PROFILES['hf3_waist_m020']),
+                population_8192x64=dict(enabled=False,auto_trigger=False,requires='separate Owner/Reviewer GO after HF3 matched review')),
+            reset_geometry_audit=reset_audit,
+            treatment=active_treatment,clock=active_binding['physics_clock'],gates=HUMANUP_M1_R2_GATES,
+            solver_options=active_binding['solver_options'],
+            joint_envelope=joint_envelope_manifest,
+            body_ground_partition=body_group_manifest,
+            per_pair_self_diagnostic_fix='ms_pair_analytic_neg_no_contact evaluated per pair (8,) before reduction; inactive negative pair A is never masked by active pair B',
+            policy_contract=dict(
+                kind='fresh_source_compatible_direct_gaussian_rma',
+                actor='privileged',init_seed=int(rt.HUMANUP_M1_STAGE1_ENV_MAP_INIT_SEED),
+                init_param_sha256=init_param_sha,init_norm_sha256=init_norm_sha,
+                normalizer_init='zeros(868)/ones(868)/count=0.0 (frozen, 0 updates)',
+                source_std=1.0,raw_clip=10.0,q_target_clamp_retained=True,
+                anchor_used=False,cp4_prior_used=False,posture_conditioning_used=False,
+                per_actuator_std_scaling_used=False,hidden_lane_id_used=False),
+            matched_design=dict(
+                arms=[a for a,_ in arm_prof_spec],
+                baseline_arm='A_hf2',
+                ground_witness_lanes=list(rt.HUMANUP_M1_S1_HF3_GROUND_LANES),
+                joint_witness_lanes=list(rt.HUMANUP_M1_S1_HF3_JOINT_LANES),
+                retention_witness_lanes=list(rt.HUMANUP_M1_S1_HF3_RETENTION_LANES),
+                all_lanes=all_lanes,
+                lane_horizons=lane_horizons,
+                execution_modes=['closed_loop','fixed_action_replay'],
+                rollout_seed=int(rt.HUMANUP_M1_STAGE1_ENV_MAP_ROLLOUT_SEED),
+                core_controls_cap_per_mode=core_cap_mode,
+                supplementary_retention_controls_cap_per_mode=supp_cap_mode,
+                total_controls_cap_per_mode=total_cap_mode,
+                total_controls_cap_both_modes=2*total_cap_mode,
+                max_substeps_per_mode=20*total_cap_mode,
+                max_substeps_both_modes=40*total_cap_mode,
+                censoring_policy='strict stop at first hard/source terminal or per-lane horizon; fixed_action_replay stops at baseline ep1_len (zero post-terminal replay); zero auto-reset'),
+            prospective_decision_rules=dict(
+                statuses=['HOLD_TECHNICAL','HOLD_MATCHED_REGRESSION_OR_INTERACTION','GO_REVIEW_HF3_POPULATION','HOLD_MATCHED_INSUFFICIENT_GAIN'],
+                auto_promote_to_population=False,
+                auto_select_combined=False),
+            resource_contract=dict(
+                watchdog_s=1800,max_vram_mib=11673,max_vram_pct=95,
+                max_output_mib=512,max_log_mib=16,min_disk_free_gib=4,min_ram_avail_gib=1),
+            optimizer_updates=0,normalizer_updates=0,
+            population_authorized=False,training_code_status='HOLD',
+            training_authorized=False,scientific_recovery=False)
     digest=rt.sha(rt.canonical(plan))
-    print('IARL_HUMANUP_M1_S1_HF3_PLAN_SHA256='+digest,flush=True)
-    print('IARL_HUMANUP_M1_SCOPE=P1_STAGE1_HF3_14LANE_DUAL_MODE_MATCHED_4ARMS_ZERO_OPTIMIZER',flush=True)
+    if is_hf4:
+        print('IARL_HUMANUP_M1_S1_HF4_PLAN_SHA256='+digest,flush=True)
+        print('IARL_HUMANUP_M1_SCOPE=P1_STAGE1_HF4_14LANE_DUAL_MODE_MATCHED_4ARMS_REBASED_ON_D_ZERO_OPTIMIZER',flush=True)
+    else:
+        print('IARL_HUMANUP_M1_S1_HF3_PLAN_SHA256='+digest,flush=True)
+        print('IARL_HUMANUP_M1_SCOPE=P1_STAGE1_HF3_14LANE_DUAL_MODE_MATCHED_4ARMS_ZERO_OPTIMIZER',flush=True)
     if mode=='plan':return
-    need(args[6]==digest,'M1_S1_HF3_CHECK_DIGEST')
-    slot=rt.STORAGE/('iarl_humanup_m1_s1_hf3_check_'+digest);slot.mkdir(mode=0o700)
-    rt.record(slot/'plan.json',plan);rt.write(slot/'source_contract.json',source_raw);rt.write(slot/'model.json',model_hf2_raw)
+    need(args[expected_len-1]==digest,tag+'_CHECK_DIGEST')
+    slot_pfx='iarl_humanup_m1_s1_hf4_check_' if is_hf4 else 'iarl_humanup_m1_s1_hf3_check_'
+    slot=rt.STORAGE/(slot_pfx+digest);slot.mkdir(mode=0o700)
+    rt.record(slot/'plan.json',plan);rt.write(slot/'source_contract.json',source_raw);rt.write(slot/'model.json',model_base_arm_raw)
     rt.record(slot/'control_treatment.json',active_treatment);save_npz(slot,'teacher_reset_bank.npz',active_bank)
-    rt.record(slot/'hf3_arm_models.json',dict(
-        arm_profiles=plan['arm_profiles'],arm_model_receipt_sha256=arm_model_shas,
-        arm_model_array_diffs_vs_hf2=arm_array_diffs))
+    if is_hf4:
+        rt.record(slot/'hf4_arm_models.json',dict(
+            arm_profiles=plan['arm_profiles'],arm_model_receipt_sha256=arm_model_shas,
+            arm_model_array_diffs_vs_d=arm_array_diffs))
+    else:
+        rt.record(slot/'hf3_arm_models.json',dict(
+            arm_profiles=plan['arm_profiles'],arm_model_receipt_sha256=arm_model_shas,
+            arm_model_array_diffs_vs_hf2=arm_array_diffs))
 
     status='HOLD_TECHNICAL';warn_records=[]
     def record_warnings(stage,caught):
@@ -9989,7 +10518,7 @@ def humanup_m1_stage1_hf3_check(args,*,mode='plan'):
 
         t_setup_0=time.monotonic()
         arms_tasks={}
-        for aname,_ in rt.HUMANUP_M1_S1_HF3_ARM_PROFILES:
+        for aname,_ in arm_prof_spec:
             env_d,_=rt.humanup_m1_native_environment(jax,jp,mjx,arm_models[aname],active_bank,arm_bindings[aname],
                 contact_decode_strict,HUMANUP_M1_R2_GATES,diagnostic=True,r5=True,body_group_ids=body_group_ids,
                 stage1_env_mapping=True,joint_abort_vec=joint_abort_vec,stage1_hf_map=True)
@@ -9998,13 +10527,14 @@ def humanup_m1_stage1_hf3_check(args,*,mode='plan'):
                 warnings.simplefilter('always')
                 tpl5_d=jax.jit(task_d.reset)(keys5)
             record_warnings('reset_'+aname,cw)
-            need(np.array_equal(np.asarray(tpl5_d.info['m1_index']),np.arange(5)),'M1_S1_HF3_TPL_IDX_'+aname)
+            need(np.array_equal(np.asarray(tpl5_d.info['m1_index']),np.arange(5)),tag+'_TPL_IDX_'+aname)
             f_d=jax.tree_util.tree_map(lambda x:x[0] if x.ndim and x.shape[0]==5 else x,tpl5_d)
             s_d=jax.tree_util.tree_map(lambda x:x[4] if x.ndim and x.shape[0]==5 else x,tpl5_d)
             arms_tasks[aname]=(task_d,f_d,s_d)
             del tpl5_d
         t_setup=float(time.monotonic()-t_setup_0)
 
+        cp_bw=(float(active_binding['bodyweight_n']) if is_hf4 else None)
         # Mode 1: Closed-loop matched policy (all 4 arms in identical 14-lane batch & RNG stream)
         t_cl_0=time.monotonic()
         with warnings.catch_warnings(record=True) as cw:
@@ -10015,13 +10545,14 @@ def humanup_m1_stage1_hf3_check(args,*,mode='plan'):
                 max_controls=max_ctrl,chunk_len=chunk_len,n_chunks=2,
                 seed=rt.HUMANUP_M1_STAGE1_ENV_MAP_ROLLOUT_SEED,
                 joints=active_binding['joints'],dhs_ep1_ref=hf2_ep1_ref,ground_prim_names=gp_names,
-                execution_mode='closed_loop',baseline_arm='A_hf2',
-                lane_horizons=lane_horizons,compact_traces=True,return_raw_actions=True)
+                execution_mode='closed_loop',baseline_arm=base_arm,
+                lane_horizons=lane_horizons,compact_traces=True,return_raw_actions=True,
+                common_prefix_bodyweight_n=cp_bw)
         t_cl=float(time.monotonic()-t_cl_0)
         record_warnings('closed_loop_matched',cw)
         jax.clear_caches()
 
-        # Mode 2: Fixed-action replay of Arm A's exact closed-loop raw actions within valid baseline prefix ONLY
+        # Mode 2: Fixed-action replay of baseline arm's exact closed-loop raw actions within valid prefix ONLY
         t_fx_0=time.monotonic()
         with warnings.catch_warnings(record=True) as cw:
             warnings.simplefilter('always')
@@ -10031,18 +10562,45 @@ def humanup_m1_stage1_hf3_check(args,*,mode='plan'):
                 max_controls=max_ctrl,chunk_len=chunk_len,n_chunks=2,
                 seed=rt.HUMANUP_M1_STAGE1_ENV_MAP_ROLLOUT_SEED,
                 joints=active_binding['joints'],dhs_ep1_ref=hf2_ep1_ref,ground_prim_names=gp_names,
-                execution_mode='fixed_action_replay',baseline_arm='A_hf2',
+                execution_mode='fixed_action_replay',baseline_arm=base_arm,
                 lane_horizons=lane_horizons,
                 fixed_actions=closed_out['baseline_a_raw'],
                 baseline_valid_controls=closed_out['baseline_ep1_len'],
-                compact_traces=True,return_raw_actions=False)
+                compact_traces=True,return_raw_actions=False,
+                common_prefix_bodyweight_n=cp_bw)
         t_fx=float(time.monotonic()-t_fx_0)
         record_warnings('fixed_action_replay_matched',cw)
         del arms_tasks;jax.clear_caches()
 
         frozen_ok=bool(param_digest(init_params)==init_param_sha
             and norm_digest(norm_mean,norm_var,norm_count)==init_norm_sha)
-        score=humanup_m1_stage1_hf3_matched_score(closed_out,fixed_out,frozen_state_verified=frozen_ok)
+        d_repro=None
+        if is_hf4:
+            # Verify same-run D_combined closed-loop reproduction against authenticated Pz6bTdbm report & action traces
+            repro_lanes=[];all_repro_ok=True
+            for li,lr in enumerate(closed_out['lanes']):
+                lid=int(lr['lane_id']);d_now=lr['arms']['D_combined']
+                d_arc=hf3_archived['lanes'][lid]['D_combined']
+                a_arc=hf3_archived['d_a_raw'][lid]
+                n_cmp=min(int(d_now['ep1_len']),int(a_arc.shape[0]))
+                a_now=np.asarray(closed_out['baseline_a_raw'][:n_cmp,li],dtype=np.float32)
+                a_diff=(float(np.max(np.abs(a_now-a_arc[:n_cmp]))) if n_cmp>0 else 0.0)
+                ok_l=(int(d_now['ep1_len'])==int(d_arc['ep1_len'])
+                      and int(d_now['ep1_substeps'])==int(d_arc['ep1_substeps'])
+                      and int(d_now['final_reason'])==int(d_arc['final_reason'])
+                      and a_diff<=HUMANUP_M1_S1_HF4_CRITERIA['d_repro_a_raw_max_abs_diff'])
+                if not ok_l:all_repro_ok=False
+                repro_lanes.append(dict(lane_id=lid,exact_match=ok_l,
+                    now_ep1_len=int(d_now['ep1_len']),archived_ep1_len=int(d_arc['ep1_len']),
+                    now_substeps=int(d_now['ep1_substeps']),archived_substeps=int(d_arc['ep1_substeps']),
+                    now_reason=d_now['final_reason_name'],archived_reason=d_arc['final_reason_name'],
+                    a_raw_max_abs_diff=a_diff))
+            d_repro=dict(exact_match=all_repro_ok,lanes=repro_lanes)
+            score=humanup_m1_stage1_hf4_matched_score(
+                closed_out,fixed_out,hf3_archived=hf3_archived,
+                d_repro_summary=d_repro,frozen_state_verified=frozen_ok)
+        else:
+            score=humanup_m1_stage1_hf3_matched_score(closed_out,fixed_out,frozen_state_verified=frozen_ok)
         status=score['status']
 
         merged_traces={}
@@ -10050,7 +10608,8 @@ def humanup_m1_stage1_hf3_check(args,*,mode='plan'):
             merged_traces['closed_loop__'+tk]=tv
         for tk,tv in fixed_out['traces'].items():
             merged_traces['fixed_action_replay__'+tk]=tv
-        traces_receipt=humanup_m1_save_checkpoint(slot,'hf3_matched_traces.npz',merged_traces,compressed=True)
+        traces_name='hf4_matched_traces.npz' if is_hf4 else 'hf3_matched_traces.npz'
+        traces_receipt=humanup_m1_save_checkpoint(slot,traces_name,merged_traces,compressed=True)
         del merged_traces
 
         tot_active_ctrls=(sum(v['active_controls_executed'] for v in closed_out['arm_accounting'].values())
@@ -10059,8 +10618,9 @@ def humanup_m1_stage1_hf3_check(args,*,mode='plan'):
             +sum(v['actual_mjx_substeps'] for v in fixed_out['arm_accounting'].values()))
         tot_wall=float(t_setup+t_cl+t_fx)
 
+        rep_name='hf4_matched_report.json' if is_hf4 else 'hf3_matched_report.json'
         report=dict(
-            schema='IARL_HUMANUP_M1_STAGE1_HF3_MATCHED_REPORT_1',
+            schema=('IARL_HUMANUP_M1_STAGE1_HF4_MATCHED_REPORT_1' if is_hf4 else 'IARL_HUMANUP_M1_STAGE1_HF3_MATCHED_REPORT_1'),
             roadmap_stage=plan['roadmap_stage'],mode=plan['mode'],
             plan_sha256=digest,
             setup_wall_s=t_setup,closed_loop_wall_s=t_cl,fixed_action_replay_wall_s=t_fx,total_wall_s=tot_wall,
@@ -10074,7 +10634,10 @@ def humanup_m1_stage1_hf3_check(args,*,mode='plan'):
                 max_substeps_both_modes=40*total_cap_mode),
             arm_profiles=plan['arm_profiles'],
             arm_model_receipt_sha256=arm_model_shas,
-            arm_model_array_diffs_vs_hf2=arm_array_diffs,
+            **({'arm_model_array_diffs_vs_d':arm_array_diffs,
+                'prior_hf3_archived_summary':{k:v for k,v in hf3_hist_ev.items() if k!='archived_closed_loop_lanes'},
+                'd_closed_loop_reproduction':d_repro}
+               if is_hf4 else {'arm_model_array_diffs_vs_hf2':arm_array_diffs}),
             prior_hf2_summary=hf2_hist_ev['summary'],
             retention_lanes_raw_hf2_nf_len=hf2_hist_ev['retention_lanes_raw_nf_len'],
             frozen_state_verified=frozen_ok,
@@ -10085,8 +10648,8 @@ def humanup_m1_stage1_hf3_check(args,*,mode='plan'):
             optimizer_updates=0,normalizer_updates=0,
             population_authorized=False,training_authorized=False,scientific_recovery=False,
             warning_count=len(warn_records),warning_origins=warn_records[:64])
-        rt.record(slot/'hf3_matched_report.json',report)
-        rep_receipt=rt.receipt(slot/'hf3_matched_report.json')
+        rt.record(slot/rep_name,report)
+        rep_receipt=rt.receipt(slot/rep_name)
         rt.record(slot/'complete.json',dict(
             status=status,reason=score['reason'],
             plan_sha256=digest,roadmap_stage=plan['roadmap_stage'],mode=plan['mode'],
@@ -10094,8 +10657,8 @@ def humanup_m1_stage1_hf3_check(args,*,mode='plan'):
             total_active_controls_executed=int(tot_active_ctrls),
             total_actual_mjx_substeps=int(tot_actual_subs),
             wall_s=tot_wall,decision=score,
-            hf3_matched_report=rep_receipt,
-            hf3_matched_traces=traces_receipt,
+            **({'hf4_matched_report':rep_receipt,'hf4_matched_traces':traces_receipt}
+               if is_hf4 else {'hf3_matched_report':rep_receipt,'hf3_matched_traces':traces_receipt}),
             optimizer_updates=0,normalizer_updates=0,
             population_authorized=False,training_authorized=False,scientific_recovery=False,
             warning_count=len(warn_records)))
@@ -10280,8 +10843,10 @@ def humanup_m1_stage1_hf3_pop_check(args,*,mode='plan'):
 
 if __name__=='__main__':
     if len(sys.argv)>1 and sys.argv[1]=='--humanup-m1-review':humanup_m1_review(sys.argv[2:])
+    elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-s1-hf4-plan','--humanup-m1-s1-hf4-check'):
+        humanup_m1_stage1_hf3_check(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-s1-hf4-',''),revision='hf4')
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-s1-hf3-plan','--humanup-m1-s1-hf3-check'):
-        humanup_m1_stage1_hf3_check(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-s1-hf3-',''))
+        humanup_m1_stage1_hf3_check(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-s1-hf3-',''),revision='hf3')
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-s1-hf3-pop-plan','--humanup-m1-s1-hf3-pop-check'):
         humanup_m1_stage1_hf3_pop_check(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-s1-hf3-pop-',''))
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-s1-hf2-plan','--humanup-m1-s1-hf2-check'):

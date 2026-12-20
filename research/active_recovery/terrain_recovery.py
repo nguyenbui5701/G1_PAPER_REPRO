@@ -552,6 +552,9 @@ HUMANUP_M1_STAGE1_HF_JOINT_SOLREF=(.01,1.)
 HUMANUP_M1_STAGE1_HF3_FOOT_PRIMS=(
     'm1_left_ankle_roll_link_0','m1_left_ankle_roll_link_1',
     'm1_right_ankle_roll_link_0','m1_right_ankle_roll_link_1')
+# HF4: only observed load-bearing collision regions; symmetric shoulder-yaw pair.
+HUMANUP_M1_STAGE1_HF4_UPPER_PRIMS=(
+    'm1_torso_link_0','m1_left_shoulder_yaw_link_0','m1_right_shoulder_yaw_link_0')
 HUMANUP_M1_STAGE1_HF3_WAIST_JOINT='waist_pitch_joint'
 HUMANUP_M1_STAGE1_HF3_PROFILES={
     'hf2_base':dict(
@@ -574,6 +577,24 @@ HUMANUP_M1_STAGE1_HF3_PROFILES={
         waist_pitch_solreflimit=(.005,1.),waist_pitch_margin_rad=.015,
         sim_dt=.001,decimation=20,
         conditional=False,description='P0+P1 combined: 4 foot-floor pairs 4ms + waist_pitch margin 0.015rad & 5ms'),
+    # HF4 engineering hypotheses, not calibrated hardware properties; no auto-dispatch.
+    'hf4_foot_moderate':dict(
+        foot_floor_solref=(.006,1.),other_floor_solref=(.01,1.),
+        waist_pitch_solreflimit=(.005,1.),waist_pitch_margin_rad=.015,
+        sim_dt=.001,decimation=20,
+        conditional=True,description='HF3 combined rebase: only foot-floor timeconst 4ms->6ms'),
+    'hf4_upper_support':dict(
+        foot_floor_solref=(.004,1.),other_floor_solref=(.01,1.),
+        upper_floor_solref=(.007,1.),
+        waist_pitch_solreflimit=(.005,1.),waist_pitch_margin_rad=.015,
+        sim_dt=.001,decimation=20,
+        conditional=True,description='HF3 combined rebase: only torso and bilateral upper-arm floor timeconst 10ms->7ms'),
+    'hf4_combined':dict(
+        foot_floor_solref=(.006,1.),other_floor_solref=(.01,1.),
+        upper_floor_solref=(.007,1.),
+        waist_pitch_solreflimit=(.005,1.),waist_pitch_margin_rad=.015,
+        sim_dt=.001,decimation=20,
+        conditional=True,description='Exact union of HF4 foot-moderate and upper-support, relative to HF3 combined'),
     'hf3_foot_dt05':dict(
         foot_floor_solref=(.004,1.),other_floor_solref=(.01,1.),
         waist_pitch_solreflimit=(.01,1.),waist_pitch_margin_rad=0.,
@@ -1057,6 +1078,8 @@ def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps,*,stage1_hf_map=False
             if stage1_hf_map:
                 if hf3_active and name in foot_set:
                     pair_kw['solref']=fmt(prof['foot_floor_solref'])
+                elif hf3_active and 'upper_floor_solref' in prof and name in HUMANUP_M1_STAGE1_HF4_UPPER_PRIMS:
+                    pair_kw['solref']=fmt(prof['upper_floor_solref'])
                 else:
                     pair_kw['solref']=fmt(HUMANUP_M1_STAGE1_HF_FLOOR_SOLREF)
             ET.SubElement(contact,'pair',**pair_kw)
@@ -1126,6 +1149,10 @@ def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps,*,stage1_hf_map=False
                 waist_pitch_joint_name=HUMANUP_M1_STAGE1_HF3_WAIST_JOINT,
                 waist_pitch_solreflimit=list(prof['waist_pitch_solreflimit']),
                 waist_pitch_margin_rad=float(prof['waist_pitch_margin_rad']))
+            if 'upper_floor_solref' in prof:
+                upper_names=['m1_floor_'+p['name'] for p in primitives if p['name'] in HUMANUP_M1_STAGE1_HF4_UPPER_PRIMS]
+                need(len(upper_names)==3 and len(set(upper_names))==3,'HF4_UPPER_PAIR_COUNT')
+                receipt.update(upper_floor_pair_names=upper_names,upper_floor_solref=list(prof['upper_floor_solref']))
     return ET.tostring(tree,encoding='utf-8'),ET.tostring(scene,encoding='utf-8'),receipt
 
 
@@ -1234,7 +1261,17 @@ def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec,*,stage1_hf_ma
             other_fl_pidx=[pairs[tuple(sorted([floor,int(m.geom(p['name']).id)]))] for p in receipt['primitives'] if p['name'] not in foot_set]
             need(len(foot_fl_pidx)==4 and len(other_fl_pidx)==11,'HF3_FLOOR_SPLIT')
             need(np.allclose(m.pair_solref[foot_fl_pidx],prof['foot_floor_solref'],atol=1e-9,rtol=0),'HF3_FOOT_FLOOR_SOLREF')
-            need(np.allclose(m.pair_solref[other_fl_pidx],prof['other_floor_solref'],atol=1e-9,rtol=0),'HF3_OTHER_FLOOR_SOLREF')
+            if 'upper_floor_solref' in prof:
+                upper_fl_pidx=[pairs[tuple(sorted([floor,int(m.geom(p['name']).id)]))]
+                               for p in receipt['primitives'] if p['name'] in HUMANUP_M1_STAGE1_HF4_UPPER_PRIMS]
+                need(len(upper_fl_pidx)==3 and len(set(upper_fl_pidx))==3 and
+                     set(upper_fl_pidx)<=set(other_fl_pidx),'HF4_UPPER_FLOOR_SPLIT')
+                remaining_fl_pidx=[i for i in other_fl_pidx if i not in upper_fl_pidx]
+                need(len(remaining_fl_pidx)==8,'HF4_OTHER_FLOOR_SPLIT')
+                need(np.allclose(m.pair_solref[upper_fl_pidx],prof['upper_floor_solref'],atol=1e-9,rtol=0),'HF4_UPPER_FLOOR_SOLREF')
+                need(np.allclose(m.pair_solref[remaining_fl_pidx],prof['other_floor_solref'],atol=1e-9,rtol=0),'HF4_OTHER_FLOOR_SOLREF')
+            else:
+                need(np.allclose(m.pair_solref[other_fl_pidx],prof['other_floor_solref'],atol=1e-9,rtol=0),'HF3_OTHER_FLOOR_SOLREF')
         else:
             need(np.allclose(m.pair_solref[fl_pidx],HUMANUP_M1_STAGE1_HF_FLOOR_SOLREF,atol=1e-9,rtol=0),'FLOOR_SOLREF')
         need(np.allclose(m.pair_solref[sl_pidx],HUMANUP_M1_STAGE1_HF_BASE_SOLREF,atol=1e-9,rtol=0),'SELF_SOLREF')
@@ -1289,6 +1326,9 @@ def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec,*,stage1_hf_ma
                 foot_floor_pair_ids=[int(x) for x in foot_fl_pidx],
                 other_floor_pair_ids=[int(x) for x in other_fl_pidx],
                 waist_pitch_joint_id=int(1+wp_i))
+            if 'upper_floor_solref' in prof:
+                receipt.update(upper_floor_pair_ids=[int(x) for x in upper_fl_pidx],
+                               remaining_floor_pair_ids=[int(x) for x in remaining_fl_pidx])
         receipt.update(
             mapped_self_ids=mapped_self_ids,
             legacy_guard_ordered_ids=[[int(m.geom(a).id),int(m.geom(b).id)] for a,b in receipt['guard_pairs']],
