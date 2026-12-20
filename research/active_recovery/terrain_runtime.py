@@ -5095,6 +5095,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                             m1_shadow_self_3mm=w['self_pen_fault'],
                             m1_shadow_chatter=f0,
                             m1_ordinary_reward_called=f0,
+                            m1_ordinary_reward_delivered=f0,
                             m1_emergency_penalty_applied=f0,
                             m1_hard_pen_fault=w['gross_ground_fault'],
                             m1_hard_self_fault=w['gross_self_fault'])

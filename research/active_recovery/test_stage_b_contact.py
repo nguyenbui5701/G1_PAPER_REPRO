@@ -6233,6 +6233,19 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
             return orig_rew(*a,**kw)
         with mock.patch.object(b.tr,'humanup_m1_reward',side_effect=wrap_rew):
             st1=env.step(st0,np.zeros(23,np.float32))
+        # Strict JAX lax.cond PyTree parity check: reset() and step() MUST have identical info keys, shapes, and dtypes!
+        self.assertEqual(set(st0.info.keys()),set(st1.info.keys()))
+        for k in sorted(st0.info.keys()):
+            v0,v1=st0.info[k],st1.info[k]
+            if isinstance(v0,dict):
+                self.assertIsInstance(v1,dict,f'info[{k}] type mismatch')
+                self.assertEqual(set(v0.keys()),set(v1.keys()),f'info[{k}] dict keys mismatch')
+                for sk in v0:
+                    a0,a1=np.asarray(v0[sk]),np.asarray(v1[sk])
+                    self.assertEqual((a0.shape,a0.dtype),(a1.shape,a1.dtype),f'info[{k}][{sk}] shape/dtype mismatch')
+            else:
+                a0,a1=np.asarray(v0),np.asarray(v1)
+                self.assertEqual((a0.shape,a0.dtype),(a1.shape,a1.dtype),f'info[{k}] shape/dtype mismatch')
         self.assertEqual(sub_cnt[0],20)
         self.assertEqual(int(st1.info['m1_substeps']),20)
         self.assertEqual(rew_calls[0],1)  # reward evaluated ONCE at control boundary, NOT 20 times!
@@ -6323,7 +6336,9 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
 
         # (2e) Legacy strict mode (stage1_hf5=False) MUST remain unchanged and stop immediately at -3.2mm!
         env_leg=self._build_hf5_mock_env(stage1_hf5=False,ground_z=.0168,self_sep=.06,floor_active=True)
-        s_leg=env_leg.step(env_leg.reset(np.array([0,1],np.uint32)),np.zeros(23,np.float32))
+        st0_leg=env_leg.reset(np.array([0,1],np.uint32))
+        s_leg=env_leg.step(st0_leg,np.zeros(23,np.float32))
+        self.assertEqual(set(st0_leg.info.keys()),set(s_leg.info.keys()))
         self.assertEqual(int(s_leg.info['m1_substeps']),1)
         self.assertTrue(bool(s_leg.info['m1_hard_pen_fault']))
         self.assertEqual(float(s_leg.done),1.0)
