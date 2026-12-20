@@ -719,12 +719,9 @@ def humanup_m1_audit_and_repair_reset_bank(mj,model,bank,receipt,*,pen_gate_m=.0
 
 
 def humanup_m1_classify_contact_lf0(xp,dist,normal,rel_vn,valid,unknown_active,*,depth_eps=5e-4,force_eps=1e-6,sep_vn_eps=1e-3):
-    """LF0-R8 contact-classification taxonomy (pure NumPy/JAX):
-      0 = absent_or_separated (dist > 0 and not unknown_active; MJX inactive slots have efc_address=-1 -> valid=False)
-      1 = loaded_active (valid, dist <= 0, normal > force_eps)
-      2 = proven_unloaded (valid, dist <= 0, 0 <= normal <= force_eps, shallow >= -depth_eps OR separating rel_vn > sep_vn_eps)
-      3 = invalid_or_unknown (unknown_active, active & ~valid, negative normal on active contact, or deep non-separating zero-force overlap)
-    Neither proven_unloaded nor negative residual is declared safe by itself.
+    """Legacy heuristic shadow contact classifier (retained strictly as same-state shadow vs
+    exact LF0-R8/R11 constraint-row proof humanup_m1_lf0_contact_proof):
+      0 = absent_or_separated, 1 = loaded_active, 2 = proven_unloaded, 3 = invalid_or_unknown.
     """
     active=dist<=0.
     neg_force=active&(normal<-force_eps)
@@ -736,50 +733,142 @@ def humanup_m1_classify_contact_lf0(xp,dist,normal,rel_vn,valid,unknown_active,*
     return dict(cls=cls,loaded=loaded,proven_unloaded=unloaded,invalid=invalid)
 
 
-def humanup_m1_legacy_guard_geom_shadow(xp,geom_xpos,geom_xmat,geom_size,guard_ids):
-    """Pure geometric shadow distance (ZERO physics injected) for the 3 omitted legacy CP3 guard pairs:
-      [0] left_foot (box) <-> right_foot (box): 15-axis SAT signed distance
-      [1] left_foot (box) <-> right_shin (capsule): analytical segment-to-OBB distance minus radius
-      [2] right_foot (box) <-> left_shin (capsule): analytical segment-to-OBB distance minus radius
-    Returns (min_gap, per_pair_gaps[3]). Diagnostic shadow ONLY; never certifies legacy active-contact PASS.
+def humanup_m1_lf0_contact_proof(xp,dist,includemargin,geom,dim,address,efc_force,efc_type,
+        efc_J,efc_aref,qvel,qacc,rel_vn,valid,unknown_active,ngeom,*,cone=0):
+    """Exact same-state LF0-R8 / LF0-R11 contact constraint proof reused from LF0 native_binding.py
+    (blob 828562c2e20e66f6ad9b57302658d86cb76801a7), generalized safely for pinned MJX 3.2.7
+    dim=1 (frictionless, 1 row, mjCNSTR_CONTACT_FRICTIONLESS=5) and dim=3 pyramidal (cone=0,
+    4 rows, mjCNSTR_CONTACT_PYRAMIDAL=6). Unsupported dim/cone fails closed (class 3).
+    Classes:
+      0 = absent_or_separated (dist >= includemargin and not unknown_active)
+      1 = loaded_active (active, valid, row_ok, exact positive normal multiplier sum > 0)
+      2 = certified_zero_load_separating (LF0-R8: exact zero rows, J*qacc-aref >= 0, rel_vn >= 0 & row_mean >= 0)
+      3 = invalid_or_unknown (fail-closed: unknown_active, bad/overlapping addr, wrong type, negative force, negative residual, sign mismatch)
+      4 = certified_zero_load_approaching (LF0-R11: exact zero rows, J*qacc-aref >= 0, rel_vn < 0 & row_mean < 0)
+    Zero-load certification NEVER waives hard 3mm geometric penetration and NEVER counts as positive foot load.
+    Requires SAME-STATE mjx.forward data (not mixed pre-step/post-step residual).
+    """
+    dist=xp.asarray(dist);margin=xp.asarray(includemargin);geom=xp.asarray(geom)
+    dim=xp.asarray(dim,dtype=xp.int32);addr=xp.asarray(address,dtype=xp.int32)
+    efc_f=xp.asarray(efc_force);efc_t=xp.asarray(efc_type,dtype=xp.int32)
+    efc_J=xp.asarray(efc_J);efc_a=xp.asarray(efc_aref)
+    qvel=xp.asarray(qvel);qacc=xp.asarray(qacc);rel_vn=xp.asarray(rel_vn)
+    nefc=efc_f.shape[0];ncon=geom.shape[0]
+    geom_nonpad=xp.all(geom>=0,axis=1)
+    geom_in_bounds=geom_nonpad&xp.all(geom<ngeom,axis=1)
+    dm_finite=xp.isfinite(dist)&xp.isfinite(margin)
+    geom_ok=geom_in_bounds&dm_finite
+    # Pinned MJX 3.2.7 constraint activity is strict dist < includemargin; track exact == separately.
+    active=geom_ok&(dist<margin)
+    boundary_eq=geom_ok&(dist==margin)
+    bad_slot=geom_nonpad&((~dm_finite)|((~geom_in_bounds)&(dist<margin)))
+    n_rows=xp.where(dim==1,1,xp.where((dim==3)&(int(cone)==0),4,0)).astype(xp.int32)
+    exp_type=xp.where(dim==1,5,6).astype(xp.int32)
+    addr_ok=(n_rows>0)&(addr>=0)&(addr+n_rows<=nefc)
+    # Pairwise non-overlapping constraint row interval check across all active slots
+    use=active&addr_ok
+    end=addr+n_rows
+    eye_n=xp.eye(ncon,dtype=xp.bool_)
+    ov_mat=(~eye_n)&use[:,None]&use[None,:]&(addr[:,None]<end[None,:])&(addr[None,:]<end[:,None])
+    no_overlap=~xp.any(ov_mat,axis=1)
+    # Gather up to 4 rows per contact slot cleanly without relying on clamped indexing
+    offs=xp.arange(4,dtype=xp.int32)[None,:]
+    m_row=offs<n_rows[:,None]
+    safe_max=max(nefc-1,0)
+    idx=xp.clip(addr[:,None]+offs,0,safe_max)
+    res_all=efc_J@qacc-efc_a
+    rv_all=efc_J@qvel
+    if nefc>0:
+        rows=efc_f[idx];rr=res_all[idx];rv=rv_all[idx];rt=efc_t[idx]
+    else:
+        z4=xp.zeros((ncon,4),dtype=efc_f.dtype)
+        rows=z4;rr=z4;rv=z4;rt=xp.zeros((ncon,4),dtype=xp.int32)
+    row_valid_elem=(~m_row)|(xp.isfinite(rows)&(rows>=0.)&(rt==exp_type[:,None])&xp.isfinite(rr)&xp.isfinite(rv))
+    row_ok=addr_ok&no_overlap&xp.all(row_valid_elem,axis=1)&(nefc>0)
+    total_normal=xp.sum(xp.where(m_row,rows,0.),axis=1)
+    row_mean=xp.sum(xp.where(m_row,rv,0.),axis=1)/xp.maximum(n_rows.astype(rv.dtype),1.)
+    all_exact_zero=xp.all((~m_row)|(rows==0.),axis=1)
+    all_res_nonneg=xp.all((~m_row)|(rr>=0.),axis=1)
+    # Exact LF0-R8 (separating) and LF0-R11 (approaching) zero-load proofs; no tolerance widening!
+    zero_base=active&valid&row_ok&all_exact_zero&all_res_nonneg&xp.isfinite(rel_vn)&xp.isfinite(row_mean)
+    cert_sep=zero_base&(rel_vn>=0.)&(row_mean>=0.)
+    cert_app=zero_base&(rel_vn<0.)&(row_mean<0.)
+    loaded=active&valid&row_ok&(total_normal>0.)
+    invalid=unknown_active|bad_slot|(active&(~(loaded|cert_sep|cert_app)))
+    cls=xp.where(invalid,3,xp.where(loaded,1,xp.where(cert_sep,2,xp.where(cert_app,4,0)))).astype(xp.int32)
+    res_min=xp.min(xp.where(m_row,rr,xp.asarray(1e9,rr.dtype)),axis=1)
+    res_max_abs=xp.max(xp.where(m_row,xp.abs(rr),xp.asarray(0.,rr.dtype)),axis=1)
+    return dict(
+        cls=cls,active=active,boundary_eq=boundary_eq,row_ok=row_ok,overlap=~no_overlap,
+        loaded=loaded,certified_sep=cert_sep,certified_app=cert_app,invalid=invalid,
+        total_normal=total_normal,row_mean_vn=row_mean,res_min=res_min,res_max_abs=res_max_abs)
+
+
+def humanup_m1_analytic_capsule_capsule_gap(xp,geom_xpos,geom_xmat,geom_size,pair_ids):
+    """Exact 3D capsule-capsule signed clearance reused from LF0 reset_geometry.py capsule_gap
+    (blob c516668172734eb360d61847c7f972201b06fd6c): cross-product segment-to-segment distance
+    minus (r1 + r2). Computes all K pairs in pair_ids (K, 2). Returns (min_gap, per_pair_gaps[K]).
     """
     pos=xp.asarray(geom_xpos);Rall=xp.asarray(geom_xmat).reshape(-1,3,3);sz=xp.asarray(geom_size)
-    eps=xp.asarray(1e-8,pos.dtype)
-    def box_box_sat(i,j):
-        pi,pj=pos[i],pos[j];Ri,Rj=Rall[i],Rall[j];hi,hj=sz[i],sz[j]
-        d=pj-pi
-        # 6 face axes + 9 edge cross-product axes
-        faces=xp.concatenate([Ri.T,Rj.T],axis=0)  # (6, 3)
-        crosses=xp.stack([xp.cross(Ri[:,a],Rj[:,b]) for a in range(3) for b in range(3)],axis=0)  # (9, 3)
-        axes=xp.concatenate([faces,crosses],axis=0)  # (15, 3)
-        norms=xp.linalg.norm(axes,axis=-1)
-        valid_ax=norms>1e-5
-        u=axes/xp.maximum(norms[:,None],eps)
-        center_proj=xp.abs(u@d)
-        rad_i=xp.abs(u@Ri)@hi
-        rad_j=xp.abs(u@Rj)@hj
-        sep=center_proj-(rad_i+rad_j)
-        # Degenerate parallel cross-product axes ignored via -1e9 sentinel before max
-        return xp.max(xp.where(valid_ax,sep,xp.asarray(-1e9,pos.dtype)))
+    pids=xp.asarray(pair_ids,dtype=xp.int32)
+    def one_pair(i,j):
+        p=pos[i];r=Rall[i];s=sz[i];q=pos[j];t=Rall[j];u=sz[j]
+        a=p-r[:,2]*s[1];b=p+r[:,2]*s[1]
+        c=q-t[:,2]*u[1];d=q+t[:,2]*u[1]
+        v=b-a;w=d-c;z=a-c
+        def pt(x,y,e):
+            h=e-y;h2=xp.sum(h*h)
+            k=xp.clip(xp.sum((x-y)*h)/xp.where(h2>0,h2,1.),0.,1.)
+            return xp.sum((x-y-k*h)**2)
+        ds=xp.minimum(xp.minimum(pt(a,c,d),pt(b,c,d)),xp.minimum(pt(c,a,b),pt(d,a,b)))
+        cross=xp.cross(v,w);den=xp.sum(cross*cross)
+        k=xp.sum(xp.cross(w,z)*cross)/xp.where(den>0,den,1.)
+        l=xp.sum(xp.cross(v,z)*cross)/xp.where(den>0,den,1.)
+        interior=xp.sum((z+k*v-l*w)**2)
+        ds=xp.minimum(ds,xp.where((den>0)&(k>=0)&(k<=1)&(l>=0)&(l<=1),interior,ds))
+        return xp.sqrt(xp.maximum(ds,0.))-s[0]-u[0]
+    gaps=xp.stack([one_pair(pids[k,0],pids[k,1]) for k in range(int(pids.shape[0]))])
+    return xp.min(gaps),gaps
+
+
+def humanup_m1_box_separation_sat(xp,p,r,s,q,t,u):
+    """Exact 15-axis SAT box separation proxy reused from LF0 reset_geometry.py box_separation
+    (blob c516668172734eb360d61847c7f972201b06fd6c). Separating-axis proxy, not Euclidean distance.
+    """
+    cross=xp.cross(r.T[:,None,:],t.T[None,:,:]).reshape((9,3))
+    axes=xp.concatenate((r.T,t.T,cross),axis=0)
+    norm=xp.linalg.norm(axes,axis=1)
+    nondeg=norm>1e-6
+    unit=axes/xp.where(nondeg,norm,1.)[:,None]
+    gap=xp.abs(unit@(q-p))-xp.abs(unit@r)@s-xp.abs(unit@t)@u
+    return xp.max(xp.where(nondeg,gap,xp.asarray(-1e9,gap.dtype)))
+
+
+def humanup_m1_legacy_guard_geom_shadow(xp,geom_xpos,geom_xmat,geom_size,guard_ids):
+    """Approximate geometric shadow proxy (ZERO physics injected) for the 3 omitted legacy CP3 guard pairs:
+      [0] left_foot (box) <-> right_foot (box): 15-axis SAT separation proxy (not Euclidean distance)
+      [1] left_foot (box) <-> right_shin (capsule): sampled+face-intersection segment-to-OBB distance minus radius
+      [2] right_foot (box) <-> left_shin (capsule): sampled+face-intersection segment-to-OBB distance minus radius
+    Returns (min_gap, per_pair_gaps[3]). Approximate proxy ONLY; never certifies legacy active-contact PASS.
+    """
+    pos=xp.asarray(geom_xpos);Rall=xp.asarray(geom_xmat).reshape(-1,3,3);sz=xp.asarray(geom_size)
     def box_capsule_dist(bi,ci):
         pb,pc=pos[bi],pos[ci];Rb,Rc=Rall[bi],Rall[ci];hb=sz[bi];rc,hc=sz[ci,0],sz[ci,1]
-        # Capsule segment endpoints in box local frame: p0 + t*dir, t in [-hc, hc]
         p0=Rb.T@(pc-pb);d_loc=Rb.T@Rc[:,2]
-        # Candidate t values: endpoints, midpoint, 9 uniform samples, and analytical face-plane intersections
         t_grid=xp.linspace(-hc,hc,9)
         safe_d=xp.where(xp.abs(d_loc)>1e-6,d_loc,xp.asarray(1.,pos.dtype))
         t_pos=xp.clip((hb-p0)/safe_d,-hc,hc)
         t_neg=xp.clip((-hb-p0)/safe_d,-hc,hc)
         t_zero=xp.clip(-p0/safe_d,-hc,hc)
-        ts=xp.concatenate([t_grid,t_pos,t_neg,t_zero],axis=0)  # (18,)
-        pts=p0[None,:]+ts[:,None]*d_loc[None,:]  # (18, 3)
-        # Signed distance from each segment point to AABB [-hb, hb]
+        ts=xp.concatenate([t_grid,t_pos,t_neg,t_zero],axis=0)
+        pts=p0[None,:]+ts[:,None]*d_loc[None,:]
         q=xp.abs(pts)-hb[None,:]
         out_d=xp.linalg.norm(xp.maximum(q,0.),axis=-1)
         in_d=xp.minimum(xp.max(q,axis=-1),0.)
         sd=out_d+in_d-rc
         return xp.min(sd)
-    g0=box_box_sat(guard_ids[0,0],guard_ids[0,1])
+    g0=humanup_m1_box_separation_sat(xp,pos[guard_ids[0,0]],Rall[guard_ids[0,0]],sz[guard_ids[0,0]],
+                                        pos[guard_ids[0,1]],Rall[guard_ids[0,1]],sz[guard_ids[0,1]])
     g1=box_capsule_dist(guard_ids[1,0],guard_ids[1,1])
     g2=box_capsule_dist(guard_ids[2,0],guard_ids[2,1])
     pair_gaps=xp.stack([g0,g1,g2])
