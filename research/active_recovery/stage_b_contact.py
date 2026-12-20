@@ -10857,6 +10857,13 @@ HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA='6b78eea0cd4ded04255b5d2c0220eaca8eccabe2a7e08
 HUMANUP_M1_S1_HF4_REF_BANK_SHA='de2aa9ac0b8b6978384ae9eefdfbb65bb1c67c70fae9824241ad830533bf0c99'
 HUMANUP_M1_S1_HF5_INIT_PARAM_SHA='1504f1c2f570b4a2cb187ec3fdb5b15b19d6a2c4d62750cee550b28ba0724ceb'
 HUMANUP_M1_S1_HF5_INIT_NORM_SHA='4f2881fe78612c9ae425029033d4a6e69e6f458fc6adcc50d1707392c8aadc06'
+HUMANUP_M1_S1_HF5_P2_PARENT='659aee54a4fbbd318cf0c1463f1a26a8276548ae'
+HUMANUP_M1_S1_HF5_P1_REF_SIZE=1080172
+HUMANUP_M1_S1_HF5_P1_REF_SHA='31b4532f239d2d9c30b43857fb48280298a1acb6359a8021b5fcc7b385388c1c'
+HUMANUP_M1_S1_HF5_P1_REF_DIGEST='d23a316de752601f936286ac06c814ea4b684f08fd3cdf4841d51811b4a88f93'
+HUMANUP_M1_S1_HF5_P1_REF_COMPLETE_SHA='137bc5079d6b0199937ffca35d4e336b1523d1059dab0b56bb524a3aee8be731'
+HUMANUP_M1_S1_HF5_P1_REF_REPORT_SHA='769e3bc65d0b3103c7b8cdd68326b803c5ab7db7e3e374be9db7aed51736bb83'
+HUMANUP_M1_S1_HF5_P1_REF_TRACES_SHA='39684516b2dfbd78cf815c05983cef4cec2cc35d470dea0b58deb336a79ad4e1'
 
 HUMANUP_M1_S1_HF5_CRITERIA=dict(
     profile='hf4_upper_support',
@@ -11001,39 +11008,132 @@ def humanup_m1_s1_hf4_ref(hf4_path,expected_f_model_sha,expected_source_sha):
     return ref_ev,witnesses
 
 
+def humanup_m1_s1_hf5_p1_ref(p1_path,expected_f_model_sha,expected_source_sha):
+    """Authenticate consumed HF5 Phase 1 archive (sBcC0Kvu) as immutable historical evidence
+    (preserving its historical status=HOLD_HF5_PHASE1_CONTINUATION verbatim; NEVER rewritten to PASS!)
+    while verifying its 5/5 foot resolution, 0 technical faults, lane 3194 gross_self (6.401 mm),
+    and lane 1117 gross_ground at left foot m1_left_ankle_roll_link_1 (8.594 mm, NOT shoulder)
+    to support separate owner-approved HF5 Phase 2 direct admission.
+    """
+    path=Path(p1_path)
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size==HUMANUP_M1_S1_HF5_P1_REF_SIZE,
+         'M1_S1_HF5_P2_P1_FILE')
+    raw=path.read_bytes();need(rt.sha(raw)==HUMANUP_M1_S1_HF5_P1_REF_SHA,'M1_S1_HF5_P2_P1_HASH')
+    prefix='iarl_humanup_m1_s1_hf5_check_'+HUMANUP_M1_S1_HF5_P1_REF_DIGEST
+    need_files={
+        prefix+'/plan.json':HUMANUP_M1_S1_HF5_P1_REF_DIGEST,
+        prefix+'/complete.json':HUMANUP_M1_S1_HF5_P1_REF_COMPLETE_SHA,
+        prefix+'/hf5_check_report.json':HUMANUP_M1_S1_HF5_P1_REF_REPORT_SHA,
+        prefix+'/hf5_witness_traces.npz':HUMANUP_M1_S1_HF5_P1_REF_TRACES_SHA,
+        prefix+'/model.json':expected_f_model_sha,
+        prefix+'/source_contract.json':expected_source_sha,
+        prefix+'/teacher_reset_bank.npz':HUMANUP_M1_S1_HF4_REF_BANK_SHA,
+    }
+    files={}
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        for member in tf:
+            need(not member.name.startswith('/') and '..' not in member.name.split('/')
+                 and not member.issym() and not member.islnk(),'M1_S1_HF5_P2_P1_UNSAFE')
+            if member.isfile():
+                need(member.size<256*1024**2,'M1_S1_HF5_P2_P1_MEMBER_SIZE')
+                if member.name in need_files:
+                    files[member.name]=tf.extractfile(member).read()
+    for req_k,hpin in need_files.items():
+        need(req_k in files and rt.sha(files[req_k])==hpin,'M1_S1_HF5_P2_P1_PIN:'+req_k.split('/')[-1])
+    plan=json.loads(files[prefix+'/plan.json'])
+    comp=json.loads(files[prefix+'/complete.json'])
+    rep=json.loads(files[prefix+'/hf5_check_report.json'])
+    p1=rep.get('phase1',{})
+    scr=p1.get('screen',{})
+    by_id={int(w['lane_id']):w for w in p1.get('witnesses',[])}
+    need(plan.get('source')==HUMANUP_M1_S1_HF5_P2_PARENT
+         and plan.get('schema')=='IARL_HUMANUP_M1_STAGE1_HF5_CHECK_1'
+         and comp.get('status')=='HOLD_HF5_PHASE1_CONTINUATION'
+         and comp.get('plan_sha256')==HUMANUP_M1_S1_HF5_P1_REF_DIGEST
+         and comp.get('optimizer_updates')==0 and comp.get('normalizer_updates')==0
+         and not comp.get('training_authorized') and not comp.get('scientific_recovery')
+         and rep.get('phase2') is None
+         and rep.get('f_model_sha256')==expected_f_model_sha
+         and rep.get('init_param_sha256')==HUMANUP_M1_S1_HF5_INIT_PARAM_SHA
+         and rep.get('init_norm_sha256')==HUMANUP_M1_S1_HF5_INIT_NORM_SHA,
+         'M1_S1_HF5_P2_P1_CONTRACT')
+    need(bool(scr.get('tech_ok')) and scr.get('tech_fault_lanes')==[]
+         and scr.get('parity_fail_lanes')==[]
+         and scr.get('foot_resolved_lanes')==list(rt.HUMANUP_M1_S1_HF5_FOOT_WITNESS_LANES)
+         and int(scr.get('foot_admitted_count',0))==5
+         and 3194 in by_id and 1117 in by_id
+         and by_id[3194].get('true_stop_reason')=='gross_self'
+         and by_id[3194].get('peak_depth_geom_or_pair')=='m1_left_ankle_roll_link_1__m1_right_ankle_roll_link_0'
+         and float(by_id[3194]['event']['peak_depth_mm'])>6.0
+         and by_id[1117].get('true_stop_reason')=='gross_ground'
+         and by_id[1117].get('peak_depth_geom_or_pair')=='m1_left_ankle_roll_link_1'
+         and float(by_id[1117]['event']['peak_depth_mm'])>8.0,
+         'M1_S1_HF5_P2_P1_EVIDENCE')
+    p1_ref_ev=dict(
+        archive=pin(raw),source=plan['source'],plan_sha256=HUMANUP_M1_S1_HF5_P1_REF_DIGEST,
+        complete_sha256=HUMANUP_M1_S1_HF5_P1_REF_COMPLETE_SHA,
+        report_sha256=HUMANUP_M1_S1_HF5_P1_REF_REPORT_SHA,
+        traces_sha256=HUMANUP_M1_S1_HF5_P1_REF_TRACES_SHA,
+        model_f_sha256=expected_f_model_sha,
+        bank_sha256=HUMANUP_M1_S1_HF4_REF_BANK_SHA,
+        official_status='HOLD_HF5_PHASE1_CONTINUATION',
+        historical_hold_preserved_verbatim=True,
+        owner_phase2_admission_basis=dict(
+            foot_resolved_5_of_5=list(scr['foot_resolved_lanes']),
+            zero_tech_fault=True,
+            lane_3194_gross_self_mm=float(by_id[3194]['event']['peak_depth_mm']),
+            lane_3194_pair=str(by_id[3194]['peak_depth_geom_or_pair']),
+            lane_1117_gross_ground_mm=float(by_id[1117]['event']['peak_depth_mm']),
+            lane_1117_geom=str(by_id[1117]['peak_depth_geom_or_pair']),
+            lane_1117_is_left_foot_not_shoulder=True),
+        total_controls_executed=int(comp['total_controls_executed']),
+        total_substeps_executed=int(comp['total_substeps_executed']),
+        phase1_wall_s=float(comp['phase1_wall_s']),
+        init_param_sha256=str(rep['init_param_sha256']),
+        init_norm_sha256=str(rep['init_norm_sha256']))
+    return p1_ref_ev,p1
+
+
 def humanup_m1_stage1_hf5_score(phase1_out,phase2_out=None,*,frozen_state_verified=True,
-        f_model_verified=True,bank_verified=True):
+        f_model_verified=True,bank_verified=True,phase2_direct_admission=False):
     """Predeclared prospective fail-closed scorer for HF5 (Candidate F only, zero optimizer).
     Status precedence:
-      1) HOLD_TECHNICAL: any Category A fault, parity/GAE/loss/grad/state/model/bank integrity failure.
-      2) HOLD_HF5_PHASE1_CONTINUATION: Phase 1 screen did not admit Phase 2 (Phase 2 skipped).
+      1) HOLD_TECHNICAL: any Category A fault, parity/GAE/loss/grad/state/model/bank integrity failure,
+         OR pure gradient check NOT executed / failed (mandatory before GO_REVIEW_HF5_PPO!).
+      2) HOLD_HF5_PHASE1_CONTINUATION: Phase 1 screen did not admit Phase 2 (combined mode only;
+         skipped when phase2_direct_admission=True on owner-approved verified Phase 1 evidence).
       3) HOLD_HARD_FAULT_DOMINATED: operational gross dominance (Category B gross > 50% of
-         non-technical first-episode terminations in either stratum, min 20 terminated lanes).
-      4) GO_REVIEW_HF5_PPO: technical PASS + Phase 1 PASS + NOT gross-dominated + fallen
-         first-episode median >= 10 completed NF controls AND >= 10% fallen survive all 32 controls.
+         non-technical first-episode terminations in either stratum, min 20 terminated lanes);
+         reports BOTH conditional termination share AND unconditional population rate explicitly.
+      4) GO_REVIEW_HF5_PPO: technical PASS (incl. pure grad executed & passed) + Phase 1 evidence OK
+         + NOT gross-dominated + fallen first-episode median >= 10 completed NF controls AND
+         >= 10% fallen survive all 32 controls.
          (Eligible for independent review ONLY; training_authorized=False, scientific_recovery=False ALWAYS!)
-      5) HOLD_MOTION_DISCOVERY: technical PASS + Phase 1 PASS + NOT gross-dominated, but fallen
-         survival threshold not met (reports full M/E lift & load transfer evidence for reviewer).
+      5) HOLD_MOTION_DISCOVERY: technical PASS + NOT gross-dominated, but fallen survival threshold
+         not met (reports full M/E lift, dual gross rates, & load transfer evidence for reviewer).
     """
     crit=HUMANUP_M1_S1_HF5_CRITERIA
     p1_scr=(phase1_out.get('screen',{}) if isinstance(phase1_out,dict) else {})
     p1_tech_ok=bool(p1_scr.get('tech_ok',False))
     p1_admit=bool(p1_scr.get('admit_phase2',False))
+    p1_foot_ok=(int(p1_scr.get('foot_admitted_count',0))>=int(crit['phase1_min_foot_resolved_or_bounded']))
 
     tech_checks=dict(
         f_model_verified=bool(f_model_verified),
         bank_verified=bool(bank_verified),
         frozen_state_verified=bool(frozen_state_verified),
         phase1_tech_and_parity_ok=p1_tech_ok)
+    if phase2_direct_admission:
+        tech_checks['phase1_foot_screen_ok']=p1_foot_ok
 
     if not all(tech_checks.values()):
         return dict(
             status='HOLD_TECHNICAL',
-            reason='HF5 technical integrity failure in model/bank/state binding or Phase 1 witness replay (fail-closed)',
+            reason='HF5 technical integrity failure in model/bank/state binding or Phase 1 witness evidence (fail-closed)',
             training_authorized=False,scientific_recovery=False,
             tech_ok=False,tech_checks=tech_checks,phase1_screen=p1_scr,criteria=dict(crit))
 
-    if not p1_admit:
+    if (not phase2_direct_admission) and (not p1_admit):
         return dict(
             status='HOLD_HF5_PHASE1_CONTINUATION',
             reason=str(p1_scr.get('reason','Phase 1 continuation screen did not admit Phase 2')),
@@ -11044,17 +11144,18 @@ def humanup_m1_stage1_hf5_score(phase1_out,phase2_out=None,*,frozen_state_verifi
         tech_checks['phase2_present']=False
         return dict(
             status='HOLD_TECHNICAL',
-            reason='Phase 1 admitted Phase 2 but Phase 2 population output is missing (fail-closed)',
+            reason='Phase 2 admitted but Phase 2 population output is missing (fail-closed)',
             training_authorized=False,scientific_recovery=False,
             tech_ok=False,tech_checks=tech_checks,phase1_screen=p1_scr,criteria=dict(crit))
 
     dp=phase2_out.get('direct_gaussian_parity',{})
     gc=phase2_out.get('pure_grad_check',{})
-    grad_ok=(True if not gc.get('executed',False) else (
-        bool(gc.get('ppo_grad_finite',False)) and bool(gc.get('history_grad_finite',False))
+    # Mandatory before GO_REVIEW_HF5_PPO: pure gradient check MUST actually execute and pass!
+    grad_ok=(bool(gc.get('executed',False))
+        and bool(gc.get('ppo_grad_finite',False)) and bool(gc.get('history_grad_finite',False))
         and int(gc.get('adam_updates',-1))==0 and int(gc.get('history_dagger_updates',-1))==0
         and float(gc.get('ppo_loss_parity_vs_full_mb',1.))<=crit['pure_grad_loss_parity_max_abs_err']
-        and float(gc.get('history_loss_parity_vs_full_mb',1.))<=crit['pure_grad_loss_parity_max_abs_err']))
+        and float(gc.get('history_loss_parity_vs_full_mb',1.))<=crit['pure_grad_loss_parity_max_abs_err'])
     tech_checks.update(
         phase2_collector_zero_tech=not bool(phase2_out.get('collector_technical_fault',True)),
         phase2_gae_finite=bool(phase2_out.get('gae_finite',False)),
@@ -11066,17 +11167,24 @@ def humanup_m1_stage1_hf5_score(phase1_out,phase2_out=None,*,frozen_state_verifi
         phase2_zero_optimizer_and_norm_updates=(int(phase2_out.get('optimizer_updates',-1))==0
             and int(phase2_out.get('normalizer_updates',-1))==0
             and float(phase2_out.get('post_norm_count',-1.))==0.),
+        phase2_pure_grad_executed=bool(gc.get('executed',False)),
         phase2_pure_grad_ok=grad_ok,
         phase2_disposable_norm_finite=bool(phase2_out.get('disposable_normalizer_reference',{}).get('obs_finite',False)))
     tech_ok=all(tech_checks.values())
     if not tech_ok:
         return dict(
             status='HOLD_TECHNICAL',
-            reason='Phase 2 technical, direct-Gaussian logp/ratio/KL, GAE, pure-gradient, or frozen-state invariant breach (fail-closed)',
+            reason='Phase 2 technical, direct-Gaussian logp/ratio/KL, GAE, mandatory pure-gradient, or frozen-state invariant breach (fail-closed)',
             training_authorized=False,scientific_recovery=False,
             tech_ok=False,tech_checks=tech_checks,phase1_screen=p1_scr,criteria=dict(crit))
 
     f_sum=phase2_out['fallen'];s_sum=phase2_out['standing']
+    f_lanes=int(f_sum.get('lanes',crit['phase2_n_fallen']))
+    s_lanes=int(s_sum.get('lanes',crit['phase2_n_standing']))
+    f_gross_pop=float(f_sum.get('ep1_gross_rate_of_population',
+                                float(f_sum['ep1_gross_terminations'])/max(f_lanes,1)))
+    s_gross_pop=float(s_sum.get('ep1_gross_rate_of_population',
+                                float(s_sum['ep1_gross_terminations'])/max(s_lanes,1)))
     f_gross_dom=bool(f_sum['ep1_terminated_non_tech']>=crit['phase2_gross_dominance_min_terminated_lanes']
                      and f_sum['ep1_gross_share_of_terminations']>crit['phase2_gross_dominance_share_gt'])
     s_gross_dom=bool(s_sum['ep1_terminated_non_tech']>=crit['phase2_gross_dominance_min_terminated_lanes']
@@ -11085,6 +11193,16 @@ def humanup_m1_stage1_hf5_score(phase1_out,phase2_out=None,*,frozen_state_verifi
     f_s32_ok=bool(float(f_sum['ep1_survive_32_rate'])>=crit['phase2_fallen_min_ep1_survive32_rate'])
     pop_checks=dict(
         fallen_gross_dominated=f_gross_dom,standing_gross_dominated=s_gross_dom,
+        fallen_ep1_gross_terminations=int(f_sum['ep1_gross_terminations']),
+        fallen_ep1_terminated_non_tech=int(f_sum['ep1_terminated_non_tech']),
+        fallen_ep1_gross_share_of_terminations=float(f_sum['ep1_gross_share_of_terminations']),
+        fallen_ep1_gross_rate_of_population=f_gross_pop,
+        fallen_population_lanes=f_lanes,
+        standing_ep1_gross_terminations=int(s_sum['ep1_gross_terminations']),
+        standing_ep1_terminated_non_tech=int(s_sum['ep1_terminated_non_tech']),
+        standing_ep1_gross_share_of_terminations=float(s_sum['ep1_gross_share_of_terminations']),
+        standing_ep1_gross_rate_of_population=s_gross_pop,
+        standing_population_lanes=s_lanes,
         fallen_ep1_nf_median=float(f_sum['ep1_nf_median']),fallen_ep1_nf_median_ok=f_med_ok,
         fallen_ep1_survive32_rate=float(f_sum['ep1_survive_32_rate']),fallen_ep1_survive32_ok=f_s32_ok,
         fallen_m_any=int(f_sum['mechanical_milestones']['source_learning_valid']['m_any_lanes']),
@@ -11092,45 +11210,55 @@ def humanup_m1_stage1_hf5_score(phase1_out,phase2_out=None,*,frozen_state_verifi
         fallen_e_any=int(f_sum['mechanical_milestones']['source_learning_valid']['e_any_lanes']),
         fallen_e_dwell3=int(f_sum['mechanical_milestones']['source_learning_valid']['e_dwell3_lanes']))
 
+    gross_txt=(f"fallen gross={f_sum['ep1_gross_terminations']}/{f_sum['ep1_terminated_non_tech']} "
+               f"({100.*f_sum['ep1_gross_share_of_terminations']:.2f}% of non-tech terminations; "
+               f"{f_sum['ep1_gross_terminations']}/{f_lanes} = {100.*f_gross_pop:.2f}% of population); "
+               f"standing gross={s_sum['ep1_gross_terminations']}/{s_sum['ep1_terminated_non_tech']} "
+               f"({100.*s_sum['ep1_gross_share_of_terminations']:.2f}% of non-tech terminations; "
+               f"{s_sum['ep1_gross_terminations']}/{s_lanes} = {100.*s_gross_pop:.2f}% of population)")
+
     if f_gross_dom or s_gross_dom:
         status='HOLD_HARD_FAULT_DOMINATED'
-        reason=(f"Operational Category B gross dominance (>50% of non-tech ep1 terminations with >=20 terminated): "
-                f"fallen={f_sum['ep1_gross_terminations']}/{f_sum['ep1_terminated_non_tech']} ({f_sum['ep1_gross_share_of_terminations']:.3f}), "
-                f"standing={s_sum['ep1_gross_terminations']}/{s_sum['ep1_terminated_non_tech']} ({s_sum['ep1_gross_share_of_terminations']:.3f})")
+        reason=f"Operational Category B gross dominance (>50% of non-tech ep1 terminations with >=20 terminated): {gross_txt}"
     elif f_med_ok and f_s32_ok:
         status='GO_REVIEW_HF5_PPO'
-        reason=(f"Technical PASS + Phase 1 PASS + NOT gross-dominated + fallen ep1 NF median "
-                f"{f_sum['ep1_nf_median']:.2f}>=10 & survive32 {100.*f_sum['ep1_survive_32_rate']:.2f}%>=10% "
+        reason=(f"Technical PASS (incl. mandatory pure grad PASS) + Phase 1 evidence OK + NOT gross-dominated + "
+                f"fallen ep1 NF median {f_sum['ep1_nf_median']:.2f}>=10 & survive32 {100.*f_sum['ep1_survive_32_rate']:.2f}%>=10% "
+                f"[{gross_txt}] "
                 f"(eligible for independent Reviewer/Owner PPO sign-off ONLY; training_authorized=False, scientific_recovery=False)")
     else:
         status='HOLD_MOTION_DISCOVERY'
-        reason=(f"Technical PASS + Phase 1 PASS + NOT gross-dominated, but fallen survival admission not met "
-                f"(ep1 NF median={f_sum['ep1_nf_median']:.2f} vs >=10, survive32={100.*f_sum['ep1_survive_32_rate']:.2f}% vs >=10%); "
+        reason=(f"Technical PASS (incl. mandatory pure grad PASS) + Phase 1 evidence OK + NOT gross-dominated, "
+                f"but fallen survival admission not met (ep1 NF median={f_sum['ep1_nf_median']:.2f} vs >=10, "
+                f"survive32={100.*f_sum['ep1_survive_32_rate']:.2f}% vs >=10%) [{gross_txt}]; "
                 f"M_dwell3={pop_checks['fallen_m_dwell3']}, E_dwell3={pop_checks['fallen_e_dwell3']}")
     return dict(
         status=status,reason=reason,
         training_authorized=False,scientific_recovery=False,
         tech_ok=True,tech_checks=tech_checks,
+        phase2_direct_admission=bool(phase2_direct_admission),
         phase1_screen=p1_scr,population_checks=pop_checks,criteria=dict(crit))
 
 
-def humanup_m1_stage1_hf5_check(args,*,mode='plan'):
+def humanup_m1_stage1_hf5_check(args,*,mode='plan',phase2_only=False):
     """P1 — HumanUP Recovery Teacher PPO / Stage I — HF5: Environment Learning Semantics &
     Direct-Gaussian Admission (Candidate F ONLY, zero optimizer/normalizer updates).
-    - mode='plan': STRICTLY ZERO NATIVE / ZERO GPU / DRY METADATA ONLY (verifies git state,
-      upstream HumanUP commit, R3/R2/M1-R5/HF4 archives, builds deterministic plan & digest,
-      asserts jax/mujoco NOT imported).
-    - mode='check': authenticates digest BEFORE native import, compiles ONLY Profile F
-      (hf4_upper_support, receipt 6b78eea0...), runs Phase 1 (7 F witnesses +40ms, <=28 ctrls),
-      and conditionally runs Phase 2 (8,192 x 32 direct-Gaussian production collector + GAE +
-      pure value_and_grad with ZERO Adam apply) iff Phase 1 screen admits it.
+    - phase2_only=False: combined Phase 1 (7 HF4 F witnesses) + conditional Phase 2 (8,192 x 32).
+    - phase2_only=True: owner-approved direct Phase 2 admission reusing verified consumed Phase 1
+      archive sBcC0Kvu (preserving historical HOLD_HF5_PHASE1_CONTINUATION verbatim; NO Phase 1 or
+      baseline rerun; runs ONLY 8,192 x 32 Candidate F direct-Gaussian population + mandatory pure
+      gradient check with ZERO optimizer/normalizer updates).
+    - mode='plan': STRICTLY ZERO NATIVE / ZERO GPU / DRY METADATA ONLY.
+    - mode='check': authenticates digest BEFORE native import, compiles ONLY Profile F (6b78eea0...).
     training_authorized=False, scientific_recovery=False ALWAYS.
     """
     import functools, time, warnings
     need(mode in ('plan','check'),'M1_S1_HF5_MODE')
     expected_len=5 if mode=='plan' else 6
     need(len(args)==expected_len,
-         'M1_S1_HF5_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT M1_R5_ARCHIVE HF4_ARCHIVE [DIGEST]')
+         ('M1_S1_HF5_P2_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT M1_R5_ARCHIVE HF5_P1_ARCHIVE [DIGEST]'
+          if phase2_only else
+          'M1_S1_HF5_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT M1_R5_ARCHIVE HF4_ARCHIVE [DIGEST]'))
 
     # 1) Pure dry metadata authentication (ZERO native/JAX/MuJoCo/GPU!)
     r5_ev,bank_r5,_,treatment_r5,r5_model,r5_source,r5_plan=humanup_m1_ppo_p1_prior(args[3])
@@ -11146,15 +11274,21 @@ def humanup_m1_stage1_hf5_check(args,*,mode='plan'):
     source_raw=rt.canonical(source)
     need(source_raw==rt.canonical(r5_source),'M1_S1_HF5_SOURCE_DRIFT')
     head=rt.git('rev-parse','HEAD')
+    req_parent=(HUMANUP_M1_S1_HF5_P2_PARENT if phase2_only else HUMANUP_M1_S1_HF5_PARENT)
     need(rt.git('symbolic-ref','--short','HEAD')==rt.BRANCH and
          not rt.git('status','--porcelain','--untracked-files=no') and
-         subprocess.run(['git','merge-base','--is-ancestor',HUMANUP_M1_S1_HF5_PARENT,head],cwd=rt.ROOT).returncode==0,
+         subprocess.run(['git','merge-base','--is-ancestor',req_parent,head],cwd=rt.ROOT).returncode==0,
          'M1_S1_HF5_TREE')
     launcher=os.environ.get('IARL_HUMANUP_M1_LAUNCHER_SHA256','')
     need(len(launcher)==64 and all(c in '0123456789abcdef' for c in launcher),'M1_S1_HF5_LAUNCHER')
-    hf4_ev,hf4_witnesses=humanup_m1_s1_hf4_ref(args[4],HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw))
-    need(hf4_ev['init_param_sha256']==HUMANUP_M1_S1_HF5_INIT_PARAM_SHA
-         and hf4_ev['init_norm_sha256']==HUMANUP_M1_S1_HF5_INIT_NORM_SHA,'M1_S1_HF5_POLICY_INIT_PIN')
+    if phase2_only:
+        p1_ref_ev,p1_reused=humanup_m1_s1_hf5_p1_ref(args[4],HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw))
+        hf4_ev=None;hf4_witnesses=None
+    else:
+        hf4_ev,hf4_witnesses=humanup_m1_s1_hf4_ref(args[4],HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw))
+        need(hf4_ev['init_param_sha256']==HUMANUP_M1_S1_HF5_INIT_PARAM_SHA
+             and hf4_ev['init_norm_sha256']==HUMANUP_M1_S1_HF5_INIT_NORM_SHA,'M1_S1_HF5_POLICY_INIT_PIN')
+        p1_ref_ev=None;p1_reused=None
 
     source_pins={f:rt.receipt(rt.ROOT/f) for f in (
         'research/active_recovery/stage_b_contact.py',
@@ -11162,23 +11296,31 @@ def humanup_m1_stage1_hf5_check(args,*,mode='plan'):
         'research/active_recovery/terrain_runtime.py')}
 
     plan=dict(
-        schema='IARL_HUMANUP_M1_STAGE1_HF5_CHECK_1',
-        roadmap_stage='P1 — HumanUP Recovery Teacher PPO / Stage I — HF5 Environment Learning Semantics & Direct-Gaussian Admission',
-        mode='HF5_F_ONLY_PHASE1_7WITNESS_PHASE2_8192X32_DIRECT_GAUSSIAN',
-        hypothesis='H1: old 3mm hard gate censors finite valid active contacts in Profile F that resolve or stay bounded under load; H2: HF5 A/B/C/D semantics + full20 control-boundary reward + unconditioned source-direct Gaussian collector yield finite valid transitions, reward24 decomposition, GAE, and pure gradients; H3: direct-Gaussian motion discovery evaluated separately in subsequent owner-approved PPO',
+        schema=('IARL_HUMANUP_M1_STAGE1_HF5_PHASE2_CHECK_1' if phase2_only else 'IARL_HUMANUP_M1_STAGE1_HF5_CHECK_1'),
+        roadmap_stage=('P1 — HumanUP Recovery Teacher PPO / Stage I — HF5 Phase 2: Direct Gaussian PPO Admission'
+                       if phase2_only else
+                       'P1 — HumanUP Recovery Teacher PPO / Stage I — HF5 Environment Learning Semantics & Direct-Gaussian Admission'),
+        mode=('HF5_F_ONLY_PHASE2_DIRECT_8192X32_DIRECT_GAUSSIAN'
+              if phase2_only else
+              'HF5_F_ONLY_PHASE1_7WITNESS_PHASE2_8192X32_DIRECT_GAUSSIAN'),
+        phase2_direct_admission=bool(phase2_only),
+        hypothesis=('Phase 1 (sBcC0Kvu) verified 5/5 foot resolution and 0 tech faults on Candidate F (lane 1117 gross ground was left foot 8.594mm, not shoulder); Phase 2 tests full 8,192 x 32 direct-Gaussian std=1.0 production collector, 24-term full20 vs -10.0 emergency delivery, GAE, mandatory pure PPO/history gradients (0 Adam/normalizer), M/E milestones, survival, and dual gross-fault rates before P1 Stage I PPO review'
+                    if phase2_only else
+                    'H1: old 3mm hard gate censors finite valid active contacts in Profile F that resolve or stay bounded under load; H2: HF5 A/B/C/D semantics + full20 control-boundary reward + unconditioned source-direct Gaussian collector yield finite valid transitions, reward24 decomposition, GAE, and pure gradients; H3: direct-Gaussian motion discovery evaluated separately in subsequent owner-approved PPO'),
         source=head,launcher_sha256=launcher,source_pins=source_pins,
-        prior_m1_r5=r5_ev,prior_s1_hf4_ref=hf4_ev,
+        prior_m1_r5=r5_ev,
+        **({'prior_s1_hf5_p1_ref':p1_ref_ev} if phase2_only else {'prior_s1_hf4_ref':hf4_ev}),
         evidence=evidence,expected_native=r5_plan['native'],
         source_contract_sha256=rt.sha(source_raw),
         selected_profile='hf4_upper_support',
         expected_f_model_sha256=HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,
         expected_bank_file_sha256=HUMANUP_M1_S1_HF4_REF_BANK_SHA,
         hash_layer_contract=dict(
-            f_model_sha256='SHA256 of canonical JSON bytes of compiled Profile F binding receipt (from hf4_arm_models.json F_upper; NOT HF4 model.json which is D 310a8af2...)',
+            f_model_sha256='SHA256 of canonical JSON bytes of compiled Profile F binding receipt (6b78eea0...; terrain_recovery.py UNCHANGED)',
             bank_file_sha256='SHA256 of teacher_reset_bank.npz archive member bytes (5-slot float64 qpos/qvel/ctrl; 4 aliases of one fallen state + 1 standing)',
             source_contract_sha256='SHA256 of canonical JSON bytes of upstream HumanUP 7516e0f source_contract.json'),
         hf5_semantics=dict(
-            category_a_technical='nonfinite state/action/forces/reward/obs, clock/substep/accounting mismatch, unknown/LF0-invalid contact, unmapped >3mm negative gap without active valid constraint, external force, actuator/command cap excess -> fail-closed STOP, reward 0, zero optimizer',
+            category_a_technical='nonfinite state/action/forces/reward/obs, clock/substep/accounting mismatch, unknown/LF0-invalid contact, unmapped >3mm negative gap without active valid constraint, external force, actuator/command cap excess -> fail-closed STOP, reward 0, zero optimizer, blocks gradient check',
             category_b_gross_emergency=dict(
                 ground_gross_m=rt.HUMANUP_M1_S1_HF5_GROUND_GROSS_M,
                 self_gross_m=rt.HUMANUP_M1_S1_HF5_SELF_GROSS_M,
@@ -11186,7 +11328,7 @@ def humanup_m1_stage1_hf5_check(args,*,mode='plan'):
                 severe_root='root_speed > 10 m/s or root_z < -0.25 or root_z > 3.0',
                 emergency_reward_adaptation=rt.HUMANUP_M1_S1_HF5_EMERGENCY_PENALTY,
                 ordinary_reward_on_partial=False,bootstrap_on_emergency=False,
-                engineering_note='8mm/6mm gross bounds and emergency -10.0 delivery on truncated partial controls are HF5 simulation-only engineering adaptations (NOT HumanUP source numbers or hardware safe limits) requiring Reviewer/Owner sign-off before PPO'),
+                engineering_note='8mm/6mm gross bounds and emergency -10.0 delivery on truncated partial controls (ordinary 24-term reward gated on full20 via jax.lax.cond, ZERO weight changes) are HF5 simulation-only engineering adaptations requiring Reviewer/Owner sign-off before PPO'),
             category_c_source_task='evaluated ONCE after full 20 substeps: root_speed > 2.5 m/s or root_z not in [0, 1.2], no task forbidden contact for body-floor support; ordinary 24-term HumanUP Stage I reward computed ONCE from substep-20 endpoint; timeout at tick==500 with current-V bootstrap',
             category_d_shadows='old >3mm ground pen, >3mm mapped self overlap, 0.00025 rad joint, legacy guard shadow, chatter>=8 logged as measurements, NOT immediate stop for lawful active contacts'),
         local_vs_source_differences=dict(
@@ -11207,21 +11349,28 @@ def humanup_m1_stage1_hf5_check(args,*,mode='plan'):
             anchor_used=False,cp4_prior_used=False,residual_used=False,
             posture_conditioning_used=False,per_actuator_std_scaling_used=False,
             it0_actor='history',it1_19_actor='privileged'),
-        phase1_design=dict(
-            witness_lanes=list(rt.HUMANUP_M1_S1_HF5_WITNESS_LANES),
-            max_controls_per_witness=rt.HUMANUP_M1_S1_HF5_WITNESS_MAX_CTRL,
-            budget_cap_decisions=len(rt.HUMANUP_M1_S1_HF5_WITNESS_LANES)*rt.HUMANUP_M1_S1_HF5_WITNESS_MAX_CTRL,
-            budget_cap_substeps=len(rt.HUMANUP_M1_S1_HF5_WITNESS_LANES)*rt.HUMANUP_M1_S1_HF5_WITNESS_MAX_CTRL*20,
-            extra_observation_window_ms=rt.HUMANUP_M1_S1_HF5_WITNESS_EXTRA_MS,
-            replay_rule='archived F ctrl_a_raw through old terminal control (finishing control without mid-control resampling), then frozen F actor continuation'),
+        phase1_design=(dict(reused_from_archive=HUMANUP_M1_S1_HF5_P1_REF_SHA,
+                            reused_plan_sha256=HUMANUP_M1_S1_HF5_P1_REF_DIGEST,
+                            re_executed=False)
+                       if phase2_only else
+                       dict(witness_lanes=list(rt.HUMANUP_M1_S1_HF5_WITNESS_LANES),
+                            max_controls_per_witness=rt.HUMANUP_M1_S1_HF5_WITNESS_MAX_CTRL,
+                            budget_cap_decisions=len(rt.HUMANUP_M1_S1_HF5_WITNESS_LANES)*rt.HUMANUP_M1_S1_HF5_WITNESS_MAX_CTRL,
+                            budget_cap_substeps=len(rt.HUMANUP_M1_S1_HF5_WITNESS_LANES)*rt.HUMANUP_M1_S1_HF5_WITNESS_MAX_CTRL*20,
+                            extra_observation_window_ms=rt.HUMANUP_M1_S1_HF5_WITNESS_EXTRA_MS,
+                            replay_rule='archived F ctrl_a_raw through old terminal control (finishing control without mid-control resampling), then frozen F actor continuation')),
         phase2_design=dict(
-            conditional_on='phase1.screen.admit_phase2 == True',
+            conditional_on=('owner_direct_phase2_admission_from_sBcC0Kvu' if phase2_only else 'phase1.screen.admit_phase2 == True'),
             num_envs=8192,n_fallen=6554,n_standing=1638,rollout_len=32,
             max_dispatched_controls=262144,max_substeps=5242880,
             horizon=500,continuous_unroll=True,run_pure_grad_check=True,
+            pure_grad_mandatory_for_go=True,block_grad_on_cat_a_tech=True,
+            dual_gross_reporting='both conditional (gross/non_tech_terminations) and unconditional (gross/stratum_population)',
             minibatches=rt.HUMANUP_M1_PPO_MINIBATCHES,microbatches=rt.HUMANUP_M1_PPO_MICROBATCHES),
         prospective_decision_rules=dict(
-            statuses=['HOLD_TECHNICAL','HOLD_HF5_PHASE1_CONTINUATION','HOLD_HARD_FAULT_DOMINATED','GO_REVIEW_HF5_PPO','HOLD_MOTION_DISCOVERY'],
+            statuses=(['HOLD_TECHNICAL','HOLD_HARD_FAULT_DOMINATED','GO_REVIEW_HF5_PPO','HOLD_MOTION_DISCOVERY']
+                      if phase2_only else
+                      ['HOLD_TECHNICAL','HOLD_HF5_PHASE1_CONTINUATION','HOLD_HARD_FAULT_DOMINATED','GO_REVIEW_HF5_PPO','HOLD_MOTION_DISCOVERY']),
             criteria=dict(HUMANUP_M1_S1_HF5_CRITERIA),
             auto_promote_to_training=False),
         resource_contract=dict(
@@ -11234,13 +11383,16 @@ def humanup_m1_stage1_hf5_check(args,*,mode='plan'):
         need('jax' not in sys.modules and 'mujoco' not in sys.modules,'M1_S1_HF5_PLAN_ZERO_NATIVE_BREACH')
         print('IARL_HUMANUP_M1_HF5_PLAN_ZERO_NATIVE=1',flush=True)
         print('IARL_HUMANUP_M1_S1_HF5_PLAN_SHA256='+digest,flush=True)
-        print('IARL_HUMANUP_M1_SCOPE=P1_STAGE1_HF5_F_ONLY_PHASE1_7WITNESS_PHASE2_8192X32_DIRECT_GAUSSIAN_ZERO_OPTIMIZER',flush=True)
+        print('IARL_HUMANUP_M1_SCOPE='+('P1_STAGE1_HF5_PHASE2_DIRECT_F_ONLY_8192X32_DIRECT_GAUSSIAN_ZERO_OPTIMIZER'
+              if phase2_only else
+              'P1_STAGE1_HF5_F_ONLY_PHASE1_7WITNESS_PHASE2_8192X32_DIRECT_GAUSSIAN_ZERO_OPTIMIZER'),flush=True)
         return
 
     # 2) Check mode: verify exact digest BEFORE importing native / touching GPU!
     need(args[5]==digest,'M1_S1_HF5_CHECK_DIGEST')
     print('IARL_HUMANUP_M1_S1_HF5_PLAN_SHA256='+digest,flush=True)
-    slot=rt.STORAGE/('iarl_humanup_m1_s1_hf5_check_'+digest);slot.mkdir(mode=0o700)
+    slot_pfx=('iarl_humanup_m1_s1_hf5_p2_check_' if phase2_only else 'iarl_humanup_m1_s1_hf5_check_')
+    slot=rt.STORAGE/(slot_pfx+digest);slot.mkdir(mode=0o700)
     rt.record(slot/'plan.json',plan);rt.write(slot/'source_contract.json',source_raw)
 
     status='HOLD_TECHNICAL';warn_records=[]
@@ -11270,7 +11422,7 @@ def humanup_m1_stage1_hf5_check(args,*,mode='plan'):
              {k:v for k,v in treatment_r5.items() if k!='effective_binding_sha256'},'M1_S1_HF5_F_TREATMENT_DRIFT')
         rt.record(slot/'control_treatment.json',act_t_f)
 
-        # Static reset bank audit (NO-OP; exact byte-identical to R5 & HF4)
+        # Static reset bank audit (NO-OP; exact byte-identical to R5 & HF4 & HF5 P1)
         active_bank,reset_audit=tr.humanup_m1_audit_and_repair_reset_bank(
             mj,m_f,bank_r5,act_b_f,pen_gate_m=float(HUMANUP_M1_R2_GATES['contact_penetration_m']))
         need((not reset_audit['correction_applied']) and reset_audit['byte_identical_to_parent'],'M1_S1_HF5_RESET_BANK_UNMODIFIED')
@@ -11296,37 +11448,43 @@ def humanup_m1_stage1_hf5_check(args,*,mode='plan'):
         keys5=humanup_m1_key_bank(jax,jp)
         gp_names=[p['name'] for p in act_b_f['primitives']]
 
-        # Phase 1: diagnostic HF5 environment for 7 archived F witnesses
-        t_p1_0=time.monotonic()
-        env_diag,_=rt.humanup_m1_native_environment(
-            jax,jp,mjx,m_f,active_bank,act_b_f,contact_decode_strict,HUMANUP_M1_R2_GATES,
-            diagnostic=True,r5=True,body_group_ids=body_group_ids,
-            stage1_env_mapping=True,joint_abort_vec=joint_abort_vec,
-            stage1_hf_map=True,stage1_hf5=True,
-            hf5_ground_gross_m=rt.HUMANUP_M1_S1_HF5_GROUND_GROSS_M,
-            hf5_self_gross_m=rt.HUMANUP_M1_S1_HF5_SELF_GROSS_M)
-        task_diag=episode(vmap(env_diag),episode_length=rt.HUMANUP_M1_TIMEOUT,action_repeat=1)
-        with warnings.catch_warnings(record=True) as cw:
-            warnings.simplefilter('always')
-            tpl5_diag=jax.jit(task_diag.reset)(keys5)
-        record_warnings('phase1_reset',cw)
-        need(np.array_equal(np.asarray(tpl5_diag.info['m1_index']),np.arange(5)),'M1_S1_HF5_P1_TPL_IDX')
-        f_tpl_diag=jax.tree_util.tree_map(lambda x:x[0] if x.ndim and x.shape[0]==5 else x,tpl5_diag)
-        del tpl5_diag
-        with warnings.catch_warnings(record=True) as cw:
-            warnings.simplefilter('always')
-            p1_out=rt.humanup_m1_stage1_hf5_witness_check(
-                jax,jp,task_diag,f_tpl_diag,init_params,norm_mean,norm_var,act_b_f['limits'],
-                hf4_witnesses,ground_prim_names=gp_names,
-                mapped_self_pairs=raw_b_f.get('mapped_self_pairs'))
-        record_warnings('phase1_witness',cw)
-        t_p1=float(time.monotonic()-t_p1_0)
-        p1_traces_receipt=humanup_m1_save_checkpoint(slot,'hf5_witness_traces.npz',p1_out['traces'],compressed=True)
-        del task_diag,env_diag,f_tpl_diag;jax.clear_caches()
+        if phase2_only:
+            # Reuse verified Phase 1 evidence from sBcC0Kvu — NEVER re-run Phase 1 or baseline!
+            p1_out=p1_reused
+            p1_traces_receipt=None;t_p1=0.
+            run_phase2=True
+        else:
+            t_p1_0=time.monotonic()
+            env_diag,_=rt.humanup_m1_native_environment(
+                jax,jp,mjx,m_f,active_bank,act_b_f,contact_decode_strict,HUMANUP_M1_R2_GATES,
+                diagnostic=True,r5=True,body_group_ids=body_group_ids,
+                stage1_env_mapping=True,joint_abort_vec=joint_abort_vec,
+                stage1_hf_map=True,stage1_hf5=True,
+                hf5_ground_gross_m=rt.HUMANUP_M1_S1_HF5_GROUND_GROSS_M,
+                hf5_self_gross_m=rt.HUMANUP_M1_S1_HF5_SELF_GROSS_M)
+            task_diag=episode(vmap(env_diag),episode_length=rt.HUMANUP_M1_TIMEOUT,action_repeat=1)
+            with warnings.catch_warnings(record=True) as cw:
+                warnings.simplefilter('always')
+                tpl5_diag=jax.jit(task_diag.reset)(keys5)
+            record_warnings('phase1_reset',cw)
+            need(np.array_equal(np.asarray(tpl5_diag.info['m1_index']),np.arange(5)),'M1_S1_HF5_P1_TPL_IDX')
+            f_tpl_diag=jax.tree_util.tree_map(lambda x:x[0] if x.ndim and x.shape[0]==5 else x,tpl5_diag)
+            del tpl5_diag
+            with warnings.catch_warnings(record=True) as cw:
+                warnings.simplefilter('always')
+                p1_out=rt.humanup_m1_stage1_hf5_witness_check(
+                    jax,jp,task_diag,f_tpl_diag,init_params,norm_mean,norm_var,act_b_f['limits'],
+                    hf4_witnesses,ground_prim_names=gp_names,
+                    mapped_self_pairs=raw_b_f.get('mapped_self_pairs'))
+            record_warnings('phase1_witness',cw)
+            t_p1=float(time.monotonic()-t_p1_0)
+            p1_traces_receipt=humanup_m1_save_checkpoint(slot,'hf5_witness_traces.npz',p1_out['traces'],compressed=True)
+            del task_diag,env_diag,f_tpl_diag;jax.clear_caches()
+            run_phase2=bool(p1_out['screen']['admit_phase2'])
 
-        # Phase 2 ONLY if Phase 1 screen admits it
+        # Phase 2: 8,192 x 32 Candidate F direct-Gaussian production collector + GAE + mandatory pure grad
         p2_out=None;p2_traces_receipt=None;t_p2=0.
-        if p1_out['screen']['admit_phase2']:
+        if run_phase2:
             t_p2_0=time.monotonic()
             env_prod,_=rt.humanup_m1_native_environment(
                 jax,jp,mjx,m_f,active_bank,act_b_f,contact_decode_strict,HUMANUP_M1_R2_GATES,
@@ -11360,22 +11518,24 @@ def humanup_m1_stage1_hf5_check(args,*,mode='plan'):
         score=humanup_m1_stage1_hf5_score(
             p1_out,p2_out,frozen_state_verified=frozen_ok,
             f_model_verified=(model_f_sha==HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA),
-            bank_verified=bank_ok)
+            bank_verified=bank_ok,phase2_direct_admission=bool(phase2_only))
         status=score['status']
         total_wall=float(time.monotonic()-t_all0)
-        tot_ctrls=int(p1_out['total_decisions_executed']+(p2_out['total_dispatched_controls'] if p2_out else 0))
-        tot_subs=int(p1_out['total_substeps_executed']+(p2_out['total_actual_substeps'] if p2_out else 0))
+        tot_ctrls=int((0 if phase2_only else p1_out['total_decisions_executed'])+(p2_out['total_dispatched_controls'] if p2_out else 0))
+        tot_subs=int((0 if phase2_only else p1_out['total_substeps_executed'])+(p2_out['total_actual_substeps'] if p2_out else 0))
 
         report=dict(
-            schema='IARL_HUMANUP_M1_STAGE1_HF5_REPORT_1',
+            schema=('IARL_HUMANUP_M1_STAGE1_HF5_PHASE2_REPORT_1' if phase2_only else 'IARL_HUMANUP_M1_STAGE1_HF5_REPORT_1'),
             roadmap_stage=plan['roadmap_stage'],mode=plan['mode'],plan_sha256=digest,
+            phase2_direct_admission=bool(phase2_only),
             selected_profile='hf4_upper_support',f_model_sha256=model_f_sha,
             reset_geometry_audit=reset_audit,
             joint_envelope=joint_env_manifest,body_ground_partition=body_group_manifest,
-            prior_hf4_ref={k:v for k,v in hf4_ev.items() if k!='witness_f_metadata'},
+            **({'prior_hf5_p1_ref':p1_ref_ev} if phase2_only else {'prior_hf4_ref':{k:v for k,v in hf4_ev.items() if k!='witness_f_metadata'}}),
             init_param_sha256=init_param_sha,post_param_sha256=post_param_sha,
             init_norm_sha256=init_norm_sha,post_norm_sha256=post_norm_sha,
             frozen_state_verified=frozen_ok,
+            phase1_reused=bool(phase2_only),
             phase1_wall_s=t_p1,phase2_wall_s=t_p2,total_wall_s=total_wall,
             total_controls_executed=tot_ctrls,total_substeps_executed=tot_subs,
             phase1={k:v for k,v in p1_out.items() if k!='traces'},
@@ -11415,6 +11575,8 @@ def humanup_m1_stage1_hf5_check(args,*,mode='plan'):
 
 if __name__=='__main__':
     if len(sys.argv)>1 and sys.argv[1]=='--humanup-m1-review':humanup_m1_review(sys.argv[2:])
+    elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-s1-hf5-p2-plan','--humanup-m1-s1-hf5-p2-check'):
+        humanup_m1_stage1_hf5_check(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-s1-hf5-p2-',''),phase2_only=True)
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-s1-hf5-plan','--humanup-m1-s1-hf5-check'):
         humanup_m1_stage1_hf5_check(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-s1-hf5-',''))
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-s1-hf4-plan','--humanup-m1-s1-hf4-check'):

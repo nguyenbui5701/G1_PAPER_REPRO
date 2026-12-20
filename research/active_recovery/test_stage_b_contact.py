@@ -6242,6 +6242,7 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
         self.assertFalse(bool(st1.info['m1_physical_fault']))
         self.assertFalse(bool(st1.info['m1_source_fault']))
         self.assertTrue(bool(st1.info['m1_ordinary_reward_called']))
+        self.assertTrue(bool(st1.info['m1_ordinary_reward_delivered']))
         self.assertFalse(bool(st1.info['m1_emergency_penalty_applied']))
         # Old shadows MUST remain True!
         self.assertTrue(bool(st1.info['m1_shadow_pen_3mm']))
@@ -6260,14 +6261,20 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
         self.assertAlmostEqual(float(s_src.info['m1_weighted_reward']['termination']),-10.0,places=5)
 
     def test_hf5_env_gross_8mm_6mm_unmapped_invalid_and_legacy_strict_unchanged(self):
-        # (2a) Ground > 8mm (-8.5mm -> z=0.0115) -> Category B gross emergency at substep 1, reward=-10.0, ordinary_reward=False!
+        from unittest import mock
+        # (2a) Ground > 8mm (-8.5mm -> z=0.0115) -> Category B gross emergency at substep 1, reward=-10.0,
+        #      ordinary_reward NOT evaluated (0 calls via jax.lax.cond) and NOT delivered!
         env_gg=self._build_hf5_mock_env(stage1_hf5=True,ground_z=.0115,self_sep=.06)
-        s_gg=env_gg.step(env_gg.reset(np.array([0,1],np.uint32)),np.zeros(23,np.float32))
+        rew_calls_gg=[0];orig_rew=b.tr.humanup_m1_reward
+        with mock.patch.object(b.tr,'humanup_m1_reward',side_effect=lambda *a,**kw:(rew_calls_gg.__setitem__(0,rew_calls_gg[0]+1) or orig_rew(*a,**kw))):
+            s_gg=env_gg.step(env_gg.reset(np.array([0,1],np.uint32)),np.zeros(23,np.float32))
+        self.assertEqual(rew_calls_gg[0],0)
         self.assertEqual(int(s_gg.info['m1_substeps']),1)
         self.assertTrue(bool(s_gg.info['m1_gross_fault']))
         self.assertTrue(bool(s_gg.info['m1_gross_ground_fault']))
         self.assertFalse(bool(s_gg.info['m1_tech_fault']))
         self.assertFalse(bool(s_gg.info['m1_ordinary_reward_called']))
+        self.assertFalse(bool(s_gg.info['m1_ordinary_reward_delivered']))
         self.assertTrue(bool(s_gg.info['m1_emergency_penalty_applied']))
         self.assertAlmostEqual(float(s_gg.reward),-10.0,places=6)
         self.assertEqual(float(s_gg.done),1.0)
@@ -6296,13 +6303,17 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
         self.assertTrue(bool(s_jh.info['m1_gross_fault']))
         self.assertAlmostEqual(float(s_jh.reward),-10.0,places=6)
 
-        # (2d) Category A technical failures: unmapped deep gap (floor_active=False at -3.5mm), LF0 invalid, force cap excess, NaN action -> tech_fault=True, reward=0!
+        # (2d) Category A technical failures: unmapped deep gap (floor_active=False at -3.5mm), LF0 invalid, force cap excess, NaN action -> tech_fault=True, reward=0, 0 ordinary reward calls!
         for kw in (dict(ground_z=.0165,floor_active=False),dict(lf0_invalid=True),dict(force_exc=True)):
             env_t=self._build_hf5_mock_env(stage1_hf5=True,**kw)
-            s_t=env_t.step(env_t.reset(np.array([0,1],np.uint32)),np.zeros(23,np.float32))
+            rew_calls_t=[0]
+            with mock.patch.object(b.tr,'humanup_m1_reward',side_effect=lambda *a,**kw2:(rew_calls_t.__setitem__(0,rew_calls_t[0]+1) or orig_rew(*a,**kw2))):
+                s_t=env_t.step(env_t.reset(np.array([0,1],np.uint32)),np.zeros(23,np.float32))
+            self.assertEqual(rew_calls_t[0],0)
             self.assertTrue(bool(s_t.info['m1_tech_fault']),f'expected tech fault for {kw}')
             self.assertFalse(bool(s_t.info['m1_gross_fault']))
             self.assertFalse(bool(s_t.info['m1_ordinary_reward_called']))
+            self.assertFalse(bool(s_t.info['m1_ordinary_reward_delivered']))
             self.assertFalse(bool(s_t.info['m1_emergency_penalty_applied']))
             self.assertEqual(float(s_t.reward),0.0)
         env_nan=self._build_hf5_mock_env(stage1_hf5=True,ground_z=.02)
@@ -6421,6 +6432,14 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
         self.assertEqual(out['fallen']['all_controls']['shadow_pen_3mm'],1)
         self.assertEqual(out['fallen']['all_controls']['shadow_chatter'],1)
         self.assertEqual(out['fallen']['all_controls']['ordinary_reward_calls'],23)  # 24 - 1 emergency
+        # Explicit dual gross-fault reporting: 1 gross / 2 terminations (0.50) vs 1 gross / 6 population (0.1667) — NEVER conflated!
+        self.assertEqual(out['fallen']['ep1_gross_terminations'],1)
+        self.assertEqual(out['fallen']['ep1_terminated_non_tech'],2)
+        self.assertAlmostEqual(out['fallen']['ep1_gross_share_of_terminations'],0.5,places=6)
+        self.assertAlmostEqual(out['fallen']['ep1_gross_rate_of_population'],1./6.,places=6)
+        self.assertEqual(out['fallen']['ep1_gross_rates_explicit']['stratum_population_denom'],6)
+        self.assertEqual(out['fallen']['ep1_gross_rates_explicit']['non_tech_terminations_denom'],2)
+        self.assertAlmostEqual(out['fallen']['all_controls']['gross_fault_rate_per_control'],1./24.,places=6)
         # Exact parameter immutability verified
         p_after=b.rt.sha(b''.join(np.asarray(x).tobytes() for x in jax.tree_util.tree_leaves(params)))
         self.assertEqual(p_before,p_after)
@@ -6437,12 +6456,17 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
         # Lane 1 t=0 gross emergency: timeout=0, done=1 -> adv = -10 - 5 = -15.0 (ZERO bootstrap!)
         self.assertAlmostEqual(float(adv_g[0,1]),-15.0,places=5)
 
-        # Category A technical fault in collector MUST fail closed (collector_technical_fault=True)!
+        # Category A technical fault in collector MUST fail closed AND strictly BLOCK pure gradient check!
+        from unittest import mock
         call_t[0]=0;inject_tech[0]=True
-        out_tech=b.rt.humanup_m1_stage1_hf5_pop_probe(
-            jax,np,SimpleNamespace(step=step_fn),f_tpl,s_tpl,params,nm,nv,gates,
-            n_fallen=6,n_standing=2,rollout_len=4,seed=11,run_pure_grad_check=False)
+        with mock.patch.object(b.rt,'humanup_m1_rma_minibatch_grad',side_effect=AssertionError('grad must be blocked on Cat A tech')) as m_grad:
+            out_tech=b.rt.humanup_m1_stage1_hf5_pop_probe(
+                jax,np,SimpleNamespace(step=step_fn),f_tpl,s_tpl,params,nm,nv,gates,
+                n_fallen=6,n_standing=2,rollout_len=4,seed=11,run_pure_grad_check=True)
+        self.assertEqual(m_grad.call_count,0)
         self.assertTrue(out_tech['collector_technical_fault'])
+        self.assertFalse(out_tech['pure_grad_check']['executed'])
+        self.assertEqual(out_tech['pure_grad_check']['blocked_reason'],'COLLECTOR_CATEGORY_A_TECHNICAL_FAULT')
 
     def test_hf5_event_classifier_phase1_screen_and_all_score_outcomes(self):
         # 1) Event classifier covers every category cleanly; truncated <5ms NEVER resolved; bounded != resolved!
@@ -6476,24 +6500,42 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
         ws_par=list(ws_ok);ws_par[0]=make_w(1,'resolved',adiff=1e-4)
         self.assertEqual(b.rt.humanup_m1_hf5_phase1_screen(ws_par)['status'],'HOLD_TECHNICAL')
 
-        # 3) HF5 scorer: all 5 outcomes
+        # 3) HF5 scorer: all 5 outcomes + mandatory pure_grad_check execution + dual gross rates + Phase 2 direct admission
         p1_ok=dict(screen=scr_ok);p1_hold=dict(screen=scr_3)
-        def make_p2(*,f_med=14.,f_s32=.25,f_term=100,f_gross=10,s_term=100,s_gross=10,tech=False,adam=0):
+        p1_sBc_like=dict(screen=b.rt.humanup_m1_hf5_phase1_screen(ws_nfg))
+        def make_p2(*,f_med=14.,f_s32=.25,f_term=100,f_gross=10,s_term=100,s_gross=10,tech=False,adam=0,grad_exec=True):
             return dict(
                 collector_technical_fault=tech,gae_finite=True,privileged_mode_forward_finite=True,
                 direct_gaussian_parity=dict(logp_max_abs_err=0.,ratio_max_abs_err=0.,same_actor_kl_err=0.,entropy_err=0.),
-                pure_grad_check=dict(executed=True,adam_updates=adam,history_dagger_updates=0,
+                pure_grad_check=dict(executed=grad_exec,adam_updates=adam,history_dagger_updates=0,
                     ppo_grad_finite=True,history_grad_finite=True,ppo_loss_parity_vs_full_mb=0.,history_loss_parity_vs_full_mb=0.),
                 disposable_normalizer_reference=dict(obs_finite=True),
                 optimizer_updates=adam,normalizer_updates=0,post_norm_count=0.,
-                fallen=dict(ep1_nf_median=f_med,ep1_survive_32_rate=f_s32,ep1_terminated_non_tech=f_term,
+                fallen=dict(lanes=6554,ep1_nf_median=f_med,ep1_survive_32_rate=f_s32,ep1_terminated_non_tech=f_term,
                             ep1_gross_terminations=f_gross,ep1_gross_share_of_terminations=(f_gross/max(f_term,1)),
+                            ep1_gross_rate_of_population=(f_gross/6554.),
                             mechanical_milestones=dict(source_learning_valid=dict(m_any_lanes=50,m_dwell3_lanes=12,e_any_lanes=5,e_dwell3_lanes=2))),
-                standing=dict(ep1_nf_median=20.,ep1_survive_32_rate=.5,ep1_terminated_non_tech=s_term,
-                              ep1_gross_terminations=s_gross,ep1_gross_share_of_terminations=(s_gross/max(s_term,1))))
+                standing=dict(lanes=1638,ep1_nf_median=20.,ep1_survive_32_rate=.5,ep1_terminated_non_tech=s_term,
+                              ep1_gross_terminations=s_gross,ep1_gross_share_of_terminations=(s_gross/max(s_term,1)),
+                              ep1_gross_rate_of_population=(s_gross/1638.)))
         sc_go=b.humanup_m1_stage1_hf5_score(p1_ok,make_p2())
         self.assertEqual(sc_go['status'],'GO_REVIEW_HF5_PPO')
         self.assertFalse(sc_go['training_authorized']);self.assertFalse(sc_go['scientific_recovery'])
+        self.assertAlmostEqual(sc_go['population_checks']['fallen_ep1_gross_share_of_terminations'],0.10,places=6)
+        self.assertAlmostEqual(sc_go['population_checks']['fallen_ep1_gross_rate_of_population'],10./6554.,places=6)
+        self.assertIn('of population',sc_go['reason'])
+        # Mandatory pure gradient check: executed=False MUST fail closed as HOLD_TECHNICAL (NEVER GO_REVIEW_HF5_PPO!)
+        sc_nograd=b.humanup_m1_stage1_hf5_score(p1_ok,make_p2(grad_exec=False))
+        self.assertEqual(sc_nograd['status'],'HOLD_TECHNICAL')
+        self.assertFalse(sc_nograd['tech_checks']['phase2_pure_grad_executed'])
+        self.assertFalse(sc_nograd['tech_checks']['phase2_pure_grad_ok'])
+        # Direct Phase 2 admission from verified sBcC0Kvu-like Phase 1 (5/5 foot resolved, 0 tech)
+        sc_p2_go=b.humanup_m1_stage1_hf5_score(p1_sBc_like,make_p2(),phase2_direct_admission=True)
+        self.assertEqual(sc_p2_go['status'],'GO_REVIEW_HF5_PPO')
+        self.assertTrue(sc_p2_go['phase2_direct_admission'])
+        self.assertFalse(sc_p2_go['training_authorized'])
+        self.assertEqual(b.humanup_m1_stage1_hf5_score(p1_sBc_like,make_p2(grad_exec=False),phase2_direct_admission=True)['status'],'HOLD_TECHNICAL')
+        self.assertEqual(b.humanup_m1_stage1_hf5_score(p1_hold,make_p2(),phase2_direct_admission=True)['status'],'HOLD_TECHNICAL')  # only 3/5 foot fails direct admission!
         self.assertEqual(b.humanup_m1_stage1_hf5_score(p1_hold,None)['status'],'HOLD_HF5_PHASE1_CONTINUATION')
         self.assertEqual(b.humanup_m1_stage1_hf5_score(p1_ok,make_p2(f_term=100,f_gross=55))['status'],'HOLD_HARD_FAULT_DOMINATED')
         # <20 terminated lanes in standing does NOT falsely trigger gross dominance
@@ -6532,27 +6574,50 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
                 b.humanup_m1_s1_hf4_ref(bp,b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,
                     '7c04ca73c8ea5fd3e60df5041a9cfe25e2e359512bed4d3efb309a4a876d6075')
 
+    def test_hf5_phase1_sBcC0Kvu_real_archive_auth_and_tamper(self):
+        p1_arc=os.environ.get('HUMANUP_M1_S1_HF5_P1_ARCHIVE')
+        if not p1_arc:self.skipTest('exact Stage I HF5 Phase 1 archive (sBcC0Kvu) required')
+        ref_ev,p1_out=b.humanup_m1_s1_hf5_p1_ref(
+            p1_arc,b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,
+            '7c04ca73c8ea5fd3e60df5041a9cfe25e2e359512bed4d3efb309a4a876d6075')
+        self.assertEqual(ref_ev['official_status'],'HOLD_HF5_PHASE1_CONTINUATION')
+        self.assertTrue(ref_ev['historical_hold_preserved_verbatim'])
+        self.assertEqual(ref_ev['owner_phase2_admission_basis']['foot_resolved_5_of_5'],[1,2,18,6489,1901])
+        self.assertTrue(ref_ev['owner_phase2_admission_basis']['zero_tech_fault'])
+        self.assertAlmostEqual(ref_ev['owner_phase2_admission_basis']['lane_3194_gross_self_mm'],6.4011,places=3)
+        self.assertAlmostEqual(ref_ev['owner_phase2_admission_basis']['lane_1117_gross_ground_mm'],8.5937,places=3)
+        self.assertEqual(ref_ev['owner_phase2_admission_basis']['lane_1117_geom'],'m1_left_ankle_roll_link_1')
+        self.assertTrue(ref_ev['owner_phase2_admission_basis']['lane_1117_is_left_foot_not_shoulder'])
+        self.assertEqual(p1_out['screen']['foot_admitted_count'],5)
+        self.assertTrue(p1_out['screen']['tech_ok'])
+        with tempfile.TemporaryDirectory() as tmp:
+            bad=bytearray(Path(p1_arc).read_bytes());bad[-17]^=1
+            bp=Path(tmp)/'bad_p1.tar.gz';bp.write_bytes(bad)
+            with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_P2_P1_HASH'):
+                b.humanup_m1_s1_hf5_p1_ref(bp,b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,
+                    '7c04ca73c8ea5fd3e60df5041a9cfe25e2e359512bed4d3efb309a4a876d6075')
+
     def test_hf5_launcher_zero_native_plan_and_terrain_recovery_unchanged(self):
         import subprocess
         sh=(b.rt.ROOT/'research/active_recovery/iarl_v1_humanup_m1_admission.sh').read_text(encoding='utf-8')
-        self.assertIn('--humanup-m1-s1-hf5-plan',sh)
-        self.assertIn('--humanup-m1-s1-hf5-check',sh)
-        self.assertIn('IARL_HUMANUP_M1_S1_HF4_ARCHIVE',sh)
-        self.assertIn('iarl_humanup_m1_s1_hf4_check_UMl03psE.tar.gz',sh)
+        self.assertIn('--humanup-m1-s1-hf5-p2-plan',sh)
+        self.assertIn('--humanup-m1-s1-hf5-p2-check',sh)
+        self.assertIn('IARL_HUMANUP_M1_S1_HF5_P1_ARCHIVE',sh)
+        self.assertIn('iarl_humanup_m1_s1_hf5_check_sBcC0Kvu.tar.gz',sh)
         self.assertIn('IARL_HUMANUP_M1_HF5_PLAN_ZERO_NATIVE=1',sh)
         self.assertIn('IARL_HUMANUP_M1_S1_HF5_PLAN_SHA256',sh)
-        self.assertIn('iarl_humanup_m1_s1_hf5_check_$digest',sh)
+        self.assertIn('iarl_humanup_m1_s1_hf5_p2_check_$digest',sh)
         self.assertIn('hf5_check_report.json',sh)
-        self.assertIn('hf5_witness_traces.npz',sh)
+        self.assertIn('hf5_population_traces.npz',sh)
         self.assertIn('TRAINING_HOLD_AWAITING_STAGE1_HF5_REVIEW',sh)
-        # Verify terrain_recovery.py is 100% UNCHANGED from HF4 HEAD (exact F model builder preserved!)
+        # Verify terrain_recovery.py is 100% UNCHANGED (exact F model builder preserved!)
         tr_blob=subprocess.check_output(['git','hash-object','research/active_recovery/terrain_recovery.py'],cwd=b.rt.ROOT).decode().strip()
         self.assertEqual(tr_blob,'1a3a7e265d81dd7d1fa0341947add18de5e82711')
         # CLI usage & mode fail-closed before any native import
         with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_MODE'):
-            b.humanup_m1_stage1_hf5_check([],mode='run')
-        with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_USAGE'):
-            b.humanup_m1_stage1_hf5_check(['a','b'],mode='plan')
+            b.humanup_m1_stage1_hf5_check([],mode='run',phase2_only=True)
+        with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_P2_USAGE'):
+            b.humanup_m1_stage1_hf5_check(['a','b'],mode='plan',phase2_only=True)
 
 
 if __name__=='__main__':unittest.main()

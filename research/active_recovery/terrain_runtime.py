@@ -5226,13 +5226,14 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                         'joint_exc_vec':jp.maximum(w['joint_exc_vec'],sh_jmax)}
                     tick=prior['m1_tick']+1
                     if stage1_hf5:
-                        # HF5 explicit A/B/C/D semantics:
-                        # A (is_tech): technical invalid -> reward 0, fail-closed stop, no optimizer.
-                        # B (is_gross): genuine finite severe physics emergency -> stop at actual substep,
-                        #   NO ordinary 24-term reward on truncated physics; separate terminal -10.0 at
-                        #   logical control boundary, done=1, timeout=0 (no bootstrap).
-                        # C (src_fault / timeout): evaluated ONCE at full 20-substep boundary; ordinary
-                        #   24-term source reward computed ONCE from actual substep-20 endpoint.
+                        # HF5 explicit A/B/C/D semantics (ZERO reward weight changes):
+                        # A (is_tech): technical invalid -> reward 0.0, all 24 ordinary terms 0.0, fail-closed STOP, 0 optimizer.
+                        # B (is_gross): genuine finite severe physics emergency -> stop at actual substep;
+                        #   ordinary 24-term reward is NOT evaluated/delivered on truncated physics (gated via jax.lax.cond
+                        #   on is_full0; under vmap XLA selects the zero branch); separate terminal -10.0 delivered at
+                        #   logical control boundary with done=1, timeout=0 (zero bootstrap).
+                        # C (src_fault / timeout): evaluated ONCE at full 20-substep boundary; ordinary 24-term HumanUP
+                        #   Stage I reward computed ONCE from actual substep-20 endpoint and delivered iff is_full.
                         # D (shadow 3mm ground/self, 0.25mrad joint, chatter>=8): logged, NOT hard stop.
                         is_tech0=h_tech|w['tech_fault']|(~action_finite)
                         h_gg_all=h_ggross|w['gross_ground_fault']
@@ -5244,14 +5245,24 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                         is_full0=(~is_tech0)&(~is_gross0)&(substeps==decim_i)
                         term=tr.humanup_m1_terminal(jp,root_height=d.qpos[2],root_linear=w['root_linear'],
                             tick=tick,physical_fault=is_tech0|is_gross0)
-                        ord_rew,ord_raw,ord_wgt=tr.humanup_m1_reward(jp,q=d.qpos[7:],qd=d.qvel[6:],
-                            last_qd=prior['m1_last_qd'],tau=tau,limits=source_lim,torque_limits=cap,default=default,
-                            action=mapping['clipped'],last_action=prior['m1_clipped'],base_z=d.qpos[2],
-                            last_base_z=prior['m1_last_height'],head_z=w['head'][1],gravity=w['gravity'],
-                            base_linear=w['base_linear'],base_angular=w['base_angular'],feet_xyz=w['feet_xyz'],
-                            feet_gravity=w['feet_gravity'],feet_velocity=w['feet_velocity'],feet_force=w['foot_force'],
-                            last_feet_force=prior['m1_last_force'],regularization=prior['m1_regularization'],
-                            fatal=term['source_fault'])
+                        r_dtype=d.qpos.dtype
+                        z0=jp.asarray(0.,r_dtype)
+                        def _eval_ord_reward(_):
+                            r_tot,r_raw,r_wgt=tr.humanup_m1_reward(jp,q=d.qpos[7:],qd=d.qvel[6:],
+                                last_qd=prior['m1_last_qd'],tau=tau,limits=source_lim,torque_limits=cap,default=default,
+                                action=mapping['clipped'],last_action=prior['m1_clipped'],base_z=d.qpos[2],
+                                last_base_z=prior['m1_last_height'],head_z=w['head'][1],gravity=w['gravity'],
+                                base_linear=w['base_linear'],base_angular=w['base_angular'],feet_xyz=w['feet_xyz'],
+                                feet_gravity=w['feet_gravity'],feet_velocity=w['feet_velocity'],feet_force=w['foot_force'],
+                                last_feet_force=prior['m1_last_force'],regularization=prior['m1_regularization'],
+                                fatal=term['source_fault'])
+                            return (jp.asarray(r_tot,r_dtype),
+                                    {k:jp.asarray(r_raw[k],r_dtype) for k in tr.HUMANUP_M1_WEIGHTS},
+                                    {k:jp.asarray(r_wgt[k],r_dtype) for k in tr.HUMANUP_M1_WEIGHTS})
+                        def _zero_ord_reward(_):
+                            z_terms={k:z0 for k in tr.HUMANUP_M1_WEIGHTS}
+                            return z0,z_terms,dict(z_terms)
+                        ord_rew,ord_raw,ord_wgt=jax.lax.cond(is_full0,_eval_ord_reward,_zero_ord_reward,operand=None)
                         obs,hist=observation(d,action,prior['m1_history'],tick,w)
                         obs_bad=~jp.all(jp.isfinite(obs))
                         rew_bad=jp.where(is_full0,~jp.isfinite(ord_rew),jp.asarray(False))
@@ -5263,8 +5274,8 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                         timeout_out=is_full&term['timeout']
                         h_tech=is_tech
                         t_bits=t_bits|w['tech_bits']|((obs_bad|rew_bad).astype(jp.int32)<<8)
-                        z0=jp.asarray(0.,jp.float32)
-                        reward=jp.where(is_full,ord_rew,jp.where(is_gross,jp.asarray(HUMANUP_M1_S1_HF5_EMERGENCY_PENALTY,jp.float32),z0))
+                        # Delivery: full20 -> exact 24-term reward; partial emergency -> separate -10.0; Cat A tech -> 0.0
+                        reward=jp.where(is_full,ord_rew,jp.where(is_gross,jp.asarray(HUMANUP_M1_S1_HF5_EMERGENCY_PENALTY,r_dtype),z0))
                         raw={k:jp.where(is_full,v,z0) for k,v in ord_raw.items()}
                         weighted={k:jp.where(is_full,v,z0) for k,v in ord_wgt.items()}
                         done_out=(hard_phys|src_fault).astype(jp.float32)
@@ -5340,6 +5351,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                 m1_shadow_self_3mm=h_self|w['self_pen_fault'],
                                 m1_shadow_chatter=h_cht,
                                 m1_ordinary_reward_called=is_full,
+                                m1_ordinary_reward_delivered=is_full,
                                 m1_emergency_penalty_applied=is_gross)
                     if diagnostic:info['m1_diagnostic']=diagnostics
                     return s.replace(data=d,obs=obs,reward=reward,done=done_out,info=info)
@@ -9091,6 +9103,7 @@ def humanup_m1_stage1_hf5_pop_probe(jax,jp,task_f,fallen_tpl,standing_tpl,params
     cstate1,rollout,telem=collector(cstate0,params,jp.asarray(True))
     jax.block_until_ready(rollout['reward'])
     collect_wall_s=float(time.monotonic()-t0)
+    tech_any=bool(np.any(np.asarray(telem['technical'])))
 
     # Verify it1..19 privileged mode forward pass on exact collected obs (no extra simulation)
     obs_0=rollout['obs'][0]
@@ -9139,8 +9152,12 @@ def humanup_m1_stage1_hf5_pop_probe(jax,jp,task_f,fallen_tpl,standing_tpl,params
         jp.log(sub0['std']/sub0['std']+1e-5)+(sub0['std']**2+(sub0['mean']-mu_chk)**2)/(2.*sub0['std']**2)-.5,axis=-1))))
     kl_same_err=float(abs(kl_same_hist-kl_expected_same))
 
-    grad_check=dict(executed=False,adam_updates=0,history_dagger_updates=0)
-    if run_pure_grad_check and (mb_size%int(microbatches)==0):
+    grad_check=dict(executed=False,blocked_reason=None,adam_updates=0,history_dagger_updates=0)
+    if tech_any:
+        # Fail-closed: NEVER run gradient check on a rollout contaminated by a Category A technical fault!
+        grad_check=dict(executed=False,blocked_reason='COLLECTOR_CATEGORY_A_TECHNICAL_FAULT',
+                        adam_updates=0,history_dagger_updates=0)
+    elif run_pure_grad_check and (mb_size%int(microbatches)==0):
         ppo_l,ppo_parts,ppo_g=humanup_m1_rma_minibatch_grad(
             jax,jp,params,flat_batch,mb_idx,zero_ctr,mode='ppo',microbatches=int(microbatches))
         hist_l,hist_parts,hist_g=humanup_m1_rma_minibatch_grad(
@@ -9154,7 +9171,7 @@ def humanup_m1_stage1_hf5_pop_probe(jax,jp,task_f,fallen_tpl,standing_tpl,params
         loss_parity_err=float(abs(float(ppo_l)-float(eval_loss)))
         hloss_parity_err=float(abs(float(hist_l)-float(eval_hloss)))
         grad_check=dict(
-            executed=True,adam_updates=0,history_dagger_updates=0,
+            executed=True,blocked_reason=None,adam_updates=0,history_dagger_updates=0,
             minibatch_rows=int(mb_size),microbatches=int(microbatches),
             ppo_loss=float(ppo_l),ppo_grad_finite=ppo_fin,ppo_grad_l2_norm=ppo_gnorm,
             ppo_loss_parity_vs_full_mb=loss_parity_err,
@@ -9164,7 +9181,6 @@ def humanup_m1_stage1_hf5_pop_probe(jax,jp,task_f,fallen_tpl,standing_tpl,params
     grad_wall_s=float(time.monotonic()-t_g0)
 
     # Move compact host arrays for exact accounting, quantiles, M/E dwell3, and lift-vs-stillness analysis
-    tech_any=bool(np.any(np.asarray(telem['technical'])))
     hl=jax.tree_util.tree_map(np.asarray,telem['hf5_lane'])
     adv_raw_np=np.asarray(adv_raw,dtype=np.float32)
     ret_np=np.asarray(returns,dtype=np.float32)
@@ -9244,6 +9260,8 @@ def humanup_m1_stage1_hf5_pop_probe(jax,jp,task_f,fallen_tpl,standing_tpl,params
         n_tech=int(np.sum(rsn_l==7))
         n_non_tech_term=max(n_term-n_tech,0)
         gross_share=(float(n_gross/n_non_tech_term) if n_non_tech_term>0 else 0.)
+        gross_share_all_term=(float(n_gross/n_term) if n_term>0 else 0.)
+        gross_rate_pop=(float(n_gross/n_l) if n_l>0 else 0.)
         gross_dom=bool(n_non_tech_term>=20 and gross_share>.50)
         # All-controls stratum telemetry from collector
         st=jax.tree_util.tree_map(np.asarray,telem[sname])
@@ -9296,6 +9314,17 @@ def humanup_m1_stage1_hf5_pop_probe(jax,jp,task_f,fallen_tpl,standing_tpl,params
             ep1_terminated_non_tech=n_non_tech_term,
             ep1_gross_terminations=n_gross,
             ep1_gross_share_of_terminations=gross_share,
+            ep1_gross_share_of_all_terminations=gross_share_all_term,
+            ep1_gross_rate_of_population=gross_rate_pop,
+            ep1_gross_rates_explicit=dict(
+                gross_count=n_gross,
+                over_non_tech_terminations=gross_share,
+                non_tech_terminations_denom=n_non_tech_term,
+                over_all_terminations=gross_share_all_term,
+                all_terminations_denom=n_term,
+                over_stratum_population=gross_rate_pop,
+                stratum_population_denom=n_l,
+                note='Conditional termination share (gross/terminated) and unconditional population rate (gross/stratum_lanes) are distinct metrics and must never be conflated'),
             ep1_gross_dominated=gross_dom,
             ep1_reasons=dict(
                 alive_32=int(np.sum(rsn_l==0)),source_fault=n_src,
@@ -9311,6 +9340,7 @@ def humanup_m1_stage1_hf5_pop_probe(jax,jp,task_f,fallen_tpl,standing_tpl,params
                 fatal=int(round(float(np.sum(st['fatal'])))),
                 source_fault=int(round(float(np.sum(st['source_fault'])))),
                 gross_fault=int(round(float(np.sum(st['gross_fault'])))),
+                gross_fault_rate_per_control=float(np.sum(st['gross_fault'])/denom),
                 gross_ground=int(round(float(np.sum(st['gross_ground'])))),
                 gross_self=int(round(float(np.sum(st['gross_self'])))),
                 gross_joint=int(round(float(np.sum(st['gross_joint'])))),
