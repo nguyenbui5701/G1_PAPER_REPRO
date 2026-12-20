@@ -4162,6 +4162,71 @@ HUMANUP_M1_P3_ACT_EXPECTED_VECTOR=(
     .25,.25,.25,.15,.15,.15,
     .15,.15,.15,
     .25,.25,.25,.25,.25,.25,.25,.25)
+# P1 Stage I — HumanUP Environment Mapping (Candidate B ONLY, isolated simulation mode)
+HUMANUP_M1_STAGE1_ENV_MAP_FALLEN=6554
+HUMANUP_M1_STAGE1_ENV_MAP_STANDING=1638
+HUMANUP_M1_STAGE1_ENV_MAP_HORIZON=64
+HUMANUP_M1_STAGE1_ENV_MAP_CHUNK=32
+HUMANUP_M1_STAGE1_ENV_MAP_INIT_SEED=HUMANUP_M1_SEED+400
+HUMANUP_M1_STAGE1_ENV_MAP_ROLLOUT_SEED=HUMANUP_M1_SEED+410
+HUMANUP_M1_STAGE1_JOINT_STRICT_RAD=.00025
+HUMANUP_M1_STAGE1_JOINT_ABORT_MAX_RAD=.020
+HUMANUP_M1_STAGE1_JOINT_ABORT_SPAN_FRAC=.015
+HUMANUP_M1_STAGE1_SEVERE_ROOT_SPEED=10.0
+HUMANUP_M1_STAGE1_SEVERE_ROOT_Z_LO=-.25
+HUMANUP_M1_STAGE1_SEVERE_ROOT_Z_HI=3.0
+
+
+def humanup_m1_stage1_joint_envelope(joints,limits):
+    """Simulation-only per-joint hard-abort numerical envelope for Stage I env mapping.
+    Formula: hard_abort_i = min(0.020 rad, 0.015 * (hi_i - lo_i)) (<1.15 deg cap, <=1.5% span,
+    <60% of the 2.5% HumanUP soft-limit margin on every joint).
+    Grounded in authenticated MuJoCo/MJX compliant solver evidence:
+      - R5 1ms substep trace (efc_type==3): active limit force 9.74 Nm at 0.000574 rad (0.033 deg).
+      - Prior runs (R2/R3/R4-R3/R5/P3/wP9JR4A7): observed compliant residuals 0.000315..0.004851 rad.
+    Historical 0.00025 rad remains unchanged as shadow strict metric; physical joint limits,
+    q_target clamping, and effort*0.8 torque caps remain unchanged.
+    """
+    import numpy as np
+    jlist=list(joints)
+    lim=np.asarray(limits,dtype=np.float64)
+    if len(jlist)!=23 or lim.shape!=(23,2) or not np.isfinite(lim).all():
+        raise ValueError('M1_STAGE1_ENV_LIMIT_ABI')
+    if tuple(jlist)!=tr.HUMANUP_JOINTS:
+        raise ValueError('M1_STAGE1_ENV_JOINTS_ORDER')
+    span=lim[:,1]-lim[:,0]
+    if not np.all(span>0.):raise ValueError('M1_STAGE1_ENV_LIMIT_SPAN')
+    soft_margin=.025*span
+    abort_vec=np.minimum(HUMANUP_M1_STAGE1_JOINT_ABORT_MAX_RAD,
+                         HUMANUP_M1_STAGE1_JOINT_ABORT_SPAN_FRAC*span)
+    if not (np.all(abort_vec>HUMANUP_M1_STAGE1_JOINT_STRICT_RAD)
+            and np.all(abort_vec<soft_margin)
+            and np.all(abort_vec<=HUMANUP_M1_STAGE1_JOINT_ABORT_MAX_RAD+1e-12)):
+        raise ValueError('M1_STAGE1_ENV_ABORT_ENVELOPE_INVARIANT')
+    per_joint=[dict(
+        index=i,joint=jlist[i],
+        lower_rad=float(lim[i,0]),upper_rad=float(lim[i,1]),span_rad=float(span[i]),
+        soft_limit_margin_rad=float(soft_margin[i]),
+        shadow_strict_rad=float(HUMANUP_M1_STAGE1_JOINT_STRICT_RAD),
+        hard_abort_rad=float(abort_vec[i]),
+        hard_abort_deg=float(np.degrees(abort_vec[i])),
+        hard_abort_span_pct=float(100.*abort_vec[i]/span[i])) for i in range(23)]
+    manifest=dict(
+        formula='min(0.020 rad, 0.015 * (upper - lower))',
+        scope='simulation-only Stage I learning mapping; NOT hardware certification or strict-safe waiver',
+        shadow_strict_rad=float(HUMANUP_M1_STAGE1_JOINT_STRICT_RAD),
+        max_cap_rad=float(HUMANUP_M1_STAGE1_JOINT_ABORT_MAX_RAD),
+        max_cap_deg=float(np.degrees(HUMANUP_M1_STAGE1_JOINT_ABORT_MAX_RAD)),
+        span_fraction=float(HUMANUP_M1_STAGE1_JOINT_ABORT_SPAN_FRAC),
+        archived_observed_compliant_range_rad=[0.000315,0.004851],
+        archived_solver_active_limit_evidence='R5 matched_action_contrast.npz efc_type==3 active efc_force=9.74 Nm on waist_pitch_joint at 0.000574 rad',
+        severe_root_sanity_hard_gate=dict(
+            root_speed_gt_mps=float(HUMANUP_M1_STAGE1_SEVERE_ROOT_SPEED),
+            root_z_lt_m=float(HUMANUP_M1_STAGE1_SEVERE_ROOT_Z_LO),
+            root_z_gt_m=float(HUMANUP_M1_STAGE1_SEVERE_ROOT_Z_HI),
+            note='separates divergent physics from source task boundary (2.5 m/s, [0, 1.2] m)'),
+        per_joint=per_joint)
+    return abort_vec.astype(np.float32),manifest
 
 
 def humanup_m1_p3_actuator_scale_vector(joints):
@@ -4494,12 +4559,22 @@ def humanup_m1_reset_indices(xp,lane_ids,standing_fraction,num_envs,fallen_draws
     return xp.where(lane_ids<xp.floor(num_envs*standing_fraction),4,fallen_draws)
 
 
-def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None):
+def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None):
     """MJX-native 23 motor, 50Hz task. No hidden pushes, reset or reference.
     Caller wraps with the pinned EpisodeWrapper(VmapWrapper) at 500 controls.
     State is a Playground State; finished lanes are not re-integrated.
     When body_group_ids (length model.nbody, values in 0..6) is provided, witness adds
     ground-only 7-group contact normal decomposition (ground_group_load) and com_z from subtree_com.
+    When stage1_env_mapping=True (isolated Stage I learning mapping ONLY; default False preserves
+    100% historical strict semantics):
+      (i) Task terminal (root_speed>2.5, root_z outside [0,1.2]) is evaluated ONCE at control
+          boundary (substep 20), while severe solver-sanity root bounds (>10 m/s, <-0.25 or >3.0 m)
+          and all hard physical/technical gates abort immediately at substep.
+      (ii) Finite joint residuals within joint_abort_vec continue through substeps and incur
+          existing source dof_pos_limits reward at control boundary; excess > joint_abort_vec
+          aborts immediately at substep.
+      (iii) Old strict per-substep joint (>0.00025 rad) & task predicates and true 1ms integrated
+          mechanical work sum(tau*qd*dt) are logged independently.
     """
     from mujoco_playground._src import mjx_env
     from ml_collections import config_dict
@@ -4514,6 +4589,16 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
         need(bg_np.shape==(model.nbody,) and int(bg_np.min())>=0 and int(bg_np.max())<len(HUMANUP_M1_GROUND_LOAD_GROUPS),
              'M1_BODY_GROUP_IDS_ABI')
         bg_ids=jp.asarray(bg_np,jp.int32)
+    j_abort=None
+    if stage1_env_mapping:
+        import numpy as _np
+        need(joint_abort_vec is not None,'M1_STAGE1_JOINT_ABORT_VEC_REQUIRED')
+        ja_np=_np.asarray(joint_abort_vec,dtype=_np.float32)
+        need(ja_np.shape==(23,) and bool(_np.isfinite(ja_np).all())
+             and bool(_np.all(ja_np>float(gates['joint_rad'])))
+             and bool(_np.all(ja_np<=HUMANUP_M1_STAGE1_JOINT_ABORT_MAX_RAD+1e-7)),
+             'M1_STAGE1_JOINT_ABORT_VEC_ABI')
+        j_abort=jp.asarray(ja_np,jp.float32)
     mm=mjx.put_model(model)
     lim=jp.asarray(receipt['limits'],jp.float32);source_lim=jp.asarray(receipt['source_reward_limits'],jp.float32)
     cap=jp.asarray(receipt['caps'],jp.float32);kp=jp.asarray(receipt['kp'],jp.float32);kd=jp.asarray(receipt['kd'],jp.float32)
@@ -4541,20 +4626,18 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
         mp=jp.all(jp.sort(geom,axis=1)[:,None,:]==guards[None,:,:],axis=2)&jp.all(geom>=0,axis=1)[:,None]
         guard_gap=jp.min(jp.where(mp,c.dist[:,None],jp.asarray(1.,c.dist.dtype)))
         q=d.qpos[7:];force=d.qfrc_actuator[6:]
-        joint=jp.max(jp.maximum(jp.maximum(lim[:,0]-q,q-lim[:,1]),0.))
+        joint_vec=jp.maximum(jp.maximum(lim[:,0]-q,q-lim[:,1]),0.)
+        joint=jp.max(joint_vec)
         excess=jp.max(jp.maximum(jp.abs(force)-cap,0.))
         command=jp.max(jp.maximum(jp.abs(d.ctrl)-cap,0.))
         valid=jp.all(jp.isfinite(d.qpos))&jp.all(jp.isfinite(d.qvel))&jp.all(jp.isfinite(force))&jp.all(
             jp.isfinite(gap))&jp.all(jp.isfinite(d.ctrl))&jp.all(jp.isfinite(z['body_net']))&~jp.any(z['unknown_active'])
         valid=valid&jp.all(jp.isfinite(c.dist))&jp.all(jp.isfinite(d.efc_force))
-        if r5:
-            # R5 classifies numeric/decoder errors as technical, never a teachable terminal.
+        if r5 or stage1_env_mapping:
+            # R5 / Stage I mapping classifies numeric/decoder errors as technical, never a teachable terminal.
             for x in (d.qacc,d.qfrc_bias,d.qfrc_passive,d.qfrc_constraint,d.qfrc_smooth,d.subtree_com):
                 valid=valid&jp.all(jp.isfinite(x))
         no_external=jp.all(d.qfrc_applied==0)&jp.all(d.xfrc_applied==0)
-        fault=(~valid)|(~no_external)|(jp.min(gap)<-gates['contact_penetration_m'])|(
-            guard_gap<gates['forbidden_gap_m'])|(joint>gates['joint_rad'])|(
-            excess>gates['force_nm'])|(command>gates['force_nm'])
         # Net world contact forces, not total scalar contact normals.
         ground_contact=jp.any(geom==floor,axis=1)&z['valid']
         other=jp.where(geom[:,0]==floor,geom[:,1],geom[:,0])
@@ -4565,10 +4648,24 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
         R=d.xmat[pelvis].reshape(3,3);twist=d.cvel[pelvis]
         # cvel world twist about root subtree COM. Translate to body origin.
         root_p=d.xpos[pelvis];root_v=twist[3:]+jp.cross(twist[:3],root_p-d.subtree_com[root_ids[pelvis]])
-        # Local substep stop preserves the earlier CPU physical envelope;
-        # the source's separate control-boundary terminal is still exposed.
         root_speed=jp.linalg.norm(root_v)
-        fault=fault|(~jp.isfinite(root_speed))|(root_speed>2.5)|(d.qpos[2]<0.)|(d.qpos[2]>1.2)
+        if stage1_env_mapping:
+            tech_fault=(~valid)|(~no_external)|(excess>gates['force_nm'])|(command>gates['force_nm'])|(~jp.isfinite(root_speed))
+            pen_fault=jp.min(gap)<-gates['contact_penetration_m']
+            guard_fault=guard_gap<gates['forbidden_gap_m']
+            severe_joint_fault=jp.any(joint_vec>j_abort)
+            severe_root_fault=((root_speed>HUMANUP_M1_STAGE1_SEVERE_ROOT_SPEED)
+                |(d.qpos[2]<HUMANUP_M1_STAGE1_SEVERE_ROOT_Z_LO)|(d.qpos[2]>HUMANUP_M1_STAGE1_SEVERE_ROOT_Z_HI))
+            fault=tech_fault|pen_fault|guard_fault|severe_joint_fault|severe_root_fault
+            shadow_joint_strict=joint>gates['joint_rad']
+            shadow_task_pred=(root_speed>2.5)|(d.qpos[2]<0.)|(d.qpos[2]>1.2)
+        else:
+            fault=(~valid)|(~no_external)|(jp.min(gap)<-gates['contact_penetration_m'])|(
+                guard_gap<gates['forbidden_gap_m'])|(joint>gates['joint_rad'])|(
+                excess>gates['force_nm'])|(command>gates['force_nm'])
+            # Local substep stop preserves the earlier CPU physical envelope;
+            # the source's separate control-boundary terminal is still exposed.
+            fault=fault|(~jp.isfinite(root_speed))|(root_speed>2.5)|(d.qpos[2]<0.)|(d.qpos[2]>1.2)
         fpos=d.site_xpos[foot_sites];frot=d.site_xmat[foot_sites].reshape(2,3,3)
         ft=d.cvel[bodies]
         fvel=ft[:,3:]+jp.cross(ft[:,:3],fpos-d.subtree_com[root_ids[bodies]])
@@ -4585,6 +4682,11 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
             og=bg_ids[ob]
             res_w['ground_group_load']=jp.stack([jp.sum(jp.where(og==gi,normal,0.)) for gi in range(len(HUMANUP_M1_GROUND_LOAD_GROUPS))])
             res_w['com_z']=d.subtree_com[root_ids[pelvis],2]
+        if stage1_env_mapping:
+            res_w.update(
+                joint_exc_vec=joint_vec,tech_fault=tech_fault,pen_fault=pen_fault,guard_fault=guard_fault,
+                severe_joint_fault=severe_joint_fault,severe_root_fault=severe_root_fault,
+                shadow_joint_strict=shadow_joint_strict,shadow_task_pred=shadow_task_pred)
         return res_w
     def observation(d,action,hist,tick,w):
         return tr.humanup_m1_observation(jp,gyro=w['base_angular'],quaternion_wxyz=d.qpos[3:7],
@@ -4632,6 +4734,17 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                 m1_witness=w,m1_last_torque=jp.zeros(23,jp.float32),m1_target=default,m1_source_target=default,m1_target_clamp=action,
                 m1_raw_reward={k:zero for k in tr.HUMANUP_M1_WEIGHTS},
                 m1_weighted_reward={k:zero for k in tr.HUMANUP_M1_WEIGHTS})
+            if stage1_env_mapping:
+                z23=jp.zeros(23,jp.float32);f0=jp.asarray(False);i0=jp.asarray(0,jp.int32)
+                info.update(
+                    m1_work_signed=z23,m1_work_pos=z23,m1_work_abs=z23,
+                    m1_tech_fault=w['tech_fault'],m1_hard_joint_fault=w['severe_joint_fault'],
+                    m1_hard_pen_fault=w['pen_fault'],m1_hard_guard_fault=w['guard_fault'],
+                    m1_hard_chatter_fault=f0,m1_hard_severe_root_fault=w['severe_root_fault'],
+                    m1_shadow_first_substep=i0,m1_shadow_first_reason=i0,
+                    m1_shadow_first_joint=jp.asarray(-1,jp.int32),
+                    m1_shadow_joint_substeps=i0,m1_shadow_task_substeps=i0,
+                    m1_shadow_joint_max_vec=w['joint_exc_vec'])
             if diagnostic:
                 sample=diagnostic_sample(d,jp.asarray(False),jp.zeros(23,jp.float32),
                     w['fault'],info['m1_chatter_run'],tick)
@@ -4643,6 +4756,99 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                 prior=s.info;mapping=tr.humanup_m1_action(jp,action,qdefault,ids,lo,hi)
                 target=mapping['target'][:23]
                 action_finite=jp.all(jp.isfinite(action))&jp.all(jp.isfinite(target))
+                if stage1_env_mapping:
+                    dt_sim=jp.asarray(tr.HUMANUP_M1_PHYSICS_DT,jp.float32)
+                    def sub_s1(carry,_):
+                        (d,bad,count,tau,minimum,maximum,chatter,peak,
+                         w_sig,w_pos,w_abs,sh_sub,sh_rsn,sh_jnt,sh_jsubs,sh_tsubs,sh_jmax,
+                         h_tech,h_jnt,h_pen,h_grd,h_cht,h_sroot)=carry
+                        def advance(_):
+                            torque,_=tr.humanup_m1_pd_torque(jp,target,d.qpos[7:],d.qvel[6:],kp,kd,cap)
+                            nd=mjx.forward(mm,mjx.step(mm,d.replace(ctrl=torque)))
+                            w=measure(nd)
+                            low=jp.minimum(minimum,jp.stack([w['ground_gap'],w['guard_gap']]))
+                            high=jp.maximum(maximum,jp.stack([w['joint_excess'],w['force_excess'],w['command_excess']]))
+                            run=tr.humanup_m1_chatter_update(jp,tau,torque,d.qvel[6:],nd.qvel[6:],cap,chatter)
+                            top=jp.maximum(peak,jp.max(run))
+                            cht_now=top>=tr.HUMANUP_M1_CHATTER_EDGES
+                            hard_now=w['fault']|cht_now
+                            # True 1ms integrated mechanical work over actual substep
+                            p_sub=torque*nd.qvel[6:]
+                            w_sig2=w_sig+p_sub*dt_sim
+                            w_pos2=w_pos+jp.maximum(p_sub,0.)*dt_sim
+                            w_abs2=w_abs+jp.abs(p_sub)*dt_sim
+                            # Shadow old-strict tracking: 0=none, 1=joint_only, 2=task_only, 3=joint+task, 4=hard_abort
+                            js=w['shadow_joint_strict'];ts=w['shadow_task_pred']
+                            old_hit=hard_now|js|ts
+                            rsn_now=jp.where(hard_now,4,jp.where(js&ts,3,jp.where(ts,2,jp.where(js,1,0)))).astype(jp.int32)
+                            first_new=(sh_sub==0)&old_hit
+                            sub_idx=count+jp.asarray(1,jp.int32)
+                            sh_sub2=jp.where(first_new,sub_idx,sh_sub)
+                            sh_rsn2=jp.where(first_new,rsn_now,sh_rsn)
+                            j_arg=jp.argmax(w['joint_exc_vec']).astype(jp.int32)
+                            sh_jnt2=jp.where(first_new,jp.where(js|w['severe_joint_fault'],j_arg,jp.asarray(-1,jp.int32)),sh_jnt)
+                            return (nd,hard_now,sub_idx,torque,low,high,run,top,
+                                w_sig2,w_pos2,w_abs2,sh_sub2,sh_rsn2,sh_jnt2,
+                                sh_jsubs+js.astype(jp.int32),sh_tsubs+ts.astype(jp.int32),
+                                jp.maximum(sh_jmax,w['joint_exc_vec']),
+                                h_tech|w['tech_fault'],h_jnt|w['severe_joint_fault'],
+                                h_pen|w['pen_fault'],h_grd|w['guard_fault'],
+                                h_cht|cht_now,h_sroot|w['severe_root_fault'])
+                        nxt=jax.lax.cond(bad,lambda _:carry,advance,operand=None)
+                        if diagnostic:
+                            _,predicted=tr.humanup_m1_pd_torque(jp,target,d.qpos[7:],d.qvel[6:],kp,kd,cap)
+                            return nxt,diagnostic_sample(nxt[0],nxt[2]>count,predicted,nxt[1],nxt[6],nxt[7])
+                        return nxt,None
+                    dtype=s.data.qpos.dtype
+                    z23=jp.zeros(23,jp.float32);i0=jp.asarray(0,jp.int32);f0=jp.asarray(False)
+                    init_s1=(s.data,~action_finite|prior['m1_physical_fault'],i0,
+                        prior['m1_last_torque'],jp.full((2,),1.,dtype),jp.zeros((3,),dtype),
+                        prior['m1_chatter_run'],i0,
+                        z23,z23,z23,i0,i0,jp.asarray(-1,jp.int32),i0,i0,z23,
+                        ~action_finite|prior['m1_physical_fault'],f0,f0,f0,f0,f0)
+                    (d,bad,substeps,tau,minimum,maximum,chatter,peak,
+                     w_sig,w_pos,w_abs,sh_sub,sh_rsn,sh_jnt,sh_jsubs,sh_tsubs,sh_jmax,
+                     h_tech,h_jnt,h_pen,h_grd,h_cht,h_sroot),diagnostics=jax.lax.scan(
+                        sub_s1,init_s1,None,length=tr.HUMANUP_M1_DECIMATION)
+                    w=measure(d);w={**w,'ground_gap':jp.minimum(w['ground_gap'],minimum[0]),
+                        'guard_gap':jp.minimum(w['guard_gap'],minimum[1]),
+                        'joint_excess':jp.maximum(w['joint_excess'],maximum[0]),
+                        'force_excess':jp.maximum(w['force_excess'],maximum[1]),
+                        'command_excess':jp.maximum(w['command_excess'],maximum[2]),
+                        'joint_exc_vec':jp.maximum(w['joint_exc_vec'],sh_jmax)}
+                    tick=prior['m1_tick']+1
+                    # Hard physical/technical abort only; source task boundary checked ONCE at step 20!
+                    hard_phys=bad|w['fault']|(substeps!=tr.HUMANUP_M1_DECIMATION)
+                    term=tr.humanup_m1_terminal(jp,root_height=d.qpos[2],root_linear=w['root_linear'],
+                        tick=tick,physical_fault=hard_phys)
+                    reward,raw,weighted=tr.humanup_m1_reward(jp,q=d.qpos[7:],qd=d.qvel[6:],
+                        last_qd=prior['m1_last_qd'],tau=tau,limits=source_lim,torque_limits=cap,default=default,
+                        action=mapping['clipped'],last_action=prior['m1_clipped'],base_z=d.qpos[2],
+                        last_base_z=prior['m1_last_height'],head_z=w['head'][1],gravity=w['gravity'],
+                        base_linear=w['base_linear'],base_angular=w['base_angular'],feet_xyz=w['feet_xyz'],
+                        feet_gravity=w['feet_gravity'],feet_velocity=w['feet_velocity'],feet_force=w['foot_force'],
+                        last_feet_force=prior['m1_last_force'],regularization=prior['m1_regularization'],fatal=term['fatal'])
+                    obs,hist=observation(d,action,prior['m1_history'],tick,w)
+                    obs_rew_bad=~jp.isfinite(reward)|~jp.all(jp.isfinite(obs))
+                    hard_phys=term['physical_fault']|obs_rew_bad
+                    h_tech=h_tech|w['tech_fault']|obs_rew_bad
+                    info={**prior,'m1_tick':tick,'m1_history':hist,'m1_raw':action,'m1_clipped':mapping['clipped'],
+                        'm1_last_qd':d.qvel[6:],'m1_last_force':w['foot_force'],'m1_last_height':d.qpos[2],
+                        'm1_substeps':substeps,'m1_chatter_run':chatter,'m1_chatter_peak':peak,
+                        'm1_physical_fault':hard_phys,'m1_source_fault':term['source_fault']&~hard_phys,
+                        'm1_timeout':term['timeout']&~hard_phys,'m1_witness':w,'m1_last_torque':tau,
+                        'm1_target':target,'m1_source_target':mapping['source_target'][:23],
+                        'm1_target_clamp':mapping['clamp_excess'][:23],
+                        'm1_raw_reward':raw,'m1_weighted_reward':weighted,
+                        'm1_work_signed':w_sig,'m1_work_pos':w_pos,'m1_work_abs':w_abs,
+                        'm1_tech_fault':h_tech,'m1_hard_joint_fault':h_jnt|w['severe_joint_fault'],
+                        'm1_hard_pen_fault':h_pen|w['pen_fault'],'m1_hard_guard_fault':h_grd|w['guard_fault'],
+                        'm1_hard_chatter_fault':h_cht,'m1_hard_severe_root_fault':h_sroot|w['severe_root_fault'],
+                        'm1_shadow_first_substep':sh_sub,'m1_shadow_first_reason':sh_rsn,
+                        'm1_shadow_first_joint':sh_jnt,'m1_shadow_joint_substeps':sh_jsubs,
+                        'm1_shadow_task_substeps':sh_tsubs,'m1_shadow_joint_max_vec':w['joint_exc_vec']}
+                    if diagnostic:info['m1_diagnostic']=diagnostics
+                    return s.replace(data=d,obs=obs,reward=reward,done=(term['fatal']|hard_phys).astype(jp.float32),info=info)
                 def sub(carry,_):
                     d,bad,count,tau,minimum,maximum,chatter,peak=carry
                     def advance(_):
@@ -6124,6 +6330,753 @@ def humanup_m1_p3_paired_actuator_probe(jax,jp,task,fallen_tpl,standing_tpl,anch
         pair_records=pair_records,
         matched_traces=trace_arrays,
         matched_traces_index=trace_index)
+
+
+def humanup_m1_stage1_env_map_probe(jax,jp,task,fallen_tpl,standing_tpl,limits,gates,
+        params,norm_mean,norm_var,joint_abort_vec,*,
+        n_fallen=HUMANUP_M1_STAGE1_ENV_MAP_FALLEN,n_standing=HUMANUP_M1_STAGE1_ENV_MAP_STANDING,
+        horizon=HUMANUP_M1_STAGE1_ENV_MAP_HORIZON,chunk_len=HUMANUP_M1_STAGE1_ENV_MAP_CHUNK,
+        seed=HUMANUP_M1_STAGE1_ENV_MAP_ROLLOUT_SEED,joints=None,
+        micro_root_delta=HUMANUP_M1_P3_ACT_MICRO_ROOT_DELTA,
+        micro_head_delta=HUMANUP_M1_P3_ACT_MICRO_HEAD_DELTA,
+        dwell_controls=HUMANUP_M1_P3_ACT_DWELL_CONTROLS):
+    """Candidate B ONLY integrated Stage I environment-mapping check (8,192 lanes = 6,554 fallen +
+    1,638 standing; 2x32=64 continuous controls; ZERO Candidate A lanes; ZERO optimizer/normalizer
+    updates). Fresh source-compatible direct Gaussian policy a_raw = mu_theta(obs) + std*eps
+    (std=1.0, NO anchor/conditioning/CP4 prior/residual/per-actuator scaling).
+    Tracks separated source-learning vs legacy-strict E/M witnesses, recovered post-old-trigger
+    opportunities (joint-only vs timing-only), true 1ms integrated mechanical work, 7-group
+    ground-only contact load partition conservation, and complete max-violation + fault witnesses.
+    """
+    import numpy as np
+    if horizon<=0 or chunk_len<=0 or horizon%chunk_len!=0:raise ValueError('M1_S1_MAP_HORIZON_CHUNK')
+    if n_fallen<1 or n_standing<0:raise ValueError('M1_S1_MAP_LANE_COUNTS')
+    n_chunks=horizon//chunk_len
+    n_lanes=n_fallen+n_standing
+    j_abort_np=np.asarray(joint_abort_vec,dtype=np.float32)
+    if j_abort_np.shape!=(23,) or not np.isfinite(j_abort_np).all():raise ValueError('M1_S1_MAP_J_ABORT')
+
+    fw0=fallen_tpl.info['m1_witness'];sw0=standing_tpl.info['m1_witness']
+    if 'ground_group_load' not in fw0 or 'com_z' not in fw0:raise ValueError('M1_S1_MAP_WITNESS_FIELDS')
+    reset_fallen_root_z=float(np.asarray(fw0['root_height']))
+    reset_fallen_head_z=float(np.asarray(fw0['head'])[1])
+    reset_fallen_com_z=float(np.asarray(fw0['com_z']))
+    reset_standing_root_z=float(np.asarray(sw0['root_height']))
+    reset_standing_head_z=float(np.asarray(sw0['head'])[1])
+    reset_standing_com_z=float(np.asarray(sw0['com_z']))
+    m_root_thr=float(reset_fallen_root_z+micro_root_delta)
+    m_head_thr=float(reset_fallen_head_z+micro_head_delta)
+    m_root_thr_j=jp.asarray(m_root_thr,jp.float32)
+    m_head_thr_j=jp.asarray(m_head_thr,jp.float32)
+
+    nm=jp.asarray(norm_mean,jp.float32);nv=jp.asarray(norm_var,jp.float32)
+    reg_vec=jp.ones((n_lanes,),jp.float32)
+    force_cap=jp.asarray(gates['force_nm'],jp.float32)
+    strict_joint_cap=jp.asarray(gates['joint_rad'],jp.float32)
+    has_cap_vec='cap_vec' in gates
+    cap_vec=jp.asarray(gates['cap_vec'],jp.float32) if has_cap_vec else None
+
+    # Export actual fresh deterministic actor mean on fallen & standing reset templates (never assume 0).
+    obs_tpl2=jp.stack([fallen_tpl.obs,standing_tpl.obs],axis=0)
+    obs_tpl2_n=tr.humanup_m1_normalize(jp,obs_tpl2,nm,nv)
+    mu_tpl2,_,_,_=humanup_m1_rma_apply_flag(jax,jp,params,obs_tpl2_n,jp.asarray(False))
+    mu_tpl2_np=np.asarray(mu_tpl2,dtype=np.float32)
+    std_init_np=np.asarray(params['std'],dtype=np.float32)
+    init_policy_witness=dict(
+        fallen_det_mu_min=float(mu_tpl2_np[0].min()),fallen_det_mu_max=float(mu_tpl2_np[0].max()),
+        fallen_det_mu_l2=float(np.linalg.norm(mu_tpl2_np[0])),
+        fallen_det_mu_vec=[float(x) for x in mu_tpl2_np[0]],
+        standing_det_mu_min=float(mu_tpl2_np[1].min()),standing_det_mu_max=float(mu_tpl2_np[1].max()),
+        standing_det_mu_l2=float(np.linalg.norm(mu_tpl2_np[1])),
+        standing_det_mu_vec=[float(x) for x in mu_tpl2_np[1]],
+        std_min=float(std_init_np.min()),std_max=float(std_init_np.max()),
+        std_vec=[float(x) for x in std_init_np],
+        direct_gaussian_no_anchor=True,no_cp4_prior=True,no_conditioning=True,no_hidden_lane_id=True)
+
+    is_stand_np=np.arange(n_lanes)>=n_fallen
+    is_stand=jp.asarray(is_stand_np)
+    init_env=jax.tree_util.tree_map(
+        lambda f,s:jp.where(is_stand.reshape((n_lanes,)+(1,)*f.ndim),
+            jp.broadcast_to(s[None],(n_lanes,)+s.shape),
+            jp.broadcast_to(f[None],(n_lanes,)+f.shape)),fallen_tpl,standing_tpl)
+    init_env=init_env.replace(info={**init_env.info,'m1_index':jp.where(is_stand,4,0).astype(jp.int32),
+        'm1_regularization':reg_vec})
+    # Verify exact B-only stratum reset integrity before dispatching any physics.
+    idx0=np.asarray(init_env.info['m1_index'])
+    f_ok=bool(np.all(idx0[:n_fallen]==0))
+    s_ok=bool(np.all(idx0[n_fallen:]==4)) if n_standing>0 else True
+    reset_abi_ok=bool(f_ok and s_ok and int(idx0.size)==n_lanes)
+    del idx0
+
+    strata_masks=(('fallen',~is_stand),('standing',is_stand))
+
+    def run_chunk(carry_in,eps_chunk):
+        def step_fn(carry,eps_t):
+            (env_s,ep_ticks,bilat_run,ep1_done,
+             ep1_e_src_run,ep1_m_src_run,ep1_e_leg_run,ep1_m_leg_run,
+             ep1_leg_comp,ep1_sh_seen,ep1_sh_post_run)=carry
+            obs_n=tr.humanup_m1_normalize(jp,env_s.obs,nm,nv)
+            # Fresh source-compatible direct Gaussian policy (privileged actor, std=1.0, NO anchor/prior).
+            mu_theta,_,_,_=humanup_m1_rma_apply_flag(jax,jp,params,obs_n,jp.asarray(False))
+            z_std=jp.broadcast_to(params['std'],mu_theta.shape)
+            a_raw=mu_theta+z_std*eps_t
+            env_in=env_s.replace(info={**env_s.info,'m1_regularization':reg_vec})
+            delivered=task.step(env_in,a_raw)
+            w=delivered.info['m1_witness']
+            substeps=delivered.info['m1_substeps']
+            done_b=delivered.done!=0
+            timeout_b=delivered.info['truncation']!=0
+            hard_phys_b=delivered.info['m1_physical_fault']
+            src_b=delivered.info['m1_source_fault']
+            fatal_b=hard_phys_b|src_b
+            tech_step_b=delivered.info['m1_tech_fault']
+            h_jnt_b=delivered.info['m1_hard_joint_fault']
+            h_pen_b=delivered.info['m1_hard_pen_fault']
+            h_grd_b=delivered.info['m1_hard_guard_fault']
+            h_cht_b=delivered.info['m1_hard_chatter_fault']
+            h_sroot_b=delivered.info['m1_hard_severe_root_fault']
+            hard_any_cause=tech_step_b|h_jnt_b|h_pen_b|h_grd_b|h_cht_b|h_sroot_b
+            next_ticks=ep_ticks+jp.asarray(1,jp.int32)
+
+            # Ground-only 7-group contact load partition conservation check
+            gload=w['ground_group_load'];com_z=w['com_z']
+            gsum=jp.sum(gload,axis=-1)
+            part_abs=jp.abs(gsum-w['ground_load'])
+            part_rel=part_abs/jp.maximum(w['ground_load'],jp.asarray(1.,jp.float32))
+            foot_abs=jp.abs(gload[:,0]-jp.sum(w['foot_load'],axis=-1))
+            other_abs=jp.abs(jp.sum(gload[:,1:],axis=-1)-w['other_load'])
+            part_ok=(jp.all((part_abs<=1e-3)|(part_rel<=1e-5))&
+                     jp.all(foot_abs<=1e-3)&jp.all(other_abs<=1e-3))
+
+            raw_dpl=delivered.info['m1_raw_reward']['dof_pos_limits']
+            w_dpl=delivered.info['m1_weighted_reward']['dof_pos_limits']
+            work_s=delivered.info['m1_work_signed']
+            work_p=delivered.info['m1_work_pos']
+            work_a=delivered.info['m1_work_abs']
+            finite=(jp.all(jp.isfinite(delivered.obs))&jp.all(jp.isfinite(delivered.reward))&
+                jp.all(jp.isfinite(delivered.data.qpos))&jp.all(jp.isfinite(delivered.data.qvel))&
+                jp.all(jp.isfinite(mu_theta))&jp.all(jp.isfinite(a_raw))&
+                jp.all(jp.isfinite(gload))&jp.all(jp.isfinite(com_z))&
+                jp.all(jp.isfinite(work_s))&jp.all(jp.isfinite(raw_dpl))&jp.all(jp.isfinite(w_dpl)))
+            clock_ok=(jp.all(delivered.info['steps']==next_ticks)&
+                jp.all(delivered.info['m1_tick']==next_ticks)&
+                jp.all(timeout_b==((next_ticks==HUMANUP_M1_TIMEOUT)&~fatal_b)))
+            accounting_ok=(jp.all((substeps>=1)&(substeps<=20))&
+                ~jp.any((substeps<20)&~hard_phys_b)&
+                ~jp.any(hard_phys_b&~hard_any_cause)&
+                ~jp.any(hard_any_cause&~hard_phys_b)&
+                ~jp.any(src_b&hard_phys_b)&
+                ~jp.any(src_b&(substeps!=20))&
+                ~jp.any(fatal_b&~done_b)&~jp.any(fatal_b&timeout_b))
+            technical=(~finite|~clock_ok|~part_ok|~accounting_ok|
+                jp.any(tech_step_b)|~jp.all(w['valid'])|jp.any(w['unknown']>0)|
+                ~jp.all(w['no_external'])|jp.any(w['force_excess']>force_cap)|
+                jp.any(w['command_excess']>force_cap))
+
+            # Lane-local reset on genuine done only; zero blanket reset at chunk boundary.
+            next_env=humanup_m1_merge_two_templates(jax,jp,fallen_tpl,standing_tpl,delivered,done_b,is_stand)
+            next_env=next_env.replace(info={**next_env.info,'m1_index':jp.where(is_stand,4,0).astype(jp.int32),
+                'm1_regularization':reg_vec})
+            bw=w['bw']
+            l_f=w['foot_load'][:,0]>=.10*bw;r_f=w['foot_load'][:,1]>=.10*bw;oc=w['other_load']>.01*bw
+            nf_all=~fatal_b
+            bilat=nf_all&l_f&r_f&~oc;sfoot=nf_all&(l_f^r_f)&~oc;any_f=nf_all&(l_f|r_f)
+            bilat_cur=jp.where(bilat,bilat_run+jp.asarray(1,jp.int32),jp.asarray(0,jp.int32))
+            bilat_nxt=jp.where(done_b,jp.asarray(0,jp.int32),bilat_cur)
+            ep_nxt=jp.where(done_b,jp.asarray(0,jp.int32),next_ticks)
+
+            # Separated source-learning vs legacy-strict ep1 tracking
+            rz=w['root_height'];hz=w['head'][:,1];up_v=w['up']
+            sh_sub=delivered.info['m1_shadow_first_substep']
+            sh_rsn=delivered.info['m1_shadow_first_reason']
+            sh_jnt=delivered.info['m1_shadow_first_joint']
+            sh_jsubs=delivered.info['m1_shadow_joint_substeps']
+            sh_tsubs=delivered.info['m1_shadow_task_substeps']
+            sh_jmax_v=delivered.info['m1_shadow_joint_max_vec']
+            sh_hit_now=(sh_sub>0)|fatal_b
+            in_ep1=~ep1_done
+            ep1_nf=in_ep1&nf_all
+            ep1_leg_comp_cur=ep1_leg_comp|(in_ep1&sh_hit_now)
+            ep1_leg_nf=ep1_nf&(~ep1_leg_comp_cur)
+
+            # E & M simultaneous dwell under source-learning vs legacy-strict
+            e_cond=(rz>=HUMANUP_M1_P2_EARLY_ROOT_Z)&(hz>=HUMANUP_M1_P2_EARLY_HEAD_Z)
+            m_cond=(rz>=m_root_thr_j)&(hz>=m_head_thr_j)
+            e_src_hit=ep1_nf&e_cond;m_src_hit=ep1_nf&m_cond
+            e_leg_hit=ep1_leg_nf&e_cond;m_leg_hit=ep1_leg_nf&m_cond
+            ep1_e_src_cur=jp.where(e_src_hit,ep1_e_src_run+jp.asarray(1,jp.int32),jp.asarray(0,jp.int32))
+            ep1_m_src_cur=jp.where(m_src_hit,ep1_m_src_run+jp.asarray(1,jp.int32),jp.asarray(0,jp.int32))
+            ep1_e_leg_cur=jp.where(e_leg_hit,ep1_e_leg_run+jp.asarray(1,jp.int32),jp.asarray(0,jp.int32))
+            ep1_m_leg_cur=jp.where(m_leg_hit,ep1_m_leg_run+jp.asarray(1,jp.int32),jp.asarray(0,jp.int32))
+
+            # Post-old-trigger continuation counter (ep1 only):
+            # When trigger occurs on control t and lane survives control t (ep1_nf), ep1_sh_seen becomes True;
+            # subsequent valid nonterminal controls t+1, t+2, ... increment ep1_sh_post_run.
+            ep1_sh_post_cur=jp.where(ep1_nf&ep1_sh_seen,ep1_sh_post_run+jp.asarray(1,jp.int32),
+                jp.where(ep1_nf,ep1_sh_post_run,jp.asarray(0,jp.int32)))
+            ep1_sh_seen_nxt=ep1_sh_seen|(ep1_nf&(sh_sub>0))
+            ep1_done_nxt=ep1_done|done_b
+            ep1_e_src_nxt=jp.where(done_b,jp.asarray(0,jp.int32),ep1_e_src_cur)
+            ep1_m_src_nxt=jp.where(done_b,jp.asarray(0,jp.int32),ep1_m_src_cur)
+            ep1_e_leg_nxt=jp.where(done_b,jp.asarray(0,jp.int32),ep1_e_leg_cur)
+            ep1_m_leg_nxt=jp.where(done_b,jp.asarray(0,jp.int32),ep1_m_leg_cur)
+
+            q_j=delivered.data.qpos[:,7:];qd_j=delivered.data.qvel[:,6:]
+            req_t=delivered.info['m1_source_target'];exec_t=delivered.info['m1_target']
+            tclamp=delivered.info['m1_target_clamp']
+            tclamp_hit=(tclamp>0.).astype(jp.float32);tclamp_any=jp.any(tclamp>0.,axis=-1)
+            tau=delivered.info['m1_last_torque']
+            tau_sat_j=((jp.abs(tau)>=.99*cap_vec).astype(jp.float32)
+                if has_cap_vec else jp.zeros((n_lanes,23),jp.float32))
+            tau_sat_lane=jp.mean(tau_sat_j,axis=-1)
+            a_clipped=delivered.info['m1_clipped']
+            raw_clip_lane=jp.mean((jp.abs(a_raw)>=10.).astype(jp.float32),axis=-1)
+            strict_j_hit=(sh_jmax_v>strict_joint_cap).astype(jp.float32)
+            hard_j_hit=(sh_jmax_v>jp.asarray(j_abort_np)[None,:]).astype(jp.float32)
+            completed_20=(substeps==20)
+            partial_lt20=(substeps<20)
+            sh_transient_task=(sh_tsubs>0)&(~src_b)&(~hard_phys_b)
+
+            def stratum_agg(cm):
+                cnt=jp.sum(cm.astype(jp.float32))
+                nf=cm&nf_all;nf_c=jp.sum(nf.astype(jp.float32))
+                dd=cm&done_b;ep2=cm&ep1_done
+                c2=cm[:,None];nf2=nf[:,None]
+                return dict(
+                    count=cnt,substeps=jp.sum(jp.where(cm,substeps,0)),
+                    completed_controls=jp.sum((cm&completed_20).astype(jp.float32)),
+                    partial_controls=jp.sum((cm&partial_lt20).astype(jp.float32)),
+                    valid_nf=nf_c,done=jp.sum(dd.astype(jp.float32)),
+                    fatal=jp.sum((cm&fatal_b).astype(jp.float32)),
+                    source_boundary_terminal=jp.sum((cm&src_b).astype(jp.float32)),
+                    hard_phys_abort=jp.sum((cm&hard_phys_b).astype(jp.float32)),
+                    hard_joint_abort=jp.sum((cm&h_jnt_b).astype(jp.float32)),
+                    hard_pen_abort=jp.sum((cm&h_pen_b).astype(jp.float32)),
+                    hard_guard_abort=jp.sum((cm&h_grd_b).astype(jp.float32)),
+                    hard_chatter_abort=jp.sum((cm&h_cht_b).astype(jp.float32)),
+                    hard_severe_root_abort=jp.sum((cm&h_sroot_b).astype(jp.float32)),
+                    timeout=jp.sum((cm&timeout_b).astype(jp.float32)),
+                    ep1_count=jp.sum((cm&in_ep1).astype(jp.float32)),
+                    ep1_nf=jp.sum((cm&ep1_nf).astype(jp.float32)),
+                    ep1_fatal=jp.sum((cm&in_ep1&fatal_b).astype(jp.float32)),
+                    ep2_count=jp.sum(ep2.astype(jp.float32)),
+                    ep2_nf=jp.sum((ep2&nf_all).astype(jp.float32)),
+                    ep2_fatal=jp.sum((ep2&fatal_b).astype(jp.float32)),
+                    shadow_any_ctrl=jp.sum((cm&(sh_sub>0)).astype(jp.float32)),
+                    shadow_joint_only_ctrl=jp.sum((cm&(sh_rsn==1)).astype(jp.float32)),
+                    shadow_task_only_ctrl=jp.sum((cm&(sh_rsn==2)).astype(jp.float32)),
+                    shadow_joint_and_task_ctrl=jp.sum((cm&(sh_rsn==3)).astype(jp.float32)),
+                    shadow_hard_first_ctrl=jp.sum((cm&(sh_rsn==4)).astype(jp.float32)),
+                    shadow_transient_task_ctrl=jp.sum((cm&sh_transient_task).astype(jp.float32)),
+                    shadow_joint_substeps_sum=jp.sum(jp.where(cm,sh_jsubs,0)),
+                    shadow_task_substeps_sum=jp.sum(jp.where(cm,sh_tsubs,0)),
+                    done_len_sum=jp.sum(jp.where(dd,next_ticks.astype(jp.float32),0.)),
+                    rew_nonterm_sum=jp.sum(jp.where(cm&~done_b,delivered.reward,0.)),
+                    rew_term_sum=jp.sum(jp.where(dd,delivered.reward,0.)),
+                    dof_pos_raw_sum=jp.sum(jp.where(cm,raw_dpl,0.)),
+                    dof_pos_raw_max=jp.max(jp.where(cm,raw_dpl,0.)),
+                    dof_pos_weighted_sum=jp.sum(jp.where(cm,w_dpl,0.)),
+                    dof_pos_active_ctrl=jp.sum((cm&(raw_dpl>0.)).astype(jp.float32)),
+                    nf_rz_sum=jp.sum(jp.where(nf,rz,0.)),nf_rz_max=jp.max(jp.where(nf,rz,-1e9)),
+                    nf_hz_sum=jp.sum(jp.where(nf,hz,0.)),nf_hz_max=jp.max(jp.where(nf,hz,-1e9)),
+                    nf_comz_sum=jp.sum(jp.where(nf,com_z,0.)),nf_comz_max=jp.max(jp.where(nf,com_z,-1e9)),
+                    nf_up_sum=jp.sum(jp.where(nf,up_v,0.)),nf_up_max=jp.max(jp.where(nf,up_v,-1e9)),
+                    nf_rspeed_max=jp.max(jp.where(nf,w['root_speed'],0.)),
+                    nf_early_src_ctrl=jp.sum((cm&nf_all&e_cond).astype(jp.float32)),
+                    nf_micro_src_ctrl=jp.sum((cm&nf_all&m_cond).astype(jp.float32)),
+                    nf_motion_ms_ctrl=jp.sum((cm&nf_all&(rz>=.15)&(hz>=.25)).astype(jp.float32)),
+                    nf_bilat_sum=jp.sum((cm&bilat).astype(jp.float32)),
+                    nf_sfoot_sum=jp.sum((cm&sfoot).astype(jp.float32)),
+                    nf_any_foot_sum=jp.sum((cm&any_f).astype(jp.float32)),
+                    nf_other_c_sum=jp.sum((nf&oc).astype(jp.float32)),
+                    max_bilat_dwell=jp.max(jp.where(cm,bilat_cur,0)),
+                    raw_clip_sum=jp.sum(jp.where(cm,raw_clip_lane,0.)),
+                    tclamp_any_sum=jp.sum((cm&tclamp_any).astype(jp.float32)),
+                    tau_sat_sum=jp.sum(jp.where(cm,tau_sat_lane,0.)),
+                    ground_gap_min=jp.min(jp.where(cm,w['ground_gap'],1e9)),
+                    guard_gap_min=jp.min(jp.where(cm,w['guard_gap'],1e9)),
+                    joint_excess_max=jp.max(jp.where(cm,w['joint_excess'],0.)),
+                    # Per-joint 23D passive summaries + true 1ms integrated mechanical work
+                    a_raw_abs_sum=jp.sum(jp.where(c2,jp.abs(a_raw),0.),axis=0),
+                    a_clip_abs_sum=jp.sum(jp.where(c2,jp.abs(a_clipped),0.),axis=0),
+                    req_t_sum=jp.sum(jp.where(c2,req_t,0.),axis=0),
+                    exec_t_sum=jp.sum(jp.where(c2,exec_t,0.),axis=0),
+                    tclamp_hits=jp.sum(jp.where(c2,tclamp_hit,0.),axis=0),
+                    tclamp_max=jp.max(jp.where(c2,tclamp,0.),axis=0),
+                    q_min=jp.min(jp.where(c2,q_j,1e9),axis=0),
+                    q_max=jp.max(jp.where(c2,q_j,-1e9),axis=0),
+                    qd_abs_mean_sum=jp.sum(jp.where(c2,jp.abs(qd_j),0.),axis=0),
+                    qd_abs_max=jp.max(jp.where(c2,jp.abs(qd_j),0.),axis=0),
+                    tau_abs_sum=jp.sum(jp.where(c2,jp.abs(tau),0.),axis=0),
+                    tau_abs_max=jp.max(jp.where(c2,jp.abs(tau),0.),axis=0),
+                    tau_sat_j_sum=jp.sum(jp.where(c2,tau_sat_j,0.),axis=0),
+                    j_exc_max=jp.max(jp.where(c2,sh_jmax_v,0.),axis=0),
+                    strict_j_hits=jp.sum(jp.where(c2,strict_j_hit,0.),axis=0),
+                    hard_j_hits=jp.sum(jp.where(c2,hard_j_hit,0.),axis=0),
+                    work_signed_sum=jp.sum(jp.where(c2,work_s,0.),axis=0),
+                    work_pos_sum=jp.sum(jp.where(c2,work_p,0.),axis=0),
+                    work_abs_sum=jp.sum(jp.where(c2,work_a,0.),axis=0),
+                    work_abs_max=jp.max(jp.where(c2,work_a,0.),axis=0),
+                    # 7-group ground-only contact load
+                    nf_foot_load_sum=jp.sum(jp.where(nf2,w['foot_load'],0.),axis=0),
+                    nf_other_load_sum=jp.sum(jp.where(nf,w['other_load'],0.)),
+                    nf_ground_load_sum=jp.sum(jp.where(nf,w['ground_load'],0.)),
+                    nf_gload_sum=jp.sum(jp.where(nf2,gload,0.),axis=0),
+                    nf_gload_max=jp.max(jp.where(nf2,gload,0.),axis=0),
+                    nf_gload_active_sum=jp.sum(jp.where(nf2,(gload>.01*bw[:,None]).astype(jp.float32),0.),axis=0))
+
+            strata={sname:stratum_agg(sm) for sname,sm in strata_masks}
+            diag=dict(technical=technical,part_ok=part_ok,clock_ok=clock_ok,
+                finite=finite,accounting_ok=accounting_ok,
+                part_max_abs_err=jp.max(part_abs),part_max_rel_err=jp.max(part_rel),
+                foot_max_abs_err=jp.max(foot_abs),other_max_abs_err=jp.max(other_abs),
+                strata=strata)
+            lane_t=dict(
+                qpos=delivered.data.qpos,qvel=delivered.data.qvel,
+                a_raw=a_raw,req_target=req_t,exec_target=exec_t,torque=tau,
+                work_signed=work_s,ground_group_load=gload,
+                foot_load=w['foot_load'],other_load=w['other_load'],ground_load=w['ground_load'],
+                rz=rz,hz=hz,com_z=com_z,up=up_v,root_speed=w['root_speed'],
+                ground_gap=w['ground_gap'],guard_gap=w['guard_gap'],joint_excess=w['joint_excess'],
+                dof_pos_raw=raw_dpl,dof_pos_w=w_dpl,reward=delivered.reward,
+                in_ep1=in_ep1,done=done_b,fatal=fatal_b,source_fault=src_b,hard_phys=hard_phys_b,
+                hard_joint=h_jnt_b,hard_pen=h_pen_b,hard_guard=h_grd_b,hard_chatter=h_cht_b,
+                hard_sroot=h_sroot_b,timeout=timeout_b,bilat=bilat,single_foot=sfoot,
+                e_src_hit=e_src_hit,m_src_hit=m_src_hit,e_leg_hit=e_leg_hit,m_leg_hit=m_leg_hit,
+                sh_sub=sh_sub.astype(jp.int8),sh_rsn=sh_rsn.astype(jp.int8),sh_jnt=sh_jnt.astype(jp.int8),
+                sh_jsubs=sh_jsubs.astype(jp.int8),sh_tsubs=sh_tsubs.astype(jp.int8),
+                ep1_e_src_cur=ep1_e_src_cur.astype(jp.int16),ep1_m_src_cur=ep1_m_src_cur.astype(jp.int16),
+                ep1_e_leg_cur=ep1_e_leg_cur.astype(jp.int16),ep1_m_leg_cur=ep1_m_leg_cur.astype(jp.int16),
+                ep1_sh_post_cur=ep1_sh_post_cur.astype(jp.int16),
+                bilat_cur=bilat_cur.astype(jp.int16),ep_tick=next_ticks.astype(jp.int16),
+                substeps=substeps.astype(jp.int16))
+            nxt=(next_env,ep_nxt,bilat_nxt,ep1_done_nxt,
+                 ep1_e_src_nxt,ep1_m_src_nxt,ep1_e_leg_nxt,ep1_m_leg_nxt,
+                 ep1_leg_comp_cur,ep1_sh_seen_nxt,ep1_sh_post_cur)
+            return nxt,(diag,lane_t)
+        return jax.lax.scan(step_fn,carry_in,eps_chunk)
+
+    run_chunk_jit=jax.jit(run_chunk)
+    chunk_keys=jax.random.split(jax.random.PRNGKey(seed),n_chunks)
+    z_i=jp.zeros((n_lanes,),jp.int32);z_b=jp.zeros((n_lanes,),jp.bool_)
+    carry=(init_env,z_i,z_i,z_b,z_i,z_i,z_i,z_i,z_b,z_b,z_i)
+    diag_chunks=[];lane_chunks=[]
+    for ci in range(n_chunks):
+        eps_chunk=jax.random.normal(chunk_keys[ci],(chunk_len,n_lanes,23),dtype=jp.float32)
+        carry,(d_out,l_out)=run_chunk_jit(carry,eps_chunk)
+        diag_chunks.append(jax.tree_util.tree_map(np.asarray,d_out))
+        lane_chunks.append(jax.tree_util.tree_map(np.asarray,l_out))
+        del d_out,l_out,eps_chunk
+
+    def cat_tree(chunks):
+        return jax.tree_util.tree_map(lambda *xs:np.concatenate(xs,axis=0),*chunks)
+    diag_all=cat_tree(diag_chunks);del diag_chunks
+    lane_all=cat_tree(lane_chunks);del lane_chunks
+
+    tech_any=bool(np.any(diag_all['technical']))
+    part_ok_all=bool(np.all(diag_all['part_ok']))
+    clock_ok_all=bool(np.all(diag_all['clock_ok']))
+    finite_all=bool(np.all(diag_all['finite']))
+    accounting_ok_all=bool(np.all(diag_all['accounting_ok']))
+    part_err=dict(
+        partition_conservation_ok=part_ok_all,
+        max_ground_partition_abs_err_n=float(np.max(diag_all['part_max_abs_err'])),
+        max_ground_partition_rel_err=float(np.max(diag_all['part_max_rel_err'])),
+        max_foot_group_abs_err_n=float(np.max(diag_all['foot_max_abs_err'])),
+        max_other_group_abs_err_n=float(np.max(diag_all['other_max_abs_err'])))
+
+    # Vectorized per-lane first-episode summary across ALL n_lanes (6,554 fallen + 1,638 standing)
+    in1=lane_all['in_ep1']
+    nf1=in1&(~lane_all['fatal'])
+    ep1_len=np.sum(in1,axis=0).astype(np.int16)
+    ep1_nf_len=np.sum(nf1,axis=0).astype(np.int16)
+    ep1_comp_len=np.sum(in1&(lane_all['substeps']==20),axis=0).astype(np.int16)
+    ep1_part_len=np.sum(in1&(lane_all['substeps']<20),axis=0).astype(np.int16)
+    ep1_substeps=np.sum(np.where(in1,lane_all['substeps'],0),axis=0).astype(np.int32)
+    ep1_fatal=np.any(in1&lane_all['fatal'],axis=0)
+    ep1_src_term=np.any(in1&lane_all['source_fault'],axis=0)
+    ep1_hard_phys=np.any(in1&lane_all['hard_phys'],axis=0)
+    ep1_hard_joint=np.any(in1&lane_all['hard_joint'],axis=0)
+    ep1_hard_pen=np.any(in1&lane_all['hard_pen'],axis=0)
+    ep1_hard_guard=np.any(in1&lane_all['hard_guard'],axis=0)
+    ep1_hard_chatter=np.any(in1&lane_all['hard_chatter'],axis=0)
+    ep1_hard_sroot=np.any(in1&lane_all['hard_sroot'],axis=0)
+    ep1_timeout=np.any(in1&lane_all['timeout'],axis=0)
+    # Final reason code per lane: 0=survived_horizon, 1=source_boundary, 2=hard_joint, 3=hard_pen, 4=hard_guard, 5=hard_chatter, 6=hard_sroot, 7=timeout
+    ep1_final_reason=np.zeros(n_lanes,dtype=np.int8)
+    ep1_final_reason=np.where(ep1_timeout,7,ep1_final_reason)
+    ep1_final_reason=np.where(ep1_src_term,1,ep1_final_reason)
+    ep1_final_reason=np.where(ep1_hard_sroot,6,ep1_final_reason)
+    ep1_final_reason=np.where(ep1_hard_chatter,5,ep1_final_reason)
+    ep1_final_reason=np.where(ep1_hard_guard,4,ep1_final_reason)
+    ep1_final_reason=np.where(ep1_hard_pen,3,ep1_final_reason)
+    ep1_final_reason=np.where(ep1_hard_joint,2,ep1_final_reason)
+
+    # First old-strict shadow trigger in ep1 per lane
+    sh_ep1_mask=in1&(lane_all['sh_sub']>0)
+    has_sh=np.any(sh_ep1_mask,axis=0)
+    first_sh_ctrl=np.where(has_sh,np.argmax(sh_ep1_mask,axis=0),-1).astype(np.int16)
+    lane_idx_all=np.arange(n_lanes)
+    clamped_t=np.maximum(first_sh_ctrl,0)
+    first_sh_sub=np.where(has_sh,lane_all['sh_sub'][clamped_t,lane_idx_all],0).astype(np.int8)
+    first_sh_rsn=np.where(has_sh,lane_all['sh_rsn'][clamped_t,lane_idx_all],0).astype(np.int8)
+    first_sh_jnt=np.where(has_sh,lane_all['sh_jnt'][clamped_t,lane_idx_all],-1).astype(np.int8)
+    # Did lane complete the trigger control nonterminally (20 substeps, not fatal)?
+    sh_comp_trig=has_sh&nf1[clamped_t,lane_idx_all]
+    ep1_post_sh_max=np.max(np.where(in1,lane_all['ep1_sh_post_cur'],0),axis=0).astype(np.int16)
+    sh_comp_next=sh_comp_trig&(ep1_post_sh_max>=1)
+    sh_sustain_ge3=sh_comp_trig&(ep1_post_sh_max>=dwell_controls)
+
+    # E & M witnesses (source-learning vs legacy-strict)
+    ep1_e_src_hits=np.sum(lane_all['e_src_hit'],axis=0).astype(np.int16)
+    ep1_m_src_hits=np.sum(lane_all['m_src_hit'],axis=0).astype(np.int16)
+    ep1_e_leg_hits=np.sum(lane_all['e_leg_hit'],axis=0).astype(np.int16)
+    ep1_m_leg_hits=np.sum(lane_all['m_leg_hit'],axis=0).astype(np.int16)
+    ep1_e_src_dwell=np.max(lane_all['ep1_e_src_cur'],axis=0).astype(np.int16)
+    ep1_m_src_dwell=np.max(lane_all['ep1_m_src_cur'],axis=0).astype(np.int16)
+    ep1_e_leg_dwell=np.max(lane_all['ep1_e_leg_cur'],axis=0).astype(np.int16)
+    ep1_m_leg_dwell=np.max(lane_all['ep1_m_leg_cur'],axis=0).astype(np.int16)
+    ep1_e_src_d3=ep1_e_src_dwell>=dwell_controls;ep1_m_src_d3=ep1_m_src_dwell>=dwell_controls
+    ep1_e_leg_d3=ep1_e_leg_dwell>=dwell_controls;ep1_m_leg_d3=ep1_m_leg_dwell>=dwell_controls
+
+    ep1_nf_max_rz=np.where(np.any(nf1,axis=0),np.max(np.where(nf1,lane_all['rz'],-1e9),axis=0),0.).astype(np.float32)
+    ep1_nf_max_hz=np.where(np.any(nf1,axis=0),np.max(np.where(nf1,lane_all['hz'],-1e9),axis=0),0.).astype(np.float32)
+    ep1_nf_max_comz=np.where(np.any(nf1,axis=0),np.max(np.where(nf1,lane_all['com_z'],-1e9),axis=0),0.).astype(np.float32)
+    ep1_nf_max_up=np.where(np.any(nf1,axis=0),np.max(np.where(nf1,lane_all['up'],-1e9),axis=0),0.).astype(np.float32)
+    ep1_max_jexc=np.max(np.where(in1,lane_all['joint_excess'],0.),axis=0).astype(np.float32)
+    ep1_min_ggap=np.min(np.where(in1,lane_all['ground_gap'],1e9),axis=0).astype(np.float32)
+    ep1_min_guard=np.min(np.where(in1,lane_all['guard_gap'],1e9),axis=0).astype(np.float32)
+    ep1_max_rspeed=np.max(np.where(in1,lane_all['root_speed'],0.),axis=0).astype(np.float32)
+    ep1_max_bilat_dwell=np.max(np.where(in1,lane_all['bilat_cur'],0),axis=0).astype(np.int16)
+    ep1_work_abs_tot=np.sum(np.where(in1[:,:,None],np.abs(lane_all['work_signed']),0.),axis=(0,2)).astype(np.float32)
+
+    def dist_stats(arr):
+        a=np.asarray(arr,dtype=np.float64)
+        if a.size==0:return dict(n=0,mean=None,median=None,p90=None,p95=None,min=None,max=None)
+        return dict(n=int(a.size),mean=float(np.mean(a)),median=float(np.median(a)),
+            p90=float(np.percentile(a,90)),p95=float(np.percentile(a,95)),
+            min=float(np.min(a)),max=float(np.max(a)))
+
+    j_names=list(joints) if (joints is not None and len(joints)==23) else [f'j{i}' for i in range(23)]
+    caps_np=np.asarray(gates['cap_vec'],dtype=np.float32) if has_cap_vec else np.ones(23,dtype=np.float32)
+    strata_reports={};total_substeps=0;total_dispatched=0
+    for sname,sl in (('fallen',slice(0,n_fallen)),('standing',slice(n_fallen,n_lanes))):
+        sd=diag_all['strata'][sname]
+        cnt=int(round(float(np.sum(sd['count']))))
+        sub=int(np.sum(sd['substeps']))
+        nf_cnt=int(round(float(np.sum(sd['valid_nf']))))
+        done_c=int(round(float(np.sum(sd['done']))))
+        fat_c=int(round(float(np.sum(sd['fatal']))))
+        total_substeps+=sub;total_dispatched+=cnt
+        denom=max(cnt,1);nf_d=max(nf_cnt,1)
+        per_joint=[dict(
+            joint=j_names[i],cap_nm=float(caps_np[i]),hard_abort_rad=float(j_abort_np[i]),
+            a_raw_abs_mean=float(np.sum(sd['a_raw_abs_sum'][:,i])/denom),
+            a_clipped_abs_mean=float(np.sum(sd['a_clip_abs_sum'][:,i])/denom),
+            requested_target_mean=float(np.sum(sd['req_t_sum'][:,i])/denom),
+            executed_target_mean=float(np.sum(sd['exec_t_sum'][:,i])/denom),
+            target_clamp_rate=float(np.sum(sd['tclamp_hits'][:,i])/denom),
+            target_clamp_max_rad=float(np.max(sd['tclamp_max'][:,i])),
+            q_min=float(np.min(sd['q_min'][:,i])),q_max=float(np.max(sd['q_max'][:,i])),
+            qd_abs_mean=float(np.sum(sd['qd_abs_mean_sum'][:,i])/denom),
+            qd_abs_max=float(np.max(sd['qd_abs_max'][:,i])),
+            torque_abs_mean_nm=float(np.sum(sd['tau_abs_sum'][:,i])/denom),
+            torque_abs_max_nm=float(np.max(sd['tau_abs_max'][:,i])),
+            torque_sat_rate=float(np.sum(sd['tau_sat_j_sum'][:,i])/denom),
+            joint_excess_max_rad=float(np.max(sd['j_exc_max'][:,i])),
+            shadow_strict_joint_ctrl=int(round(float(np.sum(sd['strict_j_hits'][:,i])))),
+            hard_joint_abort_ctrl=int(round(float(np.sum(sd['hard_j_hits'][:,i])))),
+            work_signed_mean_j_per_ctrl=float(np.sum(sd['work_signed_sum'][:,i])/denom),
+            work_pos_mean_j_per_ctrl=float(np.sum(sd['work_pos_sum'][:,i])/denom),
+            work_abs_mean_j_per_ctrl=float(np.sum(sd['work_abs_sum'][:,i])/denom),
+            work_abs_max_j_per_ctrl=float(np.max(sd['work_abs_max'][:,i]))) for i in range(23)]
+        gload_mean=np.sum(sd['nf_gload_sum'],axis=0)/nf_d
+        gload_max=np.max(sd['nf_gload_max'],axis=0)
+        gload_act=np.sum(sd['nf_gload_active_sum'],axis=0)/nf_d
+        ground_groups={g:dict(nf_mean_n=float(gload_mean[gi]),nf_max_n=float(gload_max[gi]),
+            nf_active_rate=float(gload_act[gi])) for gi,g in enumerate(HUMANUP_M1_GROUND_LOAD_GROUPS)}
+
+        # First-episode stratum slices
+        s_has_sh=has_sh[sl];s_rsn=first_sh_rsn[sl];s_comp_t=sh_comp_trig[sl]
+        s_comp_n=sh_comp_next[sl];s_sust3=sh_sustain_ge3[sl];s_post=ep1_post_sh_max[sl]
+        n_str=int(ep1_len[sl].size);n_sh=int(s_has_sh.sum())
+        def opp_breakdown(mask):
+            m=s_has_sh&mask;tot=int(m.sum())
+            ct=int((m&s_comp_t).sum());cn=int((m&s_comp_n).sum());s3=int((m&s_sust3).sum())
+            return dict(trigger_lanes=tot,
+                completed_trigger_control_lanes=ct,completed_trigger_control_rate=float(ct/max(tot,1)),
+                completed_next_control_lanes=cn,completed_next_control_rate=float(cn/max(tot,1)),
+                sustained_ge3_post_trigger_lanes=s3,sustained_ge3_post_trigger_rate=float(s3/max(tot,1)),
+                post_trigger_valid_controls_dist=dist_stats(s_post[m]) if tot>0 else dist_stats([]))
+
+        ep1_h_le5=int(np.sum(ep1_hard_phys[sl]&(ep1_len[sl]<=5)))
+        # Exact witness indices (lane_id, control_idx) for every reported extremum across all 64 controls
+        off_s=0 if sname=='fallen' else n_fallen
+        def arg_ext(arr2d,mode_ext='max',mask2d=None):
+            sub_a=arr2d[:,sl]
+            if sub_a.size==0:return dict(lane_id=None,control_idx=None,value=None)
+            if mask2d is not None:
+                m2=mask2d[:,sl]
+                if not np.any(m2):return dict(lane_id=None,control_idx=None,value=None)
+                fill=-1e30 if mode_ext=='max' else 1e30
+                work_a=np.where(m2,sub_a,fill)
+            else:
+                work_a=sub_a
+            flat=int(np.argmax(work_a) if mode_ext=='max' else np.argmin(work_a))
+            t_i,l_i=divmod(flat,sub_a.shape[1])
+            return dict(lane_id=int(off_s+l_i),control_idx=int(t_i),value=float(sub_a[t_i,l_i]))
+        nf_all_mask=~lane_all['fatal']
+        wit_idx=dict(
+            global_max_joint_excess=arg_ext(lane_all['joint_excess'],'max'),
+            global_min_ground_gap=arg_ext(lane_all['ground_gap'],'min'),
+            global_min_guard_gap=arg_ext(lane_all['guard_gap'],'min'),
+            global_max_root_speed=arg_ext(lane_all['root_speed'],'max'),
+            global_nf_max_root_z=arg_ext(lane_all['rz'],'max',nf_all_mask),
+            global_nf_max_head_z=arg_ext(lane_all['hz'],'max',nf_all_mask),
+            global_nf_max_com_z=arg_ext(lane_all['com_z'],'max',nf_all_mask),
+            global_nf_max_up=arg_ext(lane_all['up'],'max',nf_all_mask),
+            ep1_nf_max_root_z_lane=int(off_s+int(np.argmax(ep1_nf_max_rz[sl]))) if n_str>0 else None,
+            ep1_max_joint_excess_lane=int(off_s+int(np.argmax(ep1_max_jexc[sl]))) if n_str>0 else None,
+            ep1_min_ground_gap_lane=int(off_s+int(np.argmin(ep1_min_ggap[sl]))) if n_str>0 else None,
+            ep1_min_guard_gap_lane=int(off_s+int(np.argmin(ep1_min_guard[sl]))) if n_str>0 else None,
+            ep1_max_root_speed_lane=int(off_s+int(np.argmax(ep1_max_rspeed[sl]))) if n_str>0 else None)
+        strata_reports[sname]=dict(
+            lanes=n_str,
+            witness_indices=wit_idx,
+            controls=dict(
+                dispatched=cnt,completed_20sub=int(round(float(np.sum(sd['completed_controls'])))),
+                partial_lt20sub=int(round(float(np.sum(sd['partial_controls'])))),
+                valid_nonfatal=nf_cnt,done=done_c,fatal=fat_c,fatal_rate=float(fat_c/denom),
+                source_boundary_terminal=int(round(float(np.sum(sd['source_boundary_terminal'])))),
+                hard_phys_abort=int(round(float(np.sum(sd['hard_phys_abort'])))),
+                timeout=int(round(float(np.sum(sd['timeout']))))),
+            actual_mjx_substeps=sub,
+            hard_abort_causes=dict(
+                hard_joint_abort=int(round(float(np.sum(sd['hard_joint_abort'])))),
+                hard_pen_abort=int(round(float(np.sum(sd['hard_pen_abort'])))),
+                hard_guard_abort=int(round(float(np.sum(sd['hard_guard_abort'])))),
+                hard_chatter_abort=int(round(float(np.sum(sd['hard_chatter_abort'])))),
+                hard_severe_root_abort=int(round(float(np.sum(sd['hard_severe_root_abort']))))),
+            shadow_old_strict=dict(
+                any_trigger_controls=int(round(float(np.sum(sd['shadow_any_ctrl'])))),
+                first_reason_joint_only_controls=int(round(float(np.sum(sd['shadow_joint_only_ctrl'])))),
+                first_reason_task_only_controls=int(round(float(np.sum(sd['shadow_task_only_ctrl'])))),
+                first_reason_joint_and_task_controls=int(round(float(np.sum(sd['shadow_joint_and_task_ctrl'])))),
+                first_reason_hard_abort_controls=int(round(float(np.sum(sd['shadow_hard_first_ctrl'])))),
+                transient_task_nonterminal_controls=int(round(float(np.sum(sd['shadow_transient_task_ctrl'])))),
+                joint_strict_substeps=int(np.sum(sd['shadow_joint_substeps_sum'])),
+                task_pred_substeps=int(np.sum(sd['shadow_task_substeps_sum']))),
+            first_episode=dict(
+                lanes=n_str,
+                dispatched_controls=int(round(float(np.sum(sd['ep1_count'])))),
+                valid_nonfatal_controls=int(round(float(np.sum(sd['ep1_nf'])))),
+                fatal_controls=int(round(float(np.sum(sd['ep1_fatal'])))),
+                survival_controls_dist=dist_stats(ep1_len[sl]),
+                valid_nonfatal_controls_dist=dist_stats(ep1_nf_len[sl]),
+                substeps_dist=dist_stats(ep1_substeps[sl]),
+                survived_full_horizon_lanes=int(np.sum((ep1_len[sl]==horizon)&(~ep1_fatal[sl]))),
+                fatal_lanes=int(np.sum(ep1_fatal[sl])),
+                source_boundary_terminal_lanes=int(np.sum(ep1_src_term[sl])),
+                hard_phys_abort_lanes=int(np.sum(ep1_hard_phys[sl])),
+                hard_phys_abort_le5_lanes=ep1_h_le5,
+                hard_phys_abort_le5_rate=float(ep1_h_le5/max(n_str,1)),
+                hard_joint_abort_lanes=int(np.sum(ep1_hard_joint[sl])),
+                hard_joint_abort_rate=float(np.sum(ep1_hard_joint[sl])/max(n_str,1)),
+                hard_pen_abort_lanes=int(np.sum(ep1_hard_pen[sl])),
+                hard_guard_abort_lanes=int(np.sum(ep1_hard_guard[sl])),
+                hard_chatter_abort_lanes=int(np.sum(ep1_hard_chatter[sl])),
+                hard_severe_root_abort_lanes=int(np.sum(ep1_hard_sroot[sl])),
+                timeout_lanes=int(np.sum(ep1_timeout[sl])),
+                nf_max_root_z_dist=dist_stats(ep1_nf_max_rz[sl]),
+                nf_max_head_z_dist=dist_stats(ep1_nf_max_hz[sl]),
+                nf_max_com_z_dist=dist_stats(ep1_nf_max_comz[sl]),
+                nf_max_up_dist=dist_stats(ep1_nf_max_up[sl]),
+                max_joint_excess_dist=dist_stats(ep1_max_jexc[sl]),
+                min_ground_gap_dist=dist_stats(ep1_min_ggap[sl]),
+                min_guard_gap_dist=dist_stats(ep1_min_guard[sl]),
+                max_root_speed_dist=dist_stats(ep1_max_rspeed[sl]),
+                recovered_opportunities=dict(
+                    all_old_triggers=opp_breakdown(np.ones(n_str,dtype=bool)),
+                    joint_only_first=opp_breakdown(s_rsn==1),
+                    timing_only_first=opp_breakdown(s_rsn==2),
+                    joint_and_task_first=opp_breakdown(s_rsn==3),
+                    hard_abort_first=opp_breakdown(s_rsn==4)),
+                milestones_source_learning_valid=dict(
+                    E_any_1ctrl_lanes=int(np.sum(ep1_e_src_hits[sl]>0)),
+                    E_dwell3_lanes=int(np.sum(ep1_e_src_d3[sl])),
+                    M_any_1ctrl_lanes=int(np.sum(ep1_m_src_hits[sl]>0)),
+                    M_dwell3_lanes=int(np.sum(ep1_m_src_d3[sl]))),
+                milestones_legacy_strict_valid=dict(
+                    E_any_1ctrl_lanes=int(np.sum(ep1_e_leg_hits[sl]>0)),
+                    E_dwell3_lanes=int(np.sum(ep1_e_leg_d3[sl])),
+                    M_any_1ctrl_lanes=int(np.sum(ep1_m_leg_hits[sl]>0)),
+                    M_dwell3_lanes=int(np.sum(ep1_m_leg_d3[sl]))),
+                milestones_source_only_admitted_residual=dict(
+                    E_dwell3_lanes=int(np.sum(ep1_e_src_d3[sl]&(~ep1_e_leg_d3[sl]))),
+                    M_dwell3_lanes=int(np.sum(ep1_m_src_d3[sl]&(~ep1_m_leg_d3[sl]))))),
+            secondary_episodes=dict(
+                dispatched_controls=int(round(float(np.sum(sd['ep2_count'])))),
+                valid_nonfatal_controls=int(round(float(np.sum(sd['ep2_nf'])))),
+                fatal_controls=int(round(float(np.sum(sd['ep2_fatal']))))),
+            dof_pos_limits_reward=dict(
+                unscaled_raw_mean=float(np.sum(sd['dof_pos_raw_sum'])/denom),
+                unscaled_raw_max=float(np.max(sd['dof_pos_raw_max'])),
+                weighted_scaled_mean=float(np.sum(sd['dof_pos_weighted_sum'])/denom),
+                active_controls=int(round(float(np.sum(sd['dof_pos_active_ctrl'])))),
+                active_rate=float(np.sum(sd['dof_pos_active_ctrl'])/denom)),
+            nonterminal_mean_reward=float(np.sum(sd['rew_nonterm_sum'])/(cnt-done_c)) if cnt>done_c else None,
+            terminal_mean_reward=float(np.sum(sd['rew_term_sum'])/done_c) if done_c>0 else None,
+            nf_mean_root_z=float(np.sum(sd['nf_rz_sum'])/nf_d) if nf_cnt>0 else 0.,
+            nf_max_root_z=float(np.max(sd['nf_rz_max'])) if nf_cnt>0 else 0.,
+            nf_mean_head_z=float(np.sum(sd['nf_hz_sum'])/nf_d) if nf_cnt>0 else 0.,
+            nf_max_head_z=float(np.max(sd['nf_hz_max'])) if nf_cnt>0 else 0.,
+            nf_mean_com_z=float(np.sum(sd['nf_comz_sum'])/nf_d) if nf_cnt>0 else 0.,
+            nf_max_com_z=float(np.max(sd['nf_comz_max'])) if nf_cnt>0 else 0.,
+            nf_mean_up=float(np.sum(sd['nf_up_sum'])/nf_d) if nf_cnt>0 else 0.,
+            nf_max_up=float(np.max(sd['nf_up_max'])) if nf_cnt>0 else 0.,
+            nf_max_root_speed_mps=float(np.max(sd['nf_rspeed_max'])) if nf_cnt>0 else 0.,
+            nf_bilateral_rate=float(np.sum(sd['nf_bilat_sum'])/nf_d),
+            nf_single_foot_rate=float(np.sum(sd['nf_sfoot_sum'])/nf_d),
+            nf_any_foot_rate=float(np.sum(sd['nf_any_foot_sum'])/nf_d),
+            nf_other_ground_rate=float(np.sum(sd['nf_other_c_sum'])/nf_d),
+            max_bilat_dwell=int(np.max(sd['max_bilat_dwell'])) if cnt>0 else 0,
+            nf_mean_foot_load_n=[float(x/nf_d) for x in np.sum(sd['nf_foot_load_sum'],axis=0)],
+            nf_mean_other_load_n=float(np.sum(sd['nf_other_load_sum'])/nf_d),
+            nf_mean_ground_load_n=float(np.sum(sd['nf_ground_load_sum'])/nf_d),
+            ground_group_load=ground_groups,
+            raw_clip_rate=float(np.sum(sd['raw_clip_sum'])/denom),
+            target_clamp_any_rate=float(np.sum(sd['tclamp_any_sum'])/denom),
+            torque_sat_rate=float(np.sum(sd['tau_sat_sum'])/denom),
+            ground_gap_min_m=float(np.min(sd['ground_gap_min'])),
+            guard_gap_min_m=float(np.min(sd['guard_gap_min'])),
+            joint_excess_max_rad=float(np.max(sd['joint_excess_max'])),
+            integrated_work_note='true 1ms substep integrated work sum(tau*qd*0.001) in Joules per control',
+            per_joint=per_joint)
+
+    first_ep_records=dict(
+        lane_id=np.arange(n_lanes,dtype=np.int32),
+        is_standing=is_stand_np.astype(np.bool_),
+        ep1_len=ep1_len,ep1_nf_len=ep1_nf_len,ep1_comp_len=ep1_comp_len,ep1_part_len=ep1_part_len,
+        ep1_substeps=ep1_substeps,ep1_fatal=ep1_fatal,ep1_final_reason=ep1_final_reason,
+        ep1_source_term=ep1_src_term,ep1_hard_phys=ep1_hard_phys,
+        ep1_hard_joint=ep1_hard_joint,ep1_hard_pen=ep1_hard_pen,ep1_hard_guard=ep1_hard_guard,
+        ep1_hard_chatter=ep1_hard_chatter,ep1_hard_sroot=ep1_hard_sroot,ep1_timeout=ep1_timeout,
+        first_sh_ctrl=first_sh_ctrl,first_sh_sub=first_sh_sub,first_sh_rsn=first_sh_rsn,first_sh_jnt=first_sh_jnt,
+        sh_comp_trig=sh_comp_trig,sh_comp_next=sh_comp_next,sh_sustain_ge3=sh_sustain_ge3,
+        ep1_post_sh_max=ep1_post_sh_max,
+        ep1_e_src_hits=ep1_e_src_hits,ep1_m_src_hits=ep1_m_src_hits,
+        ep1_e_leg_hits=ep1_e_leg_hits,ep1_m_leg_hits=ep1_m_leg_hits,
+        ep1_e_src_dwell=ep1_e_src_dwell,ep1_m_src_dwell=ep1_m_src_dwell,
+        ep1_e_leg_dwell=ep1_e_leg_dwell,ep1_m_leg_dwell=ep1_m_leg_dwell,
+        ep1_nf_max_root_z=ep1_nf_max_rz,ep1_nf_max_head_z=ep1_nf_max_hz,
+        ep1_nf_max_com_z=ep1_nf_max_comz,ep1_nf_max_up=ep1_nf_max_up,
+        ep1_max_joint_excess=ep1_max_jexc,ep1_min_ground_gap=ep1_min_ggap,
+        ep1_min_guard_gap=ep1_min_guard,ep1_max_root_speed=ep1_max_rspeed,
+        ep1_max_bilat_dwell=ep1_max_bilat_dwell,ep1_work_abs_tot_j=ep1_work_abs_tot)
+
+    # Export EVERY max violation witness, first/last fault witnesses, longest post-trigger continuations,
+    # best lift/E/M witnesses, and predetermined baseline fallen & standing lanes (NOT just happy cases!).
+    picked={}
+    def pick(lid,tag):
+        lid=int(lid)
+        if 0<=lid<n_lanes:picked.setdefault(lid,[]).append(tag)
+    for lid in range(min(3,n_fallen)):pick(lid,'fallen_predetermined_baseline')
+    for k in range(min(2,n_standing)):pick(n_fallen+k,'standing_predetermined_baseline')
+    # Every max violation witness in fallen & standing
+    for sname,off,cnt_s in (('fallen',0,n_fallen),('standing',n_fallen,n_standing)):
+        if cnt_s<=0:continue
+        sl=slice(off,off+cnt_s)
+        pick(off+int(np.argmax(ep1_max_jexc[sl])),f'{sname}_ep1_max_joint_excess_witness')
+        pick(off+int(np.argmin(ep1_min_ggap[sl])),f'{sname}_ep1_min_ground_gap_witness')
+        pick(off+int(np.argmin(ep1_min_guard[sl])),f'{sname}_ep1_min_guard_gap_witness')
+        pick(off+int(np.argmax(ep1_max_rspeed[sl])),f'{sname}_ep1_max_root_speed_witness')
+        pick(off+int(np.argmax(ep1_work_abs_tot[sl])),f'{sname}_ep1_max_integrated_work_witness')
+        wi=strata_reports[sname]['witness_indices']
+        for wk in ('global_max_joint_excess','global_min_ground_gap','global_min_guard_gap',
+                   'global_max_root_speed','global_nf_max_root_z','global_nf_max_head_z'):
+            if wi[wk]['lane_id'] is not None:
+                pick(wi[wk]['lane_id'],f'{sname}_{wk}_witness')
+        # First & last hard faults and source boundary terminal
+        for tag_c,arr_c in (('hard_joint',ep1_hard_joint[sl]),('hard_pen',ep1_hard_pen[sl]),
+                            ('hard_guard',ep1_hard_guard[sl]),('hard_chatter',ep1_hard_chatter[sl]),
+                            ('hard_sroot',ep1_hard_sroot[sl]),('source_term',ep1_src_term[sl])):
+            ix=np.flatnonzero(arr_c)
+            if len(ix)>0:
+                pick(off+int(ix[0]),f'{sname}_first_{tag_c}_witness')
+                if len(ix)>1:pick(off+int(ix[-1]),f'{sname}_last_{tag_c}_witness')
+    # Fallen lifts, E/M, and longest post-old-trigger continuations
+    f_sl=slice(0,n_fallen)
+    pick(int(np.argmax(ep1_nf_max_rz[f_sl])),'fallen_best_source_valid_lift')
+    for tag_w,mask_w in (('fallen_best_E_source_witness',ep1_e_src_d3[f_sl]),
+                         ('fallen_best_M_source_witness',ep1_m_src_d3[f_sl]),
+                         ('fallen_best_E_legacy_strict_witness',ep1_e_leg_d3[f_sl]),
+                         ('fallen_best_M_legacy_strict_witness',ep1_m_leg_d3[f_sl])):
+        ix=np.flatnonzero(mask_w)
+        if len(ix)>0:pick(int(ix[int(np.argmax(ep1_nf_max_rz[ix]))]),tag_w)
+    for tag_p,rsn_v in (('fallen_longest_post_joint_shadow',1),('fallen_longest_post_timing_shadow',2)):
+        ix=np.flatnonzero(sh_comp_trig[f_sl]&(first_sh_rsn[f_sl]==rsn_v))
+        if len(ix)>0:pick(int(ix[int(np.argmax(ep1_post_sh_max[ix]))]),tag_p)
+
+    trace_arrays={};trace_index=[]
+    export_keys=('qpos','qvel','a_raw','req_target','exec_target','torque','work_signed',
+        'ground_group_load','foot_load','other_load','ground_load',
+        'rz','hz','com_z','up','root_speed','ground_gap','guard_gap','joint_excess',
+        'dof_pos_raw','dof_pos_w','reward','in_ep1','done','fatal','source_fault','hard_phys',
+        'hard_joint','hard_pen','hard_guard','hard_chatter','hard_sroot','timeout',
+        'bilat','single_foot','sh_sub','sh_rsn','sh_jnt','sh_jsubs','sh_tsubs',
+        'ep1_e_src_cur','ep1_m_src_cur','ep1_e_leg_cur','ep1_m_leg_cur','ep1_post_sh_cur',
+        'bilat_cur','ep_tick','substeps')
+    # Map ep1_post_sh_cur -> ep1_sh_post_cur in lane_all
+    key_map={'ep1_post_sh_cur':'ep1_sh_post_cur'}
+    for lid,tags in sorted(picked.items()):
+        st_name='standing' if is_stand_np[lid] else 'fallen'
+        pfx=f'lane{lid:04d}_{st_name}'
+        for k in export_keys:
+            src_k=key_map.get(k,k)
+            trace_arrays[f'{pfx}__{k}']=np.asarray(lane_all[src_k][:,lid])
+        trace_index.append(dict(
+            lane_id=lid,stratum=st_name,tags=tags,key_prefix=pfx,rollout_seed=int(seed),
+            ep1=dict(len=int(ep1_len[lid]),nf_len=int(ep1_nf_len[lid]),substeps=int(ep1_substeps[lid]),
+                fatal=bool(ep1_fatal[lid]),final_reason=int(ep1_final_reason[lid]),
+                first_sh_ctrl=int(first_sh_ctrl[lid]),first_sh_sub=int(first_sh_sub[lid]),
+                first_sh_rsn=int(first_sh_rsn[lid]),first_sh_jnt=int(first_sh_jnt[lid]),
+                post_sh_max=int(ep1_post_sh_max[lid]),
+                nf_max_root_z=float(ep1_nf_max_rz[lid]),nf_max_head_z=float(ep1_nf_max_hz[lid]),
+                nf_max_com_z=float(ep1_nf_max_comz[lid]),nf_max_up=float(ep1_nf_max_up[lid]),
+                max_joint_excess=float(ep1_max_jexc[lid]),min_ground_gap=float(ep1_min_ggap[lid]),
+                min_guard_gap=float(ep1_min_guard[lid]),max_root_speed=float(ep1_max_rspeed[lid]),
+                e_src_dwell=int(ep1_e_src_dwell[lid]),m_src_dwell=int(ep1_m_src_dwell[lid]),
+                e_leg_dwell=int(ep1_e_leg_dwell[lid]),m_leg_dwell=int(ep1_m_leg_dwell[lid]))))
+    del lane_all
+
+    dispatched_expected=n_lanes*horizon
+    return dict(
+        mode='CANDIDATE_B_ONLY_HUMANUP_ENV_MAPPING',
+        technical_fault=bool(tech_any or (not part_ok_all) or (not reset_abi_ok) or (not accounting_ok_all) or (total_dispatched!=dispatched_expected)),
+        raw_step_technical_fault=tech_any,
+        clock_and_substeps_verified=bool(clock_ok_all and finite_all and accounting_ok_all and total_substeps<=20*dispatched_expected),
+        partition_conservation_ok=part_ok_all,
+        partition_errors=part_err,
+        reset_abi_verified=reset_abi_ok,
+        dispatched_controls_exact=(total_dispatched==dispatched_expected),
+        dispatched_controls=total_dispatched,
+        expected_dispatched_controls=dispatched_expected,
+        actual_mjx_substeps=total_substeps,
+        max_allowed_substeps=20*dispatched_expected,
+        n_fallen=n_fallen,n_standing=n_standing,n_lanes=n_lanes,
+        horizon=horizon,chunk_len=chunk_len,n_chunks=n_chunks,rollout_seed=int(seed),
+        init_policy_witness=init_policy_witness,
+        reset_witness=dict(
+            fallen_root_z=reset_fallen_root_z,fallen_head_z=reset_fallen_head_z,fallen_com_z=reset_fallen_com_z,
+            standing_root_z=reset_standing_root_z,standing_head_z=reset_standing_head_z,standing_com_z=reset_standing_com_z,
+            e_root_thr=float(HUMANUP_M1_P2_EARLY_ROOT_Z),e_head_thr=float(HUMANUP_M1_P2_EARLY_HEAD_Z),
+            m_root_thr=m_root_thr,m_head_thr=m_head_thr,
+            micro_root_delta=float(micro_root_delta),micro_head_delta=float(micro_head_delta),
+            dwell_controls=int(dwell_controls)),
+        strata=strata_reports,
+        first_episode_records=first_ep_records,
+        witness_traces=trace_arrays,
+        witness_traces_index=trace_index)
 
 
 if __name__=='__main__':

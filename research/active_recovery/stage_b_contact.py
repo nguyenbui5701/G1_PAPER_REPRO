@@ -8204,8 +8204,404 @@ def humanup_m1_ppo_p3_actuator_check(args,*,mode='plan'):
         raise
 
 
+# P1 Stage I — HumanUP Environment Mapping (Candidate B ONLY, Direct Gaussian, 0 optimizer)
+HUMANUP_M1_S1_ENV_PARENT='1673b10e5e1cbb8a533dc6af859721a915c845fb'
+HUMANUP_M1_ACT_CHECK_SIZE=666475
+HUMANUP_M1_ACT_CHECK_SHA='3f01924333cb4ddb81dbfdcfb11252d1b04a538e21538d4b0edb5a3fda1fa81c'
+HUMANUP_M1_ACT_CHECK_DIGEST='3d1a492086e3198bb49af04bd1f175bbb889d16c9951c44de831aa59d1ec656c'
+HUMANUP_M1_ACT_CHECK_REPORT_SHA='d66b0a95a58f81cabe67cbc884fe308fa8bce4688631901f75368f65cd9d742a'
+HUMANUP_M1_ACT_CHECK_COMPLETE_SHA='4392647fb9924ae61de5f9d234f24c6acdb4319c075bb111edf629e67ebfc8d3'
+HUMANUP_M1_S1_ENV_MIN_RECOVERED_LANES=5
+HUMANUP_M1_S1_ENV_MIN_MOTION_LANES=5
+HUMANUP_M1_S1_ENV_HARD_COLLAPSE_LE5_RATE=.90
+HUMANUP_M1_S1_ENV_HARD_JOINT_SYS_RATE=.25
+
+
+def humanup_m1_act_check_historical_ref(act_check_path,expected_model_sha,expected_source_sha):
+    """Authenticate consumed actuator-targeted exploration check archive (wP9JR4A7) as
+    descriptive historical reference ONLY (preserving HOLD_TECHNICAL verbatim; NEVER rewrites
+    HOLD to PASS and NEVER serves as a matched counterfactual for the new direct-Gaussian check).
+    """
+    path=Path(act_check_path)
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size==HUMANUP_M1_ACT_CHECK_SIZE,
+         'M1_ACT_CHECK_HIST_FILE')
+    raw=path.read_bytes();need(rt.sha(raw)==HUMANUP_M1_ACT_CHECK_SHA,'M1_ACT_CHECK_HIST_HASH')
+    prefix='iarl_humanup_m1_ppo_p3_act_check_'+HUMANUP_M1_ACT_CHECK_DIGEST
+    files={}
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        for member in tf:
+            need(not member.name.startswith('/') and '..' not in member.name.split('/')
+                 and not member.issym() and not member.islnk(),'M1_ACT_CHECK_HIST_UNSAFE')
+            if member.isfile():
+                need(member.size<32*1024**2,'M1_ACT_CHECK_HIST_MEMBER_SIZE')
+                files[member.name]=tf.extractfile(member).read()
+    for req,hpin in (('plan.json',HUMANUP_M1_ACT_CHECK_DIGEST),
+                     ('complete.json',HUMANUP_M1_ACT_CHECK_COMPLETE_SHA),
+                     ('paired_probe_report.json',HUMANUP_M1_ACT_CHECK_REPORT_SHA),
+                     ('model.json',expected_model_sha),
+                     ('source_contract.json',expected_source_sha)):
+        key=prefix+'/'+req
+        need(key in files and rt.sha(files[key])==hpin,'M1_ACT_CHECK_HIST_PIN:'+req)
+    plan=json.loads(files[prefix+'/plan.json'])
+    comp=json.loads(files[prefix+'/complete.json'])
+    rep=json.loads(files[prefix+'/paired_probe_report.json'])
+    need(plan.get('source')==HUMANUP_M1_S1_ENV_PARENT
+         and comp.get('status')=='HOLD_TECHNICAL'
+         and comp.get('plan_sha256')==HUMANUP_M1_ACT_CHECK_DIGEST
+         and comp.get('optimizer_updates')==0 and not comp.get('training_authorized'),'M1_ACT_CHECK_HIST_CONTRACT')
+    # Verify NPZ members finite & allow_pickle=False
+    for npz_req in ('paired_first_episode.npz','matched_traces.npz'):
+        need(prefix+'/'+npz_req in files,'M1_ACT_CHECK_HIST_MISSING:'+npz_req)
+        with np.load(io.BytesIO(files[prefix+'/'+npz_req]),allow_pickle=False) as z:
+            for k in z.files:
+                arr=np.asarray(z[k])
+                if np.issubdtype(arr.dtype,np.floating):
+                    need(bool(np.isfinite(arr).all()),'M1_ACT_CHECK_HIST_FINITE:'+npz_req+':'+k)
+    af=rep['cells']['A_fallen'];bf=rep['cells']['B_fallen']
+    return dict(
+        archive=pin(raw),source=plan['source'],plan_sha256=HUMANUP_M1_ACT_CHECK_DIGEST,
+        complete_sha256=HUMANUP_M1_ACT_CHECK_COMPLETE_SHA,
+        paired_probe_report_sha256=HUMANUP_M1_ACT_CHECK_REPORT_SHA,
+        status='HOLD_TECHNICAL',standing_tick0_max_abs_qpos=rep.get('standing_tick0_max_abs_qpos'),
+        standing_tick0_max_abs_a_env=rep.get('standing_tick0_max_abs_a_env'),
+        descriptive_historical_reference_not_matched_counterfactual=True,
+        historical_summary=dict(
+            A_fallen_fatal_rate=af['fatal_rate'],B_fallen_fatal_rate=bf['fatal_rate'],
+            A_fallen_joint_fault=af['fault_causes']['joint_fault'],B_fallen_joint_fault=bf['fault_causes']['joint_fault'],
+            A_fallen_ep1_survived_64=af['first_episode']['survived_full_horizon_count'],
+            B_fallen_ep1_survived_64=bf['first_episode']['survived_full_horizon_count'],
+            A_fallen_ep1_max_root_z=af['first_episode']['max_nf_max_root_z'],
+            B_fallen_ep1_max_root_z=bf['first_episode']['max_nf_max_root_z']))
+
+
+def humanup_m1_stage1_env_map_score(probe_out,*,frozen_state_verified=True):
+    """Prospective pre-declared decision scorer for P1 Stage I — HumanUP Environment Mapping
+    (Candidate B ONLY, direct Gaussian, 0 optimizer updates).
+    Strict fail-closed precedence (training_authorized=False, scientific_recovery=False ALWAYS):
+      1) HOLD_TECHNICAL (any technical/conservation/clock/accounting/frozen/B-only ABI fault)
+      2) HOLD_HARD_FAULT_DOMINATED (early hard physical collapse or systematic severe joint abort)
+      3) GO_REVIEW_STAGE_I_TRAINING (evidence_tag = EARLY | MICRO | OPPORTUNITY_ONLY)
+      4) HOLD_ENVIRONMENT_NO_PROGRESS (insufficient recovered opportunity and no E/M lift)
+    Never uses paired McNemar or legacy P3 relative safety deltas; separates source-learning vs
+    legacy-strict E/M witnesses.
+    """
+    tech_checks=dict(
+        zero_step_technical_fault=(not bool(probe_out.get('technical_fault',True))),
+        partition_conservation_ok=bool(probe_out.get('partition_conservation_ok',False)),
+        reset_abi_verified=bool(probe_out.get('reset_abi_verified',False)),
+        clock_and_substeps_verified=bool(probe_out.get('clock_and_substeps_verified',False)),
+        dispatched_controls_exact=bool(probe_out.get('dispatched_controls_exact',False)),
+        frozen_state_verified=bool(frozen_state_verified),
+        candidate_b_only_verified=(probe_out.get('mode')=='CANDIDATE_B_ONLY_HUMANUP_ENV_MAPPING'))
+    tech_ok=all(tech_checks.values())
+
+    f=probe_out['strata']['fallen'];s=probe_out['strata']['standing']
+    f_ep1=f['first_episode']
+    opp_all=f_ep1['recovered_opportunities']['all_old_triggers']
+    opp_jnt=f_ep1['recovered_opportunities']['joint_only_first']
+    opp_tim=f_ep1['recovered_opportunities']['timing_only_first']
+    ms_src=f_ep1['milestones_source_learning_valid']
+    ms_leg=f_ep1['milestones_legacy_strict_valid']
+    ms_only=f_ep1['milestones_source_only_admitted_residual']
+    dpl_rew=f['dof_pos_limits_reward']
+
+    sustained_ge3=int(opp_all['sustained_ge3_post_trigger_lanes'])
+    e_src=int(ms_src['E_dwell3_lanes']);m_src=int(ms_src['M_dwell3_lanes'])
+    e_leg=int(ms_leg['E_dwell3_lanes']);m_leg=int(ms_leg['M_dwell3_lanes'])
+    ep1_med=f_ep1['survival_controls_dist']['median']
+    h_le5_rate=float(f_ep1['hard_phys_abort_le5_rate'])
+    h_jnt_rate=float(f_ep1['hard_joint_abort_rate'])
+
+    hard_collapse=bool((ep1_med is not None and ep1_med<=5. and h_le5_rate>=HUMANUP_M1_S1_ENV_HARD_COLLAPSE_LE5_RATE))
+    hard_joint_sys=bool(h_jnt_rate>=HUMANUP_M1_S1_ENV_HARD_JOINT_SYS_RATE)
+    no_hard_dom=not (hard_collapse or hard_joint_sys)
+    learning_signal_ok=bool(dpl_rew['unscaled_raw_max']>=0. and f['controls']['completed_20sub']>0)
+
+    if not tech_ok:
+        status='HOLD_TECHNICAL';tag='NONE'
+        reason='technical integrity or accounting invariant breach (fail-closed)'
+    elif not no_hard_dom:
+        status='HOLD_HARD_FAULT_DOMINATED';tag='NONE'
+        reason=('systematic hard joint abort rate >= 25% of fallen first episodes'
+            if hard_joint_sys else 'hard physical aborts dominate initial exposure (median<=5 & >=90% hard abort <=5 controls)')
+    elif e_src>=HUMANUP_M1_S1_ENV_MIN_MOTION_LANES:
+        status='GO_REVIEW_STAGE_I_TRAINING';tag='EARLY'
+        reason='technical PASS + >=5 unique fallen lanes sustained E (dwell>=3) under Stage I env mapping (review source-only vs legacy-strict traces; training_authorized=False)'
+    elif m_src>=HUMANUP_M1_S1_ENV_MIN_MOTION_LANES:
+        status='GO_REVIEW_STAGE_I_TRAINING';tag='MICRO'
+        reason='technical PASS + >=5 unique fallen lanes sustained M (dwell>=3) under Stage I env mapping (review source-only vs legacy-strict traces; training_authorized=False)'
+    elif sustained_ge3>=HUMANUP_M1_S1_ENV_MIN_RECOVERED_LANES and learning_signal_ok:
+        status='GO_REVIEW_STAGE_I_TRAINING';tag='OPPORTUNITY_ONLY'
+        reason='technical PASS + >=5 unique fallen lanes sustained >=3 valid controls after old-would-stop triggers with active learning signal (no random-policy E/M lift; send for Owner/ChatGPT decision on small fresh direct-Gaussian PPO pilot)'
+    else:
+        status='HOLD_ENVIRONMENT_NO_PROGRESS';tag='NONE'
+        reason='insufficient recovered post-trigger opportunity (<5 unique fallen lanes sustaining >=3 valid controls) and <5 E/M lanes'
+
+    return dict(
+        status=status,evidence_tag=tag,reason=reason,
+        training_authorized=False,scientific_recovery=False,
+        tech_ok=tech_ok,tech_checks=tech_checks,
+        hard_fault_screen=dict(
+            passed=no_hard_dom,hard_collapse_le5=hard_collapse,hard_joint_systematic=hard_joint_sys,
+            fallen_ep1_median_survival=ep1_med,fallen_hard_abort_le5_rate=h_le5_rate,
+            fallen_hard_joint_abort_rate=h_jnt_rate,
+            hard_collapse_le5_threshold=HUMANUP_M1_S1_ENV_HARD_COLLAPSE_LE5_RATE,
+            hard_joint_sys_threshold=HUMANUP_M1_S1_ENV_HARD_JOINT_SYS_RATE),
+        recovered_opportunities=dict(
+            min_lanes_screen=HUMANUP_M1_S1_ENV_MIN_RECOVERED_LANES,
+            all_old_triggers=opp_all,joint_only_first=opp_jnt,timing_only_first=opp_tim),
+        motion_witnesses=dict(
+            min_lanes_screen=HUMANUP_M1_S1_ENV_MIN_MOTION_LANES,
+            source_learning_valid=ms_src,legacy_strict_valid=ms_leg,
+            source_only_admitted_residual=ms_only),
+        standing_summary=dict(
+            ep1_median_survival=s['first_episode']['survival_controls_dist']['median'],
+            ep1_survived_full_horizon_lanes=s['first_episode']['survived_full_horizon_lanes'],
+            controls_fatal_rate=s['controls']['fatal_rate'],
+            nf_bilateral_rate=s['nf_bilateral_rate'],
+            max_bilat_dwell=s['max_bilat_dwell'],
+            hard_abort_causes=s['hard_abort_causes'],
+            source_boundary_terminal=s['controls']['source_boundary_terminal']))
+
+
+def humanup_m1_stage1_env_map_check(args,*,mode='plan'):
+    """P1 — HumanUP Recovery Teacher PPO / Stage I — HumanUP Environment Mapping (Candidate B ONLY).
+    Tests isolated Stage I simulation semantics:
+      (i) task termination evaluated once at control boundary (substep 20),
+      (ii) small finite joint-limit numerical residuals within simulation-only envelope continue
+           and incur existing source dof_pos_limits reward instead of immediate fatal.
+    Uses fresh direct Gaussian policy (std=1.0, NO anchor/conditioning/CP4 prior), 8,192 B-only
+    lanes (6,554 fallen + 1,638 standing) x 64 controls (2x32), ZERO optimizer/normalizer updates.
+    Supports --plan and --check ONLY; training remains HOLD pending review + separate owner GO.
+    """
+    import time, warnings
+    need(mode in ('plan','check'),'M1_S1_ENV_MODE')
+    expected_len=5 if mode=='plan' else 6
+    need(len(args)==expected_len,
+         'M1_S1_ENV_USAGE: R3_ARCHIVE R2_ARCHIVE HUMANUP_CHECKOUT M1_R5_ARCHIVE ACT_CHECK_ARCHIVE [DIGEST]')
+    r5_ev,bank_r5,_,treatment_r5,r5_model,r5_source,r5_plan=humanup_m1_ppo_p1_prior(args[3])
+    evidence,_,old_model=humanup_m1_m0_evidence(*args[:2])
+    old,*_=humanup_r3_archive(args[1])
+    checkout=Path(args[2]).resolve()
+    def git(*a):return subprocess.check_output(['git','-C',str(checkout),*a],timeout=30)
+    need(git('rev-parse',HUMANUP_COMMIT+'^{commit}').decode().strip()==HUMANUP_COMMIT,'M1_S1_ENV_UPSTREAM')
+    read=lambda path:git('show',HUMANUP_COMMIT+':'+path)
+    source=humanup_m1_binding_source(read,old_model)
+    source['fallen_reset']=humanup_m1_r2_source_reset(read)
+    source['status']='R2_SOURCE_RESET_NATIVE_CANDIDATE_RUNTIME_UNVERIFIED'
+    need(rt.canonical(source)==rt.canonical(r5_source),'M1_S1_ENV_SOURCE_DRIFT')
+    head=rt.git('rev-parse','HEAD')
+    need(rt.git('symbolic-ref','--short','HEAD')==rt.BRANCH and
+         not rt.git('status','--porcelain','--untracked-files=no') and
+         subprocess.run(['git','merge-base','--is-ancestor',HUMANUP_M1_S1_ENV_PARENT,head],cwd=rt.ROOT).returncode==0,
+         'M1_S1_ENV_TREE')
+    launcher=os.environ.get('IARL_HUMANUP_M1_LAUNCHER_SHA256','')
+    need(len(launcher)==64 and all(c in '0123456789abcdef' for c in launcher),'M1_S1_ENV_LAUNCHER')
+    native,jax,jp,mjx,episode,vmap=humanup_m1_native_import(old)
+    mj,m,binding=load_model(old,old['cp3_pd'],apply_nvcc=False,m1_spec=source)
+    need(rt.canonical(binding)==rt.canonical(r5_model) and
+         rt.canonical(native)==rt.canonical(r5_plan['native']),'M1_S1_ENV_MODEL_DRIFT')
+    active_binding,active_treatment=humanup_m1_r43_treatment(binding)
+    need(active_treatment==treatment_r5,'M1_S1_ENV_TREATMENT_DRIFT')
+    model_raw=rt.canonical(binding);source_raw=rt.canonical(source)
+    print('IARL_HUMANUP_M1_MODEL_RECEIPT_OK '+rt.sha(model_raw),flush=True)
+
+    # Authenticate consumed wP9JR4A7 actuator check archive (historical descriptive reference ONLY; HOLD_TECHNICAL preserved)
+    act_hist_ev=humanup_m1_act_check_historical_ref(args[4],rt.sha(model_raw),rt.sha(source_raw))
+    # Compute simulation-only per-joint hard-abort envelope & 7-group ground-only contact partition
+    joint_abort_vec,joint_envelope_manifest=rt.humanup_m1_stage1_joint_envelope(
+        active_binding['joints'],active_binding['limits'])
+    body_group_ids,body_group_manifest=rt.humanup_m1_body_ground_groups(mj,m,active_binding)
+
+    # Fresh source-compatible direct Gaussian RMA initialization (NO CP4 weights, NO anchor/prior/conditioning!)
+    init_params=rt.humanup_m1_rma_init(jax,jp,jax.random.PRNGKey(rt.HUMANUP_M1_STAGE1_ENV_MAP_INIT_SEED))
+    norm_mean=jp.zeros((868,),jp.float32);norm_var=jp.ones((868,),jp.float32);norm_count=jp.asarray(0.,jp.float32)
+    def param_digest(p):
+        return rt.sha(b''.join(np.asarray(x).tobytes() for x in jax.tree_util.tree_leaves(p)))
+    def norm_digest(nm,nv,nc):
+        return rt.sha(np.asarray(nm,np.float32).tobytes()+np.asarray(nv,np.float32).tobytes()+np.asarray(nc,np.float32).tobytes())
+    init_param_sha=param_digest(init_params)
+    init_norm_sha=norm_digest(norm_mean,norm_var,norm_count)
+
+    source_pins={f:rt.receipt(rt.ROOT/f) for f in (
+        'research/active_recovery/stage_b_contact.py',
+        'research/active_recovery/terrain_recovery.py',
+        'research/active_recovery/terrain_runtime.py')}
+    source_mapping_ledger=[
+        dict(upstream='base/humanoid.py L140-170',
+             local_before='terrain_runtime.py humanup_m1_native_environment step(): substep scan aborts on task root checks & >0.00025 rad joint excess',
+             local_after='isolated stage1_env_mapping=True mode: 20x1ms PD+torque clip recomputed every substep; task terminal checked once at step 20; hard safety/technical/severe gates still abort immediately',
+             intentionally_retained='local q_target hard-range clamp (humanup_m1_action L1697) retained for this targeted check; R43 shoulder yaw Kd=5 retained; PhysX!=MJX contact solver'),
+        dict(upstream='base/humanoid.py L279-290, L367-381 & g1waist/g1waist_up.py L187, L572-581',
+             local_before='measure() merged root_speed>2.5 | root_z not in [0,1.2] into substep w[fault]',
+             local_after='source task boundary (world root_speed>2.5 | root_z<0 | root_z>1.2) evaluated once at substep 20; severe sanity hard gate (>10 m/s, <-0.25 or >3.0 m) remains immediate substep abort; old substep task predicate logged in shadow',
+             intentionally_retained='EpisodeWrapper truncates at tick==500 vs upstream >500; local 3mm ground penetration, 0m guard, 8-edge chatter remain immediate substep hard gates'),
+        dict(upstream='base/legged_robot.py L565-574, L660-697 & g1waist/g1waist_up.py L824-833',
+             local_before='measure() treated any actual joint excess >0.00025 rad as immediate physical fatal',
+             local_after='finite compliant residuals <= min(0.020 rad, 0.015*span) continue through substeps and incur existing source dof_pos_limits reward (-5*0.02*reg_scale*sum(max(soft_lo-q,0)+max(q-soft_hi,0))) at boundary; excess > hard_abort_vec aborts immediately; 0.00025 rad retained as strict shadow',
+             intentionally_retained='24 source reward weights/formulas unchanged (terrain_recovery.py unchanged); physical joint limits & effort*0.8 caps unchanged; local q_target clamp retained'),
+        dict(upstream='g1waist/g1waist_up.py Stage I reset & PPORMA direct Gaussian init',
+             local_before='P3 used CP4 warm-start + R43 anchor + frozen CP4 prior head + sigma_scale 0.15/0.25',
+             local_after='fresh source-compatible RMA init (seed 2602323, std=1.0), fresh frozen normalizer (mean=0, var=1, count=0), direct Gaussian a_raw=mu_theta(obs)+std*eps, 8,192 B-only lanes (6,554 fallen + 1,638 standing)',
+             intentionally_retained='authenticated R43/R5 reset bank (2 unique physical states: 4 fallen aliases + 1 standing); no held-out fall generalization claim')]
+
+    n_f=rt.HUMANUP_M1_STAGE1_ENV_MAP_FALLEN
+    n_s=rt.HUMANUP_M1_STAGE1_ENV_MAP_STANDING
+    n_lanes=n_f+n_s
+    horizon=rt.HUMANUP_M1_STAGE1_ENV_MAP_HORIZON
+    chunk_len=rt.HUMANUP_M1_STAGE1_ENV_MAP_CHUNK
+    max_controls=n_lanes*horizon
+    plan=dict(
+        schema='IARL_HUMANUP_M1_STAGE1_ENV_MAP_B_CHECK_1',
+        roadmap_stage='P1 — HumanUP Recovery Teacher PPO / Stage I — HumanUP Environment Mapping',
+        mode='CANDIDATE_B_ONLY_HUMANUP_ENV_MAPPING',
+        candidate_a_included=False,
+        hypothesis='Decoupling control-boundary task termination and admitting small finite MuJoCo compliant joint-limit residuals via existing source dof_pos_limits reward recovers usable movement opportunities that old strict substep termination discarded, without technical or severe physical violations',
+        source=head,launcher_sha256=launcher,source_pins=source_pins,
+        prior_m1_r5=r5_ev,prior_act_check_historical_ref=act_hist_ev,
+        evidence=evidence,native=native,
+        model_receipt_sha256=rt.sha(model_raw),source_contract_sha256=rt.sha(source_raw),
+        treatment=active_treatment,clock=binding['physics_clock'],gates=HUMANUP_M1_R2_GATES,
+        source_mapping_ledger=source_mapping_ledger,
+        joint_envelope=joint_envelope_manifest,
+        body_ground_partition=body_group_manifest,
+        policy_contract=dict(
+            kind='fresh_source_compatible_direct_gaussian_rma',
+            actor='privileged',init_seed=int(rt.HUMANUP_M1_STAGE1_ENV_MAP_INIT_SEED),
+            init_param_sha256=init_param_sha,init_norm_sha256=init_norm_sha,
+            normalizer_init='zeros(868)/ones(868)/count=0.0 (frozen, 0 updates)',
+            source_std=1.0,raw_clip=10.0,q_target_clamp_retained=True,
+            anchor_used=False,cp4_prior_used=False,posture_conditioning_used=False,
+            per_actuator_std_scaling_used=False,hidden_lane_id_used=False),
+        check_design=dict(
+            candidate_b_only=True,
+            vectorized_batch_lanes=n_lanes,fallen_lanes=n_f,standing_lanes=n_s,
+            horizon_controls_per_lane=horizon,chunk_controls=chunk_len,chunks=horizon//chunk_len,
+            blanket_reset_at_32=False,episode_timeout_controls=rt.HUMANUP_M1_TIMEOUT,
+            max_dispatched_controls=max_controls,max_actual_native_substeps=20*max_controls,
+            rollout_seed=int(rt.HUMANUP_M1_STAGE1_ENV_MAP_ROLLOUT_SEED),
+            unique_physical_reset_states=2),
+        prospective_decision_rules=dict(
+            e_root_z_ge=float(rt.HUMANUP_M1_P2_EARLY_ROOT_Z),e_head_z_ge=float(rt.HUMANUP_M1_P2_EARLY_HEAD_Z),
+            m_root_z_delta_m=float(rt.HUMANUP_M1_P3_ACT_MICRO_ROOT_DELTA),
+            m_head_z_delta_m=float(rt.HUMANUP_M1_P3_ACT_MICRO_HEAD_DELTA),
+            dwell_controls=int(rt.HUMANUP_M1_P3_ACT_DWELL_CONTROLS),
+            min_recovered_post_trigger_lanes=HUMANUP_M1_S1_ENV_MIN_RECOVERED_LANES,
+            min_motion_witness_lanes=HUMANUP_M1_S1_ENV_MIN_MOTION_LANES,
+            hard_collapse_le5_rate_hold=HUMANUP_M1_S1_ENV_HARD_COLLAPSE_LE5_RATE,
+            hard_joint_systematic_rate_hold=HUMANUP_M1_S1_ENV_HARD_JOINT_SYS_RATE,
+            source_vs_legacy_strict_separated=True,
+            statuses=['HOLD_TECHNICAL','HOLD_HARD_FAULT_DOMINATED','GO_REVIEW_STAGE_I_TRAINING','HOLD_ENVIRONMENT_NO_PROGRESS']),
+        resource_contract=dict(
+            watchdog_s=1800,max_vram_mib=11673,max_vram_pct=95,
+            max_output_mib=512,max_log_mib=16,min_disk_free_gib=4,min_ram_avail_gib=1),
+        optimizer_updates=0,normalizer_updates=0,
+        training_code_status='HOLD',training_authorized=False,scientific_recovery=False)
+    digest=rt.sha(rt.canonical(plan))
+    print('IARL_HUMANUP_M1_S1_ENV_PLAN_SHA256='+digest,flush=True)
+    print('IARL_HUMANUP_M1_SCOPE=P1_STAGE1_HUMANUP_ENV_MAPPING_B_ONLY_8192X64_DIRECT_GAUSSIAN_ZERO_OPTIMIZER',flush=True)
+    if mode=='plan':return
+    need(args[5]==digest,'M1_S1_ENV_CHECK_DIGEST')
+    slot=rt.STORAGE/('iarl_humanup_m1_s1_env_check_'+digest);slot.mkdir(mode=0o700)
+    rt.record(slot/'plan.json',plan);rt.write(slot/'source_contract.json',source_raw);rt.write(slot/'model.json',model_raw)
+    rt.record(slot/'control_treatment.json',active_treatment);save_npz(slot,'teacher_reset_bank.npz',bank_r5)
+
+    status='HOLD_TECHNICAL';warn_records=[]
+    def record_warnings(stage,caught):
+        for w in caught:
+            warn_records.append(dict(stage=stage,category=w.category.__name__,
+                message=str(w.message),filename=str(w.filename),lineno=int(w.lineno)))
+    try:
+        gates_run={**HUMANUP_M1_R2_GATES,'cap_vec':active_binding['caps']}
+        env,_=rt.humanup_m1_native_environment(jax,jp,mjx,m,bank_r5,active_binding,humanup_m1_world_contact,
+            HUMANUP_M1_R2_GATES,r5=True,body_group_ids=body_group_ids,
+            stage1_env_mapping=True,joint_abort_vec=joint_abort_vec)
+        task=episode(vmap(env),episode_length=rt.HUMANUP_M1_TIMEOUT,action_repeat=1)
+        keys5=humanup_m1_key_bank(jax,jp)
+        with warnings.catch_warnings(record=True) as cw:
+            warnings.simplefilter('always')
+            tpl5=jax.jit(task.reset)(keys5)
+        record_warnings('template_reset',cw)
+        need(np.array_equal(np.asarray(tpl5.info['m1_index']),np.arange(5)),'M1_S1_ENV_TEMPLATE_IDX')
+        fallen_tpl=jax.tree_util.tree_map(lambda x:x[0] if x.ndim and x.shape[0]==5 else x,tpl5)
+        standing_tpl=jax.tree_util.tree_map(lambda x:x[4] if x.ndim and x.shape[0]==5 else x,tpl5)
+        del tpl5;jax.clear_caches()
+
+        t0=time.monotonic()
+        with warnings.catch_warnings(record=True) as cw:
+            warnings.simplefilter('always')
+            probe_out=rt.humanup_m1_stage1_env_map_probe(
+                jax,jp,task,fallen_tpl,standing_tpl,active_binding['limits'],gates_run,
+                init_params,norm_mean,norm_var,joint_abort_vec,
+                n_fallen=n_f,n_standing=n_s,horizon=horizon,chunk_len=chunk_len,
+                seed=rt.HUMANUP_M1_STAGE1_ENV_MAP_ROLLOUT_SEED,joints=active_binding['joints'])
+        t_probe=float(time.monotonic()-t0)
+        record_warnings('stage1_env_map_probe',cw)
+
+        frozen_ok=bool(param_digest(init_params)==init_param_sha
+            and norm_digest(norm_mean,norm_var,norm_count)==init_norm_sha)
+        score=humanup_m1_stage1_env_map_score(probe_out,frozen_state_verified=frozen_ok)
+        status=score['status']
+
+        ep1_receipt=humanup_m1_save_checkpoint(slot,'env_map_first_episode.npz',probe_out['first_episode_records'])
+        traces_receipt=humanup_m1_save_checkpoint(slot,'env_map_witness_traces.npz',probe_out['witness_traces'])
+        rt.record(slot/'env_map_witness_index.json',dict(
+            receipt=traces_receipt,rollout_seed=int(rt.HUMANUP_M1_STAGE1_ENV_MAP_ROLLOUT_SEED),
+            init_policy_witness=probe_out['init_policy_witness'],
+            reset_witness=probe_out['reset_witness'],
+            body_ground_groups=list(rt.HUMANUP_M1_GROUND_LOAD_GROUPS),
+            traces=probe_out['witness_traces_index']))
+        report=dict(
+            schema='IARL_HUMANUP_M1_STAGE1_ENV_MAP_B_REPORT_1',
+            roadmap_stage=plan['roadmap_stage'],mode=probe_out['mode'],
+            plan_sha256=digest,wall_s=t_probe,
+            effective_sps=float(probe_out['dispatched_controls']/max(t_probe,1e-6)),
+            dispatched_controls=probe_out['dispatched_controls'],
+            expected_dispatched_controls=probe_out['expected_dispatched_controls'],
+            actual_mjx_substeps=probe_out['actual_mjx_substeps'],
+            max_allowed_substeps=probe_out['max_allowed_substeps'],
+            init_seed=int(rt.HUMANUP_M1_STAGE1_ENV_MAP_INIT_SEED),
+            rollout_seed=probe_out['rollout_seed'],
+            init_param_sha256=init_param_sha,init_norm_sha256=init_norm_sha,
+            init_policy_witness=probe_out['init_policy_witness'],
+            frozen_state_verified=frozen_ok,
+            technical_fault=probe_out['technical_fault'],
+            raw_step_technical_fault=probe_out['raw_step_technical_fault'],
+            partition_errors=probe_out['partition_errors'],
+            reset_witness=probe_out['reset_witness'],
+            decision=score,strata=probe_out['strata'],
+            first_episode_records=ep1_receipt,witness_traces=traces_receipt,
+            optimizer_updates=0,normalizer_updates=0,
+            training_authorized=False,scientific_recovery=False,
+            warning_count=len(warn_records),warning_origins=warn_records[:64])
+        rt.record(slot/'env_map_report.json',report)
+        rt.record(slot/'complete.json',dict(
+            status=status,evidence_tag=score['evidence_tag'],reason=score['reason'],
+            plan_sha256=digest,roadmap_stage=plan['roadmap_stage'],mode=probe_out['mode'],
+            init_param_sha256=init_param_sha,
+            dispatched_controls=probe_out['dispatched_controls'],
+            actual_mjx_substeps=probe_out['actual_mjx_substeps'],
+            wall_s=t_probe,decision=score,
+            env_map_report=rt.receipt(slot/'env_map_report.json'),
+            first_episode_records=ep1_receipt,witness_traces=traces_receipt,
+            optimizer_updates=0,normalizer_updates=0,
+            training_authorized=False,scientific_recovery=False,
+            warning_count=len(warn_records)))
+        print('IARL_HUMANUP_M1_STATUS='+status,flush=True)
+    except Exception as exc:
+        rt.record(slot/'complete.json',dict(
+            status='HOLD_TECHNICAL',stage=status,error=type(exc).__name__,
+            detail=str(exc)[:512],plan_sha256=digest,roadmap_stage=plan['roadmap_stage'],
+            optimizer_updates=0,normalizer_updates=0,
+            training_authorized=False,scientific_recovery=False,
+            warning_count=len(warn_records)))
+        raise
+
+
 if __name__=='__main__':
     if len(sys.argv)>1 and sys.argv[1]=='--humanup-m1-review':humanup_m1_review(sys.argv[2:])
+    elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-s1-env-plan','--humanup-m1-s1-env-check'):
+        humanup_m1_stage1_env_map_check(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-s1-env-',''))
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-ppo-p3-act-plan','--humanup-m1-ppo-p3-act-check'):
         humanup_m1_ppo_p3_actuator_check(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-ppo-p3-act-',''))
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-ppo-p3-plan','--humanup-m1-ppo-p3-check','--humanup-m1-ppo-p3-run-plan','--humanup-m1-ppo-p3-run'):
