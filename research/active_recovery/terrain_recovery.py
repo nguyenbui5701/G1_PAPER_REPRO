@@ -556,6 +556,8 @@ HUMANUP_M1_STAGE1_HF3_FOOT_PRIMS=(
 HUMANUP_M1_STAGE1_HF4_UPPER_PRIMS=(
     'm1_torso_link_0','m1_left_shoulder_yaw_link_0','m1_right_shoulder_yaw_link_0')
 HUMANUP_M1_STAGE1_HF3_WAIST_JOINT='waist_pitch_joint'
+HUMANUP_M1_STAGE1_HF5_MAPPED_SELF_MARGIN_M=.003
+HUMANUP_M1_STAGE1_HF5_MAPPED_SELF_GAP_M=.002
 HUMANUP_M1_STAGE1_HF3_PROFILES={
     'hf2_base':dict(
         foot_floor_solref=(.01,1.),other_floor_solref=(.01,1.),
@@ -595,6 +597,15 @@ HUMANUP_M1_STAGE1_HF3_PROFILES={
         waist_pitch_solreflimit=(.005,1.),waist_pitch_margin_rad=.015,
         sim_dt=.001,decimation=20,
         conditional=True,description='Exact union of HF4 foot-moderate and upper-support, relative to HF3 combined'),
+    'hf5_self_margin':dict(
+        foot_floor_solref=(.004,1.),other_floor_solref=(.01,1.),
+        upper_floor_solref=(.007,1.),
+        waist_pitch_solreflimit=(.005,1.),waist_pitch_margin_rad=.015,
+        mapped_self_margin_m=HUMANUP_M1_STAGE1_HF5_MAPPED_SELF_MARGIN_M,
+        mapped_self_gap_m=HUMANUP_M1_STAGE1_HF5_MAPPED_SELF_GAP_M,
+        sim_dt=.001,decimation=20,
+        conditional=True,
+        description='HF5 derived from hf4_upper_support: ONLY the 8 mapped cross-side foot-foot & opposing foot-shin self pairs set margin=0.003m gap=0.002m (pinned MuJoCo 3.2.7 includemargin=0.001m); all other 89 self pairs, 15 floor pairs, solref/solimp, joints, PD, caps unchanged'),
     'hf3_foot_dt05':dict(
         foot_floor_solref=(.004,1.),other_floor_solref=(.01,1.),
         waist_pitch_solreflimit=(.01,1.),waist_pitch_margin_rad=0.,
@@ -752,12 +763,18 @@ def humanup_m1_audit_and_repair_reset_bank(mj,model,bank,receipt,*,pen_gate_m=.0
             mj.mj_forward(model,d)
             gaps=humanup_m1_analytic_capsule_plane_gap(
                 np,d.geom_xpos[ground],d.geom_xmat[ground],model.geom_size[ground],floor_z)
-            # Cross-check active floor contacts in d.contact
-            c_dists=[]
+            # Cross-check active floor & mapped self contacts in d.contact (read-only audit; never mutates bank!)
+            c_dists=[];ms_at_reset=[]
+            ms_id_set={tuple(sorted((int(a),int(b)))) for a,b in receipt.get('mapped_self_ids',[])}
             for ci in range(int(d.ncon)):
                 g1=int(d.contact[ci].geom1);g2=int(d.contact[ci].geom2)
                 if g1==floor or g2==floor:
                     c_dists.append(float(d.contact[ci].dist))
+                elif tuple(sorted((g1,g2))) in ms_id_set:
+                    cd=float(d.contact[ci].dist);cm=float(d.contact[ci].includemargin)
+                    ms_at_reset.append(dict(geom1=g1,geom2=g2,dist_m=cd,includemargin_m=cm,
+                        active=bool(cd<cm),positive_gap_active=bool(cd>0. and cd<cm),
+                        efc_address=int(d.contact[ci].efc_address)))
             mg=float(np.min(gaps));mi=int(np.argmin(gaps))
             mins.append(mg)
             slot_rows.append(dict(
@@ -765,7 +782,9 @@ def humanup_m1_audit_and_repair_reset_bank(mj,model,bank,receipt,*,pen_gate_m=.0
                 analytic_min_gap_m=mg,deepest_geom=gnames[mi],deepest_geom_id=int(ground[mi]),
                 analytic_gaps_m=[float(x) for x in gaps],
                 active_floor_contacts=len(c_dists),
-                active_floor_contact_min_dist_m=(min(c_dists) if c_dists else None)))
+                active_floor_contact_min_dist_m=(min(c_dists) if c_dists else None),
+                mapped_self_contacts_at_reset=ms_at_reset,
+                active_mapped_self_contacts_at_reset=sum(1 for x in ms_at_reset if x['active'])))
         return mins,slot_rows
     old_mins,old_rows=eval_slots(qp_in)
     new_qp,dec=humanup_m1_reset_bank_gap_decision(
@@ -1090,14 +1109,25 @@ def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps,*,stage1_hf_map=False
     # filter unavailable. Same-body and parent-child pairs excluded. Positive
     # ground/self force is frictional (dim3); separate old guard pairs dim1.
     self_pairs=[]
+    mapped_self_set={frozenset((ga,gb)) for _,_,_,eps in HUMANUP_M1_STAGE1_HF_MAPPED_SELF_SPEC for ga,gb in eps}
+    has_mapped_self_mg=bool(hf3_active and ('mapped_self_margin_m' in prof or 'mapped_self_gap_m' in prof))
+    mapped_self_mg_names=[]
     for i,a in enumerate(primitives):
         for b in primitives[i+1:]:
             ba,bb=a['body'],b['body']
             if ba==bb or parents[ba]==bb or parents[bb]==ba:continue
             name='m1_self_'+str(len(self_pairs))
+            if has_mapped_self_mg and frozenset((a['name'],b['name'])) in mapped_self_set:
+                mg_s=fmt([prof['mapped_self_margin_m']])
+                gp_s=fmt([prof['mapped_self_gap_m']])
+                mapped_self_mg_names.append([name,a['name'],b['name']])
+            else:
+                mg_s='0';gp_s='0'
             ET.SubElement(contact,'pair',name=name,geom1=a['name'],geom2=b['name'],
-                          condim='3',friction='1 1',margin='0',gap='0')
+                          condim='3',friction='1 1',margin=mg_s,gap=gp_s)
             self_pairs.append([a['name'],b['name']])
+    if has_mapped_self_mg:
+        need(len(mapped_self_mg_names)==8,'HF5_MAPPED_SELF_MARGIN_PAIR_COUNT')
     guards=[['left_foot','right_foot'],['left_foot','right_shin'],['right_foot','left_shin']]
     guard_cov_ok=False;mapped_self_pairs=[];guard_ledger=[]
     if stage1_hf_map:
@@ -1153,6 +1183,12 @@ def humanup_m1_teacher_xml(tree,scene_raw,spec,limits,caps,*,stage1_hf_map=False
                 upper_names=['m1_floor_'+p['name'] for p in primitives if p['name'] in HUMANUP_M1_STAGE1_HF4_UPPER_PRIMS]
                 need(len(upper_names)==3 and len(set(upper_names))==3,'HF4_UPPER_PAIR_COUNT')
                 receipt.update(upper_floor_pair_names=upper_names,upper_floor_solref=list(prof['upper_floor_solref']))
+            if has_mapped_self_mg:
+                receipt.update(
+                    mapped_self_margin_m=float(prof['mapped_self_margin_m']),
+                    mapped_self_gap_m=float(prof['mapped_self_gap_m']),
+                    mapped_self_includemargin_m=float(prof['mapped_self_margin_m']-prof['mapped_self_gap_m']),
+                    mapped_self_margin_pair_names=mapped_self_mg_names)
     return ET.tostring(tree,encoding='utf-8'),ET.tostring(scene,encoding='utf-8'),receipt
 
 
@@ -1251,7 +1287,21 @@ def humanup_m1_compile_teacher(mj,base,tree,scene_raw,assets,spec,*,stage1_hf_ma
     for a,b in receipt['self_pairs']:
         pair=tuple(sorted([int(m.geom(a).id),int(m.geom(b).id)]))
         need(pair in pairs and m.pair_dim[pairs[pair]]==3 and np.all(m.pair_friction[pairs[pair],:2]==1.),'SELF_PAIR')
-    need(np.all(m.pair_margin==0) and np.all(m.pair_gap==0),'PAIR_MARGIN')
+    has_mapped_self_mg=bool(hf3_active and ('mapped_self_margin_m' in prof or 'mapped_self_gap_m' in prof))
+    if has_mapped_self_mg:
+        need(np.all(m.geom_margin==0) and np.all(m.geom_gap==0),'HF5_NO_GEOM_LEVEL_MARGIN')
+        mapped_pidx=[pairs[tuple(sorted([int(m.geom(ga).id),int(m.geom(gb).id)]))] for ga,gb in receipt['mapped_self_pairs']]
+        need(len(mapped_pidx)==8 and len(set(mapped_pidx))==8,'HF5_MAPPED_SELF_PAIR_INDICES')
+        mapped_pidx_set=set(mapped_pidx)
+        other_pidx=[i for i in range(int(m.npair)) if i not in mapped_pidx_set]
+        need(len(other_pidx)==int(m.npair)-8,'HF5_OTHER_PAIR_COUNT')
+        need(np.allclose(m.pair_margin[mapped_pidx],float(prof['mapped_self_margin_m']),atol=1e-12,rtol=0)
+             and np.allclose(m.pair_gap[mapped_pidx],float(prof['mapped_self_gap_m']),atol=1e-12,rtol=0),
+             'HF5_MAPPED_SELF_PAIR_MARGIN_GAP')
+        need(np.all(m.pair_margin[other_pidx]==0) and np.all(m.pair_gap[other_pidx]==0),'HF5_OTHER_PAIR_MARGIN_ZERO')
+        receipt['mapped_self_pair_indices']=[int(i) for i in mapped_pidx]
+    else:
+        need(np.all(m.pair_margin==0) and np.all(m.pair_gap==0),'PAIR_MARGIN')
     if stage1_hf_map:
         fl_pidx=[pairs[tuple(sorted([floor,g]))] for g in ground]
         sl_pidx=[pairs[tuple(sorted([int(m.geom(a).id),int(m.geom(b).id)]))] for a,b in receipt['self_pairs']]
