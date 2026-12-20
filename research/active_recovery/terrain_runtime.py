@@ -5000,7 +5000,71 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                         if (hasattr(d,'efc_type') and hasattr(d,'efc_J')) else jp.zeros((23,),bool))
                     j_qfrc_c=(d.qfrc_constraint[6:] if hasattr(d,'qfrc_constraint') else jp.zeros((23,),q.dtype))
                     j_qacc=(d.qacc[6:] if hasattr(d,'qacc') else jp.zeros((23,),q.dtype))
+                    # Compact same-state Cat A technical witness (~30 scalars, ZERO full efc_J dump)
+                    bad_c=lf0_proof['invalid']|z['unknown_active']
+                    has_bad_c=jp.any(bad_c)
+                    ci_raw=jp.where(has_bad_c,jp.argmax(bad_c).astype(jp.int32),jp.asarray(-1,jp.int32))
+                    ci0=jp.maximum(ci_raw,jp.asarray(0,jp.int32))
+                    c_g0=jp.where(has_bad_c,geom[ci0,0].astype(jp.int32),jp.asarray(-1,jp.int32))
+                    c_g1=jp.where(has_bad_c,geom[ci0,1].astype(jp.int32),jp.asarray(-1,jp.int32))
+                    c_cat=jp.where(~has_bad_c,0,jp.where(fl_mask[ci0],1,jp.where(ms_mask[ci0],2,3))).astype(jp.int32)
+                    c_addr_i=jp.where(has_bad_c,jp.asarray(c.efc_address)[ci0].astype(jp.int32),jp.asarray(-1,jp.int32))
+                    c_dim_i=jp.where(has_bad_c,jp.asarray(c.dim)[ci0].astype(jp.int32),jp.asarray(-1,jp.int32))
+                    if hasattr(d,'efc_type') and int(jp.asarray(d.efc_type).shape[0])>0:
+                        _et_arr=jp.asarray(d.efc_type)
+                        c_etype_i=jp.where(has_bad_c&(c_addr_i>=0),_et_arr[jp.clip(c_addr_i,0,_et_arr.shape[0]-1)].astype(jp.int32),jp.asarray(-1,jp.int32))
+                    else:
+                        c_etype_i=jp.asarray(-1,jp.int32)
+                    fl_udg_m=(gap<-gates['contact_penetration_m'])&(~floor_prim_active_15)
+                    ms_udg_m=(mapped_self_analytic_vec<-gates['contact_penetration_m'])&(~ms_pair_active)
+                    fl_udg_a=jp.any(fl_udg_m);ms_udg_a=jp.any(ms_udg_m)
+                    udg_kind=jp.where(fl_udg_a,1,jp.where(ms_udg_a,2,0)).astype(jp.int32)
+                    udg_idx=jp.where(fl_udg_a,jp.argmin(jp.where(fl_udg_m,gap,jp.asarray(1.,gap.dtype))).astype(jp.int32),
+                        jp.where(ms_udg_a,jp.argmin(jp.where(ms_udg_m,mapped_self_analytic_vec,jp.asarray(1.,mapped_self_analytic_vec.dtype))).astype(jp.int32),
+                            jp.asarray(-1,jp.int32)))
+                    udg_gap=jp.where(fl_udg_a,jp.min(jp.where(fl_udg_m,gap,jp.asarray(1.,gap.dtype))).astype(jp.float32),
+                        jp.where(ms_udg_a,jp.min(jp.where(ms_udg_m,mapped_self_analytic_vec,jp.asarray(1.,mapped_self_analytic_vec.dtype))).astype(jp.float32),
+                            jp.asarray(0.,jp.float32)))
+                    frc_j=jp.where(b3_frc,jp.argmax(jp.maximum(jp.abs(force)-cap,0.)).astype(jp.int32),jp.asarray(-1,jp.int32))
+                    cmd_j=jp.where(b4_cmd,jp.argmax(jp.maximum(jp.abs(d.ctrl)-cap,0.)).astype(jp.int32),jp.asarray(-1,jp.int32))
+                    nf_m=(
+                        ((~jp.all(jp.isfinite(d.qpos))).astype(jp.int32))
+                        |((~jp.all(jp.isfinite(d.qvel))).astype(jp.int32)<<1)
+                        |((~jp.all(jp.isfinite(d.qacc))).astype(jp.int32)<<2)
+                        |((~jp.all(jp.isfinite(d.efc_force))).astype(jp.int32)<<3)
+                        |((~jp.all(jp.isfinite(c.dist))).astype(jp.int32)<<4)
+                        |((~jp.isfinite(root_speed)).astype(jp.int32)<<5)
+                        |(((~jp.isfinite(mapped_self_gap))|(~jp.isfinite(mapped_self_analytic_gap))).astype(jp.int32)<<6)
+                        |(((~jp.all(jp.isfinite(force)))|(~jp.all(jp.isfinite(d.ctrl)))).astype(jp.int32)<<7)
+                        |(((~jp.all(jp.isfinite(gap)))|(~jp.all(jp.isfinite(z['body_net'])))).astype(jp.int32)<<8)
+                        |(((~jp.all(jp.isfinite(d.qfrc_bias)))|(~jp.all(jp.isfinite(d.qfrc_passive)))
+                           |(~jp.all(jp.isfinite(d.qfrc_constraint)))|(~jp.all(jp.isfinite(d.qfrc_smooth)))
+                           |(~jp.all(jp.isfinite(d.subtree_com)))).astype(jp.int32)<<9))
+                    hf5_tech_wit=dict(
+                        c_idx=ci_raw,c_geom0=c_g0,c_geom1=c_g1,c_cat=c_cat,
+                        c_lf0_cls=jp.where(has_bad_c,lf0_proof['cls'][ci0].astype(jp.int32),jp.asarray(-1,jp.int32)),
+                        c_dist=jp.where(has_bad_c,c.dist[ci0].astype(jp.float32),jp.asarray(0.,jp.float32)),
+                        c_im=jp.where(has_bad_c,c.includemargin[ci0].astype(jp.float32),jp.asarray(0.,jp.float32)),
+                        c_normal=jp.where(has_bad_c,z['normal'][ci0].astype(jp.float32),jp.asarray(0.,jp.float32)),
+                        c_rel_vn=jp.where(has_bad_c,rel_vn[ci0].astype(jp.float32),jp.asarray(0.,jp.float32)),
+                        c_row_mean_vn=jp.where(has_bad_c,lf0_proof['row_mean_vn'][ci0].astype(jp.float32),jp.asarray(0.,jp.float32)),
+                        c_res_min=jp.where(has_bad_c,lf0_proof['res_min'][ci0].astype(jp.float32),jp.asarray(0.,jp.float32)),
+                        c_res_max_abs=jp.where(has_bad_c,lf0_proof['res_max_abs'][ci0].astype(jp.float32),jp.asarray(0.,jp.float32)),
+                        c_efc_addr=c_addr_i,c_efc_dim=c_dim_i,c_efc_type=c_etype_i,
+                        c_active=has_bad_c&lf0_proof['active'][ci0],
+                        c_loaded=has_bad_c&lf0_proof['loaded'][ci0],
+                        c_cert_sep=has_bad_c&lf0_proof['certified_sep'][ci0],
+                        c_cert_app=has_bad_c&lf0_proof['certified_app'][ci0],
+                        c_row_ok=has_bad_c&lf0_proof['row_ok'][ci0],
+                        c_overlap=has_bad_c&lf0_proof['overlap'][ci0],
+                        c_invalid=has_bad_c&lf0_proof['invalid'][ci0],
+                        c_unknown=has_bad_c&z['unknown_active'][ci0],
+                        udg_kind=udg_kind,udg_idx=udg_idx,udg_gap=udg_gap,
+                        frc_joint=frc_j,frc_excess=excess.astype(jp.float32),
+                        cmd_joint=cmd_j,cmd_excess=command.astype(jp.float32),
+                        nf_mask=nf_m)
                     res_w.update(
+                        _diag_hf5_tech=hf5_tech_wit,
                         _diag_hf5_ms_dist=ms_p_dist.astype(jp.float32),
                         _diag_hf5_ms_analytic=mapped_self_analytic_vec.astype(jp.float32),
                         _diag_hf5_ms_im=ms_p_im.astype(jp.float32),
@@ -5031,6 +5095,12 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
     def observation(d,action,hist,tick,w):
         return tr.humanup_m1_observation(jp,gyro=w['base_angular'],quaternion_wxyz=d.qpos[3:7],
             q=pad(d.qpos[7:]),qd=pad(d.qvel[6:]),default=qdefault,ids=ids,raw_action=action,history=hist,tick=tick)
+    def compute_proprio_only(d,action,w):
+        qw,qx,qy,qz=d.qpos[3:7]
+        roll=jp.arctan2(2.*(qw*qx+qy*qz),1.-2.*(qx*qx+qy*qy))
+        pitch=jp.arcsin(jp.clip(2.*(qw*qy-qz*qx),-1.,1.))
+        qp=pad(d.qpos[7:]);qdp=pad(d.qvel[6:])
+        return jp.concatenate((.25*w['base_angular'],jp.stack((roll,pitch)),(qp-qdefault)[ids],.05*qdp[ids],action))
     def diagnostic_sample(d,valid,predicted,bad,chatter,peak,*,pre_tau=None):
         # Fixed-size scan telemetry; only valid=True entries are actual integration.
         # Post-forward endpoint forces (qfrc_actuator, efc_force, contact_*) are strictly SAME-STATE;
@@ -5107,6 +5177,13 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
         def observation_size(self):return 868
         @property
         def unwrapped(self):return self
+        def m1_reconstruct_data(self,qpos,qvel,ctrl,time):
+            d=mjx_env.init(mm,qpos=qpos,qvel=qvel,ctrl=ctrl).replace(time=time)
+            return mjx.forward(mm,d)
+        def m1_pub_witness(self,d):return _pub_w(measure(d))
+        def m1_proprio(self,d,raw_action,w=None):
+            ww=(measure(d) if w is None else w)
+            return compute_proprio_only(d,raw_action,ww)
         def reset(self,rng):
             index=jax.random.randint(rng,(),0,qbank.shape[0])
             d=mjx_env.init(mm,qpos=qbank[index],qvel=vbank[index],ctrl=ubank[index])
@@ -5210,7 +5287,9 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                     c_outward=w['_diag_hf5_j_outward'],c_inward=w['_diag_hf5_j_inward'],
                                     c_active_row=w['_diag_hf5_j_act_row'],
                                     ep_jlim_f=w['_diag_hf5_j_jlim_f'],ep_other_cf=w['_diag_hf5_j_other_cf'],
-                                    ep_qfrc_c=w['_diag_hf5_j_qfrc_c'],ep_qacc=w['_diag_hf5_j_qacc']))
+                                    ep_qfrc_c=w['_diag_hf5_j_qfrc_c'],ep_qacc=w['_diag_hf5_j_qacc']),
+                                m1_hf5_tech=dict(
+                                    first_tech_bits=w['tech_bits'],boundary_code=i0,**w['_diag_hf5_tech']))
             if diagnostic:
                 sample=diagnostic_sample(d,jp.asarray(False),jp.zeros(23,jp.float32),
                     w['fault'],info['m1_chatter_run'],tick,pre_tau=jp.zeros(23,jp.float32))
@@ -5301,8 +5380,12 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                  c_g3s,c_g6s,c_pas,c_pbs,c_s6s,c_a6s,
                                  c_pkd,c_nmx,c_dem,c_acta,c_loda,c_csa,c_caa,
                                  jc_elo,jc_ehi,jc_soft,jc_str,jc_hrd,jc_strs,
-                                 jc_rst,jc_wsg,jc_out,jc_inw,jc_arw)=hf5_extra
+                                 jc_rst,jc_wsg,jc_out,jc_inw,jc_arw,
+                                 tf_bits_c,tw_c)=hf5_extra
                                 _val_sub=~w['tech_fault']
+                                _first_tech_now=(tf_bits_c==0)&w['tech_fault']
+                                tf_bits_2=jp.where(_first_tech_now,w['tech_bits'],tf_bits_c)
+                                tw_2=jax.tree_util.tree_map(lambda a,b_:jp.where(_first_tech_now,a,b_),w['_diag_hf5_tech'],tw_c)
                                 _sgt6=w['_diag_hf5_ms_gt6'];_sle3=w['_diag_hf5_ms_le3'];_sle6=w['_diag_hf5_ms_le6']
                                 _msd=w['_diag_hf5_ms_depth']
                                 ep_sgt6_2=ep_sgt6|_sgt6
@@ -5352,7 +5435,8 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                     jc_wsg|w['_diag_hf5_j_wrong_sign'],
                                     jc_out|w['_diag_hf5_j_outward'],
                                     jc_inw|w['_diag_hf5_j_inward'],
-                                    jc_arw|w['_diag_hf5_j_act_row'])
+                                    jc_arw|w['_diag_hf5_j_act_row'],
+                                    tf_bits_2,tw_2)
                             else:
                                 hf5_extra2=hf5_extra
                             return (nd,hard_now,sub_idx,torque,low,high,run,top,
@@ -5379,13 +5463,19 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                         p_ms=prior['m1_hf5_ms']
                         z8f=jp.zeros(8,jp.float32);z8i=jp.zeros(8,jp.int32);z8b=jp.zeros(8,bool)
                         z23i=jp.zeros(23,jp.int32);z23b=jp.zeros(23,bool)
+                        p_tw0={k:v for k,v in prior['m1_hf5_tech'].items() if k not in ('first_tech_bits','boundary_code')}
+                        z_tw0=jax.tree_util.tree_map(
+                            lambda v:(jp.asarray(-1,jp.int32) if v.dtype==jp.int32 else (jp.asarray(False) if v.dtype==bool else jp.asarray(0.,v.dtype))),
+                            p_tw0)
+                        z_tw0['c_cat']=i0;z_tw0['udg_kind']=i0;z_tw0['nf_mask']=i0
                         init_hf5_extra=(
                             p_ms['ep_seen_gt6'],p_ms['ep_res3_consec'],p_ms['ep_resolved_3mm'],
                             p_ms['ep_returned_6mm'],p_ms['ep_gt6_consec'],p_ms['ep_gt6_max_consec'],
                             p_ms['ev_open'],p_ms['ev_res3_consec'],p_ms['ev_cur_peak'],p_ms['ev_cur_dur'],
                             z8i,z8i,z8i,z8i,p_ms['ep_any_sev25'],z8f,
                             z8i,z8i,z8i,z8i,z8i,z8i,z8f,z8f,z8f,z8b,z8b,z8b,z8b,
-                            z23,z23,z23b,z23b,z23b,z23i,z23b,z23b,z23b,z23b,z23b)
+                            z23,z23,z23b,z23b,z23b,z23i,z23b,z23b,z23b,z23b,z23b,
+                            init_tbits,z_tw0)
                     else:
                         init_hf5_extra=i0
                     init_s1=(s.data,~action_finite|prior['m1_physical_fault'],i0,
@@ -5548,7 +5638,18 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                  c_g3s,c_g6s,c_pas,c_pbs,c_s6s,c_a6s,
                                  c_pkd,c_nmx,c_dem,c_acta,c_loda,c_csa,c_caa,
                                  jc_elo,jc_ehi,jc_soft,jc_str,jc_hrd,jc_strs,
-                                 jc_rst,jc_wsg,jc_out,jc_inw,jc_arw)=hf5_extra
+                                 jc_rst,jc_wsg,jc_out,jc_inw,jc_arw,
+                                 tf_bits_out,tw_out)=hf5_extra
+                                # If tech fault occurred only at control boundary (action/obs/rew/endpoint), latch witness & boundary_code!
+                                bnd_code=jp.where(~action_finite,1,jp.where(prior['m1_physical_fault'],5,
+                                    jp.where(obs_bad&rew_bad,4,jp.where(obs_bad,2,jp.where(rew_bad,3,0))))).astype(jp.int32)
+                                tf_bits_fin=jp.where(tf_bits_out!=0,tf_bits_out,t_bits)
+                                _use_end_tw=(tf_bits_out==0)&w['tech_fault']
+                                tw_fin=jax.tree_util.tree_map(lambda a,b_:jp.where(_use_end_tw,a,b_),w['_diag_hf5_tech'],tw_out)
+                                tw_fin={**tw_fin,'nf_mask':(tw_fin['nf_mask']
+                                    |((~action_finite).astype(jp.int32)<<10)
+                                    |(obs_bad.astype(jp.int32)<<11)
+                                    |(rew_bad.astype(jp.int32)<<12))}
                                 p_jnt=prior['m1_hf5_jnt']
                                 j_seen_str2=p_jnt['ep_seen_strict']|jc_str|w['_diag_hf5_j_strict']
                                 j_ret_env2=p_jnt['ep_returned_env']|(is_full&j_seen_str2&(w_end_jvec<=0.))
@@ -5595,7 +5696,9 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                         ep_jlim_f=w['_diag_hf5_j_jlim_f'],
                                         ep_other_cf=w['_diag_hf5_j_other_cf'],
                                         ep_qfrc_c=w['_diag_hf5_j_qfrc_c'],
-                                        ep_qacc=w['_diag_hf5_j_qacc']))
+                                        ep_qacc=w['_diag_hf5_j_qacc']),
+                                    m1_hf5_tech=dict(
+                                        first_tech_bits=tf_bits_fin,boundary_code=bnd_code,**tw_fin))
                     if diagnostic:info['m1_diagnostic']=diagnostics
                     return s.replace(data=d,obs=obs,reward=reward,done=done_out,info=info)
                 def sub(carry,_):
@@ -5855,6 +5958,66 @@ def humanup_m1_merge_two_templates(jax,jp,fallen_tpl,standing_tpl,delivered,done
     return jax.tree_util.tree_map(merge,fallen_tpl,standing_tpl,delivered)
 
 
+def humanup_m1_reconstruct_obs_from_saved_history(saved_new_history,ticks,m1_index,
+        fallen_reset_proprio,standing_reset_proprio,*,saved_oldest_old_history=None):
+    """Reconstruct post-step 868D source observation from saved post-update FIFO (`m1_history`)
+    according to exact `terrain_recovery.humanup_m1_observation` (L2373-2392):
+      obs = clip([proprio(t), zeros(54), old_history(t).reshape(-1)], -100, 100)
+      saved_new(t) = broadcast(proprio(t), (10,74)) if t <= 1 else concat(old_history(t)[1:], proprio(t))
+    Exactness by tick:
+      - tick == 0 (reset): old_history == zeros(10, 74) -> 100% BIT-EXACT.
+      - tick == 1: old_history == broadcast(reset_proprio[m1_index], (10, 74)) -> 100% BIT-EXACT.
+      - tick in 2..10: saved_new[0] is still p_1 (duplicated at tick 1), so
+        old_history == [saved_new[0], saved_new[0], saved_new[1], ..., saved_new[8]] -> 100% BIT-EXACT.
+      - tick >= 11: old_history[1:] == saved_new[:-1] (666D exact). For oldest 74D frame old_history[0]:
+        * If `saved_oldest_old_history` (N, 74) is provided (lossless future CPs), 100% BIT-EXACT.
+        * Otherwise (old U4 snapshot without obs_oldest_old_history), approximates oldest 74D frame by
+          saved_new[:, 0, :] and explicitly reports `n_approx_oldest_74d_lanes > 0` and
+          `old_history_frame_reconstructed = True`.
+    """
+    import numpy as np
+    hist=np.asarray(saved_new_history,dtype=np.float32)
+    t_arr=np.asarray(ticks,dtype=np.int32)
+    idx_arr=np.asarray(m1_index,dtype=np.int32)
+    fp=np.asarray(fallen_reset_proprio,dtype=np.float32)
+    sp=np.asarray(standing_reset_proprio,dtype=np.float32)
+    if hist.ndim!=3 or hist.shape[1:]!=(10,74) or t_arr.shape!=(hist.shape[0],) or idx_arr.shape!=(hist.shape[0],):
+        raise ValueError('M1_OBS_RECONSTRUCT_ABI')
+    if fp.shape!=(74,) or sp.shape!=(74,):raise ValueError('M1_OBS_RECONSTRUCT_PROPRIO_ABI')
+    n=hist.shape[0]
+    cur_proprio=hist[:,9,:]
+    m_t0=(t_arr==0);m_t1=(t_arr==1);m_t2_10=(t_arr>=2)&(t_arr<=10);m_t11=(t_arr>=11)
+    old_hist=np.zeros((n,10,74),dtype=np.float32)
+    # tick == 1: 10 copies of canonical reset proprio matching m1_index (<4 fallen, 4 standing)
+    rst_p=np.where((idx_arr==4)[:,None],sp[None,:],fp[None,:])
+    old_hist=np.where(m_t1[:,None,None],np.broadcast_to(rst_p[:,None,:],(n,10,74)),old_hist)
+    # tick >= 2: frames 1..9 are ALWAYS saved_new[:, 0..8, :]!
+    shift_hist=np.concatenate([hist[:,0:1,:],hist[:,:-1,:]],axis=1)
+    used_saved_oldest=saved_oldest_old_history is not None
+    if used_saved_oldest:
+        old0=np.asarray(saved_oldest_old_history,dtype=np.float32)
+        if old0.shape!=(n,74):raise ValueError('M1_OBS_RECONSTRUCT_OLDEST_ABI')
+        old_hist=np.where(m_t1[:,None,None],np.broadcast_to(old0[:,None,:],(n,10,74)),old_hist)
+        exact_t11_hist=np.concatenate([old0[:,None,:],hist[:,:-1,:]],axis=1)
+        old_hist=np.where(m_t2_10[:,None,None],shift_hist,old_hist)
+        old_hist=np.where(m_t11[:,None,None],exact_t11_hist,old_hist)
+    else:
+        old_hist=np.where((m_t2_10|m_t11)[:,None,None],shift_hist,old_hist)
+    obs=np.concatenate([cur_proprio,np.zeros((n,54),dtype=np.float32),old_hist.reshape(n,740)],axis=-1)
+    obs=np.clip(obs,-100.,100.).astype(np.float32)
+    n_t0=int(np.sum(m_t0));n_t1=int(np.sum(m_t1));n_t2_10=int(np.sum(m_t2_10));n_t11=int(np.sum(m_t11))
+    n_approx=(0 if used_saved_oldest else n_t11)
+    audit=dict(
+        n_total=int(n),n_tick0=n_t0,n_tick1=n_t1,n_tick2_10=n_t2_10,n_tick11p=n_t11,
+        n_exact_lanes=int(n-n_approx),n_approx_oldest_74d_lanes=int(n_approx),
+        used_saved_oldest_old_history=bool(used_saved_oldest),
+        old_history_frame_reconstructed=bool(n_approx>0),
+        first_control_only_missing_history_limitation=(
+            'NONE_EXACT_OLDEST_FRAME_SAVED' if used_saved_oldest
+            else 'OLDEST_74D_FRAME_APPROXIMATED_BY_NEWEST_RETAINED_FRAME_FOR_TICK_GE_11_FIRST_CONTROL_ONLY'))
+    return obs,audit
+
+
 def humanup_m1_hf5_row_conservation_check(jp,*,substeps,tech_b,gross_b,phys_b,src_b,fatal_b,
         done_b,timeout_b,ord_b,emg_b,gross_self_b,reward,raw_rew_dict=None,wgt_rew_dict=None,
         hf5_self_shadow_only=True,active_mask=None):
@@ -5879,6 +6042,7 @@ def humanup_m1_hf5_row_conservation_check(jp,*,substeps,tech_b,gross_b,phys_b,sr
     emg_val=jp.asarray(HUMANUP_M1_S1_HF5_EMERGENCY_PENALTY,jp.float32)
     rew_f=reward.astype(jp.float32)
     emg_rew_bad=nt&emg_b&(jp.abs(rew_f-emg_val)>1e-4)
+    cat_a_sem_bad=tech_b&(ord_b|emg_b|(~phys_b)|(~fatal_b)|(~done_b)|timeout_b|(jp.abs(rew_f)>1e-5))
     if (raw_rew_dict is not None) and (wgt_rew_dict is not None) and len(wgt_rew_dict)>0:
         wgt_vals=[v.astype(jp.float32) for v in wgt_rew_dict.values()]
         raw_vals=[v.astype(jp.float32) for v in raw_rew_dict.values()]
@@ -5886,6 +6050,7 @@ def humanup_m1_hf5_row_conservation_check(jp,*,substeps,tech_b,gross_b,phys_b,sr
         wgt_abs=sum(jp.abs(v) for v in wgt_vals)
         raw_abs=sum(jp.abs(v) for v in raw_vals)
         emg_rew_bad=emg_rew_bad|(nt&emg_b&((raw_abs>1e-5)|(wgt_abs>1e-5)))
+        cat_a_sem_bad=cat_a_sem_bad|(tech_b&((raw_abs>1e-5)|(wgt_abs>1e-5)))
         ord_rew_bad=nt&ord_b&(jp.abs(rew_f-wgt_sum)>(1e-4+1e-5*jp.abs(wgt_sum)))
         rew_val_bad=emg_rew_bad|ord_rew_bad
     else:
@@ -5893,6 +6058,7 @@ def humanup_m1_hf5_row_conservation_check(jp,*,substeps,tech_b,gross_b,phys_b,sr
     viol=dict(
         substep_range_bad=(substeps<1)|(substeps>20),
         cat_a_tech_fault=tech_b,
+        cat_a_semantics_bad=cat_a_sem_bad,
         ord_iff_full20_nogross_bad=nt&(ord_b!=((~gross_b)&full20)),
         emg_iff_gross_bad=nt&(emg_b!=gross_b),
         ord_emg_mut_excl_bad=nt&(ord_b&emg_b),
@@ -5949,7 +6115,7 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
         lo_b=hi_b=lo_in=hi_in=None
     def _collect(cstate,params,use_history,f_std_scale,s_std_scale):
         def step_fn(carry,_):
-            env_s,obs_n,nm,nv,nc,reg_scale,term_h,ctrl_cnt,ep_ticks,bilat_run,key,ep1_tr,step_t,u_tr=carry
+            env_s,obs_n,nm,nv,nc,reg_scale,term_h,ctrl_cnt,ep_ticks,bilat_run,key,ep1_tr,step_t,u_tr,tech_buf=carry
             raw_obs=env_s.obs
             pre_index=env_s.info['m1_index']
             pre_fallen=pre_index<4
@@ -6034,7 +6200,8 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                 gross_b=delivered.info['m1_gross_fault']
                 ord_rew_b=delivered.info['m1_ordinary_reward_called']
                 emg_pen_b=delivered.info['m1_emergency_penalty_applied']
-                rew_terms_fin=jp.all(jp.stack([jp.all(jp.isfinite(v)) for v in delivered.info['m1_weighted_reward'].values()]))
+                rew_terms_fin=(jp.all(jp.stack([jp.all(jp.isfinite(v)) for v in delivered.info['m1_weighted_reward'].values()]))
+                    &jp.all(jp.stack([jp.all(jp.isfinite(v)) for v in delivered.info['m1_raw_reward'].values()])))
                 technical=(~finite|~rew_terms_fin|~clock_ok|jp.any(tech_env_b)|
                     ~jp.all(w['valid'])|jp.any(w['unknown']>0)|~jp.all(w['no_external'])|
                     jp.any(w['force_excess']>force_cap)|jp.any(w['command_excess']>force_cap)|
@@ -6055,10 +6222,84 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                         wgt_rew_dict=delivered.info['m1_weighted_reward'],
                         hf5_self_shadow_only=bool(hf5_self_shadow_only))
                     technical=technical|(~jp.all(row_ok_hf5))
+                    # Per-lane collector tech bits (captured BEFORE AutoReset!)
+                    lane_rew_fin=(jp.all(jp.stack([jp.isfinite(v) for v in delivered.info['m1_weighted_reward'].values()],axis=0),axis=0)
+                        &jp.all(jp.stack([jp.isfinite(v) for v in delivered.info['m1_raw_reward'].values()],axis=0),axis=0))
+                    lane_fin=(jp.all(jp.isfinite(delivered.obs),axis=-1)&jp.isfinite(delivered.reward)&lane_rew_fin
+                        &jp.all(jp.isfinite(delivered.data.qpos),axis=-1)&jp.all(jp.isfinite(delivered.data.qvel),axis=-1)
+                        &jp.all(jp.isfinite(z_sample),axis=-1)&jp.all(jp.isfinite(a_env),axis=-1)
+                        &jp.isfinite(logp)&jp.isfinite(value))
+                    lane_clk=((delivered.info['steps']==next_ticks)&(delivered.info['m1_tick']==next_ticks)
+                        &(timeout_b==((next_ticks==HUMANUP_M1_TIMEOUT)&~fatal_b)))
+                    lane_wit_bad=((~w['valid'])|(w['unknown']>0)|(~w['no_external'])
+                        |(w['force_excess']>force_cap)|(w['command_excess']>force_cap))
+                    lane_row_non_a=jp.zeros((num_envs,),bool)
+                    for rk,rv_l in row_viol_hf5.items():
+                        if rk!='cat_a_tech_fault':lane_row_non_a=lane_row_non_a|rv_l
+                    col_tech_bits_l=(
+                        tech_env_b.astype(jp.int32)
+                        |((~lane_fin).astype(jp.int32)<<1)
+                        |((~lane_clk).astype(jp.int32)<<2)
+                        |(lane_wit_bad.astype(jp.int32)<<3)
+                        |(lane_row_non_a.astype(jp.int32)<<4))
+                    # Compact pre-reset witness capture (up to K=8 offending rows/unroll, up to 4/ctrl)
+                    _K=8;_k_ids=jp.arange(_K,dtype=jp.int32)
+                    _rem=(col_tech_bits_l!=0)
+                    _tb_cur=dict(tech_buf)
+                    _env_tbits=delivered.info.get('m1_tech_cause_bits',jp.zeros((num_envs,),jp.int32))
+                    _env_fsub=delivered.info.get('m1_first_tech_substep',jp.zeros((num_envs,),jp.int32))
+                    _tw_d=delivered.info.get('m1_hf5_tech')
+                    _z_i=jp.zeros((num_envs,),jp.int32);_m1_i=jp.full((num_envs,),-1,jp.int32)
+                    _z_f=jp.zeros((num_envs,),jp.float32);_z_b=jp.zeros((num_envs,),bool)
+                    def _tw_get(k,default):return (_tw_d[k] if (_tw_d is not None and k in _tw_d) else default)
+                    for _ in range(4):
+                        _has=jp.any(_rem)&(_tb_cur['count']<_K)
+                        _li=jp.argmax(_rem).astype(jp.int32)
+                        _sm=(_k_ids==_tb_cur['count'])&_has
+                        def _put(arr,val):
+                            return jp.where(_sm.reshape((_K,)+(1,)*(arr.ndim-1)),val[None],arr)
+                        _tb_cur['valid']=_put(_tb_cur['valid'],jp.asarray(True))
+                        _tb_cur['global_ctrl']=_put(_tb_cur['global_ctrl'],ctrl_cnt.astype(jp.int32))
+                        _tb_cur['local_ctrl']=_put(_tb_cur['local_ctrl'],step_t.astype(jp.int32))
+                        _tb_cur['lane_id']=_put(_tb_cur['lane_id'],_li)
+                        _tb_cur['m1_index']=_put(_tb_cur['m1_index'],pre_index[_li].astype(jp.int32))
+                        _tb_cur['ep_tick']=_put(_tb_cur['ep_tick'],next_ticks[_li].astype(jp.int32))
+                        _tb_cur['substeps']=_put(_tb_cur['substeps'],substeps[_li].astype(jp.int32))
+                        _tb_cur['first_tech_substep']=_put(_tb_cur['first_tech_substep'],_env_fsub[_li].astype(jp.int32))
+                        _tb_cur['env_accum_bits']=_put(_tb_cur['env_accum_bits'],_env_tbits[_li].astype(jp.int32))
+                        _tb_cur['env_first_bits']=_put(_tb_cur['env_first_bits'],_tw_get('first_tech_bits',_env_tbits)[_li].astype(jp.int32))
+                        _tb_cur['col_tech_bits']=_put(_tb_cur['col_tech_bits'],col_tech_bits_l[_li].astype(jp.int32))
+                        _tb_cur['boundary_code']=_put(_tb_cur['boundary_code'],_tw_get('boundary_code',_z_i)[_li].astype(jp.int32))
+                        _tb_cur['nf_mask']=_put(_tb_cur['nf_mask'],_tw_get('nf_mask',_z_i)[_li].astype(jp.int32))
+                        _tb_cur['done']=_put(_tb_cur['done'],done_b[_li])
+                        _tb_cur['fatal']=_put(_tb_cur['fatal'],fatal_b[_li])
+                        _tb_cur['source_fault']=_put(_tb_cur['source_fault'],src_b[_li])
+                        _tb_cur['timeout']=_put(_tb_cur['timeout'],timeout_b[_li])
+                        _tb_cur['reward']=_put(_tb_cur['reward'],delivered.reward[_li].astype(jp.float32))
+                        _tb_cur['pre_qpos']=_put(_tb_cur['pre_qpos'],env_s.data.qpos[_li].astype(jp.float32))
+                        _tb_cur['pre_qvel']=_put(_tb_cur['pre_qvel'],env_s.data.qvel[_li].astype(jp.float32))
+                        _tb_cur['pre_ctrl']=_put(_tb_cur['pre_ctrl'],env_s.data.ctrl[_li].astype(jp.float32))
+                        _tb_cur['raw_action']=_put(_tb_cur['raw_action'],a_env[_li].astype(jp.float32))
+                        _tb_cur['clipped_action']=_put(_tb_cur['clipped_action'],delivered.info['m1_clipped'][_li].astype(jp.float32))
+                        _tb_cur['target']=_put(_tb_cur['target'],delivered.info['m1_target'][_li].astype(jp.float32))
+                        _tb_cur['torque']=_put(_tb_cur['torque'],delivered.info['m1_last_torque'][_li].astype(jp.float32))
+                        _tb_cur['end_qpos']=_put(_tb_cur['end_qpos'],delivered.data.qpos[_li].astype(jp.float32))
+                        _tb_cur['end_qvel']=_put(_tb_cur['end_qvel'],delivered.data.qvel[_li].astype(jp.float32))
+                        _tb_cur['end_time']=_put(_tb_cur['end_time'],delivered.data.time[_li].astype(jp.float32))
+                        for k_i in ('c_idx','c_geom0','c_geom1','c_cat','c_lf0_cls','c_efc_addr','c_efc_dim','c_efc_type','udg_kind','udg_idx','frc_joint','cmd_joint'):
+                            _def_v=(_z_i if k_i in ('c_cat','udg_kind') else _m1_i)
+                            _tb_cur[k_i]=_put(_tb_cur[k_i],_tw_get(k_i,_def_v)[_li].astype(jp.int32))
+                        for k_f in ('c_dist','c_im','c_normal','c_rel_vn','c_row_mean_vn','c_res_min','c_res_max_abs','udg_gap','frc_excess','cmd_excess'):
+                            _tb_cur[k_f]=_put(_tb_cur[k_f],_tw_get(k_f,_z_f)[_li].astype(jp.float32))
+                        for k_b in ('c_active','c_loaded','c_cert_sep','c_cert_app','c_row_ok','c_overlap','c_invalid','c_unknown'):
+                            _tb_cur[k_b]=_put(_tb_cur[k_b],_tw_get(k_b,_z_b)[_li])
+                        _tb_cur['count']=_tb_cur['count']+_has.astype(jp.int32)
+                        _rem=_rem&(lane_ids!=_li)
+                    tech_buf2=_tb_cur
                 else:
-                    row_viol_hf5=None
+                    row_viol_hf5=None;col_tech_bits_l=None;tech_buf2=tech_buf
             else:
-                row_viol_hf5=None
+                row_viol_hf5=None;col_tech_bits_l=None;tech_buf2=tech_buf
                 technical=(~finite|~clock_ok|~jp.all(w['valid'])|jp.any(w['unknown']>0)|
                     ~jp.all(w['no_external'])|jp.any(w['force_excess']>force_cap)|
                     jp.any(w['command_excess']>force_cap)|jp.any(chatter>=tr.HUMANUP_M1_CHATTER_EDGES)|
@@ -6235,8 +6476,11 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                             t_env_i=delivered.info['m1_tech_fault']
                             out.update(
                                 full20_ordinary=jp.sum((m&(~t_env_i)&(substeps==20)&ord_b&(~emg_b)).astype(jp.float32)),
+                                partial_ordinary=jp.sum((m&(~t_env_i)&(substeps<20)&ord_b&(~emg_b)).astype(jp.float32)),
                                 full20_emergency=jp.sum((m&(~t_env_i)&(substeps==20)&emg_b&(~ord_b)).astype(jp.float32)),
                                 partial_emergency=jp.sum((m&(~t_env_i)&(substeps<20)&emg_b&(~ord_b)).astype(jp.float32)),
+                                full20_tech=jp.sum((m&t_env_i&(substeps==20)).astype(jp.float32)),
+                                partial_tech=jp.sum((m&t_env_i&(substeps<20)).astype(jp.float32)),
                                 tech_invalid=jp.sum((m&t_env_i).astype(jp.float32)),
                                 ev_opened_8=jp.sum(jp.where(m2,ms_i['ev_opened_c'].astype(jp.float32),0.),axis=0),
                                 ev_closed_8=jp.sum(jp.where(m2,ms_i['ev_closed_c'].astype(jp.float32),0.),axis=0),
@@ -6333,7 +6577,10 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                             ws_ev_open_sev25=_gather(ms_i['ev_open_sev25'],ws_idx),
                             ws_ev_near_rsum=_gather(ms_i['ev_near_rsum_open'],ws_idx),
                             ws_ev_dur=_gather(ms_i['ev_cur_dur'],ws_idx).astype(jp.int16),
-                            ep_any_sev25_lane=jp.any(ms_i['ep_any_sev25'],axis=-1)) if continuous_hf5_monitor else {}),
+                            ep_any_sev25_lane=jp.any(ms_i['ep_any_sev25'],axis=-1),
+                            tech_cause_bits=delivered.info.get('m1_tech_cause_bits',jp.zeros((num_envs,),jp.int32)).astype(jp.int32),
+                            col_tech_bits=(col_tech_bits_l.astype(jp.int16) if col_tech_bits_l is not None else jp.zeros((num_envs,),jp.int16)),
+                            first_tech_substep=delivered.info.get('m1_first_tech_substep',jp.zeros((num_envs,),jp.int32)).astype(jp.int8)) if continuous_hf5_monitor else {}),
                         wj_idx=wj_idx,
                         wj_q=_gather(delivered.data.qpos[:,7:],wj_idx).astype(jp.float32),
                         wj_qd=_gather(delivered.data.qvel[:,6:],wj_idx).astype(jp.float32),
@@ -6434,7 +6681,7 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                     ev_sev25_closed_8=u_tr['ev_sev25_closed_8']+ms_i['ev_sev25_closed_c'])
             else:
                 u_tr2=u_tr
-            nxt=(next_env,next_obs_n,nm2,nv2,nc2,reg_scale2,term_h2,ctrl_cnt2,ep_ticks2,bilat_run2,key,ep1_tr2,step_t+jp.asarray(1,jp.int32),u_tr2)
+            nxt=(next_env,next_obs_n,nm2,nv2,nc2,reg_scale2,term_h2,ctrl_cnt2,ep_ticks2,bilat_run2,key,ep1_tr2,step_t+jp.asarray(1,jp.int32),u_tr2,tech_buf2)
             return nxt,(step_out,telem)
         bilat0=cstate.get('bilat_dwell',jp.zeros((num_envs,),jp.int32))
         if hf5_self_shadow_only:
@@ -6467,19 +6714,37 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                 sev25_any_8=b8u,sev25_censored_term_8=b8u,near_rsum_censored_term_8=b8u,
                 ev_peak_depth_8=f8u,ev_peak_rsum_ratio_8=f8u,
                 ev_opened_8=i8u,ev_closed_8=i8u,ev_sev25_opened_8=i8u,ev_sev25_closed_8=i8u)
+            _K=8;zi=jp.zeros((_K,),jp.int32);mi=jp.full((_K,),-1,jp.int32);zf=jp.zeros((_K,),jp.float32);zb=jp.zeros((_K,),bool)
+            tech_buf0=dict(
+                count=jp.asarray(0,jp.int32),valid=zb,global_ctrl=mi,local_ctrl=mi,lane_id=mi,
+                m1_index=mi,ep_tick=zi,substeps=zi,first_tech_substep=zi,
+                env_accum_bits=zi,env_first_bits=zi,col_tech_bits=zi,boundary_code=zi,nf_mask=zi,
+                done=zb,fatal=zb,source_fault=zb,timeout=zb,reward=zf,
+                pre_qpos=jp.zeros((_K,30),jp.float32),pre_qvel=jp.zeros((_K,29),jp.float32),
+                pre_ctrl=jp.zeros((_K,23),jp.float32),raw_action=jp.zeros((_K,23),jp.float32),
+                clipped_action=jp.zeros((_K,23),jp.float32),target=jp.zeros((_K,23),jp.float32),
+                torque=jp.zeros((_K,23),jp.float32),
+                end_qpos=jp.zeros((_K,30),jp.float32),end_qvel=jp.zeros((_K,29),jp.float32),
+                end_time=zf,
+                c_idx=mi,c_geom0=mi,c_geom1=mi,c_cat=zi,c_lf0_cls=mi,c_efc_addr=mi,c_efc_dim=mi,c_efc_type=mi,
+                c_dist=zf,c_im=zf,c_normal=zf,c_rel_vn=zf,c_row_mean_vn=zf,c_res_min=zf,c_res_max_abs=zf,
+                c_active=zb,c_loaded=zb,c_cert_sep=zb,c_cert_app=zb,c_row_ok=zb,c_overlap=zb,c_invalid=zb,c_unknown=zb,
+                udg_kind=zi,udg_idx=mi,udg_gap=zf,frc_joint=mi,frc_excess=zf,cmd_joint=mi,cmd_excess=zf)
         else:
-            u_tr0=jp.asarray(0,jp.int32)
+            u_tr0=jp.asarray(0,jp.int32);tech_buf0=jp.asarray(0,jp.int32)
         init=(cstate['env_state'],cstate['obs_norm'],cstate['norm_mean'],cstate['norm_var'],
               cstate['norm_count'],cstate['reg_scale'],cstate['term_heights'],
               cstate['control_counter'],cstate['episode_ticks'],bilat0,cstate['rng_key'],
-              ep1_tr0,jp.asarray(0,jp.int32),u_tr0)
+              ep1_tr0,jp.asarray(0,jp.int32),u_tr0,tech_buf0)
         fin,(rollout,telem)=jax.lax.scan(step_fn,init,None,length=rollout_len)
         new_cstate=dict(env_state=fin[0],obs_norm=fin[1],norm_mean=fin[2],norm_var=fin[3],
             norm_count=fin[4],reg_scale=fin[5],term_heights=fin[6],control_counter=fin[7],
             episode_ticks=fin[8],rng_key=fin[10])
         if rich_telem or 'bilat_dwell' in cstate:new_cstate['bilat_dwell']=fin[9]
         if hf5_self_shadow_only:new_cstate['ep1_track']=fin[11]
-        if continuous_hf5_monitor:new_cstate['u_track']=fin[13]
+        if continuous_hf5_monitor:
+            new_cstate['u_track']=fin[13]
+            telem=dict(telem,hf5_tech_buf=fin[14])
         return new_cstate,rollout,telem
     if decoupled:
         return jax.jit(_collect)
@@ -10390,11 +10655,14 @@ def humanup_m1_stage1_hf5_pop_probe(jax,jp,task_f,fallen_tpl,standing_tpl,params
 
 def humanup_m1_stage1_hf5_summarize_unroll(telem,u_track,env_state_end,raw_adv,adv_norm,rollout_rew,
         unroll_idx,collect_wall_s,*,reset_fallen_rz,reset_fallen_hz,joints=None,mapped_self_pairs=None,
-        open_start_8=None,open_sev25_start_8=None):
+        open_start_8=None,open_sev25_start_8=None,standing_lanes_start=None,curriculum_target_standing_frac=None):
     """Passive per-unroll reducer for continuous P1 Stage I PPO on admitted HF5.
     Computes:
-      - Exact per-row conservation violation counts & 4 disjoint control buckets
-        (full20_ordinary, full20_emergency, partial_emergency, tech_invalid).
+      - Exact per-row conservation violation counts & exhaustive 6-cell control buckets
+        (full20_ordinary, partial_ordinary, full20_emergency, partial_emergency,
+         full20_tech, partial_tech, plus tech_invalid).
+      - Standing exposure diagnostics (start/end lane counts, at-risk lanes, active transition frac,
+        curriculum target standing share).
       - Window-local M/E/higher-lift milestones with explicit reference heights and true
         same-episode consecutive E-prefix clean vs severe co-occurrence (no mixed-lane masking).
       - Explicit M-hit vs non-M-hit and matched nonterminal severe vs clean advantage diagnostics.
@@ -10507,9 +10775,12 @@ def humanup_m1_stage1_hf5_summarize_unroll(telem,u_track,env_state_end,raw_adv,a
         f20_c=int(round(float(np.sum(st['full20_count']))))
         par_c=int(round(float(np.sum(st['partial_count']))))
         f20_ord_c=int(round(float(np.sum(st['full20_ordinary'])))) if 'full20_ordinary' in st else ord_c
+        par_ord_c=int(round(float(np.sum(st['partial_ordinary'])))) if 'partial_ordinary' in st else 0
         f20_emg_c=int(round(float(np.sum(st['full20_emergency'])))) if 'full20_emergency' in st else max(0,f20_c-ord_c)
         par_emg_c=int(round(float(np.sum(st['partial_emergency'])))) if 'partial_emergency' in st else par_c
         t_inv_c=int(round(float(np.sum(st['tech_invalid'])))) if 'tech_invalid' in st else 0
+        f20_tech_c=int(round(float(np.sum(st['full20_tech'])))) if 'full20_tech' in st else max(0,f20_c-f20_ord_c-f20_emg_c)
+        par_tech_c=int(round(float(np.sum(st['partial_tech'])))) if 'partial_tech' in st else max(0,par_c-par_ord_c-par_emg_c)
         done_c=int(round(float(np.sum(st['done']))))
         fat_c=int(round(float(np.sum(st['fatal']))))
         grs_c=int(round(float(np.sum(st['gross_fault']))))
@@ -10543,8 +10814,10 @@ def humanup_m1_stage1_hf5_summarize_unroll(telem,u_track,env_state_end,raw_adv,a
             gross_rate_per_control=float(grs_c/denom),
             dispatched=disp,actual_substeps=int(np.sum(st['substeps'])),
             full20=f20_c,partial=par_c,
-            full20_ordinary=f20_ord_c,full20_emergency=f20_emg_c,
-            partial_emergency=par_emg_c,tech_invalid=t_inv_c,
+            full20_ordinary=f20_ord_c,partial_ordinary=par_ord_c,
+            full20_emergency=f20_emg_c,partial_emergency=par_emg_c,
+            full20_tech=f20_tech_c,partial_tech=par_tech_c,
+            tech_invalid=t_inv_c,
             ordinary_reward_calls=ord_c,emergency_penalty_calls=emg_c,
             done=done_c,fatal=fat_c,
             mean_done_ep_len=(float(np.sum(st['done_len_sum'])/done_c) if (done_c>0 and 'done_len_sum' in st) else None),
@@ -10723,6 +10996,17 @@ def humanup_m1_stage1_hf5_summarize_unroll(telem,u_track,env_state_end,raw_adv,a
 
     total_disp=strata['fallen']['dispatched']+strata['standing']['dispatched']
     total_subs=strata['fallen']['actual_substeps']+strata['standing']['actual_substeps']
+    end_idx_arr=env_state_end.info.get('m1_index')
+    stand_end_n=(int(np.sum(np.asarray(end_idx_arr)==4)) if end_idx_arr is not None else int(np.sum(~pre_f[-1])))
+    stand_start_n=(int(standing_lanes_start) if standing_lanes_start is not None else int(np.sum(~pre_f[0])))
+    standing_exposure=dict(
+        standing_lanes_start=stand_start_n,
+        standing_lanes_end=stand_end_n,
+        standing_at_risk_unique_lanes=int(strata['standing']['at_risk_unique_lanes']),
+        standing_dispatched=int(strata['standing']['dispatched']),
+        standing_active_transition_frac=float(strata['standing']['dispatched']/max(total_disp,1)),
+        curriculum_target_standing_frac=(float(curriculum_target_standing_frac) if curriculum_target_standing_frac is not None else None),
+        note='Target curriculum standing share applies ONLY at genuine episode reset; actual active transitions reflect survival-weighted stratum occupancy')
     return dict(
         unroll=int(unroll_idx),
         dispatched_controls=int(total_disp),actual_substeps=int(total_subs),
@@ -10732,9 +11016,155 @@ def humanup_m1_stage1_hf5_summarize_unroll(telem,u_track,env_state_end,raw_adv,a
         row_conservation_violations=row_viol_totals,
         action_clip_rate=float(np.mean(_np(telem['act_clip']))),
         torque_sat_rate=float(np.mean(_np(telem['tau_sat']))),
+        standing_exposure=standing_exposure,
         fallen=strata['fallen'],standing=strata['standing'],
         advantage_diagnostics=adv_diag,
         self_event_monitor=self_event_monitor)
+
+
+HUMANUP_M1_TECH_ENV_BIT_NAMES=(
+    (0,'nonfinite_state_or_contact'),(1,'unknown_active_contact'),(2,'external_force_nonzero'),
+    (3,'actuator_force_excess'),(4,'command_torque_excess'),(5,'mapped_self_lf0_invalid'),
+    (6,'floor_lf0_invalid'),(7,'other_pair_lf0_invalid'),(8,'action_obs_or_reward_nonfinite'),
+    (9,'unmapped_deep_gap_gt3mm'))
+HUMANUP_M1_TECH_COL_BIT_NAMES=(
+    (0,'env_cat_a_tech_fault'),(1,'collector_nonfinite_step'),(2,'collector_clock_mismatch'),
+    (3,'collector_witness_invalid_or_force_cap'),(4,'collector_row_conservation_breach'))
+HUMANUP_M1_TECH_NF_BIT_NAMES=(
+    (0,'qpos'),(1,'qvel'),(2,'qacc'),(3,'efc_force'),(4,'contact_dist'),(5,'root_speed'),
+    (6,'mapped_self_gap'),(7,'force_or_ctrl'),(8,'ground_gap_or_body_net'),(9,'dynamics_terms'),
+    (10,'action'),(11,'obs'),(12,'reward'))
+HUMANUP_M1_TECH_BOUNDARY_CODES={
+    0:'substep_or_none',1:'action_nonfinite_pre_substep',2:'obs_nonfinite_at_boundary',
+    3:'reward_nonfinite_at_boundary',4:'obs_and_reward_nonfinite_at_boundary',5:'prior_physical_fault'}
+HUMANUP_M1_TECH_CONTACT_CATS={0:'none',1:'floor',2:'mapped_self',3:'other'}
+HUMANUP_M1_TECH_UDG_KINDS={0:'none',1:'floor_prim_15',2:'mapped_self_8'}
+
+
+def humanup_m1_build_tech_fault_report(telem,tech_buf,*,unroll_idx,global_ctrl_start,
+        geom_names=None,joints=None,ground_prim_names=None,mapped_self_pairs=None,max_index_rows=256):
+    """Build structured Cat A technical fault report & compact pre-reset witness arrays from
+    existing collector outputs (ZERO re-integration, bounded memory, explicit missing flags).
+    """
+    import numpy as np
+    def _decode(mask,table):
+        m=int(mask);return [name for bit,name in table if m&(1<<bit)]
+    def _gname(gid):
+        gi=int(gid)
+        if gi<0:return None
+        if geom_names is not None and gi<len(geom_names):return str(geom_names[gi])
+        return f'geom_{gi}'
+    def _jname(jid):
+        ji=int(jid)
+        if ji<0:return None
+        if joints is not None and ji<len(joints):return str(joints[ji])
+        return f'joint_{ji}'
+
+    hl={k:np.asarray(v) for k,v in telem.get('hf5_lane',{}).items()}
+    row_viol={k:int(np.sum(np.asarray(v))) for k,v in telem.get('hf5_row_violations',{}).items()}
+    tech_step_flags=np.asarray(telem.get('technical',[]),dtype=bool)
+    offending_rows=[]
+    total_offending=0
+    if 'col_tech_bits' in hl and 'tech_cause_bits' in hl:
+        ctb=hl['col_tech_bits'].astype(np.int32)
+        etb=hl['tech_cause_bits'].astype(np.int32)
+        fsub=(hl['first_tech_substep'].astype(np.int32) if 'first_tech_substep' in hl else np.zeros_like(ctb))
+        pre_f=(hl['pre_fallen'].astype(bool) if 'pre_fallen' in hl else np.ones(ctb.shape,dtype=bool))
+        subs=(hl['substeps'].astype(np.int32) if 'substeps' in hl else np.zeros_like(ctb))
+        bad_mask=(ctb!=0)|(etb!=0)
+        ts,ls=np.nonzero(bad_mask)
+        total_offending=int(ts.shape[0])
+        for ti,li in zip(ts[:max_index_rows],ls[:max_index_rows]):
+            ti_i=int(ti);li_i=int(li)
+            offending_rows.append(dict(
+                global_ctrl=int(global_ctrl_start+ti_i),local_ctrl=ti_i,lane_id=li_i,
+                stratum=('fallen' if bool(pre_f[ti_i,li_i]) else 'standing'),
+                substeps=int(subs[ti_i,li_i]),first_tech_substep=int(fsub[ti_i,li_i]),
+                env_accum_bits=int(etb[ti_i,li_i]),env_accum_causes=_decode(etb[ti_i,li_i],HUMANUP_M1_TECH_ENV_BIT_NAMES),
+                col_tech_bits=int(ctb[ti_i,li_i]),col_tech_causes=_decode(ctb[ti_i,li_i],HUMANUP_M1_TECH_COL_BIT_NAMES)))
+
+    detailed=[];wit_arrays={}
+    buf_captured=0;buf_truncated=False
+    if isinstance(tech_buf,dict) and 'count' in tech_buf:
+        tb={k:np.asarray(v) for k,v in tech_buf.items()}
+        buf_captured=int(tb['count'])
+        valid_slots=[i for i in range(int(tb['valid'].shape[0])) if bool(tb['valid'][i])]
+        buf_truncated=(total_offending>len(valid_slots))
+        for si in valid_slots:
+            g0=int(tb['c_geom0'][si]);g1=int(tb['c_geom1'][si])
+            udg_k=int(tb['udg_kind'][si]);udg_i=int(tb['udg_idx'][si])
+            udg_name=None
+            if udg_k==1 and udg_i>=0:
+                udg_name=(str(ground_prim_names[udg_i]) if (ground_prim_names is not None and udg_i<len(ground_prim_names)) else f'floor_prim_{udg_i}')
+            elif udg_k==2 and udg_i>=0:
+                udg_name=(f'{mapped_self_pairs[udg_i][0]}__{mapped_self_pairs[udg_i][1]}' if (mapped_self_pairs is not None and udg_i<len(mapped_self_pairs)) else f'mapped_self_{udg_i}')
+            eb1=int(tb['env_first_bits'][si]);eb2=int(tb['env_accum_bits'][si]);cb=int(tb['col_tech_bits'][si])
+            bc=int(tb['boundary_code'][si]);nfm=int(tb['nf_mask'][si])
+            detailed.append(dict(
+                witness_slot=si,
+                global_ctrl=int(tb['global_ctrl'][si]),local_ctrl=int(tb['local_ctrl'][si]),
+                lane_id=int(tb['lane_id'][si]),m1_index=int(tb['m1_index'][si]),
+                stratum=('fallen' if int(tb['m1_index'][si])<4 else 'standing'),
+                ep_tick=int(tb['ep_tick'][si]),substeps=int(tb['substeps'][si]),
+                first_tech_substep=int(tb['first_tech_substep'][si]),
+                boundary_code=bc,boundary_reason=HUMANUP_M1_TECH_BOUNDARY_CODES.get(bc,'unknown'),
+                env_first_bits=eb1,env_first_causes=_decode(eb1,HUMANUP_M1_TECH_ENV_BIT_NAMES),
+                env_accum_bits=eb2,env_accum_causes=_decode(eb2,HUMANUP_M1_TECH_ENV_BIT_NAMES),
+                col_tech_bits=cb,col_tech_causes=_decode(cb,HUMANUP_M1_TECH_COL_BIT_NAMES),
+                nonfinite_field_mask=nfm,nonfinite_fields=_decode(nfm,HUMANUP_M1_TECH_NF_BIT_NAMES),
+                done=bool(tb['done'][si]),fatal=bool(tb['fatal'][si]),
+                source_fault=bool(tb['source_fault'][si]),timeout=bool(tb['timeout'][si]),
+                reward=float(tb['reward'][si]),end_time=float(tb['end_time'][si]),
+                contact_witness=dict(
+                    contact_idx=int(tb['c_idx'][si]),geom0=g0,geom1=g1,
+                    geom0_name=_gname(g0),geom1_name=_gname(g1),
+                    category=HUMANUP_M1_TECH_CONTACT_CATS.get(int(tb['c_cat'][si]),'unknown'),
+                    lf0_cls=int(tb['c_lf0_cls'][si]),
+                    dist_m=float(tb['c_dist'][si]),includemargin_m=float(tb['c_im'][si]),
+                    normal_n=float(tb['c_normal'][si]),rel_vn_mps=float(tb['c_rel_vn'][si]),
+                    row_mean_vn_mps=float(tb['c_row_mean_vn'][si]),
+                    res_min=float(tb['c_res_min'][si]),res_max_abs=float(tb['c_res_max_abs'][si]),
+                    efc_address=int(tb['c_efc_addr'][si]),efc_dim=int(tb['c_efc_dim'][si]),
+                    efc_type=int(tb['c_efc_type'][si]),
+                    active=bool(tb['c_active'][si]),loaded=bool(tb['c_loaded'][si]),
+                    certified_sep=bool(tb['c_cert_sep'][si]),certified_app=bool(tb['c_cert_app'][si]),
+                    row_ok=bool(tb['c_row_ok'][si]),overlap=bool(tb['c_overlap'][si]),
+                    invalid=bool(tb['c_invalid'][si]),unknown_active=bool(tb['c_unknown'][si])),
+                unmapped_deep_gap_witness=dict(
+                    kind=HUMANUP_M1_TECH_UDG_KINDS.get(udg_k,'unknown'),
+                    index=udg_i,name=udg_name,gap_m=float(tb['udg_gap'][si])),
+                force_command_witness=dict(
+                    force_joint=int(tb['frc_joint'][si]),force_joint_name=_jname(tb['frc_joint'][si]),
+                    force_excess_nm=float(tb['frc_excess'][si]),
+                    command_joint=int(tb['cmd_joint'][si]),command_joint_name=_jname(tb['cmd_joint'][si]),
+                    command_excess_nm=float(tb['cmd_excess'][si]))))
+            for ak in ('pre_qpos','pre_qvel','pre_ctrl','raw_action','clipped_action','target','torque','end_qpos','end_qvel'):
+                wit_arrays[f'w{si:02d}__{ak}']=np.asarray(tb[ak][si],dtype=np.float32)
+        if valid_slots:
+            wit_arrays['slot_global_ctrl']=np.asarray([int(tb['global_ctrl'][i]) for i in valid_slots],dtype=np.int32)
+            wit_arrays['slot_local_ctrl']=np.asarray([int(tb['local_ctrl'][i]) for i in valid_slots],dtype=np.int32)
+            wit_arrays['slot_lane_id']=np.asarray([int(tb['lane_id'][i]) for i in valid_slots],dtype=np.int32)
+            wit_arrays['slot_first_substep']=np.asarray([int(tb['first_tech_substep'][i]) for i in valid_slots],dtype=np.int32)
+            wit_arrays['slot_env_first_bits']=np.asarray([int(tb['env_first_bits'][i]) for i in valid_slots],dtype=np.int32)
+            wit_arrays['slot_env_accum_bits']=np.asarray([int(tb['env_accum_bits'][i]) for i in valid_slots],dtype=np.int32)
+            wit_arrays['slot_col_tech_bits']=np.asarray([int(tb['col_tech_bits'][i]) for i in valid_slots],dtype=np.int32)
+    report=dict(
+        schema='IARL_HUMANUP_M1_STAGE1_HF5_TECH_FAULT_REPORT_1',
+        unroll=int(unroll_idx),
+        global_ctrl_start=int(global_ctrl_start),
+        any_collector_technical_flag=bool(np.any(tech_step_flags)),
+        technical_control_indices=[int(i) for i in np.nonzero(tech_step_flags)[0].tolist()],
+        row_conservation_violations=row_viol,
+        total_offending_rows=int(total_offending),
+        offending_rows_truncated=bool(total_offending>len(offending_rows)),
+        offending_rows_summary=offending_rows,
+        detailed_witness_count=len(detailed),
+        detailed_witness_buffer_count=int(buf_captured),
+        detailed_witnesses_truncated=bool(buf_truncated),
+        captured_before_autoreset=True,
+        reintegrated=False,
+        detailed_witnesses=detailed)
+    return report,wit_arrays
 
 
 if __name__=='__main__':
