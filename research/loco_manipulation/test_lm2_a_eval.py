@@ -154,6 +154,50 @@ class EvalTests(unittest.TestCase):
             (probe/"policy_A20.msgpack").write_bytes(b"changed")
             with self.assertRaisesRegex(RuntimeError,"EVAL_TRAIN_MANIFEST"):e.retained_training(probe)
 
+    @unittest.skipUnless(os.getenv("LM2_EVAL_FIXTURE"),"exact completed evaluation optional")
+    def test_v2_reweight_authenticated_settled_trace(self):
+        # Descriptive counterfactual ONLY; no new policy trajectory, no SGD.
+        # Original orientation score is reconstructed algebraically from the
+        # V1 delta, since full SO(3) quaternion is absent in retained traces.
+        from . import lm2_a_contract as a
+        import hashlib
+        root=Path(os.environ["LM2_EVAL_FIXTURE"])
+        p=(root/"plan.json").read_bytes()
+        self.assertEqual(hashlib.sha256(p).hexdigest(),
+            "16afaf3e6972b67710b1cf5ebcb0c51cd3b1953a56d772a5f6df03592979ad91")
+        plan=json.loads(p);ledger,report=e.replay(root,plan)
+        self.assertTrue(ledger["complete"])
+        self.assertEqual(ledger["valid_controls"],72000)
+        _,caps,_,_=e.read_constants(root,plan)
+        pose=np.asarray(plan["geometry"]["pose_target"])
+        by_mode={m:[] for m in e.MODES}
+        for job in e.schedule():
+            ix=job["index"];settle=job["conditions"][0]["settle_controls"]
+            result=json.loads((root/f"batch_{ix:02d}_result.json").read_bytes())
+            t=e.load_npz(root/f"trace_{ix:02d}.npz",result["trace"])
+            sl=np.s_[:,settle:]
+            err=t["holder_error"][sl]
+            tau=np.mean((t["force"][sl]/np.max(np.abs(caps),axis=-1))**2,axis=-1)
+            old_pos=np.exp(-(err/a.POSITION_SIGMA_M)**2).mean(-1)
+            rot=(t["delta"][sl]/a.DT-a.WEIGHTS[0]*old_pos-a.WEIGHTS[2]*tau)/a.WEIGHTS[1]
+            self.assertTrue(np.all((rot>=-1e-5)&(rot<=1.+1e-5)))
+            raw,_=a.reward_revision_terms(np,err,rot,tau,t["qpos"][sl],
+                t["qvel"][sl],pose,t["action"][sl],t["action"][:,settle-1:-1])
+            parts=a.reward_revision_parts(raw)
+            self.assertTrue(all(np.isfinite(v).all() for v in parts.values()))
+            by_mode[job["mode"]].append(np.stack([v.ravel() for v in parts.values()],axis=-1))
+        for mode,rows in by_mode.items():
+            tab=np.concatenate(rows)
+            self.assertEqual(tab.shape,(20800,6))
+            mean=tab.mean(0)
+            # Calibration checks: all three added positive components material,
+            # penalties present but small vs posture on retained motions.
+            self.assertTrue(np.all(mean[:3]>0.003))
+            self.assertTrue(np.all(mean[3:]<0.))
+            self.assertLess(-mean[3:].sum(),.1*mean[:3].sum())
+            self.assertGreater(mean.sum(),.020)
+            self.assertLess(mean.sum(),.030)
+
     def test_bad_admission_and_consumed_slot_never_touch_gpu(self):
         with TemporaryDirectory() as d:
             slot=Path(d)/"slot"

@@ -26,9 +26,10 @@ def source_block(raw):
     return text[start:stop]
 
 
-def collect_source(raw):
+def collect_source(raw, *, reward_profile=a.REWARD_PROFILE_LEGACY):
     block=source_block(raw)
-    block=tools.replace(block,"extra_fields=('truncation',),",f"extra_fields={EXTRAS!r},")
+    extras=("truncation","terrain_valid")+binding.reward_fields(reward_profile)
+    block=tools.replace(block,"extra_fields=('truncation',),",f"extra_fields={extras!r},")
     out=("def lm2_collect(env, state, policy, key_generate_unroll, unroll_length, "
          "batch_size, num_minibatches, num_envs):\n"+
          textwrap.indent(textwrap.dedent(block),"    ")+"    return state, data\n")
@@ -36,13 +37,13 @@ def collect_source(raw):
     return out
 
 
-def make_collector(raw,jax,jp,acting):
+def make_collector(raw,jax,jp,acting,*,reward_profile=a.REWARD_PROFILE_LEGACY):
     ns=dict(jax=jax,jnp=jp,acting=acting)
-    exec(compile(collect_source(raw),"<LM2-A collector>","exec"),ns)
+    exec(compile(collect_source(raw,reward_profile=reward_profile),"<LM2-A collector>","exec"),ns)
     return ns["lm2_collect"]
 
 
-def held_ppo_source(raw):
+def held_ppo_source(raw,*,reward_profile=a.REWARD_PROFILE_LEGACY):
     """Generate the future PPO structure, but fail closed at entry.
 
     In a separately reviewed future authorization, the source gate can be
@@ -56,7 +57,7 @@ def held_ppo_source(raw):
     out=tools.replace(out,old,
         "    state, data = lm2_collect(env, state, policy, key_generate_unroll, unroll_length,\n"
         "                              batch_size, num_minibatches, num_envs)\n")
-    out=tools.replace(out,"def train(\n",collect_source(raw)+"\n\ndef train(\n")
+    out=tools.replace(out,"def train(\n",collect_source(raw,reward_profile=reward_profile)+"\n\ndef train(\n")
     out=tools.replace(out,"  process_id = jax.process_index()\n",
         f"  raise RuntimeError({HOLD!r})\n  process_id = jax.process_index()\n")
     out=tools.replace(out,"    terrain_ok = jnp.all(data.extras['state_extras']['terrain_valid']==1)\n",
@@ -69,6 +70,15 @@ def held_ppo_source(raw):
                   & jnp.all((data.discount==0)==(lm2_terminal|lm2_trunc))
                   & jnp.all((data.discount==0)|(data.discount==1)))
 """)
+    if reward_profile==a.REWARD_PROFILE_HELD:
+        # Fail closed on a mismatched/tampered V2 reward before any future SGD.
+        # This generated function is still held at entry; no production route.
+        out=tools.replace(out,"    lm2_extra = data.extras['state_extras']\n",
+            "    from research.loco_manipulation import lm2_a_binding as lm2_reward_binding\n"
+            "    lm2_extra = data.extras['state_extras']\n")
+        out=tools.replace(out,"                  & jnp.all((data.discount==0)|(data.discount==1)))\n",
+            "                  & jnp.all((data.discount==0)|(data.discount==1))\n"
+            "                  & lm2_reward_binding.revision_reward_ok(jnp,lm2_extra,data.reward))\n")
     compile(out,"<LM2-A HELD PPO>","exec")
     return out
 

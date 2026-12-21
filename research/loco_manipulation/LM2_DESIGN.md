@@ -981,3 +981,247 @@ by SA in this review. All prior runtime authority now consumed.
   direct worker and consumed-slot rejection). No actual native compile,
   GPU dispatch or evaluation in this source turn. No further training,
   LM2-B/tray/payload/terrain/crouch/push/DR/hardware/LM3 or promotion.
+
+## 2026-12-21 ICT — LM2-A-EVAL evidence reviewed: technical COMPLETE, scientific HOLD
+- Owner archive iarl_lm2-a-eval_native_Z4HSH5.tar.gz (62,533,982 bytes,
+  SHA256 c5a9070c2c758f793946de8638ac417bed0792d8098c986bcf309844298b8d16).
+  Source d7f4f564847b07254f8a8a3426d8813e7a950895, tree
+  162ae63a73f3f4f56e8873780db76d2ef4dc20e0, plan 45,080 bytes SHA256
+  16afaf3e6972b67710b1cf5ebcb0c51cd3b1953a56d772a5f6df03592979ad91;
+  terminal 531 bytes SHA256
+  7d2431daa830f61f9bed68ec857a1cca3df6a6ef983c094bd4972abbee234ca5;
+  evaluation 273208 bytes SHA256
+  ab199078daf8cdfe18082c59383961e6dd2eea64ae2b0f3e24e73a6f83df7cdd.
+  Slot 94 regular files canonical name:receipt manifest SHA256
+  d9fd8b58d1ec0c3d530d20847ba66ac738d9d6efc3d32bd908d1f0e55209264f.
+  Rebuilt exact native evaluation plan from retained R2 and PPO
+  archives; prior PPO canonical plan and 1691-file manifest/823 events
+  reauthenticated. Original host/compiled inventory exact, typed restore
+  reported policy hashes and normalizer counts exact, claim/worker/terminal
+  plan hashes and outer capture verified. Independent replay exact
+  24 dispatch/results, 8 shared reset witnesses, 24 force/action/clock
+  traces; 144/144 survived, 72000/72000 active valid controls, 0 SGD,
+  0 training transitions. 1364.471 s, 890 MiB sampled aggregate peak
+  (1342 samples), worker/producer/tee rc0. Sixteen JAX overflow-cast
+  warnings, no observed trace numeric/technical fault; unresolved cause.
+- Scientific HOLD_POSE_COMPATIBILITY, reference 48/48 valid; A10/A20
+  0/48 holder pass each and 44/48 vs 27/48 paired tracking retention;
+  no side independently meets RMSE or world tilt limits in any episode,
+  including reference (reference not skill-gated). All-policy means
+  of per-episode settled RMSE (vx,vy,yaw) R38 [.05104,.08700,.18291],
+  A10 [.05481,.08670,.17733], A20 [.06319,.09023,.17460].
+  Holder L/R RMSE in metres [.22520,.23457], [.22298,.23418],
+  [.21999,.23365]; world tilt L/R mean episode P95 in deg
+  [52.296,52.636], [53.138,52.658], [53.541,52.309].
+  Mean slip .07212/.08130/.08840 m/s; candidate vs reference
+  +12.7/+22.6%, despite full survival. Tracking pass by command
+  stand/+x/+y/+yaw A10 [12,12,9,11], A20 [12,12,3,0] of 12 each;
+  A20 all 48 yaw RMSE components pass, coupled translational errors
+  drive failure, especially yaw-only command. Pose/nominal tracking
+  A10 29/32,15/16; A20 18/32,9/16. Best max-side RMSE A20 .22434m,
+  best max-side P95 tilt 50.052deg (may be different episodes).
+- Temporal failure: all 96 pose-seeded episodes pass instantaneous
+  position/tilt at control 1, lose combined gate at control 2 (40ms)
+  and never recover it after settling. All 48 nominal-start episodes
+  never satisfy bilateral instantaneous gate anywhere. Pose-seeded
+  average normalized first arm action RMSE vs existing IK mapped action
+  .57538/.56679/.56102 for R38/A10/A20 (target-space .28769/.28339/
+  .28051 rad); actual wrists reach mean errors ~.17m by control 5,
+  .26-.28m by control 10. A20 marginal relative improvement does not
+  establish holding. Exact initialized configuration is lost under the
+  learned action map, not a reset schema fault. A20 vs R38 mean
+  L/R holder RMSE improves 2.31%/.39%, L world tilt worsens 1.245deg;
+  lowest episode joint P95 reserve R38/A10/A20 37.82/38.61/40.55%
+  (right shoulder roll). No joint-limit excess or applied-force cap
+  fault, wrist pitch/yaw peak observed <=1.273Nm across modes vs
+  5Nm caps; requested ankle-roll target excess up to .179/.205/.207rad
+  persists (not applied-force violation). Not evidence of actuator
+  authority under load. Reward per control settled mean native+delta
+  .04027/.04162/.04258; shaping ~.00268/.00282/.00301, only ~7%
+  of total observed reward; A20 reward increases while gait and holder
+  gates fail. This ratio is descriptive, not gradient attribution.
+- Next proposed design within LM2-A, not new authorized stage:
+  do not continue A20 blindly, do not loosen gates or use old fixed-arm
+  override (LM2-R1 0/8 fixed-arm survival). Retain R38 as immutable
+  locomotion reference and starting parent; A10/A20 diagnostic only.
+  SteadyTray paper Appendix E Stage 1 auxiliary policy-mean/std
+  regularization toward default pose (released in Stage 2), source
+  steady_tray_env_cfg.py: tray orientation/contact + two relative
+  quaternion rewards and relaxed arm joint deviation; not simply
+  initializing qpos. For our different IK pose/0.5 action map propose
+  finite-duration auxiliary policy mean target toward
+  (q_IK-q_default)/.5 (post-squash space), separate locomotion
+  retention anchor on first 15 outputs against frozen R38 evaluated
+  on identical observations, soft restrictions rather than fixed-arm
+  overwrite, later decay after stabilizing pose. Joint training on
+  full 29 outputs; audit loss scale/gradient, reset trajectory,
+  mixed commands and retention, no copying gains or foreign checkpoint.
+  Tune new reward/curriculum/auxiliary loss and bounded budget prospectively
+  with Owner approval before any source/SGD/native change. A10 may be
+  informative but not qualified to become parent. Keep flat/no object,
+  no payload, terrain/crouch/push/DR/hardware/LM2-B/LM3. Exact numerical
+  gate unchanged, consumed evaluation slot immutable; no retry.
+- Evidence-only local governance update; no new source, launch, branch,
+  runtime authority or training. No new native rollout. Scientific
+  acceptance false, parent_selected null.
+
+### Follow-up source/trace audit of PPO comparison (read-only science)
+Owner requested deeper comparison with original SteadyTray; no new source or
+runtime authorization. Pinned SteadyTray README Stage 2 example uses 4096 lanes,
+24 controls/iteration, 10000 additional iterations (983040000 nominal controls,
+not verified actual paper training amount), 5 epochs x4 minibatches, Adam
+resume by default in source runner; adaptive KL .01 / initial 1e-3 LR, gamma .99,
+GAE .95, entropy .01, grad clip 1, PPO clip .2, clipped value loss coeff 1.
+LM2-A uses 8192 x32 x20, 5242880 train controls, 5x8, fresh Adam, 1e-4 fixed,
+gamma .98, entropy 0, Brax value loss .25*MSE, reward scaling .1 and normalized
+advantages, inherited actor/critic/normalizer. Stage2 original inherits 5-step
+history, object and holder contacts in physical scene; the tray rewards are
+not present in object-free LM2-A. SteadyTray arm joint penalty Stage1 -0.5
+L1 becomes +0.5 exp(-.3 sum(abs(q-qdefault))) in Stage2; our raw pose and
+stand cost remove the 14 arms entirely, only holder tasks added. Original
+soft limit 0.9 and -5 vs LM2-A .95 and -1; original action-rate -.05,
+joint velocity -.001, acceleration -2.5e-7, energy -2e-5 vs these inactive
+in LM2-A (no direct joint-velocity penalty, zero source action_rate/dof_acc/
+energy). Original torque -2e-5 sum squared applied, LM2-A -.05 mean normalized
+squared joint force in dt-scaled shaping. Different units; do not copy weights.
+Original gains shoulder/elbow/wrist-roll 14.2506, wrist pitch/yaw 16.7783,
+our shoulder/elbow 75, wrists 2, same nominal arm effort caps 25/5; original
+scale .25*effort/Kp (.4386/.0745), ours .5 tanh actions. Exact IK within hard,
+soft and reachable action targets. Recompute soft95 from authenticated model
+and all 62400 post-settle controls: zero violations across modes. Counterfactual
+soft90 on *same* LM2-A model also zero. No proof of torque insufficiency.
+A20 settled target-IK RMSE shoulder/elbow .26360 rad (actual .25838),
+wrist target .16441 (actual .17172); RMS actual-vs-target .06203/.14761.
+This supports learned target mismatch, not just motor tracking. No candidate
+post-settle instantaneous bilateral gate even at 15cm/30deg; A20 only 49/20800
+controls at relaxed 20cm/40deg descriptive (not alternate scientific gate).
+A20 settled mean pos/rot/torque contributions .00143387/.00159448/-.00001602,
+delta .00301233 vs native .03957178; ~7.07% share not gradient attribution.
+Reconstructed A10/A20 mode from archived actor weights, pinned Brax Swish/
+NormalTanh source and reset actor obs in NumPy, max action difference <1e-6
+from recorded deterministic first action. On 32 pose resets per checkpoint,
+mean post-tanh marginal arm std .15815/.15727, lower+waist .09968/.09925;
+deterministic target arm RMS action .56679/.56102, expected stochastic
+target RMS .58802/.58261 under checkpoint diagonal Gaussian. On A20 pose
+reset arm-pos obs mean |z| 2.202, 23.21% |z|>3 vs .534 and 0% at nominal
+(A20 inherited running statistics; no causal proof). Gradient log:
+800/800 raw global norms >1 clip threshold, min/median/max 2.886/10.757/31.498;
+no retained KL or clip-fraction or per-objective gradient, so cannot attribute
+failure to LR/gradient clipping alone. Training reset groups of 320 controls
+(6.4s) before epoch reset, 6145+6118 pose-start lanes (of 16384 cumulative),
+no pose-start training true terminals, hence initial pose first-control rows
+~0.234% of training controls although 74.85% of rows belong to pose cohort.
+20/20 collections and all optimizer receipts finite; candidate failure not
+an optimizer no-op. Proposed calibration priorities: dense IK reference /
+temporary auxiliary arm-mode objective (without hard override), soft
+lower-body retention, audit per-group KL/exploration and gradient balance,
+smoothness/action-rate adapted to existing units, measured command
+curriculum. Original research budget is a reference recipe not a request
+to spend it. Retain exact scientific thresholds, flat/no object, no GO.
+
+## 2026-12-21 ICT — Owner-directed LM2-A reward-only revision (V2 HELD source)
+Governance IARL MASTER DIRECTIVE v2.6.0 + LM-specific addenda. Base
+d7f4f564847b07254f8a8a3426d8813e7a950895/tree
+162ae63a73f3f4f56e8873780db76d2ef4dc20e0. Owner asks to prioritize reward
+and penalty differences (comparison section 2), so change only the private
+object-free reward treatment, not the entire PPO/curriculum simultaneously.
+Hypothesis: a dense IK arm posture signal plus broad/precise Cartesian target
+and bilateral orientation, with modest arm-only smoothness costs, will guide
+the learned 29-action policy toward the reachable pose while retaining R38.
+Source: SteadyTray b0db061a548e2e44730970d5c37c0ef6bbe9ae36,
+locomotion_env_cfg.py RewardsCfg and steady_tray_env_cfg.py TrayRewardsCfg
+(arm deviation L1 -> exponential; bilateral relative quaternion rewards;
+action-rate and joint velocity costs). Our robot has different default pose,
+action scaling, model and no physical tray; this is adapted treatment,
+not paper replication or validation of a payload. V2 coefficients below are
+engineering proposals calibrated descriptively on retained traces, not
+Owner-approved numerical runtime contract.
+
+Existing files only, LM branch. lm2_a_contract.py adds explicit
+LM2_A_REWARD_V2_HELD and pure typed/batched kernels; lm2_a_binding.py adds
+opt-in private build/fields and component telemetry/reward receipt audit;
+lm2_a_collector.py opt-in extras and held generated PPO check.
+Legacy LM2_A_V1 remains default and keeps exact FIELDS/EXTRAS and old
+reward. No old worker selects V2 and no approved new worker or slot exists.
+launch.sh changed GO -> HOLD only; prior evaluation status/bundle still
+read previous slot. No change to historic grants/markers. Rollback reviewed
+revert of this source commit on this branch only, no reopening slots.
+
+V2 signed raw terms (one dt=.02 multiplication; no double counting):
+- +1.0 mean over L/R [0.5 exp(-(d/.25m)^2) + 0.5 exp(-(d/.05m)^2)]
+  replaces +0.6 mean exp(-(d/.15m)^2). Wide kernel supplies acquisition
+  signal at 22-23cm; narrow kernel retains precision near the 5cm gate.
+- +1.0 mean exp(-2*SO3_angle) replaces +.4, still target world-upright
+  yaw-only pelvis heading, not simple tilt. Equivalent +.5 per side.
+- +1.0 bilateral mean exp(-mean_7((q_arm-q_IK)/.35rad)^2). Equivalent
+  +.5 per side, target is existing actual validated IK, not old R38
+  default, not a hard action/pose overwrite. Lower/waist raw pose and
+  stand-still remain exactly V1. Score v2 max positive 3 (delta .06).
+- -.05 sum_14((.5*(a_t-a_prev))^2) in target rad^2, not directly copying
+  Isaac normalized action units. Only arms; skip first physical control
+  after episode reset (zero action history is a placeholder, not a prior
+  physical target). No skip at command refresh. Use source Joystick.step
+  last_last_act exact order, assert last_act == delivered action, reset
+  histories zero, previous history bounded and finite; FullEpisodeAutoReset
+  restores action history and retains completed V2 telemetry.
+- -.001 sum_14(qvel_arm^2) in actual rad^2/s^2. Only arms, no arm
+  velocity target; regularization not proof of holder world velocity
+  stability. -.05 mean_29((tau/cap)^2) unchanged, signed force gate intact.
+No extra alive, tracking, torso, full-body action rate, accel, power/energy,
+joint limit, contact, tray dynamics or fall penalty changes. No joint limit
+treatment warranted by zero observed violations under same-model soft90
+counterfactual; preserve PD, soft95 and hardware caps. Original tray
+contact/orientation/velocity cannot be replicated with imaginary tray.
+No change to mechanics, 29/103/216 ABI, action scaling, command/reset
+distribution, timing, push OFF, termination, physics, PPO/Adam/normalizer,
+curriculum or scientific gates (holder RMSE .05m, world tilt P95 10deg,
+paired tracking margins). No auxiliary loss until separate calibration:
+reward ablation first, avoid confounding with PPO and command redesign.
+
+CPU evidence: actual completed evaluation archive SHA256
+c5a9070c2c758f793946de8638ac417bed0792d8098c986bcf309844298b8d16;
+plan SHA256 16afaf3e6972b67710b1cf5ebcb0c51cd3b1953a56d772a5f6df03592979ad91.
+Replayed 24/24 full receipts, 72000 valid physical controls already recorded.
+V2 counterfactual uses 20800 settled controls per policy (62400 total),
+actual qpos/qvel/action/previous action, exact typed IK/caps, old full SO3
+orientation score algebraically recovered from delta/position/torque (no
+stored wrist rotation). Mean signed per-control contributions, R38/A10/A20:
+position .00432300/.00439338/.00448236; orientation .00371932/.00383062/.00398620;
+posture .01333074/.01332161/.01327971; target-rate -.00025992/-.00023864/-.00021387;
+velocity -.00034585/-.00036723/-.00038216; torque -.00001663/-.00001648/-.00001602;
+new delta .02075066/.02092326/.02113623 vs prior .00268130/.00282428/.00301233;
+new delta share 35.57/35.04/34.82%. Pos+orientation+arm terms dominate penalties
+(~3% of positive shaping), but reward value share is not gradient share.
+Counterfactual scores on unchanged old trajectories are not new behavior,
+not PPO improvement or proof of causation. V2 A20 arm posture reward smaller
+than reference: reinforces measured posture failure. Broad kernel alone
+would be imprecise; precision kernel and unchanged evaluation gate preserve
+target definition. Over-constraint/locomotion tradeoff remains unverified.
+Exact upstream Joystick blob 561a18948e3467ab924468eaf362150dadb9d4a6 action
+history checked; raw full Brax and pinned XML fixture tests unavailable
+in current workspace. Record full regression and delivery below.
+
+Next proposal only (not authorization): start fresh from immutable R38,
+bounded 4 collection pilot ceiling 8192*32*4=1048576 train controls and
+160 attempts, same seed/PPO config for attribution, separate approved
+pre-SGD native technical validation and exact pilot eval/receipts. Collect
+V2 signed subterms, left/right posture, true terminal, sampled VRAM, KL/
+clip fraction and paired holder/locomotion retention. Exact budget (including
+preflight and eval) and production source/runner/one-use slot need distinct
+Owner review and GO. Do not spend prior 20-rollout or SteadyTray large
+budget blindly, no automatic retry or checkpoint promotion. No new native
+controls, optimizer updates, hardware, payload, tray, terrain, crouch,
+push, DR, LM2-B/LM3 on this turn.
+
+Host regression 104 discovered: 99 PASS / 5 fixture skips; one skipped
+pinned Joystick projection then PASS separately (100 of 104 unique tests
+PASS; 4 unavailable exact XML/Brax tests). Actual retained R1, failed
+preflight, R2, PPO and matched evaluation replay enabled. NumPy kernel
+ideal/misalignment/bilateral/batched/units tests, exact-source history,
+terminal/timeout cache restoration, V2 extras projection fixture, missing
+schema/target mismatch/reward tamper and historical V1 tests PASS.
+py_compile, bash -n, git diff --check PASS. No actual JAX/MJX compiled
+V2 reward or full pinned Brax projection verified; do not open native/SGD.
+GitHub ls-remote failed certificate validation and current session has no
+GitHub connector; source held local (no TLS bypass, no remote force or
+claim of push). No rule/version change.

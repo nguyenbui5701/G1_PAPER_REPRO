@@ -92,6 +92,59 @@ class LM2AContractTests(unittest.TestCase):
         peak = self.holder_fixture(torque_ratio=1.2)
         self.assertAlmostEqual(peak["torque_cost"], 1.44)  # no clipping
 
+    @staticmethod
+    def v2_fixture(err=0., arm_error=0., vel=0., rate=0., torque=.0, orientation=1.):
+        q=np.zeros(36);q[22:]=arm_error
+        v=np.zeros(35);v[21:]=vel
+        u=np.zeros(29);u[15:]=rate
+        return a.reward_revision_terms(np,np.full(2,err),np.asarray(orientation),
+            np.asarray(torque),q,v,np.zeros(29),u,np.zeros(29))
+
+    def test_v2_ideal_and_signed_units(self):
+        r,side=self.v2_fixture()
+        np.testing.assert_array_equal(side,[1.,1.])
+        self.assertAlmostEqual(sum(a.reward_revision_parts(r).values()),.06)
+        raw,_=self.v2_fixture(err=.23,arm_error=.35,vel=2.,rate=.4,torque=.25,orientation=.4)
+        self.assertAlmostEqual(raw["arm_posture"],math.exp(-1.))
+        self.assertAlmostEqual(raw["position"],.5*math.exp(-(.23/.25)**2)+.5*math.exp(-(.23/.05)**2))
+        self.assertAlmostEqual(raw["arm_target_rate"],14*(.5*.4)**2)
+        self.assertAlmostEqual(raw["arm_velocity"],14*4.)
+        parts=a.reward_revision_parts(raw)
+        self.assertAlmostEqual(parts["arm_target_rate"],-.05*.02*14*.2**2)
+        self.assertAlmostEqual(parts["arm_velocity"],-.001*.02*56)
+        self.assertAlmostEqual(parts["torque"],-.05*.02*.25)
+        self.assertGreater(raw["position"],math.exp(-(.23/.15)**2))
+        self.assertFalse(a.reward_revision_contract()["runtime_authorized"])
+
+    def test_v2_arm_partition_and_bilateral_target(self):
+        pose=np.linspace(-.2,.2,29);q=np.r_[np.zeros(7),pose]
+        v=np.zeros(35); u=np.zeros(29);prev=u.copy()
+        q[7:22]+=3.;v[:21]=8.;u[:15]=.9
+        raw,side=a.reward_revision_terms(np,np.zeros(2),np.array(1.),
+            np.array(0.),q,v,pose,u,prev)
+        np.testing.assert_array_equal(side,[1.,1.])
+        self.assertEqual(raw["arm_target_rate"],0.)
+        self.assertEqual(raw["arm_velocity"],0.)
+        q[22:29]+=.35
+        raw,side=a.reward_revision_terms(np,np.zeros(2),np.array(1.),
+            np.array(0.),q,v,pose,u,prev)
+        np.testing.assert_allclose(side,[math.exp(-1.),1.])
+        self.assertAlmostEqual(raw["arm_posture"],(1.+math.exp(-1.))/2.)
+        for err in (.05,.15,.23,.35):
+            self.assertGreater(self.v2_fixture(err=err-.01)[0]["position"],
+                               self.v2_fixture(err=err)[0]["position"])
+
+    def test_v2_batch_and_invalid_shape(self):
+        r,side=a.reward_revision_terms(np,np.zeros((2,3,2)),np.ones((2,3)),
+            np.zeros((2,3)),np.zeros((2,3,36)),np.zeros((2,3,35)),np.zeros(29),
+            np.zeros((2,3,29)),np.zeros((2,3,29)))
+        self.assertEqual(side.shape,(2,3,2))
+        for v in r.values():self.assertEqual(v.shape,(2,3))
+        with self.assertRaisesRegex(ValueError,"A_REWARD_V2_SHAPE"):
+            a.reward_revision_terms(np,np.zeros(2),np.array(1.),np.array(0.),
+                                    np.zeros(36),np.zeros(34),np.zeros(29),
+                                    np.zeros(29),np.zeros(29))
+
     def test_true_terminal_and_time_limit(self):
         self.assertFalse(a.true_terminal(np, False, .4, math.cos(.7)))
         self.assertTrue(a.true_terminal(np, False, .399, 1.))

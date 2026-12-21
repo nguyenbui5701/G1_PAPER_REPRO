@@ -6,7 +6,7 @@ set -euo pipefail
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
 PHASE=LM2-A-EVAL
-RUN_STATE=GO                   # Owner GO, one matched frozen evaluation
+RUN_STATE=HOLD                 # Prior LM2-A-EVAL consumed; V2 is source-only
 MODULE=research.loco_manipulation.lm2_a_eval
 HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
 SLOT_PREFIX=iarl_lm2-a_eval_once_

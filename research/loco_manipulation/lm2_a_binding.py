@@ -17,10 +17,20 @@ FIELDS = ("lm2_valid", "lm2_finite", "lm2_force_ok", "lm2_command_ok",
           "lm2_pose_seed", "lm2_command_id", "lm2_native_reward", "lm2_delta",
           "lm2_position", "lm2_orientation", "lm2_torque",
           "lm2_left_error", "lm2_right_error", "lm2_left_tilt", "lm2_right_tilt")
+# V2 is opt-in; do not alter the old collector/receipt schema.
+REVISION_FIELDS = ("lm2_v2_left_posture", "lm2_v2_right_posture",
+                   "lm2_v2_arm_target_rate", "lm2_v2_arm_velocity") + tuple(
+                       "lm2_v2_reward_" + n for n in a.REWARD_V2_TERM_NAMES)
 EXTRA_FIELDS = ("truncation",) + FIELDS
+
+
+def reward_fields(profile):
+    lm2.need(profile in (a.REWARD_PROFILE_LEGACY, a.REWARD_PROFILE_HELD),
+             "A_REWARD_PROFILE")
+    return FIELDS + (REVISION_FIELDS if profile == a.REWARD_PROFILE_HELD else ())
 CACHE = "_lm2_first"
 # These describe the completed transition; do not erase them before actor_step.
-TERMINAL_FIELDS = frozenset(FIELDS + ("steps", "truncation", "terrain_valid"))
+TERMINAL_FIELDS = frozenset(FIELDS + REVISION_FIELDS + ("steps", "truncation", "terrain_valid"))
 
 
 def project_builder(raw):
@@ -131,25 +141,60 @@ def fields(jax,xp,e,s,action=None,command=None,source_step=None,source_clock=Non
     require_contact_schema(i)
     terms=actual_terms(xp,e,s)
     before=s.reward
-    delta=a.shaping_delta(terms) if action is not None else xp.zeros_like(before)
+    profile=getattr(e,"_lm2_reward_profile",a.REWARD_PROFILE_LEGACY)
+    revision=profile==a.REWARD_PROFILE_HELD
+    lm2.need(profile in (a.REWARD_PROFILE_LEGACY,a.REWARD_PROFILE_HELD),"A_REWARD_PROFILE")
+    revision_extra={}
+    history_ok=xp.asarray(True)
+    if revision:
+        # The pinned Joystick.step stores old last_act in last_last_act before
+        # returning. FullEpisodeAutoReset restores both histories, so no
+        # cross-episode target-rate penalty. At reset no reward is charged.
+        lm2.need(all(k in i and i[k].shape==(29,) for k in ("last_act","last_last_act")),
+                 "A_REWARD_V2_HISTORY")
+        current=i["last_act"] if action is None else action
+        previous=i["last_last_act"]
+        history_ok=xp.all(i["last_act"]==current)
+        history_ok &= xp.all(xp.isfinite(previous)&(xp.abs(previous)<=1.000001))
+        if action is None:
+            history_ok &= xp.all(current==0)&xp.all(previous==0)
+        # A reset history of zero is a placeholder, not a delivered target.
+        # In particular, don't punish the first IK-consistent command after
+        # a pose-seeded reset. Use episode clock, not the command-refresh clock.
+        rate_previous=current if action is None else xp.where(source_clock==0,current,previous)
+        raw,side=a.reward_revision_terms(xp,terms["holder_error_m"],
+            terms["orientation_reward"],terms["torque_cost"],d.qpos,d.qvel,
+            e._lm2_pose,current,rate_previous)
+        parts=a.reward_revision_parts(raw)
+        if action is None:
+            parts={k:xp.zeros_like(before) for k in parts}
+        # Keep the common position/rotation/torque score semantics explicit.
+        terms={**terms,"position_reward":raw["position"]}
+        revision_extra=dict(lm2_v2_left_posture=side[0],lm2_v2_right_posture=side[1],
+                            lm2_v2_arm_target_rate=raw["arm_target_rate"],
+                            lm2_v2_arm_velocity=raw["arm_velocity"],
+                            **{"lm2_v2_reward_"+k:v for k,v in parts.items()})
+        delta=sum(parts.values())
+    else:
+        delta=a.shaping_delta(terms) if action is not None else xp.zeros_like(before)
     force=signed_force_ok(xp,d.qfrc_actuator[6:35],e._lm2_caps,xp.ones((29,),bool))
     force &= signed_force_ok(xp,d.actuator_force,e._lm2_act_caps,e._lm2_act_limited)
     external=xp.all(d.xfrc_applied==0)&xp.all(d.qfrc_applied==0)
     push=xp.all(i["push"]==0)&(i["m463_event"]==0)
     penetration=s.metrics["terrain_min_plane_dist"]>=-.08
-    finite=(s.metrics["terrain_valid"]==1)&finite_tree(jax,xp,(terms,before,delta,d.qfrc_actuator[6:35],d.xmat,d.xpos))
+    finite=(s.metrics["terrain_valid"]==1)&finite_tree(jax,xp,(terms,before,delta,revision_extra,d.qfrc_actuator[6:35],d.xmat,d.xpos))
     terminal=s.done!=0
     cmd=i["command"] if action is None else command
     cmd_id=xp.argmin(xp.sum(xp.abs(e._lm2_commands-cmd),axis=-1))
     command_ok=xp.all(cmd==e._lm2_commands[cmd_id])
     command_ok &= all_obs_command(xp,s.obs,cmd)
     command_ok &= xp.any(xp.all(i["command"]==e._lm2_commands,axis=-1))
-    target_ok=xp.asarray(True);clock_ok=xp.asarray(True)
+    target_ok=history_ok;clock_ok=xp.asarray(True)
     contact_ok=xp.asarray(True)
     reset_ok=xp.asarray(True)
     if action is not None:
         target=e._default_pose+.5*action
-        target_ok=xp.all(xp.isfinite(action)&(xp.abs(action)<=1.000001))
+        target_ok &= xp.all(xp.isfinite(action)&(xp.abs(action)<=1.000001))
         target_ok &= xp.all(xp.abs(d.ctrl-target)<=2e-6)&xp.all(xp.abs(i["motor_targets"]-target)<=2e-6)
         # The source observes the pre-refresh command; preserve that exact
         # behavior, including the one-control lag at step 501.
@@ -167,17 +212,39 @@ def fields(jax,xp,e,s,action=None,command=None,source_step=None,source_clock=Non
           terms["holder_error_m"][0],terms["holder_error_m"][1],
           terms["holder_world_tilt_rad"][0],terms["holder_world_tilt_rad"][1])
     out={k:xp.asarray(v,xp.float32) for k,v in zip(FIELDS,vals)}
+    out.update({k:xp.asarray(v,xp.float32) for k,v in revision_extra.items()})
     # Preserve V1/R11/R12 delivered reward and add exactly one dt-scaled delta.
     return s.replace(reward=before+delta,info={**i,**out},
                      metrics={**s.metrics,**out})
+
+
+def revision_reward_ok(xp, extra, reward):
+    """Future pre-SGD audit for every collected V2 transition; no execution."""
+    raw=dict(position=extra["lm2_position"],orientation=extra["lm2_orientation"],
+             arm_posture=.5*(extra["lm2_v2_left_posture"]+extra["lm2_v2_right_posture"]),
+             arm_target_rate=extra["lm2_v2_arm_target_rate"],
+             arm_velocity=extra["lm2_v2_arm_velocity"],torque=extra["lm2_torque"])
+    expected=a.reward_revision_parts(raw)
+    ok=xp.asarray(True)
+    total=xp.zeros_like(reward)
+    for k,v in expected.items():
+        actual=extra["lm2_v2_reward_"+k]
+        ok &= xp.all(xp.isfinite(v)&xp.isfinite(actual)&(xp.abs(v-actual)<=2e-6))
+        total=total+actual
+    ok &= xp.all(xp.isfinite(reward)&(xp.abs(total-extra["lm2_delta"])<=2e-6))
+    ok &= xp.all(xp.abs(reward-(extra["lm2_native_reward"]+total))<=2e-6)
+    return ok
 
 
 def all_obs_command(xp,obs,cmd):
     return xp.all(obs["state"][9:12]==cmd)&xp.all(obs["privileged_state"][9:12]==cmd)
 
 
-def build(root,cfg,geometry,*,reset_kind="mixed",fixed_command=None):
+def build(root,cfg,geometry,*,reset_kind="mixed",fixed_command=None,
+          reward_profile=a.REWARD_PROFILE_LEGACY):
     """Construct object-free candidate only; caller must be an admitted worker."""
+    # Historical caller defaults to V1. V2 has no approved production caller.
+    reward_fields(reward_profile)
     # Direct construction outside the one-use child remains blocked.
     from . import runtime as rt
     from research.active_recovery.hard30_admission import source
@@ -196,6 +263,7 @@ def build(root,cfg,geometry,*,reset_kind="mixed",fixed_command=None):
         lm2.need((m.nq,m.nv,m.nu,m.nbody)==(36,35,29,31) and m.neq==m.nmocap==0,
                  "A_UNLOADED")
         e._lm2_pose=pose
+        e._lm2_reward_profile=reward_profile
         e._lm2_pelvis=m.body("pelvis").id
         e._lm2_wrist=np.array([m.body(side+"_wrist_yaw_link").id for side in ("left","right")])
         e._lm2_torso=int(np.asarray(m.site("imu_in_torso").bodyid).item())

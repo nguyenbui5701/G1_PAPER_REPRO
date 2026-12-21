@@ -83,6 +83,18 @@ class LM2AIntegration(unittest.TestCase):
         self.assertEqual(path.read_bytes(),raw)
         with self.assertRaises(RuntimeError):b.project_builder(fn.replace("self._terrain_eval_off=evaluation is not None","self._terrain_eval_off=False"))
 
+    def test_v2_collector_extras_selection_static(self):
+        # A small source fixture exercises selection only; the pinned full
+        # Brax generation test above/below needs the original train.py.
+        block="    data = acting.generate(extra_fields=('truncation',),)\n"
+        with patch.object(c,"source_block",return_value=block):
+            legacy_src=c.collect_source(b"fixture")
+            updated=c.collect_source(b"fixture",reward_profile=b.a.REWARD_PROFILE_HELD)
+        self.assertIn(repr(c.EXTRAS),legacy_src)
+        self.assertNotIn("lm2_v2_reward_arm_posture",legacy_src)
+        self.assertIn(repr(c.EXTRAS+b.REVISION_FIELDS),updated)
+        compile(updated,"<V2 collector fixture>","exec")
+
     @unittest.skipUnless(os.environ.get("LM2_PIN_FIXTURE"),"exact upstream files optional on other hosts")
     def test_actual_upstream_joystick_and_brax_projection(self):
         root=Path(os.environ["LM2_PIN_FIXTURE"])
@@ -106,7 +118,49 @@ class LM2AIntegration(unittest.TestCase):
         self.assertIn("data = lm2_collect",gen)
         self.assertIn("lm2_extra['lm2_valid']==1",gen)
         self.assertNotIn("extra_fields=('truncation',),",gen)
+        v2=c.held_ppo_source(ppo,reward_profile=b.a.REWARD_PROFILE_HELD)
+        self.assertIn("lm2_v2_reward_arm_posture",v2)
+        self.assertIn("raise RuntimeError('"+c.HOLD+"')",v2)
+        self.assertNotIn("lm2_v2_reward_arm_posture",gen)
+
         with self.assertRaises(RuntimeError):c.collect_source(ppo+b"\n")
+
+    @unittest.skipUnless(os.environ.get("LM2_JOYSTICK_FIXTURE"),"exact joystick source optional")
+    def test_v2_action_history_source_order(self):
+        path=Path(os.environ["LM2_JOYSTICK_FIXTURE"])
+        raw=path.read_bytes()
+        self.assertEqual(abi.blob(raw),"561a18948e3467ab924468eaf362150dadb9d4a6")
+        from research.active_recovery.hard30_e2_binding import extract_method
+        reset=extract_method(raw.decode(),"Joystick","reset")
+        step=extract_method(raw.decode(),"Joystick","step")
+        self.assertIn('"last_act": jp.zeros(self.mjx_model.nu)',reset)
+        self.assertIn('"last_last_act": jp.zeros(self.mjx_model.nu)',reset)
+        self.assertLess(step.index('state.info["last_last_act"] = state.info["last_act"]'),
+                        step.index('state.info["last_act"] = action'))
+
+    def test_v2_autoreset_preserves_reward_row_not_old_action_history(self):
+        class RevisionEpisode(FakeEpisode):
+            def reset(self,rng):
+                s=super().reset(rng);n=len(rng)
+                info={**s.info,**{k:np.zeros(n) for k in b.REVISION_FIELDS},
+                      "last_act":np.zeros((n,29)),"last_last_act":np.zeros((n,29))}
+                return s.replace(info=info,metrics={**s.metrics,**{k:info[k] for k in b.REVISION_FIELDS}})
+            def step(self,s,u):
+                post=super().step(s,u)
+                info={**post.info,"last_act":u.copy(),"last_last_act":s.info["last_act"].copy(),
+                      "lm2_v2_reward_arm_posture":np.full(len(u),.02)}
+                return post.replace(info=info)
+        f=RevisionEpisode();env=b.wrapper_type(fake_jax,np,Wrap)(f)
+        init=env.reset(np.arange(4).reshape(2,2))
+        u=np.zeros((2,29));u[:,15:]=.4;u[0,0]=1.
+        post=env.step(init,u)
+        np.testing.assert_array_equal(post.info["lm2_v2_reward_arm_posture"],[.02,.02])
+        np.testing.assert_array_equal(post.info["last_act"][0],np.zeros(29))
+        np.testing.assert_array_equal(post.info["last_act"][1],u[1])
+        env.step(post,np.zeros((2,29)))
+        np.testing.assert_array_equal(f.pre.info["lm2_v2_reward_arm_posture"],[0.,.02])
+        np.testing.assert_array_equal(f.pre.info["last_act"][0],np.zeros(29))
+        np.testing.assert_array_equal(f.pre.info["last_act"][1],u[1])
 
     def test_full_autoreset_terminal_and_timeout(self):
         f=FakeEpisode();env=b.wrapper_type(fake_jax,np,Wrap)(f)
@@ -233,6 +287,42 @@ class LM2AIntegration(unittest.TestCase):
             out=b.fields(j,np,e,s,np.zeros(29),cmd,500,0)
             self.assertEqual(out.info["lm2_contact_ok"],0)
             info[key]=np.int32(1)
+
+        # V2 uses the same actual post-physics path without changing V1 defaults.
+        e._lm2_reward_profile=b.a.REWARD_PROFILE_HELD
+        info["command"]=cmd;info["step"]=1
+        info["last_act"]=np.zeros(29);info["last_last_act"]=np.zeros(29)
+        out=b.fields(j,np,e,s,np.zeros(29),cmd,0,0)
+        self.assertEqual(out.info["lm2_valid"],1)
+        self.assertAlmostEqual(out.reward,.16,places=7)
+        self.assertTrue(set(b.REVISION_FIELDS)<=set(out.info))
+        self.assertTrue(b.revision_reward_ok(np,out.info,out.reward))
+        tamper=dict(out.info,lm2_v2_reward_arm_posture=np.float32(.123))
+        self.assertFalse(b.revision_reward_ok(np,tamper,out.reward))
+        reset=b.fields(j,np,e,s)
+        self.assertEqual(reset.info["lm2_delta"],0.)
+        self.assertEqual(reset.info["lm2_v2_reward_arm_posture"],0.)
+        self.assertAlmostEqual(reset.reward,.1,places=7)
+        info["last_last_act"][15:]=.4
+        # First physical control after reset has no previous delivered target.
+        out=b.fields(j,np,e,s,np.zeros(29),cmd,0,0)
+        self.assertEqual(out.info["lm2_v2_arm_target_rate"],0.)
+        # Later steps, including a command refresh, retain actual action history.
+        info["steps"]=1
+        out=b.fields(j,np,e,s,np.zeros(29),cmd,0,1)
+        self.assertAlmostEqual(out.info["lm2_v2_arm_target_rate"],14*.2**2,places=6)
+        self.assertTrue(b.revision_reward_ok(np,out.info,out.reward))
+        info["last_act"][15]=.1  # action/history mismatch
+        out=b.fields(j,np,e,s,np.zeros(29),cmd,0,0)
+        self.assertEqual(out.info["lm2_target_ok"],0)
+        self.assertEqual(out.info["lm2_valid"],0)
+        del info["last_last_act"]
+        with self.assertRaisesRegex(RuntimeError,"A_REWARD_V2_HISTORY"):
+            b.fields(j,np,e,s,np.zeros(29),cmd,0,0)
+        self.assertEqual(b.reward_fields(b.a.REWARD_PROFILE_LEGACY),b.FIELDS)
+        self.assertEqual(b.reward_fields(b.a.REWARD_PROFILE_HELD),b.FIELDS+b.REVISION_FIELDS)
+        with self.assertRaisesRegex(RuntimeError,"A_REWARD_PROFILE"):
+            b.reward_fields("NOVEL")
 
     def test_mask_reducer_and_tamper(self):
         m={k:np.ones((p.N,p.T),np.uint8) if k in p.GATES+("terrain_valid","discount")

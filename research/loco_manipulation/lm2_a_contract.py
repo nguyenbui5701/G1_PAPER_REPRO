@@ -1,6 +1,7 @@
 """Held LM2-A numerical contract for flat, object-free whole-body learning.
 
-This module is intentionally not imported by a native runner or launcher.
+Historical and prospective kernels are shared by private bindings; the new
+reward profile has no production caller or runtime authorization.
 Array kernels are backend-neutral (numpy / jax.numpy supplied explicitly).
 Do not treat the presence of these kernels as runtime authorization.
 """
@@ -26,6 +27,16 @@ COMMAND_CDF_INNER = (.375, .75, .875)
 POSITION_SIGMA_M = .15
 ROTATION_LAMBDA = 2.
 WEIGHTS = (.6, .4, -.05)
+# Explicit version selection: historical receipts and defaults remain V1.
+REWARD_PROFILE_LEGACY = "LM2_A_V1"
+REWARD_PROFILE_HELD = "LM2_A_REWARD_V2_HELD"
+ARM_PER_SIDE = 7
+ARM_POSTURE_SIGMA_RAD = .35
+POSITION_SIGMAS_V2_M = (.25, .05)
+# Signed weights act on the raw terms below. All multiply dt exactly once.
+REWARD_V2_WEIGHTS = (1., 1., 1., -.05, -.001, -.05)
+REWARD_V2_TERM_NAMES = ("position", "orientation", "arm_posture",
+                        "arm_target_rate", "arm_velocity", "torque")
 MIN_PELVIS_HEIGHT_M = .4
 MIN_TORSO_UP = math.cos(.7)
 HORIZON = 1000
@@ -137,6 +148,57 @@ def shaping_delta(terms):
     return DT * (WEIGHTS[0] * terms["position_reward"]
                  + WEIGHTS[1] * terms["orientation_reward"]
                  + WEIGHTS[2] * terms["torque_cost"])
+
+
+def reward_revision_contract():
+    """Prospective reward-only profile; numerical/runtime GO is separate."""
+    return dict(profile=REWARD_PROFILE_HELD, parent=R38_POLICY_SHA256,
+                position_sigmas_m=POSITION_SIGMAS_V2_M,
+                position_mix=(.5, .5), arm_posture_sigma_rad=ARM_POSTURE_SIGMA_RAD,
+                weights=dict(zip(REWARD_V2_TERM_NAMES, REWARD_V2_WEIGHTS)),
+                action_target_scale_rad=.5, dt=DT, arm_per_side=ARM_PER_SIDE,
+                orientation_lambda=ROTATION_LAMBDA, lower_waist=LOWER_WAIST,
+                training_authorized=False, runtime_authorized=False,
+                native_controls_authorized=0, optimizer_updates_authorized=0)
+
+
+def reward_revision_terms(xp, holder_error, orientation_reward, torque_cost,
+                          qpos, qvel, pose_target, action, previous_action):
+    """V2 raw terms from physical state and delivered action (arbitrary batch dims).
+
+    The IK reference is a fixed 29-vector, not a control override. Position
+    uses a broad + precision kernel; orientation and torque retain V1 meanings.
+    Action-rate is squared *target displacement* in radians, not acceleration
+    or an Isaac normalized action. Joint velocity is actual rad/s. Only arms
+    enter the posture/rate/velocity terms. No clipping conceals large costs.
+    """
+    if (qpos.shape[-1:] != (36,) or qvel.shape[-1:] != (35,)
+            or pose_target.shape != (29,) or action.shape[-1:] != (29,)
+            or previous_action.shape != action.shape
+            or holder_error.shape[-1:] != (2,)
+            or qpos.shape[:-1] != qvel.shape[:-1]
+            or qpos.shape[:-1] != action.shape[:-1]
+            or qpos.shape[:-1] != holder_error.shape[:-1]
+            or orientation_reward.shape != torque_cost.shape
+            or qpos.shape[:-1] != orientation_reward.shape):
+        raise ValueError("A_REWARD_V2_SHAPE")
+    arm_error = qpos[..., 7 + LOWER_WAIST:] - pose_target[LOWER_WAIST:]
+    e = arm_error.reshape(arm_error.shape[:-1] + (2, ARM_PER_SIDE))
+    side = xp.exp(-xp.mean((e / ARM_POSTURE_SIGMA_RAD) ** 2, axis=-1))
+    broad, precise = POSITION_SIGMAS_V2_M
+    pos = xp.mean(.5 * xp.exp(-(holder_error / broad) ** 2)
+                  + .5 * xp.exp(-(holder_error / precise) ** 2), axis=-1)
+    target_delta = .5 * (action[..., LOWER_WAIST:] - previous_action[..., LOWER_WAIST:])
+    vel = qvel[..., 6 + LOWER_WAIST:]
+    raw = (pos, orientation_reward, xp.mean(side, axis=-1),
+           xp.sum(target_delta ** 2, axis=-1), xp.sum(vel ** 2, axis=-1), torque_cost)
+    return dict(zip(REWARD_V2_TERM_NAMES, raw)), side
+
+
+def reward_revision_parts(raw):
+    """Weighted per-control additions; reconstruct delivered reward by summing."""
+    return {name: DT * weight * raw[name]
+            for name, weight in zip(REWARD_V2_TERM_NAMES, REWARD_V2_WEIGHTS)}
 
 
 def true_terminal(xp, native_done, pelvis_height, torso_up):
