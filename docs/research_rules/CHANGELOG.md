@@ -2018,3 +2018,12 @@ Status: HELD source + targeted offline tests ready for independent ChatGPT revie
 - `research/active_recovery/terrain_recovery.py`: UNCHANGED (`64092e0e2dfd7cfb594907dae0b4254fe1821f97` / SHA256 `841d423bd5ad69478c893ccae6cb0fc6780c36001156043515ded27eafe3c89e`).
 - `research/active_recovery/iarl_v1_humanup_m1_admission.sh`: updated 9 frozen blob pins (mode `100755`, LF-only).
 - Appended governance docs: `ACTIVE_EXPERIMENT.md`, `CHANGELOG.md`, `CURRENT_STATE.md`, `EVIDENCE_INDEX.md`, `TASK_LEDGER.md`. ZERO native MJX/GPU/PPO/optimizer runs executed.
+
+## 2026-12-21 — P1 Stage I HF5: Same-State Exact Dyadic Row Revalidation (`MRmHJiJi`) & Resume U10→U16 (Source-Only, Runtime Held)
+- Parent commit: `bbba471d673a9cdfda885b2f9fcb40462ae2ab33` on `experiment/iarl-v1-recovery` (cumulative allowlist baseline `31e605bd4407759f130ddd2111a33ebe2164306d`).
+- Rejected U11 archive #2 verified: `iarl_humanup_m1_s1_hf5_ppo_resume_MRmHJiJi.tar.gz` (`32,112,986` B, SHA256 `31263a7160d8f4b0b039b35ddea96986a29baaa789d242c8cd9f268cac133970`, plan `f61c6a9b...`, `HOLD_PPO_TECHNICAL`, `0` SGD, mapped_self lane `6223` row `301` exact dyadic `+4.030710e-5 > 0` vs `r32=-9.536743e-6`; floor lane `6369` exact dyadic `+3.082752e-6 > 0` vs `r32=-4.291534e-6`).
+- `research/active_recovery/terrain_runtime.py` (`8118ae5bf84bbfb67f841fe85d99c5e7535e9cf6`): integrated `humanup_m1_hf5_known_pair_sets` (15 floor / 8 mapped_self / 89 other_self), device provisional capture (`K_LOCAL=2, M_STEP=8, G_CAP=64`, all 4 rows same-state, overflow fail-closed), exact dyadic host verifier (`hf5_exact_row_residual_fp32`, `hf5_verify_exact_unloaded_rows`, `humanup_m1_hf5_revalidate_provisional_ledger`), and active-prefix eval revalidation.
+- `research/active_recovery/stage_b_contact.py` (`c5bd896d266ae0f12f00edc22c2401767e3ef9cd`): wired pre-SGD & eval exact revalidation, monitor checks/flags, `MRmHJiJi` provenance & stale `f61c6a9b...` digest guard; kept pinned `YuoSD5sn` U10 resume (`U10→U16`).
+- `research/active_recovery/test_stage_b_contact.py` (`23286bd1663e99f9705aaae26f3fc93dcf536ae4`): `33/33` focused offline tests PASS (`0` skips across all 8 real archives).
+- `research/active_recovery/terrain_recovery.py`: UNCHANGED (`64092e0e2dfd7cfb594907dae0b4254fe1821f97`).
+- `research/active_recovery/iarl_v1_humanup_m1_admission.sh`: updated 9 frozen blob pins (mode `100755`, LF-only).

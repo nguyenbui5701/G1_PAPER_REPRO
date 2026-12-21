@@ -7506,6 +7506,13 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                             b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_DIGEST],mode='extend-run')
                         with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
                             b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_S1_HF5_EXTEND_U10_PLAN],mode='extend-run')
+                        with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
+                            b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_DIGEST],mode='extend-run')
+                    self.assertTrue(ep['exact_revalidation']['enabled'])
+                    self.assertEqual(ep['exact_revalidation']['mode'],'PROVISIONAL_DEVICE_HOST_EXACT_DYADIC_FP32')
+                    self.assertEqual(ep['exact_revalidation']['global_slot_cap'],64)
+                    self.assertEqual(ep['prior_consumed_u11_b_hold']['sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_SHA)
+                    self.assertEqual(ep['prior_consumed_u11_b_hold']['plan_sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_DIGEST)
 
     def test_hf5_ppo_extend_schedule_and_normalizer_float32(self):
         exp_table={
@@ -10012,6 +10019,293 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                         ti=tarfile.TarInfo(nm_k);ti.size=len(dat);tf.addfile(ti,io.BytesIO(dat))
                 with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP'):
                     b.humanup_m1_hf5_extend_resume_ref(p_u16_bad,b.rt.sha(p_u16_bad.read_bytes()),*args[2:])
+
+    def test_hf5_exact_revalidation_real_mrmhjiji_and_4row_contract(self):
+        from fractions import Fraction
+        import io,json,tarfile
+        cands=[os.environ.get('IARL_HUMANUP_M1_HF5_MRMHJIJI_ARCHIVE',''),
+               str(b.rt.ROOT/'upload/iarl_humanup_m1_s1_hf5_ppo_resume_MRmHJiJi.tar.gz'),
+               str(Path.home()/'Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_MRmHJiJi.tar.gz')]
+        arc=next((Path(p) for p in cands if p and Path(p).is_file()),None)
+        if arc is None:
+            self.skipTest('Exact MRmHJiJi archive unavailable')
+        raw_b=arc.read_bytes()
+        self.assertEqual(len(raw_b),b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_BYTES)
+        self.assertEqual(b.rt.sha(raw_b),b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_SHA)
+        with tarfile.open(fileobj=io.BytesIO(raw_b),mode='r:gz') as tf:
+            d={os.path.basename(m.name):m for m in tf.getmembers() if m.isfile()}
+            rd=lambda n:tf.extractfile(d[n]).read()
+            mj=json.loads(rd('model.json'))
+            w=json.loads(rd('technical_fault_report.json'))['detailed_witnesses'][0]['contact_witness']
+            with np.load(io.BytesIO(rd('fault_witness.npz')),allow_pickle=False) as fz:
+                j=fz['w00__c_row_J'].copy();q=fz['w00__c_qacc'].copy()
+            fl=json.loads(rd('training_metrics.json'))['unrolls'][0]['floor_residual_allowance_witnesses'][0]
+        # Verify known pair sets on real compiled model.json (15 floor, 8 mapped_self, 89 other_self)
+        kp=b.rt.humanup_m1_hf5_known_pair_sets(mj)
+        self.assertEqual((len(kp['floor_pairs']),len(kp['mapped_self_pairs']),len(kp['other_self_pairs'])),(15,8,89))
+        self.assertAlmostEqual(kp['expected_ms_im'],0.001,places=9)
+        self.assertIn((min(w['geom0'],w['geom1']),max(w['geom0'],w['geom1'])),kp['mapped_self_pairs'])
+        self.assertIn((min(fl['geom0'],fl['geom1']),max(fl['geom0'],fl['geom1'])),kp['floor_pairs'])
+        # Exact dyadic residuals on BOTH stored single-row witnesses (Appendix B)
+        a=np.float32(w['row_aref'])
+        e_self=b.rt.hf5_exact_row_residual_fp32(j,q,a)
+        self.assertEqual(e_self,Fraction(709090061,17592186044416))
+        e_floor=b.rt.hf5_exact_row_residual_fp32(
+            np.array(fl['row_J'],np.float32),np.array(fl['qacc'],np.float32),np.float32(fl['row_aref']))
+        self.assertEqual(e_floor,Fraction(216929413,70368744177664))
+        # Mixed 4-row fixture (actual row 301 + 3 synthetic rows) + all 10 negative checks from Appendix B
+        J=np.zeros((4,len(q)),np.float32);J[3]=j
+        A=np.array([-1.,-1.,-1.,a],np.float32);F=np.zeros(4,np.float32)
+        R=np.array([1.,1.,1.,w['row_r']],np.float32);T=np.array([1e-4,1e-4,1e-4,w['row_tau']],np.float32)
+        K=np.full(4,6,np.int32);I=np.arange(298,302,dtype=np.int32)
+        base=[J,q,A,F,K,I,R,T]
+        vfn=lambda args:b.rt.hf5_verify_exact_unloaded_rows(*args,dim=3,address=298)
+        ok0,rsn0,ex0=vfn(base)
+        self.assertTrue(ok0,rsn0);self.assertEqual(rsn0,'all_exact_nonnegative');self.assertEqual(ex0[3],e_self)
+        for k_idx,val,exp_rsn in (
+            (0,J[:3],'shape_or_dim'),
+            (0,J.astype(np.float64),'not_binary32'),
+            (3,np.array([0.,1e-10,0.,0.],np.float32),'nonzero_force'),
+            (5,np.array([298,299,77,301],np.int32),'row_address_or_type'),
+            (4,np.array([5,6,6,6],np.int32),'row_address_or_type'),
+            (2,np.array([np.nan,-1.,-1.,a],np.float32),'nonfinite'),
+            (6,np.array([1.,1.,1.,-1e-3],np.float32),'not_bounded_negative'),
+            (7,np.array([1e-4,1e-4,1e-4,1e-4],np.float32),'tau_inconsistent'),
+            (6,np.array([2.,1.,1.,w['row_r']],np.float32),'stored_residual_inconsistent'),
+        ):
+            x=list(base);x[k_idx]=val
+            ok_n,rsn_n,_=vfn(x)
+            self.assertFalse(ok_n,f'expected reject {exp_rsn}');self.assertEqual(rsn_n,exp_rsn)
+        # Truly negative small residual inside tau MUST be rejected as exact_negative!
+        Jx=J.copy();Jx[0,0]=np.float32(0.);Ax=A.copy();Ax[0]=np.float32(1e-6);Rx=R.copy();Rx[0]=-Ax[0]
+        ok_neg,rsn_neg,_=vfn([Jx,q,Ax,F,K,I,Rx,T])
+        self.assertFalse(ok_neg);self.assertEqual(rsn_neg,'exact_negative')
+
+    def test_hf5_provisional_device_capture_host_revalidation_and_eval_active_prefix(self):
+        from dataclasses import dataclass
+        # (1) Device provisional classifier across floor / mapped_self / other_self / unknown
+        def _mk_p(fl=False,ms=False,os_=False,dist=-5e-4,marg=0.,rvn=0.1,rmvn=0.1,r0=-2e-5,ms_im=0.001,
+                  loaded=False,overlap=False,f_val=0.,dt=np.float32):
+            ef=np.zeros(4,dt);ef[0]=dt(f_val)
+            et=np.full(4,6,np.int32)
+            eJ=np.zeros((4,29),dt);ea=np.zeros(4,dt);ea[0]=dt(-r0);qa=np.zeros(29,dt)
+            pr=dict(invalid=np.array([True],bool),active=np.array([True],bool),row_ok=np.array([True],bool),
+                    overlap=np.array([overlap],bool),loaded=np.array([loaded],bool),
+                    total_normal=np.array([f_val],dt),row_mean_vn=np.array([rmvn],dt),res_min=np.array([r0],dt))
+            return b.rt.humanup_m1_hf5_provisional_residual_candidates(
+                np,pr,np.array([fl],bool),np.array([ms],bool),np.array([os_],bool),
+                np.array([dist],dt),np.array([marg],dt),np.array([rvn],dt),
+                np.array([True],bool),np.array([False],bool),expected_ms_im=ms_im,
+                dim=np.array([3],np.int32),address=np.array([0],np.int32),
+                efc_force=ef,efc_type=et,efc_J=eJ,efc_aref=ea,qacc=qa,cone=0)
+        # Positive: floor, mapped_self (-6.062mm, margin 1mm), other_self (-0.4mm, margin 0)
+        o_fl=_mk_p(fl=True,dist=-5e-4,marg=0.)
+        self.assertTrue(bool(o_fl['eligible'][0]));self.assertEqual(int(o_fl['cat'][0]),1)
+        o_ms=_mk_p(ms=True,dist=-0.006062,marg=0.001)
+        self.assertTrue(bool(o_ms['eligible'][0]));self.assertEqual(int(o_ms['cat'][0]),2)
+        o_os=_mk_p(os_=True,dist=-4e-4,marg=0.,rvn=-0.05,rmvn=-0.05)
+        self.assertTrue(bool(o_os['eligible'][0]));self.assertEqual(int(o_os['cat'][0]),3)
+        # Negative: unknown pair, wrong margin, sign mismatch, loaded, overlap, float64
+        self.assertFalse(bool(_mk_p(fl=False,ms=False,os_=False)['eligible'][0]))
+        self.assertFalse(bool(_mk_p(ms=True,dist=-0.006,marg=0.0)['eligible'][0]))
+        self.assertFalse(bool(_mk_p(fl=True,dist=-0.002,marg=0.0)['eligible'][0]))
+        self.assertFalse(bool(_mk_p(ms=True,dist=-0.006,marg=0.001,rvn=0.1,rmvn=-0.1)['eligible'][0]))
+        self.assertFalse(bool(_mk_p(ms=True,dist=-0.006,marg=0.001,loaded=True,f_val=1.0)['eligible'][0]))
+        self.assertFalse(bool(_mk_p(ms=True,dist=-0.006,marg=0.001,overlap=True)['eligible'][0]))
+        self.assertFalse(bool(_mk_p(ms=True,dist=-0.006,marg=0.001,dt=np.float64)['eligible'][0]))
+
+        # (2) Host ledger revalidation: fast-path zero, exact-nonnegative pass, prior-floor-only exact-negative,
+        #     mapped_self/other_self exact-negative REJECT, overflow REJECT, count mismatch REJECT, dup key REJECT!
+        kp_syn=dict(floor_pairs=((0,1),),mapped_self_pairs=((5,6),),other_self_pairs=((7,8),),expected_ms_im=0.001)
+        def _mk_buf(n_ev=0,*,loc_ovf=False,stp_ovf=False,glb_ovf=False,tot_override=None):
+            G=b.rt.HUMANUP_M1_HF5_PROV_GLOBAL_CAP
+            return dict(
+                total_count=np.int32(n_ev if tot_override is None else tot_override),
+                captured=np.int32(n_ev),
+                local_overflow=np.bool_(loc_ovf),step_overflow=np.bool_(stp_ovf),global_overflow=np.bool_(glb_ovf),
+                valid=np.zeros((G,),bool),global_ctrl=np.full((G,),-1,np.int32),local_ctrl=np.full((G,),-1,np.int32),
+                lane_id=np.full((G,),-1,np.int32),m1_index=np.full((G,),-1,np.int32),
+                substep=np.zeros((G,),np.int32),c_idx=np.full((G,),-1,np.int32),cat=np.zeros((G,),np.int32),
+                geom0=np.full((G,),-1,np.int32),geom1=np.full((G,),-1,np.int32),
+                efc_addr=np.full((G,),-1,np.int32),efc_dim=np.zeros((G,),np.int32),
+                dist=np.zeros((G,),np.float32),margin=np.zeros((G,),np.float32),
+                rel_vn=np.zeros((G,),np.float32),row_mean_vn=np.zeros((G,),np.float32),normal=np.zeros((G,),np.float32),
+                row_mask=np.zeros((G,4),bool),row_idx=np.full((G,4),-1,np.int32),row_type=np.full((G,4),-1,np.int32),
+                row_force=np.zeros((G,4),np.float32),row_aref=np.zeros((G,4),np.float32),
+                row_r=np.zeros((G,4),np.float32),row_s=np.zeros((G,4),np.float32),row_tau=np.zeros((G,4),np.float32),
+                row_J=np.zeros((G,4,29),np.float32),qacc=np.zeros((G,29),np.float32))
+        def _fill_slot(buf,si,*,cat=2,g0=5,g1=6,dist=-0.006,marg=0.001,rvn=0.1,rmvn=0.1,exact_pos=True,gc=10,lid=3,sub=2,cid=4):
+            buf['valid'][si]=True;buf['global_ctrl'][si]=gc;buf['local_ctrl'][si]=0;buf['lane_id'][si]=lid
+            buf['m1_index'][si]=0;buf['substep'][si]=sub;buf['c_idx'][si]=cid;buf['cat'][si]=cat
+            buf['geom0'][si]=g0;buf['geom1'][si]=g1;buf['efc_addr'][si]=10;buf['efc_dim'][si]=3
+            buf['dist'][si]=np.float32(dist);buf['margin'][si]=np.float32(marg)
+            buf['rel_vn'][si]=np.float32(rvn);buf['row_mean_vn'][si]=np.float32(rmvn);buf['normal'][si]=np.float32(0.)
+            buf['row_mask'][si,:]=True;buf['row_idx'][si,:]=np.arange(10,14,dtype=np.int32);buf['row_type'][si,:]=6
+            buf['row_force'][si,:]=0.
+            if exact_pos:
+                # Pure FP32 cancellation: exact dyadic residual > 0 while stored FP32 r32 < 0 within tau!
+                buf['row_J'][si,0,0]=np.float32(1.0);buf['row_J'][si,0,1]=np.float32(1.0)
+                buf['qacc'][si,0]=np.float32(500.0);buf['qacc'][si,1]=np.float32(-500.0)
+                buf['row_aref'][si,:]=np.float32(-1.0);buf['row_aref'][si,0]=np.float32(-1e-5)
+                buf['row_r'][si,:]=np.float32(1.0);buf['row_r'][si,0]=np.float32(-1e-5)
+                buf['row_s'][si,:]=np.float32(1.0);buf['row_s'][si,0]=np.float32(1000.00001)
+                buf['row_tau'][si,:]=np.float32(1e-4);buf['row_tau'][si,0]=np.float32(5e-4)
+            else:
+                buf['row_aref'][si,:]=np.float32(-1.0);buf['row_aref'][si,0]=np.float32(2e-5)
+                buf['row_r'][si,:]=np.float32(1.0);buf['row_r'][si,0]=np.float32(-2e-5)
+                buf['row_s'][si,:]=np.float32(1.0);buf['row_s'][si,0]=np.float32(2e-5)
+                buf['row_tau'][si,:]=np.float32(1e-4)
+        # Zero fast path
+        r0=b.rt.humanup_m1_hf5_revalidate_provisional_ledger(_mk_buf(0),known_pairs=kp_syn)
+        self.assertTrue(r0['ok']);self.assertEqual(r0['status'],'NO_PROVISIONAL_EVENTS')
+        # Exact nonnegative across mapped_self + other_self -> EXACT_REVALIDATED_OK!
+        b_ok=_mk_buf(2)
+        _fill_slot(b_ok,0,cat=2,g0=5,g1=6,dist=-0.006,marg=0.001,exact_pos=True,lid=1)
+        _fill_slot(b_ok,1,cat=3,g0=7,g1=8,dist=-3e-4,marg=0.0,rvn=-0.02,rmvn=-0.02,exact_pos=True,lid=2)
+        r_ok=b.rt.humanup_m1_hf5_revalidate_provisional_ledger(b_ok,known_pairs=kp_syn)
+        self.assertTrue(r_ok['ok'],r_ok['reasons']);self.assertEqual(r_ok['status'],'EXACT_REVALIDATED_OK')
+        self.assertEqual((r_ok['exact_revalidated_count'],r_ok['floor_prior_engineering_count'],r_ok['unresolved_count']),(2,0,0))
+        self.assertEqual(r_ok['by_category'],dict(floor=0,mapped_self=1,other_self=1))
+        self.assertEqual(r_ok['by_direction'],dict(separating=1,approaching=1))
+        # Exact negative within tau: floor passes ONLY as PRIOR_FLOOR_ENGINEERING_OK; mapped_self & other_self REJECTED!
+        b_fl=_mk_buf(1);_fill_slot(b_fl,0,cat=1,g0=0,g1=1,dist=-5e-4,marg=0.0,exact_pos=False)
+        r_fl=b.rt.humanup_m1_hf5_revalidate_provisional_ledger(b_fl,known_pairs=kp_syn)
+        self.assertTrue(r_fl['ok']);self.assertEqual(r_fl['status'],'PRIOR_FLOOR_ENGINEERING_OK')
+        self.assertEqual((r_fl['exact_revalidated_count'],r_fl['floor_prior_engineering_count']),(0,1))
+        for bad_cat,g0_,g1_,d_,m_ in ((2,5,6,-0.006,0.001),(3,7,8,-3e-4,0.0)):
+            b_neg=_mk_buf(1);_fill_slot(b_neg,0,cat=bad_cat,g0=g0_,g1=g1_,dist=d_,marg=m_,exact_pos=False)
+            r_neg=b.rt.humanup_m1_hf5_revalidate_provisional_ledger(b_neg,known_pairs=kp_syn)
+            self.assertFalse(r_neg['ok']);self.assertEqual(r_neg['unresolved_count'],1)
+        # Overflow, count mismatch, duplicate event key ALL fail closed!
+        self.assertFalse(b.rt.humanup_m1_hf5_revalidate_provisional_ledger(_mk_buf(0,loc_ovf=True),known_pairs=kp_syn)['ok'])
+        self.assertFalse(b.rt.humanup_m1_hf5_revalidate_provisional_ledger(_mk_buf(0,stp_ovf=True),known_pairs=kp_syn)['ok'])
+        self.assertFalse(b.rt.humanup_m1_hf5_revalidate_provisional_ledger(_mk_buf(0,glb_ovf=True),known_pairs=kp_syn)['ok'])
+        self.assertFalse(b.rt.humanup_m1_hf5_revalidate_provisional_ledger(_mk_buf(1,tot_override=2),known_pairs=kp_syn)['ok'])
+        b_dup=_mk_buf(2)
+        _fill_slot(b_dup,0,cat=2,g0=5,g1=6,exact_pos=True,gc=10,lid=1,sub=2,cid=4)
+        _fill_slot(b_dup,1,cat=2,g0=5,g1=6,exact_pos=True,gc=10,lid=1,sub=2,cid=4)
+        self.assertFalse(b.rt.humanup_m1_hf5_revalidate_provisional_ledger(b_dup,known_pairs=kp_syn)['ok'])
+
+        # (3) Monitor validates exact_revalidation summary & flags!
+        z_frt=dict(floor_res_tol_contacts=0,floor_res_tol_sep_contacts=0,floor_res_tol_app_contacts=0,
+                   floor_res_tol_controls=0,floor_res_tol_sep_controls=0,floor_res_tol_app_controls=0,
+                   floor_res_tol_neg_max=0.,floor_res_tol_tau_max=0.,floor_res_tol_ratio_max=0.)
+        def _mk_mon_u(rev):
+            st=dict(dispatched=100,full20=100,partial=0,ordinary_reward_calls=100,emergency_penalty_calls=0,
+                gross_fault=0,gross_self=0,tech_invalid=0,full20_ordinary=100,partial_ordinary=0,
+                full20_emergency=0,partial_emergency=0,full20_tech=0,partial_tech=0,rew_emergency_total=0.,
+                gross_rate_of_at_risk_lanes=0.,unroll_survive_all_steps_rate=1.,
+                milestones=dict(m_dwell3_lanes=5,e_dwell3_lanes=2,e_dwell3_with_sev25_frac=0.),**z_frt)
+            return dict(unroll=11,technical_fault=False,row_conservation_violations={},fallen=st,standing=dict(st),
+                exact_revalidation=rev,advantage_diagnostics=dict(adv_raw_sev25_minus_clean=0.),
+                self_event_monitor=dict(lanes_sev25_any=0,lanes_sev25_unresolved_term_or_end=0,
+                    lanes_near_rsum_unresolved_term_or_end=0,time_aligned_witnesses=[]))
+        m_ex=b.humanup_m1_stage1_hf5_ppo_monitor([_mk_mon_u(r_ok)],require_floor_res_tol=True)
+        self.assertEqual(m_ex['status'],'CONTINUE');self.assertIn('EXACT_REVALIDATED_EVENTS_PRESENT',m_ex['review_flags'])
+        m_fp=b.humanup_m1_stage1_hf5_ppo_monitor([_mk_mon_u(r_fl)],require_floor_res_tol=True)
+        self.assertEqual(m_fp['status'],'CONTINUE');self.assertIn('PRIOR_FLOOR_ENGINEERING_EXACT_NEGATIVE_USED',m_fp['review_flags'])
+        m_bd=b.humanup_m1_stage1_hf5_ppo_monitor([_mk_mon_u(r_neg)],require_floor_res_tol=True)
+        self.assertEqual(m_bd['status'],'HOLD_PPO_TECHNICAL');self.assertIn('exact_revalidation_failed',m_bd['reason'])
+
+        # (4) Eval active-prefix provisional capture + host revalidation (post-done padding ignored!)
+        jp=np;jax=HumanUPM1Stage1HF5Test._fake_jax()
+        jax.clear_caches=lambda:None;jax.block_until_ready=lambda x:x
+        def _fv(fn):
+            def _w(*a):
+                n0=jax.tree_util.tree_leaves(a[0])[0].shape[0]
+                return jax.tree_util.tree_map(lambda *xs:np.stack(xs,axis=0),*[fn(*[jax.tree_util.tree_map(lambda y:y[i],x) for x in a]) for i in range(n0)])
+            return _w
+        jax.vmap=_fv
+        @dataclass
+        class _ED2:qpos:object;qvel:object;time:object
+        @dataclass
+        class _ES2:obs:object;data:object;info:object;reward:object=np.float32(0.);done:object=np.float32(0.)
+        Kloc=b.rt.HUMANUP_M1_HF5_PROV_LOCAL_CAP
+        def _mk_pv_zero():
+            return dict(
+                valid=np.zeros((Kloc,),bool),substep=np.zeros((Kloc,),np.int32),c_idx=np.full((Kloc,),-1,np.int32),
+                cat=np.zeros((Kloc,),np.int32),geom0=np.full((Kloc,),-1,np.int32),geom1=np.full((Kloc,),-1,np.int32),
+                efc_addr=np.full((Kloc,),-1,np.int32),efc_dim=np.zeros((Kloc,),np.int32),
+                dist=np.zeros((Kloc,),np.float32),margin=np.zeros((Kloc,),np.float32),
+                rel_vn=np.zeros((Kloc,),np.float32),row_mean_vn=np.zeros((Kloc,),np.float32),normal=np.zeros((Kloc,),np.float32),
+                row_mask=np.zeros((Kloc,4),bool),row_idx=np.full((Kloc,4),-1,np.int32),row_type=np.full((Kloc,4),-1,np.int32),
+                row_force=np.zeros((Kloc,4),np.float32),row_aref=np.zeros((Kloc,4),np.float32),
+                row_r=np.zeros((Kloc,4),np.float32),row_s=np.zeros((Kloc,4),np.float32),row_tau=np.zeros((Kloc,4),np.float32),
+                row_J=np.zeros((Kloc,4,29),np.float32),qacc=np.zeros((Kloc,29),np.float32))
+        def _mk_et2(is_s):
+            rz=0.72 if is_s else 0.0626;hz=1.05 if is_s else 0.1021
+            b8=np.zeros(8,bool);i8=np.zeros(8,np.int32);f8=np.zeros(8,np.float32)
+            ms=dict(c_peak_depth=f8.copy(),c_rsum_ratio_max=f8.copy(),ev_opened_c=i8.copy(),ev_closed_c=i8.copy(),
+                    ev_open=b8.copy(),ev_open_sev25=b8.copy(),ev_near_rsum_open=b8.copy(),ep_any_sev25=b8.copy())
+            rw={k:np.float32(0.) for k in ('orientation','height','head_height','base_height','dof_pos_limits')}
+            return _ES2(np.zeros(868,np.float32),
+                _ED2(np.array([0.,0.,rz,1.,0.,0.,0.]+[0.]*23,np.float32),np.zeros(29,np.float32),np.float32(0.)),
+                dict(m1_index=np.int32(4 if is_s else 0),m1_tick=np.int32(0),steps=np.int32(0),
+                     m1_substeps=np.int32(20),m1_last_height=np.float32(0.),m1_clipped=np.zeros(23,np.float32),
+                     m1_target=np.zeros(23,np.float32),m1_last_torque=np.zeros(23,np.float32),
+                     m1_fatal=np.bool_(False),m1_physical_fault=np.bool_(False),m1_source_fault=np.bool_(False),
+                     m1_tech_fault=np.bool_(False),m1_gross_fault=np.bool_(False),m1_gross_ground_fault=np.bool_(False),
+                     m1_gross_self_fault=np.bool_(False),m1_hard_joint_fault=np.bool_(False),m1_hard_severe_root_fault=np.bool_(False),
+                     m1_shadow_self_3mm=np.bool_(False),m1_shadow_self_6mm=np.bool_(False),
+                     m1_ordinary_reward_called=np.bool_(True),m1_emergency_penalty_applied=np.bool_(False),
+                     m1_raw_reward=rw,m1_weighted_reward=rw,truncation=np.float32(0.),m1_hf5_ms=ms,
+                     m1_prov_count=np.int32(0),m1_prov_overflow=np.bool_(False),m1_prov_slots=_mk_pv_zero(),
+                     m1_witness=dict(valid=np.bool_(True),unknown=np.int32(0),no_external=np.bool_(True),
+                         force_excess=np.float32(0.),command_excess=np.float32(0.),foot_load=np.array([150.,150.],np.float32),
+                         other_load=np.float32(0.),bw=np.float32(300.),ground_pen=np.float32(0.01),ground_gap=np.float32(0.01),
+                         guard_gap=np.float32(0.05),joint_excess=np.float32(0.),root_height=np.float32(rz),root_speed=np.float32(0.),
+                         head=np.array([0.,hz,0.],np.float32),up=np.float32(0.95))))
+        class _EvTask2:
+            def __init__(self,exact_pos):self.exact_pos=exact_pos
+            def step(self,st,act):
+                n=st.obs.shape[0];was_done=(st.done!=0)
+                tk=st.info['m1_tick']+np.where(was_done,0,1).astype(np.int32)
+                done=was_done.astype(np.float32);trunc=np.zeros(n,np.float32)
+                fat=np.zeros(n,bool);src=np.zeros(n,bool)
+                # Lane 0 dies at step 2 with source fatal -> steps 3..4 are inactive post-done padding!
+                die0=(~was_done)&(tk==2)&(np.arange(n)==0)
+                fat|=die0;src|=die0;done=np.where(die0,1.0,done)
+                tmo=(~was_done)&(tk==4)&(~fat);done=np.where(tmo,1.0,done);trunc=np.where(tmo,1.0,trunc)
+                pvs=jax.tree_util.tree_map(lambda x:np.zeros_like(x),st.info['m1_prov_slots'])
+                pvc=np.zeros(n,np.int32);pvo=np.zeros(n,bool)
+                # Inject active provisional event on lane 0 at step 1 AND bogus overflow on post-done lane 0 at step 3!
+                if bool((~was_done[0]) and tk[0]==1):
+                    pvc[0]=1;pvs['valid'][0,0]=True;pvs['substep'][0,0]=2;pvs['c_idx'][0,0]=4;pvs['cat'][0,0]=2
+                    pvs['geom0'][0,0]=5;pvs['geom1'][0,0]=6;pvs['efc_addr'][0,0]=10;pvs['efc_dim'][0,0]=3
+                    pvs['dist'][0,0]=-0.006;pvs['margin'][0,0]=0.001;pvs['rel_vn'][0,0]=0.1;pvs['row_mean_vn'][0,0]=0.1
+                    pvs['row_mask'][0,0,:]=True;pvs['row_idx'][0,0,:]=np.arange(10,14,dtype=np.int32);pvs['row_type'][0,0,:]=6
+                    if self.exact_pos:
+                        pvs['row_J'][0,0,0,0]=1.0;pvs['row_J'][0,0,0,1]=1.0
+                        pvs['qacc'][0,0,0]=500.0;pvs['qacc'][0,0,1]=-500.0
+                        pvs['row_aref'][0,0,:]=-1.0;pvs['row_aref'][0,0,0]=-1e-5
+                        pvs['row_r'][0,0,:]=1.0;pvs['row_r'][0,0,0]=-1e-5
+                        pvs['row_s'][0,0,:]=1.0;pvs['row_s'][0,0,0]=1000.00001
+                        pvs['row_tau'][0,0,:]=1e-4;pvs['row_tau'][0,0,0]=5e-4
+                    else:
+                        pvs['row_aref'][0,0,:]=-1.0;pvs['row_aref'][0,0,0]=2e-5
+                        pvs['row_r'][0,0,:]=1.0;pvs['row_r'][0,0,0]=-2e-5
+                        pvs['row_s'][0,0,:]=1.0;pvs['row_s'][0,0,0]=2e-5;pvs['row_tau'][0,0,:]=1e-4
+                if bool(was_done[0]):
+                    pvc[0]=99;pvo[0]=True # post-done padding MUST be ignored!
+                rw=dict(orientation=np.ones(n,np.float32))
+                info={**st.info,'m1_tick':tk,'steps':st.info['steps']+1,'m1_fatal':fat,'m1_source_fault':src,
+                      'm1_prov_count':pvc,'m1_prov_overflow':pvo,'m1_prov_slots':pvs,'truncation':trunc,
+                      'm1_raw_reward':rw,'m1_weighted_reward':rw}
+                return _ES2(st.obs.copy(),_ED2(st.data.qpos.copy(),st.data.qvel.copy(),st.data.time+np.float32(0.02)),
+                            info,np.ones(n,np.float32),done)
+        p_ev=b.rt.humanup_m1_rma_init(jax,jp,np.array([0,13],np.uint32))
+        nm_e=np.zeros(868,np.float32);nv_e=np.ones(868,np.float32)
+        ev_ok=b.rt.humanup_m1_evaluate_policy(jax,jp,_EvTask2(True),_mk_et2(False),_mk_et2(True),None,p_ev,nm_e,nv_e,
+            b.HUMANUP_M1_R2_GATES,horizon=4,num_stochastic=1,seed=99,direct_gaussian=True,stage1_hf5=True,
+            hf5_self_shadow_only=True,known_pairs=kp_syn,expected_ms_im=0.001)
+        self.assertFalse(ev_ok['privileged']['decision_gates']['any_technical_fault'])
+        self.assertTrue(ev_ok['privileged']['decision_gates']['exact_revalidation']['ok'])
+        self.assertEqual(ev_ok['privileged']['decision_gates']['exact_revalidation']['exact_revalidated_count'],1)
+        ev_bad=b.rt.humanup_m1_evaluate_policy(jax,jp,_EvTask2(False),_mk_et2(False),_mk_et2(True),None,p_ev,nm_e,nv_e,
+            b.HUMANUP_M1_R2_GATES,horizon=4,num_stochastic=1,seed=99,direct_gaussian=True,stage1_hf5=True,
+            hf5_self_shadow_only=True,known_pairs=kp_syn,expected_ms_im=0.001)
+        self.assertTrue(ev_bad['privileged']['decision_gates']['any_technical_fault'])
+        self.assertFalse(ev_bad['privileged']['decision_gates']['exact_revalidation']['ok'])
 
 
 if __name__=='__main__':unittest.main()

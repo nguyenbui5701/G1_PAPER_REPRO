@@ -12442,6 +12442,14 @@ HUMANUP_M1_S1_HF5_EXTEND_U10_LRN_SHA='0e09e6e32c2b295f41f2e9f823a527a191bc811e4a
 HUMANUP_M1_S1_HF5_EXTEND_U10_COL_SHA='d72be25a1e2c592b0579e78729f290f6ce83cb022b70675d88940339762c51b2'
 HUMANUP_M1_S1_HF5_EXTEND_U10_PARAM_SHA='091a613c8630a9b01a99700a74422230f4667181543ee03b00d6d397c05a8d94'
 HUMANUP_M1_S1_HF5_EXTEND_U10_REJECTED_U11_COL_SHA='bc9f143085cbe2797697c5c00dab981e9bfa352dabe0ddc71baad7f8fcff9113'
+# Second rejected U11 attempt (MRmHJiJi; U11 rejected pre-SGD on mapped_self FP32 cancellation; immutable outside lineage).
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_ARCHIVE='iarl_humanup_m1_s1_hf5_ppo_resume_MRmHJiJi.tar.gz'
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_BYTES=32112986
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_SHA='31263a7160d8f4b0b039b35ddea96986a29baaa789d242c8cd9f268cac133970'
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_DIGEST='f61c6a9b94090119526b222242a5b3553d781b7261e01f67cc14011e93db4422'
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_HEAD='bbba471d673a9cdfda885b2f9fcb40462ae2ab33'
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_WITNESS_SHA='6c139d90a027dceb3dd5134871d5d7237a629529adc1a2c76bf07620591d4fee'
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_COL_SHA='3f9c2f0fd54ce4d5fe5b70dbe94e968fb68da64c067e946c9b900668e535f4ca'
 
 
 def humanup_m1_hf5_extension_schedule(parent_u,*,allow_reviewed_hold=False):
@@ -12895,6 +12903,16 @@ def humanup_m1_stage1_hf5_ppo_monitor(unroll_summaries,*,criteria=None,require_f
                         tech_reasons.append(f'floor_res_tol_zero_consistency({sname}:c={frt_c},ctrl={frt_ctrl},neg={frt_mx},tau={frt_tmx},ratio={frt_rmx})')
                     if not ((frt_sc==0)==(frt_sctrl==0) and (frt_ac==0)==(frt_actrl==0)):
                         tech_reasons.append(f'floor_res_tol_dir_zero_consistency({sname}:sc={frt_sc}/{frt_sctrl},ac={frt_ac}/{frt_actrl})')
+    reval_d=cur.get('exact_revalidation')
+    if isinstance(reval_d,dict):
+        rv_ok=bool(reval_d.get('ok',False))
+        rv_tot=int(reval_d.get('total_events',-1))
+        rv_ex=int(reval_d.get('exact_revalidated_count',-1))
+        rv_fp=int(reval_d.get('floor_prior_engineering_count',-1))
+        rv_un=int(reval_d.get('unresolved_count',-1))
+        rv_ov=bool(reval_d.get('overflow_any',True))
+        if not (rv_ok and rv_un==0 and (not rv_ov) and rv_tot>=0 and rv_ex>=0 and rv_fp>=0 and rv_tot==rv_ex+rv_fp):
+            tech_reasons.append(f'exact_revalidation_failed(ok={rv_ok},tot={rv_tot},ex={rv_ex},fl_prior={rv_fp},unres={rv_un},ovf={rv_ov})')
     full20_emg_summary={
         sname:int(st.get('full20_emergency',max(0,int(st.get('full20',0))-int(st.get('ordinary_reward_calls',0))-int(st.get('full20_tech',0)))))
         for sname,st in (('fallen',f_s),('standing',s_s))}
@@ -12920,6 +12938,9 @@ def humanup_m1_stage1_hf5_ppo_monitor(unroll_summaries,*,criteria=None,require_f
     if tot_frt_c>0:flags.append('BOUNDED_FLOOR_RESIDUAL_ALLOWANCE_USED')
     if tot_frt_app>0:flags.append('BOUNDED_FLOOR_RESIDUAL_APPROACHING_USED')
     if tot_frt_ctrl>=10 or (tot_frt_ctrl/float(tot_disp_all))>1e-3:flags.append('BOUNDED_FLOOR_RESIDUAL_ALLOWANCE_HIGH_FREQ')
+    if isinstance(reval_d,dict):
+        if int(reval_d.get('exact_revalidated_count',0))>0:flags.append('EXACT_REVALIDATED_EVENTS_PRESENT')
+        if int(reval_d.get('floor_prior_engineering_count',0))>0:flags.append('PRIOR_FLOOR_ENGINEERING_EXACT_NEGATIVE_USED')
     if int(sem['lanes_sev25_any'])>0:flags.append('SEV25_OVERLAP_PRESENT')
     if int(sem['lanes_sev25_unresolved_term_or_end'])>0:flags.append('SEV25_UNRESOLVED_PRESENT')
     if int(sem['lanes_near_rsum_unresolved_term_or_end'])>0:flags.append('NEAR_RSUM_UNRESOLVED_PRESENT')
@@ -13129,6 +13150,21 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 unroll=9,technical_rows=2,rejected_rows=262144,rejected_physics_substeps=5240402,
                 optimizer_updates=0,
                 note='Immutable rejected attempt outside resume lineage; rejected collector never paired or resumed'),
+            exact_revalidation=dict(
+                enabled=True,
+                mode='PROVISIONAL_DEVICE_HOST_EXACT_DYADIC_FP32',
+                verifier_fn='humanup_m1_hf5_revalidate_provisional_ledger',
+                exact_row_fn='hf5_verify_exact_unloaded_rows',
+                known_pair_sets_expected=dict(floor=15,mapped_self=8,other_self=89),
+                expected_ms_includemargin_m=round(tr.HUMANUP_M1_STAGE1_HF5_MAPPED_SELF_MARGIN_M-tr.HUMANUP_M1_STAGE1_HF5_MAPPED_SELF_GAP_M,6),
+                local_slot_cap=int(rt.HUMANUP_M1_HF5_PROV_LOCAL_CAP),
+                step_slot_cap=int(rt.HUMANUP_M1_HF5_PROV_STEP_CAP),
+                global_slot_cap=int(rt.HUMANUP_M1_HF5_PROV_GLOBAL_CAP),
+                overflow_policy='FAIL_CLOSED_HOLD_BEFORE_SGD_OR_EVAL_ACCEPT',
+                prior_floor_engineering_preserved_only_for_floor=True,
+                mapped_self_and_other_self_require_exact_nonnegative=True,
+                exact_lf0_proof_unchanged=True,
+                note='Certifies exact dyadic arithmetic on stored FP32 operands before any SGD or eval accept; NOT solver truth or hardware safety'),
             prior_consumed_u11_hold=dict(
                 archive=HUMANUP_M1_S1_HF5_EXTEND_U10_ARCHIVE,
                 bytes=HUMANUP_M1_S1_HF5_EXTEND_U10_BYTES,
@@ -13141,7 +13177,19 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 rejected_rows=262144,rejected_physics_substeps=5240561,
                 rejected_u11_optimizer_updates=0,
                 rejected_collector_sha256=HUMANUP_M1_S1_HF5_EXTEND_U10_REJECTED_U11_COL_SHA,
-                note='U9-U10 committed pair authenticated separately; rejected U11 rows/substeps/collector excluded from resumed lineage'))
+                note='U9-U10 committed pair authenticated separately; rejected U11 rows/substeps/collector excluded from resumed lineage'),
+            prior_consumed_u11_b_hold=dict(
+                archive=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_ARCHIVE,
+                bytes=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_BYTES,
+                sha256=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_SHA,
+                plan_sha256=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_DIGEST,
+                source_head=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_HEAD,
+                fault_witness_sha256=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_WITNESS_SHA,
+                historical_status='HOLD_PPO_TECHNICAL',
+                unroll=11,technical_rows=1,rejected_rows=262144,rejected_physics_substeps=5240592,
+                optimizer_updates=0,
+                rejected_collector_sha256=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_COL_SHA,
+                note='Immutable rejected U11 attempt (mapped_self FP32 cancellation) outside resumed lineage; never paired or resumed'))
            if is_extend else {}),
         evidence=evidence,expected_native=r5_plan['native'],
         source_contract_sha256=rt.sha(source_raw),
@@ -13266,6 +13314,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     need(digest!=HUMANUP_M1_S1_HF5_PPO_PRIOR_HOLD_DIGEST,'M1_S1_HF5_PPO_STALE_HOLD_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_DIGEST,'M1_S1_HF5_PPO_STALE_U9_HOLD_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_EXTEND_U10_PLAN,'M1_S1_HF5_PPO_STALE_U11_HOLD_DIGEST')
+    need(digest!=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_DIGEST,'M1_S1_HF5_PPO_STALE_U11_B_HOLD_DIGEST')
     slot_pfx=('iarl_humanup_m1_s1_hf5_ppo_resume_' if is_resume else 'iarl_humanup_m1_s1_hf5_ppo_run_')
     slot=rt.STORAGE/(slot_pfx+digest)
     need(not slot.exists() and not slot.is_symlink(),'M1_S1_HF5_PPO_DIGEST_CONSUMED')
@@ -13515,6 +13564,12 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         # Initialize or restore 8,192 continuous lanes & PPORMA learner state
         geom_names_list=([mj.mj_id2name(m_run,mj.mjtObj.mjOBJ_GEOM,i) for i in range(int(m_run.ngeom))]
                          if (mj is not None and hasattr(m_run,'ngeom')) else None)
+        known_pairs_run=(rt.humanup_m1_hf5_known_pair_sets(act_b_run,m_run)
+                         if (is_extend and 'floor_id' in act_b_run) else None)
+        if known_pairs_run is not None and 'self_pairs' in act_b_run:
+            need(len(known_pairs_run['floor_pairs'])==15
+                 and len(known_pairs_run['mapped_self_pairs'])==8
+                 and len(known_pairs_run['other_self_pairs'])==89,'M1_S1_HF5_KNOWN_PAIR_COUNTS')
         ppo_opt_tpl=rt.humanup_m1_adam_init(jax,jp,params,rt.HUMANUP_M1_PPO_GROUPS,rt.HUMANUP_M1_PPO_LR)
         hist_opt_tpl=rt.humanup_m1_adam_init(jax,jp,params,rt.HUMANUP_M1_HIST_GROUPS,rt.HUMANUP_M1_PPO_LR)
         if is_resume:
@@ -13671,6 +13726,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             # Pop per-unroll trackers to keep cstate PyTree identical across unrolls (zero XLA retrace!)
             u_track=cstate.pop('u_track')
             tech_buf=telem.get('hf5_tech_buf')
+            prov_buf=telem.get('hf5_prov_buf')
             cstate.pop('ep1_track',None)
             # Immediately account for actual physical collection & normalizer updates BEFORE monitor/GAE/SGD!
             collected_unrolls+=1
@@ -13717,6 +13773,22 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 standing_lanes_start=stand_start_n,curriculum_target_standing_frac=float(curr_stand_tgt),
                 geom_names=geom_names_list)
             del rollout,telem,u_track,tech_buf
+
+            # Host exact dyadic revalidation of ALL provisional events BEFORE monitor, technical_valid_rows, and ANY SGD!
+            if is_extend and prov_buf is not None:
+                reval_rep=rt.humanup_m1_hf5_revalidate_provisional_ledger(
+                    prov_buf,known_pairs=known_pairs_run,
+                    expected_ms_im=(known_pairs_run['expected_ms_im'] if known_pairs_run is not None else 0.001),
+                    cone=int(getattr(m_run.opt,'cone',0)),allow_prior_floor_engineering=True,
+                    geom_names=geom_names_list)
+                u_sum['exact_revalidation']=reval_rep
+                if not reval_rep['ok']:
+                    u_sum['batch_integrity_ok']=False
+                    unroll_logs.append(u_sum)
+                    status='HOLD_PPO_TECHNICAL'
+                    stop_reason=f"u{u+1}_exact_revalidation:{', '.join(reval_rep['reasons'])}"
+                    del prov_buf;break
+            del prov_buf
 
             # Pre-grad / pre-SGD batch & normalizer integrity checks (NO silent clipping or repair!)
             nm_np=np.asarray(cstate['norm_mean']);nv_np=np.asarray(cstate['norm_var'])
@@ -13900,7 +13972,11 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 eval_report,raw_eval_traces=rt.humanup_m1_evaluate_policy(
                     jax,jp,task_prod,f_tpl_prod,s_tpl_prod,None,params,
                     cstate['norm_mean'],cstate['norm_var'],gates_run,
-                    capture_traces=True,direct_gaussian=True,stage1_hf5=True,hf5_self_shadow_only=True)
+                    capture_traces=True,direct_gaussian=True,stage1_hf5=True,hf5_self_shadow_only=True,
+                    known_pairs=known_pairs_run,
+                    expected_ms_im=(known_pairs_run['expected_ms_im'] if known_pairs_run is not None else 0.001),
+                    cone=int(getattr(m_run.opt,'cone',0)),geom_names=geom_names_list,
+                    allow_prior_floor_engineering=True)
             t_ev=float(time.monotonic()-t_ev0)
             record_warnings('final_eval',cw)
             eval_arrays,eval_trace_index=humanup_m1_hf5_pack_eval_traces(

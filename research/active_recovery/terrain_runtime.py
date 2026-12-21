@@ -4610,6 +4610,334 @@ HUMANUP_M1_HF5_FLOOR_RESIDUAL_CAP=5e-4
 HUMANUP_M1_HF5_FLOOR_RESIDUAL_SCALE_COEF=4e-6
 HUMANUP_M1_HF5_FLOOR_RESIDUAL_MAX_DEPTH_M=1e-3
 HUMANUP_M1_HF5_FLOOR_RESIDUAL_TOL=HUMANUP_M1_HF5_FLOOR_RESIDUAL_CAP
+HUMANUP_M1_HF5_PROV_LOCAL_CAP=2
+HUMANUP_M1_HF5_PROV_STEP_CAP=8
+HUMANUP_M1_HF5_PROV_GLOBAL_CAP=64
+
+
+def humanup_m1_hf5_known_pair_sets(receipt,model=None):
+    """Derive explicit known contact pair sets (floor, mapped_self, other_self) from actual
+    model/receipt (NEVER assume arbitrary non-floor/non-mapped pairs are known)."""
+    import numpy as np
+    floor_id=int(receipt['floor_id'])
+    ground_ids=[int(g) for g in receipt.get('ground_ids',[])]
+    floor_pairs=tuple(sorted({(min(floor_id,g),max(floor_id,g)) for g in ground_ids}))
+    ms_pairs=tuple(sorted({(min(int(a),int(b)),max(int(a),int(b))) for a,b in receipt.get('mapped_self_ids',[])}))
+    ms_set=set(ms_pairs)
+    if 'other_self_ids' in receipt:
+        other_pairs=tuple(sorted({(min(int(a),int(b)),max(int(a),int(b))) for a,b in receipt['other_self_ids']} - ms_set))
+    elif 'self_pairs' in receipt and 'primitives' in receipt and len(receipt['primitives'])==len(ground_ids):
+        name_to_gid={str(p['name']):int(gid) for p,gid in zip(receipt['primitives'],ground_ids)}
+        all_self=set()
+        for a_nm,b_nm in receipt['self_pairs']:
+            need(a_nm in name_to_gid and b_nm in name_to_gid,'M1_HF5_KNOWN_SELF_PAIR_NAME')
+            ga,gb=name_to_gid[a_nm],name_to_gid[b_nm]
+            all_self.add((min(ga,gb),max(ga,gb)))
+        need(ms_set.issubset(all_self),'M1_HF5_MAPPED_SELF_NOT_IN_SELF_PAIRS')
+        other_pairs=tuple(sorted(all_self-ms_set))
+    else:
+        other_pairs=()
+    if model is not None and hasattr(model,'pair_geom1') and hasattr(model,'pair_geom2'):
+        p1=np.asarray(model.pair_geom1,dtype=np.int32);p2=np.asarray(model.pair_geom2,dtype=np.int32)
+        model_pairs={(min(int(a),int(b)),max(int(a),int(b))) for a,b in zip(p1,p2)}
+        for grp,pset in (('floor',floor_pairs),('mapped_self',ms_pairs),('other_self',other_pairs)):
+            if pset:
+                need(set(pset).issubset(model_pairs),f'M1_HF5_KNOWN_PAIR_NOT_IN_MODEL:{grp}')
+    default_ms_im=(0.001 if receipt.get('stage1_hf_profile')=='hf5_self_margin' else 0.0)
+    expected_ms_im=float(receipt.get('mapped_self_includemargin_m',default_ms_im))
+    digest_obj=dict(
+        floor_pairs=[[int(a),int(b)] for a,b in floor_pairs],
+        mapped_self_pairs=[[int(a),int(b)] for a,b in ms_pairs],
+        other_self_pairs=[[int(a),int(b)] for a,b in other_pairs],
+        expected_ms_im=round(expected_ms_im,9))
+    return dict(
+        floor_pairs=floor_pairs,mapped_self_pairs=ms_pairs,other_self_pairs=other_pairs,
+        expected_ms_im=expected_ms_im,
+        known_pairs_sha256=sha(canonical(digest_obj)))
+
+
+def hf5_exact_row_residual_fp32(J_row,qacc,aref):
+    """Return exact dyadic residual from stored FP32 operands, not solver truth."""
+    from fractions import Fraction
+    import numpy as np
+    J=np.asarray(J_row);q=np.asarray(qacc);a=np.asarray(aref)
+    if J.dtype!=np.float32 or q.dtype!=np.float32 or a.dtype!=np.float32:
+        raise ValueError('not_binary32')
+    if J.ndim!=1 or J.shape!=q.shape or a.shape!=() or J.size==0:
+        raise ValueError('shape')
+    if not (np.isfinite(J).all() and np.isfinite(q).all() and np.isfinite(a)):
+        raise ValueError('nonfinite')
+    return sum((Fraction(float(x))*Fraction(float(y)) for x,y in zip(J,q)),Fraction(0))-Fraction(float(a))
+
+
+def hf5_verify_exact_unloaded_rows(J,qacc,aref,force,row_type,row_idx,r32,tau32,*,dim,address,cone=0):
+    """All actual contact rows, never only the row with minimum residual.
+    Device parity/geometry/sign/coverage checked separately at integration boundary.
+    No hidden rounding of non-float32 inputs; returns fail-closed reason.
+    """
+    from fractions import Fraction
+    import numpy as np
+    arrays=[np.asarray(x) for x in (J,qacc,aref,force,r32,tau32)]
+    J,q,a,f,r,t=arrays;kinds=np.asarray(row_type);ids=np.asarray(row_idx)
+    n=1 if dim==1 else (4 if dim==3 and cone==0 else 0)
+    if n==0 or address<0 or q.ndim!=1 or q.size==0 or J.shape!=(n,q.size):
+        return False,'shape_or_dim',[]
+    if any(x.shape!=(n,) for x in (a,f,r,t,kinds,ids)):
+        return False,'row_count',[]
+    if any(x.dtype!=np.float32 for x in arrays):
+        return False,'not_binary32',[]
+    if kinds.dtype.kind not in 'iu' or ids.dtype.kind not in 'iu':
+        return False,'bad_integer_dtype',[]
+    if not all(np.isfinite(x).all() for x in arrays):
+        return False,'nonfinite',[]
+    if not np.array_equal(ids,np.arange(address,address+n)) or not np.all(kinds==(5 if dim==1 else 6)):
+        return False,'row_address_or_type',[]
+    if np.any(f!=0):
+        return False,'nonzero_force',[]
+    flo=np.float32(1e-4);cap=np.float32(5e-4)
+    if np.any(t<flo) or np.any(t>cap) or not np.any(r<0) or np.any(r<-t):
+        return False,'not_bounded_negative',[]
+    exact=[]
+    for i in range(n):
+        e=hf5_exact_row_residual_fp32(J[i],q,a[i])
+        s=sum((abs(Fraction(float(x))*Fraction(float(y))) for x,y in zip(J[i],q)),Fraction(0))+abs(Fraction(float(a[i])))
+        expected=float(min(Fraction(float(cap)),max(Fraction(float(flo)),Fraction(float(np.float32(4e-6)))*s)))
+        if abs(float(t[i])-expected)>max(1e-10,expected*1e-5):
+            return False,'tau_inconsistent',[]
+        if abs(Fraction(float(r[i]))-e)>Fraction(1,250000)*s+Fraction(1,10**12):
+            return False,'stored_residual_inconsistent',[]
+        exact.append(e)
+    if any(e<0 for e in exact):
+        return False,'exact_negative',exact
+    return True,'all_exact_nonnegative',exact
+
+
+def humanup_m1_hf5_provisional_residual_candidates(xp,proof,fl_known_mask,ms_mask,other_self_mask,
+        dist,margin,rel_vn,valid,unknown_active,*,expected_ms_im=0.001,
+        dim=None,address=None,efc_force=None,efc_type=None,efc_J=None,efc_aref=None,qacc=None,cone=0,
+        row_ops=None,nv=29):
+    """Device-side provisional eligibility for same-state exact dyadic host revalidation across
+    known floor (15), mapped_self (8), and other known explicit self pairs (89).
+    NEVER certifies on device; host MUST revalidate ALL captured events & ALL actual rows before SGD/eval."""
+    ncon=int(fl_known_mask.shape[0])
+    nv_i=(int(qacc.shape[0]) if qacc is not None else (int(row_ops['qacc'].shape[0]) if row_ops is not None else int(nv)))
+    zb=xp.zeros((ncon,),dtype=bool);zf=xp.zeros((ncon,),dtype=xp.float32);zi=xp.zeros((ncon,),dtype=xp.int32)
+    zmi=xp.full((ncon,),-1,dtype=xp.int32)
+    empty=dict(eligible=zb,cat=zi,elig_fl=zb,elig_ms=zb,elig_os=zb,elig_sep=zb,elig_app=zb,
+        fl_sep=zb,fl_app=zb,neg_max=zf,tau_max=zf,ratio_max=zf,
+        worst_efc_idx=zmi,worst_r=zf,worst_s=zf,worst_tau=zf,worst_f=zf,worst_type=zmi,
+        worst_aref=zf,worst_J=xp.zeros((ncon,nv_i),dtype=xp.float32))
+    if row_ops is None:
+        if any(x is None for x in (dim,address,efc_force,efc_type,efc_J,efc_aref,qacc)):
+            return empty
+        row_ops=_humanup_m1_contact_row_operands(xp,dim,address,efc_force,efc_type,efc_J,efc_aref,qacc,cone=cone)
+    rr_p=proof['res_min'];rv=proof['row_mean_vn']
+    if (rr_p.dtype!=xp.float32 or rv.dtype!=xp.float32 or dist.dtype!=xp.float32
+            or margin.dtype!=xp.float32 or rel_vn.dtype!=xp.float32
+            or row_ops['f_sub'].dtype!=xp.float32 or row_ops['J_sub'].dtype!=xp.float32
+            or row_ops['a_sub'].dtype!=xp.float32 or row_ops['qacc'].dtype!=xp.float32):
+        return empty
+    if ncon==0:
+        return empty
+    m_row=row_ops['m_row'];r_sub=row_ops['r_sub'];s_sub=row_ops['s_sub'];tau_sub=row_ops['tau_sub']
+    f_sub=row_ops['f_sub'];t_sub=row_ops['t_sub'];J_sub=row_ops['J_sub'];a_sub=row_ops['a_sub']
+    exp_type=row_ops['exp_type'];addr_ok=row_ops['addr_ok'];qacc_v=row_ops['qacc']
+    flr=xp.asarray(HUMANUP_M1_HF5_FLOOR_RESIDUAL_FLOOR,dtype=xp.float32)
+    cap=xp.asarray(HUMANUP_M1_HF5_FLOOR_RESIDUAL_CAP,dtype=xp.float32)
+    row_ops_fin=(xp.all(xp.isfinite(qacc_v))
+        &xp.all((~m_row)|(xp.all(xp.isfinite(J_sub),axis=-1)&xp.isfinite(a_sub)&xp.isfinite(f_sub)
+            &xp.isfinite(r_sub)&xp.isfinite(s_sub)&xp.isfinite(tau_sub)&(tau_sub>=flr)&(tau_sub<=cap)),axis=1))
+    all_zero_mult=xp.all((~m_row)|((f_sub==0.)&(t_sub==exp_type[:,None])),axis=1)
+    any_neg_r=xp.any(m_row&(r_sub<0.),axis=1)
+    all_within_tau=xp.all((~m_row)|(r_sub>=-tau_sub),axis=1)
+    dir_sep=xp.isfinite(rel_vn)&xp.isfinite(rv)&(rel_vn>=0.)&(rv>=0.)
+    dir_app=xp.isfinite(rel_vn)&xp.isfinite(rv)&(rel_vn<0.)&(rv<0.)
+    ms_im_f=xp.asarray(float(expected_ms_im),dtype=xp.float32)
+    # Category-specific margin & depth rules (old floor shallow rule preserved; no new depth relaxation!)
+    fl_m_ok=fl_known_mask&(margin==0.)&xp.isfinite(dist)&(dist>=-HUMANUP_M1_HF5_FLOOR_RESIDUAL_MAX_DEPTH_M)&(dist<0.)
+    ms_m_ok=ms_mask&(~fl_known_mask)&xp.isfinite(margin)&(xp.abs(margin-ms_im_f)<=xp.asarray(1e-6,xp.float32))&xp.isfinite(dist)&(dist<margin)
+    os_m_ok=other_self_mask&(~fl_known_mask)&(~ms_mask)&(margin==0.)&xp.isfinite(dist)&(dist<0.)
+    geom_m_ok=fl_m_ok|ms_m_ok|os_m_ok
+    cat=xp.where(fl_known_mask,1,xp.where(ms_mask,2,xp.where(other_self_mask,3,0))).astype(xp.int32)
+    base_ok=(geom_m_ok&proof['invalid']&proof['active']&valid&(~unknown_active)
+        &proof['row_ok']&(~proof['overlap'])&(~proof['loaded'])
+        &(proof['total_normal']==0.)
+        &addr_ok&row_ops_fin&all_zero_mult&any_neg_r&all_within_tau)
+    elig_sep=base_ok&dir_sep
+    elig_app=base_ok&dir_app
+    eligible=elig_sep|elig_app
+    elig_fl=eligible&(cat==1);elig_ms=eligible&(cat==2);elig_os=eligible&(cat==3)
+    fl_sep=elig_fl&dir_sep;fl_app=elig_fl&dir_app
+    neg_sub=xp.where(m_row&(r_sub<0.),-r_sub,xp.asarray(0.,xp.float32))
+    tau_neg_sub=xp.where(m_row&(r_sub<0.),tau_sub,xp.asarray(0.,xp.float32))
+    ratio_sub=xp.where(m_row&(r_sub<0.),neg_sub/xp.maximum(tau_sub,xp.asarray(1e-12,xp.float32)),xp.asarray(0.,xp.float32))
+    return dict(
+        eligible=eligible,cat=cat,elig_fl=elig_fl,elig_ms=elig_ms,elig_os=elig_os,
+        elig_sep=elig_sep,elig_app=elig_app,fl_sep=fl_sep,fl_app=fl_app,
+        neg_max=xp.where(eligible,xp.max(neg_sub,axis=1).astype(xp.float32),zf),
+        tau_max=xp.where(eligible,xp.max(tau_neg_sub,axis=1).astype(xp.float32),zf),
+        ratio_max=xp.where(eligible,xp.max(ratio_sub,axis=1).astype(xp.float32),zf),
+        worst_efc_idx=row_ops['worst_efc_idx'],worst_r=row_ops['worst_r'],
+        worst_s=row_ops['worst_s'],worst_tau=row_ops['worst_tau'],
+        worst_f=row_ops['worst_f'],worst_type=row_ops['worst_type'],
+        worst_aref=row_ops['worst_aref'],worst_J=row_ops['worst_J'])
+
+
+def humanup_m1_hf5_revalidate_provisional_ledger(prov_buf,*,known_pairs,expected_ms_im=0.001,cone=0,
+        allow_prior_floor_engineering=True,geom_names=None,max_events=HUMANUP_M1_HF5_PROV_GLOBAL_CAP):
+    """Host-side exact dyadic revalidation of ALL provisional events BEFORE any optimizer update or eval accept.
+    Fail-closed on ANY overflow, count mismatch, duplicate event key, unknown pair, structural/metadata error,
+    or exact-negative residual (except already-approved shallow floor engineering rule, classified distinctly)."""
+    import numpy as np
+    cat_names={1:'floor',2:'mapped_self',3:'other_self'}
+    if not isinstance(prov_buf,dict) or 'total_count' not in prov_buf:
+        return dict(ok=False,status='HOLD_PROVISIONAL_BUFFER_MISSING',reasons=['provisional_buffer_missing'],
+            total_events=0,captured_events=0,exact_revalidated_count=0,floor_prior_engineering_count=0,
+            unresolved_count=0,overflow_any=True,local_overflow=False,step_overflow=False,global_overflow=False,
+            by_category=dict(floor=0,mapped_self=0,other_self=0),
+            by_direction=dict(separating=0,approaching=0),
+            by_stratum=dict(fallen=0,standing=0),affected_controls=0,events=[])
+    pb={k:np.asarray(v) for k,v in prov_buf.items()}
+    total_cnt=int(pb['total_count'])
+    cap_cnt=int(pb['captured'])
+    loc_ovf=bool(pb['local_overflow'])
+    stp_ovf=bool(pb['step_overflow'])
+    glb_ovf=bool(pb['global_overflow'])
+    ovf_any=bool(loc_ovf or stp_ovf or glb_ovf)
+    valid_slots=[i for i in range(int(pb['valid'].shape[0])) if bool(pb['valid'][i])]
+    # Fast path: zero provisional events & zero overflow
+    if total_cnt==0 and cap_cnt==0 and len(valid_slots)==0 and not ovf_any:
+        return dict(ok=True,status='NO_PROVISIONAL_EVENTS',reasons=[],
+            total_events=0,captured_events=0,exact_revalidated_count=0,floor_prior_engineering_count=0,
+            unresolved_count=0,overflow_any=False,local_overflow=False,step_overflow=False,global_overflow=False,
+            by_category=dict(floor=0,mapped_self=0,other_self=0),
+            by_direction=dict(separating=0,approaching=0),
+            by_stratum=dict(fallen=0,standing=0),affected_controls=0,events=[])
+    reasons=[]
+    if ovf_any:
+        reasons.append(f'provisional_buffer_overflow(local={loc_ovf},step={stp_ovf},global={glb_ovf})')
+    if total_cnt!=cap_cnt or cap_cnt!=len(valid_slots) or len(valid_slots)>int(max_events):
+        reasons.append(f'provisional_count_coverage_mismatch(total={total_cnt},captured={cap_cnt},valid={len(valid_slots)},cap={max_events})')
+    if known_pairs is None:
+        reasons.append('known_pairs_missing')
+        fl_set=set();ms_set=set();os_set=set()
+    else:
+        fl_set=set(known_pairs.get('floor_pairs',()))
+        ms_set=set(known_pairs.get('mapped_self_pairs',()))
+        os_set=set(known_pairs.get('other_self_pairs',()))
+    def _gn(gid):
+        gi=int(gid)
+        if gi<0:return None
+        return str(geom_names[gi]) if (geom_names is not None and gi<len(geom_names)) else f'geom_{gi}'
+    seen_keys=set();ctrl_keys=set()
+    by_cat=dict(floor=0,mapped_self=0,other_self=0)
+    by_dir=dict(separating=0,approaching=0)
+    by_str=dict(fallen=0,standing=0)
+    n_exact=0;n_fl_prior=0;n_unres=0
+    ev_records=[]
+    for si in valid_slots:
+        gc=int(pb['global_ctrl'][si]);lc=int(pb['local_ctrl'][si]);lid=int(pb['lane_id'][si])
+        midx=int(pb['m1_index'][si]);sub=int(pb['substep'][si]);cid=int(pb['c_idx'][si])
+        cat_i=int(pb['cat'][si]);g0=int(pb['geom0'][si]);g1=int(pb['geom1'][si])
+        addr=int(pb['efc_addr'][si]);dim_i=int(pb['efc_dim'][si])
+        dist_v=pb['dist'][si];marg_v=pb['margin'][si];rvn_v=pb['rel_vn'][si]
+        rmvn_v=pb['row_mean_vn'][si];nrm_v=pb['normal'][si]
+        stratum='fallen' if midx<4 else 'standing'
+        by_str[stratum]+=1
+        ctrl_keys.add((gc,lid))
+        ev_key=(gc,lid,sub,cid)
+        dup_key=(ev_key in seen_keys)
+        seen_keys.add(ev_key)
+        pair=(min(g0,g1),max(g0,g1))
+        cname=cat_names.get(cat_i,'unknown')
+        if cname in by_cat:by_cat[cname]+=1
+        meta_err=None
+        if dup_key:
+            meta_err='duplicate_event_key'
+        elif cat_i==1 and pair not in fl_set:
+            meta_err='unknown_floor_pair'
+        elif cat_i==2 and pair not in ms_set:
+            meta_err='unknown_mapped_self_pair'
+        elif cat_i==3 and pair not in os_set:
+            meta_err='unknown_other_self_pair'
+        elif cat_i not in (1,2,3):
+            meta_err='invalid_category'
+        elif any(x.dtype!=np.float32 or not np.isfinite(x) for x in (dist_v,marg_v,rvn_v,rmvn_v,nrm_v)):
+            meta_err='nonfinite_or_nonfp32_metadata'
+        elif float(nrm_v)!=0.0:
+            meta_err='nonzero_total_normal'
+        elif cat_i==1 and not (float(marg_v)==0.0 and -HUMANUP_M1_HF5_FLOOR_RESIDUAL_MAX_DEPTH_M<=float(dist_v)<0.0):
+            meta_err='floor_margin_or_depth_out_of_scope'
+        elif cat_i==2 and not (abs(float(marg_v)-float(expected_ms_im))<=1e-6 and float(dist_v)<float(marg_v)):
+            meta_err='mapped_self_margin_or_dist_invalid'
+        elif cat_i==3 and not (float(marg_v)==0.0 and float(dist_v)<0.0):
+            meta_err='other_self_margin_or_dist_invalid'
+        else:
+            rvn_f=float(rvn_v);rmvn_f=float(rmvn_v)
+            if rvn_f>=0.0 and rmvn_f>=0.0:
+                dir_s='separating';by_dir['separating']+=1
+            elif rvn_f<0.0 and rmvn_f<0.0:
+                dir_s='approaching';by_dir['approaching']+=1
+            else:
+                dir_s='sign_mismatch';meta_err='velocity_sign_mismatch'
+        if meta_err is not None:
+            n_unres+=1
+            reasons.append(f'slot{si}:{meta_err}')
+            ev_records.append(dict(
+                slot=si,classification='UNRESOLVED_REJECTED',reason=meta_err,
+                global_ctrl=gc,local_ctrl=lc,lane_id=lid,stratum=stratum,substep=sub,contact_idx=cid,
+                category=cname,geom0=g0,geom1=g1,geom0_name=_gn(g0),geom1_name=_gn(g1),
+                efc_address=addr,efc_dim=dim_i,dist_m=float(dist_v),includemargin_m=float(marg_v),
+                rel_vn_mps=float(rvn_v),row_mean_vn_mps=float(rmvn_v),exact_rows=[]))
+            continue
+        n_rows_exp=1 if dim_i==1 else (4 if dim_i==3 and int(cone)==0 else 0)
+        rmask=np.asarray(pb['row_mask'][si],dtype=bool)
+        if n_rows_exp==0 or rmask.shape!=(4,) or not (bool(np.all(rmask[:n_rows_exp])) and bool(np.all(~rmask[n_rows_exp:]))):
+            n_unres+=1
+            reasons.append(f'slot{si}:row_mask_mismatch')
+            ev_records.append(dict(
+                slot=si,classification='UNRESOLVED_REJECTED',reason='row_mask_mismatch',
+                global_ctrl=gc,local_ctrl=lc,lane_id=lid,stratum=stratum,substep=sub,contact_idx=cid,
+                category=cname,direction=dir_s,geom0=g0,geom1=g1,geom0_name=_gn(g0),geom1_name=_gn(g1),
+                efc_address=addr,efc_dim=dim_i,dist_m=float(dist_v),includemargin_m=float(marg_v),
+                rel_vn_mps=float(rvn_v),row_mean_vn_mps=float(rmvn_v),exact_rows=[]))
+            continue
+        ok_r,rsn_r,ex_list=hf5_verify_exact_unloaded_rows(
+            pb['row_J'][si,:n_rows_exp],pb['qacc'][si],pb['row_aref'][si,:n_rows_exp],
+            pb['row_force'][si,:n_rows_exp],pb['row_type'][si,:n_rows_exp],
+            pb['row_idx'][si,:n_rows_exp],pb['row_r'][si,:n_rows_exp],pb['row_tau'][si,:n_rows_exp],
+            dim=dim_i,address=addr,cone=cone)
+        ex_rows=[dict(row_idx=int(pb['row_idx'][si,ri]),r32=float(pb['row_r'][si,ri]),
+                      tau32=float(pb['row_tau'][si,ri]),exact_num=int(ex.numerator),
+                      exact_den=int(ex.denominator),exact_float=float(ex))
+                 for ri,ex in enumerate(ex_list)]
+        if ok_r:
+            cls_s='EXACT_REVALIDATED';n_exact+=1
+        elif rsn_r=='exact_negative' and cat_i==1 and allow_prior_floor_engineering:
+            cls_s='FLOOR_PRIOR_ENGINEERING';n_fl_prior+=1
+        else:
+            cls_s='UNRESOLVED_REJECTED';n_unres+=1
+            reasons.append(f'slot{si}:{cname}:{rsn_r}')
+        ev_records.append(dict(
+            slot=si,classification=cls_s,reason=rsn_r,
+            global_ctrl=gc,local_ctrl=lc,lane_id=lid,stratum=stratum,substep=sub,contact_idx=cid,
+            category=cname,direction=dir_s,geom0=g0,geom1=g1,geom0_name=_gn(g0),geom1_name=_gn(g1),
+            efc_address=addr,efc_dim=dim_i,dist_m=float(dist_v),includemargin_m=float(marg_v),
+            rel_vn_mps=float(rvn_v),row_mean_vn_mps=float(rmvn_v),exact_rows=ex_rows))
+    ok_all=(len(reasons)==0 and n_unres==0 and (n_exact+n_fl_prior==total_cnt))
+    if not ok_all and len(reasons)==0:
+        reasons.append('provisional_conservation_mismatch')
+    status_s=('EXACT_REVALIDATED_OK' if (ok_all and n_fl_prior==0) else
+              ('PRIOR_FLOOR_ENGINEERING_OK' if ok_all else 'HOLD_PROVISIONAL_REVALIDATION_FAILED'))
+    return dict(
+        ok=ok_all,status=status_s,reasons=reasons,
+        total_events=total_cnt,captured_events=cap_cnt,
+        exact_revalidated_count=n_exact,floor_prior_engineering_count=n_fl_prior,
+        unresolved_count=n_unres,overflow_any=ovf_any,
+        local_overflow=loc_ovf,step_overflow=stp_ovf,global_overflow=glb_ovf,
+        by_category=by_cat,by_direction=by_dir,by_stratum=by_str,
+        affected_controls=len(ctrl_keys),events=ev_records,
+        note='Certifies exact dyadic arithmetic on stored FP32 operands only; NOT solver truth or hardware safety')
 
 
 def _humanup_m1_contact_row_operands(xp,dim,address,efc_force,efc_type,efc_J,efc_aref,qacc,*,cone=0):
@@ -4809,6 +5137,11 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
     floor=int(receipt['floor_id']);ground=jp.asarray(receipt['ground_ids'],jp.int32)
     guards=jp.asarray(receipt['guard_ids'],jp.int32);bodies=jp.asarray(receipt['foot_bodies'],jp.int32)
     mapped_self=jp.asarray(receipt['mapped_self_ids'],jp.int32) if stage1_hf_map else None
+    _known_sets=humanup_m1_hf5_known_pair_sets(receipt,model if hf5_floor_residual_allowance else None) if stage1_hf_map else None
+    _other_self_jp=(jp.asarray(_known_sets['other_self_pairs'],jp.int32).reshape(-1,2)
+                    if (_known_sets is not None and len(_known_sets['other_self_pairs'])>0)
+                    else jp.zeros((0,2),jp.int32))
+    _expected_ms_im=(float(_known_sets['expected_ms_im']) if _known_sets is not None else 0.001)
     ms_rsum_8=(jp.maximum(mm.geom_size[mapped_self[:,0],0]+mm.geom_size[mapped_self[:,1],0],jp.asarray(1e-6,jp.float32)).astype(jp.float32)
                if stage1_hf_map else None)
     legacy_ord=jp.asarray(receipt['legacy_guard_ordered_ids'],jp.int32) if stage1_hf_map else None
@@ -4916,40 +5249,48 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                         total_normal=zf,row_mean_vn=zf,res_min=jp.full_like(c.dist,1e9),res_max_abs=zf)
                     row_ops=None
                 fl_mask=jp.any(geom==floor,axis=1)&jp.all(geom>=0,axis=1)
+                g_sorted=jp.sort(geom,axis=1)
+                ms_mat=jp.all(g_sorted[:,None,:]==mapped_self[None,:,:],axis=2)&jp.all(geom>=0,axis=1)[:,None]
+                ms_mask=jp.any(ms_mat,axis=1)
+                fl_known_mask=fl_mask&jp.any(other[:,None]==ground[None,:],axis=1)
+                if int(_other_self_jp.shape[0])>0:
+                    os_mask=jp.any(jp.all(g_sorted[:,None,:]==_other_self_jp[None,:,:],axis=2),axis=1)&jp.all(geom>=0,axis=1)
+                else:
+                    os_mask=jp.zeros_like(fl_mask,dtype=bool)
                 if hf5_floor_residual_allowance and row_ops is not None:
-                    fl_res=humanup_m1_hf5_floor_residual_allowance(
-                        jp,lf0_proof,fl_mask,c.dist,c.includemargin,rel_vn,z['valid'],z['unknown_active'],
-                        row_ops=row_ops,nv=nv_dim)
-                    fl_tol=fl_res['allowed'];fl_sep=fl_res['allow_sep'];fl_app=fl_res['allow_app']
+                    prov_res=humanup_m1_hf5_provisional_residual_candidates(
+                        jp,lf0_proof,fl_known_mask,ms_mask,os_mask,c.dist,c.includemargin,rel_vn,
+                        z['valid'],z['unknown_active'],expected_ms_im=_expected_ms_im,row_ops=row_ops,nv=nv_dim)
+                    prov_cand=prov_res['eligible'];prov_cat=prov_res['cat']
+                    fl_res=prov_res
+                    fl_tol=prov_res['elig_fl'];fl_sep=prov_res['fl_sep'];fl_app=prov_res['fl_app']
                     fl_tol_sep_n=jp.sum(fl_sep.astype(jp.int32)).astype(jp.int32)
                     fl_tol_app_n=jp.sum(fl_app.astype(jp.int32)).astype(jp.int32)
                     fl_tol_n=(fl_tol_sep_n+fl_tol_app_n).astype(jp.int32)
-                    fl_tol_neg_max=(jp.max(fl_res['neg_max']).astype(jp.float32) if int(fl_tol.shape[0])>0 else jp.asarray(0.,jp.float32))
-                    fl_tol_tau_max=(jp.max(fl_res['tau_max']).astype(jp.float32) if int(fl_tol.shape[0])>0 else jp.asarray(0.,jp.float32))
-                    fl_tol_ratio_max=(jp.max(fl_res['ratio_max']).astype(jp.float32) if int(fl_tol.shape[0])>0 else jp.asarray(0.,jp.float32))
+                    fl_tol_neg_max=(jp.max(jp.where(fl_tol,prov_res['neg_max'],jp.asarray(0.,jp.float32))).astype(jp.float32) if int(fl_tol.shape[0])>0 else jp.asarray(0.,jp.float32))
+                    fl_tol_tau_max=(jp.max(jp.where(fl_tol,prov_res['tau_max'],jp.asarray(0.,jp.float32))).astype(jp.float32) if int(fl_tol.shape[0])>0 else jp.asarray(0.,jp.float32))
+                    fl_tol_ratio_max=(jp.max(jp.where(fl_tol,prov_res['ratio_max'],jp.asarray(0.,jp.float32))).astype(jp.float32) if int(fl_tol.shape[0])>0 else jp.asarray(0.,jp.float32))
                 else:
-                    fl_res=None
-                    fl_tol=jp.zeros_like(fl_mask,dtype=bool);fl_sep=fl_tol;fl_app=fl_tol
+                    prov_res=None;fl_res=None
+                    prov_cand=jp.zeros_like(fl_mask,dtype=bool);prov_cat=jp.zeros_like(fl_mask,dtype=jp.int32)
+                    fl_tol=prov_cand;fl_sep=prov_cand;fl_app=prov_cand
                     fl_tol_sep_n=jp.asarray(0,jp.int32);fl_tol_app_n=jp.asarray(0,jp.int32);fl_tol_n=jp.asarray(0,jp.int32)
                     fl_tol_neg_max=jp.asarray(0.,jp.float32);fl_tol_tau_max=jp.asarray(0.,jp.float32);fl_tol_ratio_max=jp.asarray(0.,jp.float32)
                 fl_loaded_any=jp.any(fl_mask&lf0_proof['loaded'])
                 fl_cert_sep_any=jp.any(fl_mask&lf0_proof['certified_sep'])
                 fl_cert_app_any=jp.any(fl_mask&lf0_proof['certified_app'])
                 fl_unloaded_any=fl_cert_sep_any|fl_cert_app_any
-                fl_invalid_any=jp.any(fl_mask&lf0_proof['invalid']&(~fl_tol))
+                fl_invalid_any=jp.any(fl_mask&lf0_proof['invalid']&(~prov_cand))
                 shadow_old_fl_inv=jp.any(fl_mask&old_lf0['invalid'])
-                g_sorted=jp.sort(geom,axis=1)
-                ms_mat=jp.all(g_sorted[:,None,:]==mapped_self[None,:,:],axis=2)&jp.all(geom>=0,axis=1)[:,None]
-                ms_mask=jp.any(ms_mat,axis=1)
                 mapped_self_gap=jp.min(jp.where(ms_mask,c.dist,jp.asarray(1.,c.dist.dtype)))
                 mapped_self_normal_max=jp.max(jp.where(ms_mask,z['normal'],jp.asarray(0.,z['normal'].dtype)))
                 mapped_self_active=jp.any(ms_mask&lf0_proof['active'])
                 mapped_self_loaded=jp.any(ms_mask&lf0_proof['loaded'])
                 ms_cert_sep_any=jp.any(ms_mask&lf0_proof['certified_sep'])
                 ms_cert_app_any=jp.any(ms_mask&lf0_proof['certified_app'])
-                ms_invalid=jp.any(ms_mask&lf0_proof['invalid'])
+                ms_invalid=jp.any(ms_mask&lf0_proof['invalid']&(~prov_cand))
                 shadow_old_ms_inv=jp.any(ms_mask&old_lf0['invalid'])
-                other_lf0_invalid=jp.any((~fl_mask)&(~ms_mask)&lf0_proof['invalid'])
+                other_lf0_invalid=jp.any((~fl_mask)&(~ms_mask)&lf0_proof['invalid']&(~prov_cand))
                 boundary_eq_any=jp.any(lf0_proof['boundary_eq'])
                 # Exact analytic 8-pair capsule-capsule signed clearance (reused LF0 reset_geometry.capsule_gap)
                 mapped_self_analytic_gap,mapped_self_analytic_vec=tr.humanup_m1_analytic_capsule_capsule_gap(
@@ -5153,7 +5494,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                     j_qfrc_c=(d.qfrc_constraint[6:] if hasattr(d,'qfrc_constraint') else jp.zeros((23,),q.dtype))
                     j_qacc=(d.qacc[6:] if hasattr(d,'qacc') else jp.zeros((23,),q.dtype))
                     # Compact same-state Cat A technical witness (~30 scalars, ZERO full efc_J dump)
-                    bad_c=(lf0_proof['invalid']&(~fl_tol))|z['unknown_active']
+                    bad_c=(lf0_proof['invalid']&(~prov_cand))|z['unknown_active']
                     has_bad_c=jp.any(bad_c)
                     ci_raw=jp.where(has_bad_c,jp.argmax(bad_c).astype(jp.int32),jp.asarray(-1,jp.int32))
                     ci0=jp.maximum(ci_raw,jp.asarray(0,jp.int32))
@@ -5259,6 +5600,40 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                 qacc=jp.where(hd,d.qacc.astype(jp.float32),jp.zeros((nv_dim,),jp.float32)))
                         fl_wit_sep=_pick_fl_dir(fl_sep);fl_wit_app=_pick_fl_dir(fl_app)
                         fl_wit_2=jax.tree_util.tree_map(lambda a,b_:jp.stack([a,b_],axis=0),fl_wit_sep,fl_wit_app)
+                        # Same-state capture of up to HUMANUP_M1_HF5_PROV_LOCAL_CAP provisional contacts with ALL 4 rows!
+                        _Kloc=HUMANUP_M1_HF5_PROV_LOCAL_CAP
+                        _prov_n_sub=jp.sum(prov_cand.astype(jp.int32)).astype(jp.int32)
+                        _rem_p=prov_cand
+                        _c_ids_p=jp.arange(int(geom.shape[0]),dtype=jp.int32)
+                        _p_list=[]
+                        for _ in range(_Kloc):
+                            _hp=jp.any(_rem_p)
+                            _cip=jp.where(_hp,jp.argmax(_rem_p).astype(jp.int32),jp.asarray(-1,jp.int32))
+                            _cip0=jp.maximum(_cip,jp.asarray(0,jp.int32))
+                            _p_list.append(dict(
+                                valid=_hp,substep=jp.asarray(0,jp.int32),c_idx=_cip,
+                                cat=jp.where(_hp,prov_cat[_cip0].astype(jp.int32),jp.asarray(0,jp.int32)),
+                                geom0=jp.where(_hp,geom[_cip0,0].astype(jp.int32),jp.asarray(-1,jp.int32)),
+                                geom1=jp.where(_hp,geom[_cip0,1].astype(jp.int32),jp.asarray(-1,jp.int32)),
+                                efc_addr=jp.where(_hp,jp.asarray(c.efc_address)[_cip0].astype(jp.int32),jp.asarray(-1,jp.int32)),
+                                efc_dim=jp.where(_hp,jp.asarray(c.dim)[_cip0].astype(jp.int32),jp.asarray(0,jp.int32)),
+                                dist=jp.where(_hp,c.dist[_cip0].astype(jp.float32),jp.asarray(0.,jp.float32)),
+                                margin=jp.where(_hp,c.includemargin[_cip0].astype(jp.float32),jp.asarray(0.,jp.float32)),
+                                rel_vn=jp.where(_hp,rel_vn[_cip0].astype(jp.float32),jp.asarray(0.,jp.float32)),
+                                row_mean_vn=jp.where(_hp,lf0_proof['row_mean_vn'][_cip0].astype(jp.float32),jp.asarray(0.,jp.float32)),
+                                normal=jp.where(_hp,lf0_proof['total_normal'][_cip0].astype(jp.float32),jp.asarray(0.,jp.float32)),
+                                row_mask=jp.where(_hp,row_ops['m_row'][_cip0],jp.zeros((4,),bool)),
+                                row_idx=jp.where(_hp,row_ops['idx'][_cip0].astype(jp.int32),jp.full((4,),-1,jp.int32)),
+                                row_type=jp.where(_hp,row_ops['t_sub'][_cip0].astype(jp.int32),jp.full((4,),-1,jp.int32)),
+                                row_force=jp.where(_hp,row_ops['f_sub'][_cip0].astype(jp.float32),jp.zeros((4,),jp.float32)),
+                                row_aref=jp.where(_hp,row_ops['a_sub'][_cip0].astype(jp.float32),jp.zeros((4,),jp.float32)),
+                                row_r=jp.where(_hp,row_ops['r_sub'][_cip0].astype(jp.float32),jp.zeros((4,),jp.float32)),
+                                row_s=jp.where(_hp,row_ops['s_sub'][_cip0].astype(jp.float32),jp.zeros((4,),jp.float32)),
+                                row_tau=jp.where(_hp,row_ops['tau_sub'][_cip0].astype(jp.float32),jp.zeros((4,),jp.float32)),
+                                row_J=jp.where(_hp,row_ops['J_sub'][_cip0].astype(jp.float32),jp.zeros((4,nv_dim),jp.float32)),
+                                qacc=jp.where(_hp,d.qacc.astype(jp.float32),jp.zeros((nv_dim,),jp.float32))))
+                            _rem_p=_rem_p&(_c_ids_p!=_cip)
+                        prov_sub_slots=jax.tree_util.tree_map(lambda *xs:jp.stack(xs,axis=0),*_p_list)
                     else:
                         fl_wit_2=dict(
                             valid=jp.zeros((2,),bool),substep=jp.zeros((2,),jp.int32),
@@ -5271,6 +5646,21 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                             row_aref=jp.zeros((2,),jp.float32),row_r=jp.zeros((2,),jp.float32),
                             row_s=jp.zeros((2,),jp.float32),row_tau=jp.zeros((2,),jp.float32),
                             row_J=jp.zeros((2,nv_dim),jp.float32),qacc=jp.zeros((2,nv_dim),jp.float32))
+                        _Kloc=HUMANUP_M1_HF5_PROV_LOCAL_CAP
+                        _prov_n_sub=jp.asarray(0,jp.int32)
+                        prov_sub_slots=dict(
+                            valid=jp.zeros((_Kloc,),bool),substep=jp.zeros((_Kloc,),jp.int32),
+                            c_idx=jp.full((_Kloc,),-1,jp.int32),cat=jp.zeros((_Kloc,),jp.int32),
+                            geom0=jp.full((_Kloc,),-1,jp.int32),geom1=jp.full((_Kloc,),-1,jp.int32),
+                            efc_addr=jp.full((_Kloc,),-1,jp.int32),efc_dim=jp.zeros((_Kloc,),jp.int32),
+                            dist=jp.zeros((_Kloc,),jp.float32),margin=jp.zeros((_Kloc,),jp.float32),
+                            rel_vn=jp.zeros((_Kloc,),jp.float32),row_mean_vn=jp.zeros((_Kloc,),jp.float32),
+                            normal=jp.zeros((_Kloc,),jp.float32),row_mask=jp.zeros((_Kloc,4),bool),
+                            row_idx=jp.full((_Kloc,4),-1,jp.int32),row_type=jp.full((_Kloc,4),-1,jp.int32),
+                            row_force=jp.zeros((_Kloc,4),jp.float32),row_aref=jp.zeros((_Kloc,4),jp.float32),
+                            row_r=jp.zeros((_Kloc,4),jp.float32),row_s=jp.zeros((_Kloc,4),jp.float32),
+                            row_tau=jp.zeros((_Kloc,4),jp.float32),
+                            row_J=jp.zeros((_Kloc,4,nv_dim),jp.float32),qacc=jp.zeros((_Kloc,nv_dim),jp.float32))
                     res_w.update(
                         _diag_hf5_tech=hf5_tech_wit,
                         _diag_floor_res_tol_sep_n=fl_tol_sep_n,
@@ -5280,6 +5670,8 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                         _diag_floor_res_tol_tau_max=fl_tol_tau_max,
                         _diag_floor_res_tol_ratio_max=fl_tol_ratio_max,
                         _diag_floor_res_tol_wit=fl_wit_2,
+                        _diag_prov_n=_prov_n_sub,
+                        _diag_prov_slots=prov_sub_slots,
                         _diag_hf5_ms_dist=ms_p_dist.astype(jp.float32),
                         _diag_hf5_ms_analytic=mapped_self_analytic_vec.astype(jp.float32),
                         _diag_hf5_ms_im=ms_p_im.astype(jp.float32),
@@ -5517,10 +5909,25 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                     row_aref=jp.zeros((2,),jp.float32),row_r=jp.zeros((2,),jp.float32),
                                     row_s=jp.zeros((2,),jp.float32),row_tau=jp.zeros((2,),jp.float32),
                                     row_J=jp.zeros((2,nv_dim),jp.float32),qacc=jp.zeros((2,nv_dim),jp.float32))
+                                _Kloc=HUMANUP_M1_HF5_PROV_LOCAL_CAP
+                                z_pv=dict(
+                                    valid=jp.zeros((_Kloc,),bool),substep=jp.zeros((_Kloc,),jp.int32),
+                                    c_idx=jp.full((_Kloc,),-1,jp.int32),cat=jp.zeros((_Kloc,),jp.int32),
+                                    geom0=jp.full((_Kloc,),-1,jp.int32),geom1=jp.full((_Kloc,),-1,jp.int32),
+                                    efc_addr=jp.full((_Kloc,),-1,jp.int32),efc_dim=jp.zeros((_Kloc,),jp.int32),
+                                    dist=jp.zeros((_Kloc,),jp.float32),margin=jp.zeros((_Kloc,),jp.float32),
+                                    rel_vn=jp.zeros((_Kloc,),jp.float32),row_mean_vn=jp.zeros((_Kloc,),jp.float32),
+                                    normal=jp.zeros((_Kloc,),jp.float32),row_mask=jp.zeros((_Kloc,4),bool),
+                                    row_idx=jp.full((_Kloc,4),-1,jp.int32),row_type=jp.full((_Kloc,4),-1,jp.int32),
+                                    row_force=jp.zeros((_Kloc,4),jp.float32),row_aref=jp.zeros((_Kloc,4),jp.float32),
+                                    row_r=jp.zeros((_Kloc,4),jp.float32),row_s=jp.zeros((_Kloc,4),jp.float32),
+                                    row_tau=jp.zeros((_Kloc,4),jp.float32),
+                                    row_J=jp.zeros((_Kloc,4,nv_dim),jp.float32),qacc=jp.zeros((_Kloc,nv_dim),jp.float32))
                                 info.update(
                                     m1_floor_res_tol_n=i0,m1_floor_res_tol_sep_n=i0,m1_floor_res_tol_app_n=i0,
                                     m1_floor_res_tol_neg_max=zero,m1_floor_res_tol_tau_max=zero,
-                                    m1_floor_res_tol_ratio_max=zero,m1_floor_res_tol_wit=z_fw)
+                                    m1_floor_res_tol_ratio_max=zero,m1_floor_res_tol_wit=z_fw,
+                                    m1_prov_count=i0,m1_prov_overflow=jp.asarray(False),m1_prov_slots=z_pv)
             if diagnostic:
                 sample=diagnostic_sample(d,jp.asarray(False),jp.zeros(23,jp.float32),
                     w['fault'],info['m1_chatter_run'],tick,pre_tau=jp.zeros(23,jp.float32))
@@ -5612,7 +6019,8 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                  c_pkd,c_nmx,c_dem,c_acta,c_loda,c_csa,c_caa,
                                  jc_elo,jc_ehi,jc_soft,jc_str,jc_hrd,jc_strs,
                                  jc_rst,jc_wsg,jc_out,jc_inw,jc_arw,
-                                 tf_bits_c,tw_c,fl_sep_c,fl_app_c,fl_neg_c,fl_tau_c,fl_rat_c,fl_wit_c)=hf5_extra
+                                 tf_bits_c,tw_c,fl_sep_c,fl_app_c,fl_neg_c,fl_tau_c,fl_rat_c,fl_wit_c,
+                                 pv_tot_c,pv_ovf_c,pv_slt_c)=hf5_extra
                                 _val_sub=~w['tech_fault']
                                 _first_tech_now=(tf_bits_c==0)&w['tech_fault']
                                 tf_bits_2=jp.where(_first_tech_now,w['tech_bits'],tf_bits_c)
@@ -5642,6 +6050,22 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                 _fl_w_in_s={**_fl_w_in,'substep':jp.where(_fl_w_in['valid'],sub_idx,jp.asarray(0,jp.int32))}
                                 fl_wit_2=jax.tree_util.tree_map(
                                     lambda a,b_:jp.where(_fl_first.reshape((2,)+(1,)*(a.ndim-1)),a,b_),_fl_w_in_s,fl_wit_c)
+                                # Accumulate ALL provisional events in this control (up to HUMANUP_M1_HF5_PROV_LOCAL_CAP slots; overflow -> fail-closed!)
+                                _Kloc=HUMANUP_M1_HF5_PROV_LOCAL_CAP
+                                _kl_ids=jp.arange(_Kloc,dtype=jp.int32)
+                                _pv_in=w['_diag_prov_slots']
+                                _pv_in_s={**_pv_in,'substep':jp.where(_pv_in['valid'],sub_idx,jp.asarray(0,jp.int32))}
+                                _pv_cur=pv_slt_c;_pv_cnt=pv_tot_c
+                                for _pi in range(_Kloc):
+                                    _h_pi=_pv_in_s['valid'][_pi]&(_pv_cnt<_Kloc)
+                                    _sm_pi=(_kl_ids==_pv_cnt)&_h_pi
+                                    _pv_cur=jax.tree_util.tree_map(
+                                        lambda dst,src:jp.where(_sm_pi.reshape((_Kloc,)+(1,)*(dst.ndim-1)),src[_pi][None],dst),
+                                        _pv_cur,_pv_in_s)
+                                    _pv_cnt=(_pv_cnt+_h_pi.astype(jp.int32)).astype(jp.int32)
+                                pv_tot_2=(pv_tot_c+w['_diag_prov_n']).astype(jp.int32)
+                                pv_ovf_2=pv_ovf_c|(pv_tot_2>jp.asarray(_Kloc,jp.int32))
+                                pv_slt_2=_pv_cur
                                 hf5_extra2=(
                                     ep_sgt6_2,ep_r3c_2,ep_res3_2,ep_ret6_2,ep_g6c_2,ep_g6mc_2,
                                     _ev_opn2,_ev_r3out,_ev_cpk2,_ev_cdur2,
@@ -5678,7 +6102,8 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                     jp.maximum(fl_neg_c,w['_diag_floor_res_tol_neg_max']),
                                     jp.maximum(fl_tau_c,w['_diag_floor_res_tol_tau_max']),
                                     jp.maximum(fl_rat_c,w['_diag_floor_res_tol_ratio_max']),
-                                    fl_wit_2)
+                                    fl_wit_2,
+                                    pv_tot_2,pv_ovf_2,pv_slt_2)
                             else:
                                 hf5_extra2=hf5_extra
                             return (nd,hard_now,sub_idx,torque,low,high,run,top,
@@ -5721,6 +6146,20 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                             row_aref=jp.zeros((2,),jp.float32),row_r=jp.zeros((2,),jp.float32),
                             row_s=jp.zeros((2,),jp.float32),row_tau=jp.zeros((2,),jp.float32),
                             row_J=jp.zeros((2,nv_dim),jp.float32),qacc=jp.zeros((2,nv_dim),jp.float32))
+                        _Kloc=HUMANUP_M1_HF5_PROV_LOCAL_CAP
+                        z_pv0=dict(
+                            valid=jp.zeros((_Kloc,),bool),substep=jp.zeros((_Kloc,),jp.int32),
+                            c_idx=jp.full((_Kloc,),-1,jp.int32),cat=jp.zeros((_Kloc,),jp.int32),
+                            geom0=jp.full((_Kloc,),-1,jp.int32),geom1=jp.full((_Kloc,),-1,jp.int32),
+                            efc_addr=jp.full((_Kloc,),-1,jp.int32),efc_dim=jp.zeros((_Kloc,),jp.int32),
+                            dist=jp.zeros((_Kloc,),jp.float32),margin=jp.zeros((_Kloc,),jp.float32),
+                            rel_vn=jp.zeros((_Kloc,),jp.float32),row_mean_vn=jp.zeros((_Kloc,),jp.float32),
+                            normal=jp.zeros((_Kloc,),jp.float32),row_mask=jp.zeros((_Kloc,4),bool),
+                            row_idx=jp.full((_Kloc,4),-1,jp.int32),row_type=jp.full((_Kloc,4),-1,jp.int32),
+                            row_force=jp.zeros((_Kloc,4),jp.float32),row_aref=jp.zeros((_Kloc,4),jp.float32),
+                            row_r=jp.zeros((_Kloc,4),jp.float32),row_s=jp.zeros((_Kloc,4),jp.float32),
+                            row_tau=jp.zeros((_Kloc,4),jp.float32),
+                            row_J=jp.zeros((_Kloc,4,nv_dim),jp.float32),qacc=jp.zeros((_Kloc,nv_dim),jp.float32))
                         z0_f32=jp.asarray(0.,jp.float32)
                         init_hf5_extra=(
                             p_ms['ep_seen_gt6'],p_ms['ep_res3_consec'],p_ms['ep_resolved_3mm'],
@@ -5729,7 +6168,8 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                             z8i,z8i,z8i,z8i,p_ms['ep_any_sev25'],z8f,
                             z8i,z8i,z8i,z8i,z8i,z8i,z8f,z8f,z8f,z8b,z8b,z8b,z8b,
                             z23,z23,z23b,z23b,z23b,z23i,z23b,z23b,z23b,z23b,z23b,
-                            init_tbits,z_tw0,i0,i0,z0_f32,z0_f32,z0_f32,z_fw0)
+                            init_tbits,z_tw0,i0,i0,z0_f32,z0_f32,z0_f32,z_fw0,
+                            i0,f0,z_pv0)
                     else:
                         init_hf5_extra=i0
                     init_s1=(s.data,~action_finite|prior['m1_physical_fault'],i0,
@@ -5893,7 +6333,8 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                  c_pkd,c_nmx,c_dem,c_acta,c_loda,c_csa,c_caa,
                                  jc_elo,jc_ehi,jc_soft,jc_str,jc_hrd,jc_strs,
                                  jc_rst,jc_wsg,jc_out,jc_inw,jc_arw,
-                                 tf_bits_out,tw_out,fl_sep_out,fl_app_out,fl_neg_out,fl_tau_out,fl_rat_out,fl_wit_out)=hf5_extra
+                                 tf_bits_out,tw_out,fl_sep_out,fl_app_out,fl_neg_out,fl_tau_out,fl_rat_out,fl_wit_out,
+                                 pv_tot_out,pv_ovf_out,pv_slt_out)=hf5_extra
                                 # If tech fault occurred only at control boundary (action/obs/rew/endpoint), latch witness & boundary_code!
                                 bnd_code=jp.where(~action_finite,1,jp.where(prior['m1_physical_fault'],5,
                                     jp.where(obs_bad&rew_bad,4,jp.where(obs_bad,2,jp.where(rew_bad,3,0))))).astype(jp.int32)
@@ -5961,7 +6402,10 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                         m1_floor_res_tol_neg_max=fl_neg_out,
                                         m1_floor_res_tol_tau_max=fl_tau_out,
                                         m1_floor_res_tol_ratio_max=fl_rat_out,
-                                        m1_floor_res_tol_wit=fl_wit_out)
+                                        m1_floor_res_tol_wit=fl_wit_out,
+                                        m1_prov_count=pv_tot_out,
+                                        m1_prov_overflow=pv_ovf_out,
+                                        m1_prov_slots=pv_slt_out)
                     if diagnostic:info['m1_diagnostic']=diagnostics
                     return s.replace(data=d,obs=obs,reward=reward,done=done_out,info=info)
                 def sub(carry,_):
@@ -6378,7 +6822,7 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
         lo_b=hi_b=lo_in=hi_in=None
     def _collect(cstate,params,use_history,f_std_scale,s_std_scale):
         def step_fn(carry,_):
-            env_s,obs_n,nm,nv,nc,reg_scale,term_h,ctrl_cnt,ep_ticks,bilat_run,key,ep1_tr,step_t,u_tr,tech_buf,frt_buf=carry
+            env_s,obs_n,nm,nv,nc,reg_scale,term_h,ctrl_cnt,ep_ticks,bilat_run,key,ep1_tr,step_t,u_tr,tech_buf,frt_buf,prov_buf=carry
             raw_obs=env_s.obs
             pre_index=env_s.info['m1_index']
             pre_fallen=pre_index<4
@@ -6595,10 +7039,50 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                         frt_buf2=_fb_cur
                     else:
                         frt_buf2=frt_buf
+                    if isinstance(prov_buf,dict) and 'm1_prov_slots' in delivered.info:
+                        _ps_d=delivered.info['m1_prov_slots']
+                        _pv_cnt_l=delivered.info['m1_prov_count'].astype(jp.int32)
+                        _pv_ovf_l=delivered.info['m1_prov_overflow'].astype(bool)
+                        _Gcap=HUMANUP_M1_HF5_PROV_GLOBAL_CAP
+                        _Mstp=HUMANUP_M1_HF5_PROV_STEP_CAP
+                        _Kloc=int(_ps_d['valid'].shape[1])
+                        _g_ids=jp.arange(_Gcap,dtype=jp.int32)
+                        _pb_cur=dict(prov_buf)
+                        _flat_v=_ps_d['valid'].reshape(-1)
+                        _n_val_step=jp.sum(_flat_v.astype(jp.int32)).astype(jp.int32)
+                        _n_tot_step=jp.sum(_pv_cnt_l).astype(jp.int32)
+                        _pb_cur['total_count']=(_pb_cur['total_count']+_n_tot_step).astype(jp.int32)
+                        _pb_cur['local_overflow']=_pb_cur['local_overflow']|jp.any(_pv_ovf_l)
+                        _pb_cur['step_overflow']=_pb_cur['step_overflow']|(_n_val_step>jp.asarray(_Mstp,jp.int32))
+                        _pb_cur['global_overflow']=_pb_cur['global_overflow']|((_pb_cur['captured']+_n_val_step)>jp.asarray(_Gcap,jp.int32))
+                        _rem_pv=_flat_v
+                        _flat_ids=jp.arange(num_envs*_Kloc,dtype=jp.int32)
+                        for _ in range(_Mstp):
+                            _hp=jp.any(_rem_pv)&(_pb_cur['captured']<jp.asarray(_Gcap,jp.int32))
+                            _fi=jp.argmax(_rem_pv).astype(jp.int32)
+                            _li=(_fi//_Kloc).astype(jp.int32);_si=(_fi%_Kloc).astype(jp.int32)
+                            _sm=(_g_ids==_pb_cur['captured'])&_hp
+                            def _putp(arr,val):
+                                return jp.where(_sm.reshape((_Gcap,)+(1,)*(arr.ndim-1)),val[None],arr)
+                            _pb_cur['valid']=_putp(_pb_cur['valid'],jp.asarray(True))
+                            _pb_cur['global_ctrl']=_putp(_pb_cur['global_ctrl'],ctrl_cnt.astype(jp.int32))
+                            _pb_cur['local_ctrl']=_putp(_pb_cur['local_ctrl'],step_t.astype(jp.int32))
+                            _pb_cur['lane_id']=_putp(_pb_cur['lane_id'],_li)
+                            _pb_cur['m1_index']=_putp(_pb_cur['m1_index'],pre_index[_li].astype(jp.int32))
+                            for _kp_i in ('substep','c_idx','cat','geom0','geom1','efc_addr','efc_dim','row_idx','row_type'):
+                                _pb_cur[_kp_i]=_putp(_pb_cur[_kp_i],_ps_d[_kp_i][_li,_si].astype(jp.int32))
+                            _pb_cur['row_mask']=_putp(_pb_cur['row_mask'],_ps_d['row_mask'][_li,_si].astype(bool))
+                            for _kp_f in ('dist','margin','rel_vn','row_mean_vn','normal','row_force','row_aref','row_r','row_s','row_tau','row_J','qacc'):
+                                _pb_cur[_kp_f]=_putp(_pb_cur[_kp_f],_ps_d[_kp_f][_li,_si].astype(jp.float32))
+                            _pb_cur['captured']=(_pb_cur['captured']+_hp.astype(jp.int32)).astype(jp.int32)
+                            _rem_pv=_rem_pv&(_flat_ids!=_fi)
+                        prov_buf2=_pb_cur
+                    else:
+                        prov_buf2=prov_buf
                 else:
-                    row_viol_hf5=None;col_tech_bits_l=None;tech_buf2=tech_buf;frt_buf2=frt_buf
+                    row_viol_hf5=None;col_tech_bits_l=None;tech_buf2=tech_buf;frt_buf2=frt_buf;prov_buf2=prov_buf
             else:
-                row_viol_hf5=None;col_tech_bits_l=None;tech_buf2=tech_buf;frt_buf2=frt_buf
+                row_viol_hf5=None;col_tech_bits_l=None;tech_buf2=tech_buf;frt_buf2=frt_buf;prov_buf2=prov_buf
                 technical=(~finite|~clock_ok|~jp.all(w['valid'])|jp.any(w['unknown']>0)|
                     ~jp.all(w['no_external'])|jp.any(w['force_excess']>force_cap)|
                     jp.any(w['command_excess']>force_cap)|jp.any(chatter>=tr.HUMANUP_M1_CHATTER_EDGES)|
@@ -6998,7 +7482,7 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                     ev_sev25_closed_8=u_tr['ev_sev25_closed_8']+ms_i['ev_sev25_closed_c'])
             else:
                 u_tr2=u_tr
-            nxt=(next_env,next_obs_n,nm2,nv2,nc2,reg_scale2,term_h2,ctrl_cnt2,ep_ticks2,bilat_run2,key,ep1_tr2,step_t+jp.asarray(1,jp.int32),u_tr2,tech_buf2,frt_buf2)
+            nxt=(next_env,next_obs_n,nm2,nv2,nc2,reg_scale2,term_h2,ctrl_cnt2,ep_ticks2,bilat_run2,key,ep1_tr2,step_t+jp.asarray(1,jp.int32),u_tr2,tech_buf2,frt_buf2,prov_buf2)
             return nxt,(step_out,telem)
         bilat0=cstate.get('bilat_dwell',jp.zeros((num_envs,),jp.int32))
         if hf5_self_shadow_only:
@@ -7063,12 +7547,29 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                     row_J=jp.zeros((2,_Kf,_nv_c),jp.float32),qacc=jp.zeros((2,_Kf,_nv_c),jp.float32))
             else:
                 frt_buf0=jp.asarray(0,jp.int32)
+            if 'm1_prov_slots' in cstate['env_state'].info:
+                _Gp=HUMANUP_M1_HF5_PROV_GLOBAL_CAP;_nv_c=int(cstate['env_state'].data.qvel.shape[-1])
+                zgi=jp.zeros((_Gp,),jp.int32);mgi=jp.full((_Gp,),-1,jp.int32)
+                zgf=jp.zeros((_Gp,),jp.float32);zgb=jp.zeros((_Gp,),bool)
+                prov_buf0=dict(
+                    total_count=jp.asarray(0,jp.int32),captured=jp.asarray(0,jp.int32),
+                    local_overflow=jp.asarray(False),step_overflow=jp.asarray(False),global_overflow=jp.asarray(False),
+                    valid=zgb,global_ctrl=mgi,local_ctrl=mgi,lane_id=mgi,m1_index=mgi,
+                    substep=zgi,c_idx=mgi,cat=zgi,geom0=mgi,geom1=mgi,efc_addr=mgi,efc_dim=zgi,
+                    dist=zgf,margin=zgf,rel_vn=zgf,row_mean_vn=zgf,normal=zgf,
+                    row_mask=jp.zeros((_Gp,4),bool),row_idx=jp.full((_Gp,4),-1,jp.int32),
+                    row_type=jp.full((_Gp,4),-1,jp.int32),row_force=jp.zeros((_Gp,4),jp.float32),
+                    row_aref=jp.zeros((_Gp,4),jp.float32),row_r=jp.zeros((_Gp,4),jp.float32),
+                    row_s=jp.zeros((_Gp,4),jp.float32),row_tau=jp.zeros((_Gp,4),jp.float32),
+                    row_J=jp.zeros((_Gp,4,_nv_c),jp.float32),qacc=jp.zeros((_Gp,_nv_c),jp.float32))
+            else:
+                prov_buf0=jp.asarray(0,jp.int32)
         else:
-            u_tr0=jp.asarray(0,jp.int32);tech_buf0=jp.asarray(0,jp.int32);frt_buf0=jp.asarray(0,jp.int32)
+            u_tr0=jp.asarray(0,jp.int32);tech_buf0=jp.asarray(0,jp.int32);frt_buf0=jp.asarray(0,jp.int32);prov_buf0=jp.asarray(0,jp.int32)
         init=(cstate['env_state'],cstate['obs_norm'],cstate['norm_mean'],cstate['norm_var'],
               cstate['norm_count'],cstate['reg_scale'],cstate['term_heights'],
               cstate['control_counter'],cstate['episode_ticks'],bilat0,cstate['rng_key'],
-              ep1_tr0,jp.asarray(0,jp.int32),u_tr0,tech_buf0,frt_buf0)
+              ep1_tr0,jp.asarray(0,jp.int32),u_tr0,tech_buf0,frt_buf0,prov_buf0)
         fin,(rollout,telem)=jax.lax.scan(step_fn,init,None,length=rollout_len)
         new_cstate=dict(env_state=fin[0],obs_norm=fin[1],norm_mean=fin[2],norm_var=fin[3],
             norm_count=fin[4],reg_scale=fin[5],term_heights=fin[6],control_counter=fin[7],
@@ -7079,6 +7580,7 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
             new_cstate['u_track']=fin[13]
             telem=dict(telem,hf5_tech_buf=fin[14])
             if isinstance(frt_buf0,dict):telem['hf5_frt_buf']=fin[15]
+            if isinstance(prov_buf0,dict):telem['hf5_prov_buf']=fin[16]
         return new_cstate,rollout,telem
     if decoupled:
         return jax.jit(_collect)
@@ -7089,7 +7591,8 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
 def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params,norm_mean,norm_var,
         gates,*,horizon=HUMANUP_M1_TIMEOUT,num_stochastic=16,seed=HUMANUP_M1_SEED+99,
         fallen_std_scale=None,standing_std_scale=None,p3_arm=None,limits=None,prior_head=None,
-        capture_traces=False,direct_gaussian=False,stage1_hf5=False,hf5_self_shadow_only=False):
+        capture_traces=False,direct_gaussian=False,stage1_hf5=False,hf5_self_shadow_only=False,
+        known_pairs=None,expected_ms_im=0.001,cone=0,geom_names=None,allow_prior_floor_engineering=True):
     """Independent post-pilot evaluation: deterministic mean + stochastic K=16 on both
     fallen and standing resets, for BOTH privileged and history actors.
     Zero optimizer, zero hold-action, zero reset assistance, no AutoReset.
@@ -7129,8 +7632,26 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
     def run_actor(use_history,key):
         init_s=build_init()
         step_indices=jp.arange(1,horizon+1,dtype=jp.int32)
+        has_prov=bool(hf5_self_shadow_only and 'm1_prov_slots' in init_s.info)
+        if has_prov:
+            _Gp=HUMANUP_M1_HF5_PROV_GLOBAL_CAP;_nv_e=int(init_s.data.qvel.shape[-1])
+            zgi=jp.zeros((_Gp,),jp.int32);mgi=jp.full((_Gp,),-1,jp.int32)
+            zgf=jp.zeros((_Gp,),jp.float32);zgb=jp.zeros((_Gp,),bool)
+            prov_b0=dict(
+                total_count=jp.asarray(0,jp.int32),captured=jp.asarray(0,jp.int32),
+                local_overflow=jp.asarray(False),step_overflow=jp.asarray(False),global_overflow=jp.asarray(False),
+                valid=zgb,global_ctrl=mgi,local_ctrl=mgi,lane_id=mgi,m1_index=mgi,
+                substep=zgi,c_idx=mgi,cat=zgi,geom0=mgi,geom1=mgi,efc_addr=mgi,efc_dim=zgi,
+                dist=zgf,margin=zgf,rel_vn=zgf,row_mean_vn=zgf,normal=zgf,
+                row_mask=jp.zeros((_Gp,4),bool),row_idx=jp.full((_Gp,4),-1,jp.int32),
+                row_type=jp.full((_Gp,4),-1,jp.int32),row_force=jp.zeros((_Gp,4),jp.float32),
+                row_aref=jp.zeros((_Gp,4),jp.float32),row_r=jp.zeros((_Gp,4),jp.float32),
+                row_s=jp.zeros((_Gp,4),jp.float32),row_tau=jp.zeros((_Gp,4),jp.float32),
+                row_J=jp.zeros((_Gp,4,_nv_e),jp.float32),qacc=jp.zeros((_Gp,_nv_e),jp.float32))
+        else:
+            prov_b0=jp.asarray(0,jp.int32)
         def body(carry,step_idx):
-            s,k=carry
+            s,k,pbuf=carry
             obs_n=tr.humanup_m1_normalize(jp,s.obs,nm,nv)
             if prior_head is not None:
                 s_mean,old_out,_,_,_=humanup_m1_rma_apply_prior(jax,jp,params,obs_n,use_history,prior_head)
@@ -7278,9 +7799,48 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
                     executed_target=ns.info.get('m1_target',jp.zeros((n_lanes,23),jp.float32)),
                     torque=ns.info.get('m1_last_torque',jp.zeros((n_lanes,23),jp.float32)),
                     foot_load=w['foot_load'],other_load=w['other_load'])
-            return (ns,k),out
-        _,trace=jax.lax.scan(body,(init_s,key),step_indices)
-        return trace
+            if has_prov and 'm1_prov_slots' in ns.info:
+                _ps_e=ns.info['m1_prov_slots']
+                _act_e=(~was_done)
+                _pv_cnt_e=jp.where(_act_e,ns.info['m1_prov_count'].astype(jp.int32),jp.asarray(0,jp.int32))
+                _pv_ovf_e=_act_e&ns.info['m1_prov_overflow'].astype(bool)
+                _Gp=HUMANUP_M1_HF5_PROV_GLOBAL_CAP;_Mstp=HUMANUP_M1_HF5_PROV_STEP_CAP
+                _Kloc=int(_ps_e['valid'].shape[1]);_g_ids=jp.arange(_Gp,dtype=jp.int32)
+                _pb_e=dict(pbuf)
+                _flat_ve=(_ps_e['valid']&_act_e[:,None]).reshape(-1)
+                _n_ve=jp.sum(_flat_ve.astype(jp.int32)).astype(jp.int32)
+                _n_te=jp.sum(_pv_cnt_e).astype(jp.int32)
+                _pb_e['total_count']=(_pb_e['total_count']+_n_te).astype(jp.int32)
+                _pb_e['local_overflow']=_pb_e['local_overflow']|jp.any(_pv_ovf_e)
+                _pb_e['step_overflow']=_pb_e['step_overflow']|(_n_ve>jp.asarray(_Mstp,jp.int32))
+                _pb_e['global_overflow']=_pb_e['global_overflow']|((_pb_e['captured']+_n_ve)>jp.asarray(_Gp,jp.int32))
+                _rem_e=_flat_ve;_f_ids=jp.arange(n_lanes*_Kloc,dtype=jp.int32)
+                _pre_idx_e=s.info['m1_index'].astype(jp.int32)
+                for _ in range(_Mstp):
+                    _hp=jp.any(_rem_e)&(_pb_e['captured']<jp.asarray(_Gp,jp.int32))
+                    _fi=jp.argmax(_rem_e).astype(jp.int32)
+                    _li=(_fi//_Kloc).astype(jp.int32);_si=(_fi%_Kloc).astype(jp.int32)
+                    _sm=(_g_ids==_pb_e['captured'])&_hp
+                    def _pute(arr,val):
+                        return jp.where(_sm.reshape((_Gp,)+(1,)*(arr.ndim-1)),val[None],arr)
+                    _pb_e['valid']=_pute(_pb_e['valid'],jp.asarray(True))
+                    _pb_e['global_ctrl']=_pute(_pb_e['global_ctrl'],(step_idx-1).astype(jp.int32))
+                    _pb_e['local_ctrl']=_pute(_pb_e['local_ctrl'],(step_idx-1).astype(jp.int32))
+                    _pb_e['lane_id']=_pute(_pb_e['lane_id'],_li)
+                    _pb_e['m1_index']=_pute(_pb_e['m1_index'],_pre_idx_e[_li])
+                    for _kp_i in ('substep','c_idx','cat','geom0','geom1','efc_addr','efc_dim','row_idx','row_type'):
+                        _pb_e[_kp_i]=_pute(_pb_e[_kp_i],_ps_e[_kp_i][_li,_si].astype(jp.int32))
+                    _pb_e['row_mask']=_pute(_pb_e['row_mask'],_ps_e['row_mask'][_li,_si].astype(bool))
+                    for _kp_f in ('dist','margin','rel_vn','row_mean_vn','normal','row_force','row_aref','row_r','row_s','row_tau','row_J','qacc'):
+                        _pb_e[_kp_f]=_pute(_pb_e[_kp_f],_ps_e[_kp_f][_li,_si].astype(jp.float32))
+                    _pb_e['captured']=(_pb_e['captured']+_hp.astype(jp.int32)).astype(jp.int32)
+                    _rem_e=_rem_e&(_f_ids!=_fi)
+                pbuf2=_pb_e
+            else:
+                pbuf2=pbuf
+            return (ns,k,pbuf2),out
+        (_,_,prov_fin),trace=jax.lax.scan(body,(init_s,key,prov_b0),step_indices)
+        return trace,prov_fin
     run_jit=jax.jit(run_actor)
     def longest_run(arr):
         best=0;cur=0
@@ -7296,7 +7856,9 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
         return cur
     results={};raw_traces={}
     for name,uh in (('privileged',False),('history',True)):
-        tr_d=jax.tree_util.tree_map(np.asarray,run_jit(jp.asarray(uh),jax.random.PRNGKey(seed+(1 if uh else 0))))
+        tr_raw,prov_raw=run_jit(jp.asarray(uh),jax.random.PRNGKey(seed+(1 if uh else 0)))
+        tr_d=jax.tree_util.tree_map(np.asarray,tr_raw)
+        prov_d=(jax.tree_util.tree_map(np.asarray,prov_raw) if isinstance(prov_raw,dict) else None)
         if capture_traces:raw_traces[name]=tr_d
         episodes=[]
         for lane in range(n_lanes):
@@ -7439,9 +8001,15 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
                    if (hf5_self_shadow_only and sub and 'floor_res_tol_contacts' in sub[0]) else {}))
         f_det=episodes[0];f_st=agg([e for e in episodes if e['stratum']=='fallen' and not e['deterministic']])
         s_det=episodes[1+num_stochastic];s_st=agg([e for e in episodes if e['stratum']=='standing' and not e['deterministic']])
-        any_tech_fault=any(not e['technical_ok'] for e in episodes)
+        eval_reval=None
+        if prov_d is not None:
+            eval_reval=humanup_m1_hf5_revalidate_provisional_ledger(
+                prov_d,known_pairs=known_pairs,expected_ms_im=expected_ms_im,cone=cone,
+                allow_prior_floor_engineering=allow_prior_floor_engineering,geom_names=geom_names)
+        any_tech_fault=any(not e['technical_ok'] for e in episodes) or (eval_reval is not None and not eval_reval['ok'])
         gates_summary=dict(
             any_technical_fault=any_tech_fault,
+            **(dict(exact_revalidation=eval_reval) if eval_reval is not None else {}),
             motion_discovery_seeds_ge5=f_st['motion_discovery_ge5_count'],
             motion_discovery_progress_met=bool((not any_tech_fault) and f_st['motion_discovery_ge5_count']>=4),
             standing_det_ge100=bool(s_det['survival_controls']>=100 and s_det['technical_ok']),
