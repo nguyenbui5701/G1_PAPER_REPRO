@@ -282,3 +282,74 @@ no actual native model compile, Lab reset, GPU dispatch or physics
 qualification performed here. The first Lab pilot may STOP during
 compilation or fail static support; do not interpret such a stop as
 locomotion success or automatically rerun.
+
+## 2026-12-21 ICT — LM2-R1 unloaded matched diagnostic (Owner GO)
+
+**Source-fidelity correction and rationale.** The original SteadyTray paper
+(arXiv:2603.10306, Appendix B/E and Table IV) and official commit
+`b0db061a548e2e44730970d5c37c0ef6bbe9ae36` release the upper-body curriculum
+restriction for tray holding fine-tuning (see
+`source/steadytray/steadytray/tasks/envs/__init__.py`,
+`steady_tray_env_cfg.py:98-178`, and
+`assets/robots/g1_delay.py:129-202`). Wrist pitch/yaw stiffness is 16.78
+vs 2 Nm/rad in our pinned model; actuator caps, observation history,
+action scaling and custom holder geometry differ. Do not copy gains,
+checkpoints, weights or assume payload capacity. Fixed arms and IK are
+diagnostic engineering probes, not paper Stage 2. Future whole-body
+tray-holding PPO on a trainable copy of R38 is HOLD pending evidence and
+separate numerical authority. Preserve immutable R38 and LM1 scientific HOLD.
+
+**Retained native evidence.** Owner archive
+`iarl_lm2_native_jjIN51.tar.gz`, SHA256
+`3e4a6c769032aee61e6d52960a6021305f3a2f8dce1c8b197d9b745e7c4ceeac`.
+Prior source `6497fb59c13f4cdd39242096a124d68220b74804`, tree
+`bd97f6070cb52a3db0ca19352c55e2b201c194fa`. STOP_TECHNICAL, 1000 charged
+controls, 0/8 completed horizon, 0 optimizer/training transitions, 913 MiB
+sampled peak. Unsupported group: four noninvalid falls at control 62;
+supported group: four penetration failures at controls 62–63. Both were
+static full-pose controls, not dynamic R38. This does not establish R38
+incompatibility or deficient actuator torque. The 25k pilot is consumed;
+no retry. R1 reauthenticates prior plan/terminal/evaluation, both result
+receipts and trace hashes, original host plan and retained LM1 confirmation.
+
+**Exact scope.** Direct child of prior source, only LM branch. Native
+`lm2_native.py`: revision-specific source/slot pins, new schedule,
+unloaded-only environment (36/35/29, no tray/constraint), fixed 1.375 Hz
+pose-seeded reset with zero velocity, both modes using one materialized
+state per command and one jitted callable with dynamic scalar mode. Four
+lanes for each of two commands, (0,0,0) and (0.2,0,0); A frozen R38 all
+29 outputs, B R38 first 15 (legs/waist), 14 frozen arm targets from pinned
+host geometry. Four batches x 4 x 500 = 8000 charged controls, 16 episodes,
+8 unique common reset lanes, 50 Hz, 10 s horizon. Seed 2602103, no SGD,
+optimizer or training transitions. First raw actor action exact bytes
+across A/B; leg/waist preservation vs each mode's own closed-loop raw
+output on every valid control (not equality of later A/B raw actions).
+Same reset is pose-seeded for both modes: this is not a fresh nominal
+natural-reset R38 performance claim. Gate all 16 survival, 8/8 original
+tracking retention pairs (max(0.02,0.02,0.03, 10% per axis) interpreted
+componentwise); B holder RMSE <=5 cm and tilt P95 <=10 deg. Initial 50
+controls excluded only from settled metrics, not survival/physics gates.
+Technical issue stops dispatch immediately; scientific failure completes
+matched set then HOLD_REFERENCE or HOLD_POSE_COMPATIBILITY. Pass returns
+CANDIDATE_PASS_REVIEW only, no tray qualification, scientific acceptance,
+parent promotion, LM3, terrain, crouch, hardware or SGD. Host replay checks
+receipts, action targets, reset witness, common first raw actor action,
+fault masks and the no-autoreset lane lifecycle, partial fall witnesses.
+Unloaded binding, model, gain, reward/termination, R11/R12, ABI, original
+checkpoint and host JSON unchanged. No new host plan needed: existing
+receipt is geometry provenance only; R1 plan/schedule are the authority.
+Prior LM2 slot is immutable and cannot be reused.
+
+**Runtime.** Reuse launch.sh, PHASE=LM2-R1, RUN_STATE=GO, same host digest
+`d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731`,
+distinct slot prefix `iarl_lm2-r1_native_once_`. Owner runs exact approved
+HEAD (one use). Manual GPU scheduling; no busy/process query. Original
+11673 MiB aggregate cap (strict), device pin, 600s watchdog, 2 GiB free disk,
+64/16 MiB output/log limits remain. Only worker process group stopped on
+fault; no automatic retry. `status` / `bundle` read retained output.
+Rollback: reviewed Git revert on LM branch only; never reopen either slot.
+Local 50/50 host-only tests PASS (exact original XML/joystick, actual
+prior receipts, revised budget/order/gates, synthetic trace/lifecycle/tamper,
+pinned source projections and slot/GPU mocks). Python compile and bash -n PASS.
+Native CUDA/MJX compile/actual reset/physics execution untested in SA; no
+new scientific claim. Next review actual terminal and trace archive.

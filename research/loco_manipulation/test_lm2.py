@@ -140,34 +140,54 @@ class LM2Host(unittest.TestCase):
 
 
 class LM2NativeHost(unittest.TestCase):
+    @staticmethod
+    def matched_rows():
+        from . import lm2_native as n
+        return [dict(mode=j["mode"],command=j["command"],seed_index=i,
+                     invalid=False,survived=True,pass_gate=True,tracking_rmse=[.1,.1,.2])
+                for j in n.schedule() for i in range(4)]
+
     def test_budget_and_gate_order(self):
         from . import lm2_native as n
         jobs=n.schedule()
-        self.assertEqual([sum(j["charged_controls"] for j in jobs[:k]) for k in (2,10,14)],[1000,17000,25000])
-        self.assertEqual(len(jobs),14)
-        rows=[]
-        for j in jobs:
-            rows += [dict(mode=j["mode"],command=j["command"],seed_index=i,
-                     invalid=False,survived=True,pass_gate=True,tracking_rmse=[.1,.1,.2]) for i in range(4)]
+        self.assertEqual(len(jobs),4)
+        self.assertEqual(sum(j["charged_controls"] for j in jobs),8000)
+        self.assertEqual(sum(j["episodes"] for j in jobs),16)
+        self.assertEqual([(j["command_index"],j["mode"]) for j in jobs],
+                         [(0,"frozen_R38"),(0,"arm_pose_blend"),(1,"frozen_R38"),(1,"arm_pose_blend")])
+        self.assertNotEqual(n.SLOT,n.PRIOR_SLOT)
+        self.assertFalse(n.revision_contract()["loaded"])
+        self.assertEqual(n.revision_contract()["optimizer_updates"],0)
+        rows=self.matched_rows()
         self.assertIsNone(n.stage_status(rows[:8],2))
-        self.assertIsNone(n.stage_status(rows[:40],10))
-        self.assertEqual(n.stage_status(rows,14),"CANDIDATE_PASS_REVIEW")
-        rows[8]["pass_gate"]=False
-        self.assertEqual(n.stage_status(rows[:40],10),"HOLD_POSE_COMPATIBILITY")
-        rows[0]["pass_gate"]=False
-        self.assertEqual(n.stage_status(rows[:8],2),"HOLD_PHYSICS_SANITY")
+        self.assertEqual(n.stage_status(rows,4),"CANDIDATE_PASS_REVIEW")
+        result=n.result_for(rows,4)
+        self.assertEqual(len(result["pose_tracking_pairs"]),8)
+        self.assertFalse(result["scientific_acceptance"])
+        self.assertFalse(result["empty_tray_qualified"])
+        rows[4]["pass_gate"]=False
+        self.assertEqual(n.stage_status(rows,4),"HOLD_POSE_COMPATIBILITY")
+        rows[0]["survived"]=False
+        self.assertEqual(n.stage_status(rows,4),"HOLD_REFERENCE")
+        self.assertIsNone(n.stage_status(rows[:4],1))
         rows[0]["invalid"]=True
         self.assertEqual(n.stage_status(rows[:4],1),"STOP_TECHNICAL")
 
     def test_tracking_pair_failures_block(self):
         from . import lm2_native as n
-        rows=[]
-        for j in n.schedule()[:10]:
-            for i in range(4):
-                rows.append(dict(mode=j["mode"],command=j["command"],seed_index=i,
-                    invalid=False,survived=True,pass_gate=True,
-                    tracking_rmse=[.13,.1,.2] if j["mode"]=="arm_pose_blend" else [.1,.1,.2]))
-        self.assertEqual(n.stage_status(rows,10),"HOLD_POSE_COMPATIBILITY")
+        rows=self.matched_rows()
+        rows[4]["tracking_rmse"]=[.13,.1,.2]
+        self.assertEqual(n.stage_status(rows,4),"HOLD_POSE_COMPATIBILITY")
+        rows[4]["seed_index"]=1
+        with self.assertRaisesRegex(RuntimeError,"STAGE_ROW_IDENTITY"):n.stage_status(rows,4)
+
+    @unittest.skipUnless(os.environ.get("LM2_PRIOR_FIXTURE"),"actual consumed LM2 fixture")
+    def test_actual_prior_stop(self):
+        from . import lm2_native as n
+        r=n.retained_prior(Path(os.environ["LM2_PRIOR_FIXTURE"]))
+        self.assertEqual(r["charged_controls"],1000)
+        self.assertEqual(r["status"],"STOP_TECHNICAL")
+        self.assertEqual(r["survived"],0)
 
     def test_pyramidal_support_sign_and_contact_classification(self):
         from . import lm2_binding as b
@@ -226,7 +246,7 @@ class LM2NativeHost(unittest.TestCase):
             self.assertEqual(n.charged(slot),0)
             for j in n.schedule()[:2]:
                 (slot/("batch_%02d_dispatch.json"%j["index"])).write_text(json.dumps(j))
-            self.assertEqual(n.charged(slot),1000)
+            self.assertEqual(n.charged(slot),4000)
             (slot/"batch_01_dispatch.json").write_text("{}")
             with self.assertRaises((RuntimeError,KeyError)):n.charged(slot)
 
@@ -242,33 +262,47 @@ class LM2NativeHost(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             slot=Path(tmp);all_rows=[]
             geometry=dict(base_default_pose=[0.]*29,pose_adapter_normalized_target=[0.]*29)
-            n.terrain.record(slot/"plan.json",dict(geometry=geometry))
+            n.terrain.record(slot/"plan.json",dict(geometry=geometry,schedule=n.schedule(),r1_contract=n.revision_contract()))
             w={k:np.zeros((4,2),np.float32) for k in ("qpos","qvel","actor","critic","rng")}
-            for j in n.schedule()[:2]:
+            for j in n.schedule():
                 h=j["horizon"]; shape=(h,4)
                 z=np.zeros(shape,np.float32)
                 t={k:np.ones(shape,bool) for k in ("attempted","valid","finite","force_ok","command_ok","clock_ok","push_ok","target_ok","external_ok","contact_ok","penetration_ok")}
                 t.update(fault=np.zeros(shape,bool),holder_error=np.zeros((*shape,2),np.float32),
                     holder_tilt=np.zeros((*shape,2),np.float32),tracking=np.zeros((*shape,3),np.float32),
-                    force=np.zeros((*shape,29),np.float32),raw_action=np.zeros((*shape,29),np.float32),
+                    force=np.zeros((*shape,29),np.float32),actuator_force=np.zeros((*shape,29),np.float32),raw_action=np.zeros((*shape,29),np.float32),
                     effective_action=np.zeros((*shape,29),np.float32),ctrl=np.zeros((*shape,29),np.float32),
                     target=np.zeros((*shape,29),np.float32),height=z+.75,slip=z,reward=z,
-                    joint_excess=z,ctrl_excess=z,tray_z=z+.8,tray_tilt=z,load=np.zeros((*shape,2),np.float32),
-                    floor=np.zeros(shape,bool),forbidden=np.zeros(shape,bool))
-                # Negative control deliberately fails floor/drop, so supported
-                # batch can finish but no pose controls may be dispatched.
-                mode=j["mode"]
-                if mode=="supported":t["load"][:]=1.4715
-                out=dict(ticks=t,survived=np.ones(4,bool),invalid=np.zeros(4,bool))
+                    joint_excess=z,ctrl_excess=z,min_plane_dist=z,done=z)
+                # Every group survives except one B lane, exercising scientific
+                # HOLD without skipping the later matched command.
+                if j["index"]==1:
+                    t["done"][99,0]=1
+                    t["attempted"][100:,0]=False
+                    t["valid"][100:,0]=False
+                survived=~np.any(t["done"]!=0,axis=0)
+                out=dict(ticks=t,survived=survived,invalid=np.zeros(4,bool))
                 rr=n.rows_for(j,out);all_rows+=rr
                 name="batch_%02d"%j["index"]
                 n.terrain.record(slot/(name+"_dispatch.json"),dict(**j,reset=n.digest_reset(w),
-                    matched=None if mode=="unsupported" else n.matched_reset(w,w,cross_model=True)))
+                    matched=None if j["mode"]=="frozen_R38" else n.matched_reset(w,w)))
                 trace=n.emit_trace(slot,name+"_trace",out,w)
                 n.terrain.record(slot/(name+"_result.json"),dict(rows=rr,trace=trace))
-            result=n.result_for(all_rows,2)
-            self.assertEqual(result["status"],"HOLD_PHYSICS_SANITY")
+            result=n.result_for(all_rows,4)
+            self.assertEqual(result["status"],"HOLD_POSE_COMPATIBILITY")
+            self.assertEqual(result["rows"][4]["first_done_control"],100)
+            self.assertEqual(result["rows"][4]["active_controls"],100)
             n.replay(slot,result)
+            name="batch_01";p=slot/(name+"_trace.npz")
+            good_trace=p.read_bytes();rp=slot/(name+"_result.json");good_result=rp.read_bytes()
+            with np.load(p,allow_pickle=False) as zz:
+                d={k:zz[k] for k in zz.files}
+            d["lane_survived"][0]=True
+            np.savez_compressed(p,**d)
+            receipt=json.loads(good_result);receipt["trace"]=n.terrain.receipt(p)
+            rp.write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(RuntimeError,"LIFECYCLE_RESULT"):n.replay(slot,result)
+            p.write_bytes(good_trace);rp.write_bytes(good_result)
             p=slot/"batch_00_trace.npz";p.write_bytes(p.read_bytes()+b"tamper")
             with self.assertRaisesRegex(RuntimeError,"TRACE_RECEIPT"):n.replay(slot,result)
 

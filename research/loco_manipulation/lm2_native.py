@@ -1,4 +1,4 @@
-"""Owner GO — one-use LM2 native pilot; no SGD, promotion or retry.
+"""Owner GO — one-use LM2-R1 unloaded matched diagnostic; no SGD or retry.
 
 Runs only on the pinned Lab environment, after exact host receipt admission.
 The worker and its independent host replay share a prospective gate reducer.
@@ -27,21 +27,64 @@ HOST_SOURCE="56366110d128232a4ea67835d763a22b653a73ff"
 HOST_TREE="bef206479d3b91fd3dc4930ea6910e26e5b98ccd"
 HOST_SHA="d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731"
 HOST_BYTES=8316
-SLOT=terrain.STORAGE/("iarl_lm2_native_once_"+HOST_SHA)
+PRIOR_SOURCE="6497fb59c13f4cdd39242096a124d68220b74804"
+PRIOR_TREE="bd97f6070cb52a3db0ca19352c55e2b201c194fa"
+PRIOR_SLOT=terrain.STORAGE/("iarl_lm2_native_once_"+HOST_SHA)
+PRIOR_PINS={
+    "plan.json": (41876,"407894b42bb2946d7a81853c12a71d9ab73a4451c2f22318d5983704ab01fcb6"),
+    "terminal.json": (391,"241184f6b23ee1254b42f47a39031dfcf3a4f1f9cd787ab35e31cd0d522109aa"),
+    "evaluation.json": (19616,"fd45d8dc587d768478533a2c9d8d34c899998f63a1524c0ef986a64642cd38e6"),
+    "batch_00_result.json": (1332,"f4cdefba3c90a5587d1344fdff00c8ecfaded77ed3708d0c35d7e01436e72480"),
+    "batch_01_result.json": (18222,"9c44f1a4bc0afb5510984d1bbdabe38c06d95229bd826828e30e1910493f4208"),
+}
+# Never reuse the consumed LM2 slot, even though the geometry host receipt is identical.
+SLOT=terrain.STORAGE/("iarl_lm2-r1_native_once_"+HOST_SHA)
 FILES={"research/loco_manipulation/"+n for n in
-       ("lm2_native.py","lm2_binding.py","test_lm2.py","LM2_DESIGN.md","launch.sh")}
-CAP=25000
+       ("lm2_native.py","test_lm2.py","LM2_DESIGN.md","launch.sh")}
+CAP=8000
 LANES=4
-MODES=("unsupported","supported","frozen_R38","arm_pose_blend","empty_tray")
+MODES=("frozen_R38","arm_pose_blend")
+COMMAND_INDICES=(0,1)
+SCHEMA="IARL_LM2_R1_NATIVE_ONCE_1"
+
+
+def revision_contract():
+    return dict(schema=SCHEMA,diagnostic_only=True,loaded=False,terrain="flat",
+                push=False,auto_reset=False,seed=lm2.PILOT_SEED,command_indices=list(COMMAND_INDICES),
+                modes=list(MODES),reset="same_pose_seeded_state_zero_velocity",episodes=16,
+                horizon=500,controls=CAP,optimizer_updates=0,training_transitions=0,
+                fixed_arm_only_diagnostic=True,LM3_authorized=False)
+
+
+def retained_prior(slot=None):
+    """Authenticate the already-consumed LM2 stop; never replay its native run."""
+    slot=PRIOR_SLOT if slot is None else Path(slot)
+    pins={k:dict(bytes=n,sha256=h) for k,(n,h) in PRIOR_PINS.items()}
+    data={k:json.loads(terrain.read_pinned(slot/k,pin)) for k,pin in pins.items()}
+    p,t,e=(data[k] for k in ("plan.json","terminal.json","evaluation.json"))
+    need(p["source"]==dict(head=PRIOR_SOURCE,tree=PRIOR_TREE) and
+         t["plan_sha256"]==pins["plan.json"]["sha256"] and
+         t["status"]==e["status"]=="STOP_TECHNICAL" and
+         t["charged_controls"]==e["charged_controls"]==1000 and
+         t["completed_batches"]==2 and t["optimizer_updates"]==t["training_transitions"]==0 and
+         not e["scientific_acceptance"] and e["parent_selected"] is None,"PRIOR_LM2_STOP")
+    rows=[]
+    for i in range(2):
+        b=data[f"batch_{i:02d}_result.json"]
+        need(terrain.receipt(slot/f"batch_{i:02d}_trace.npz")==b["trace"],"PRIOR_TRACE")
+        rows.extend(b["rows"])
+    need(rows==e["rows"] and len(rows)==8 and not any(r["survived"] for r in rows) and
+         all(not r["invalid"] for r in rows[:4]) and
+         all(r["invalid"] and r["fault_counts"]["penetration_ok"]==1 for r in rows[4:]),"PRIOR_ROWS")
+    return dict(source=p["source"],receipts=pins,status=t["status"],charged_controls=1000,
+                episodes=8,survived=0)
 
 
 def need(ok,label):lm2.need(ok,label)
 
 
 def schedule():
-    jobs=[("unsupported",0,100),("supported",0,150)]
-    jobs += [(mode,i,500) for i in range(4) for mode in MODES[2:4]]
-    jobs += [("empty_tray",i,500) for i in range(4)]
+    jobs=[(mode,i,500) for i in COMMAND_INDICES for mode in MODES]
     return [dict(index=i,mode=m,command_index=c,command=list(rt.COMMANDS[c]),
                  episodes=LANES,horizon=h,charged_controls=LANES*h)
             for i,(m,c,h) in enumerate(jobs)]
@@ -51,13 +94,14 @@ def source_check(head):
     root=rt.ROOT
     need(rt.git(root,"symbolic-ref","--short","HEAD")==rt.BRANCH and
          rt.git(root,"rev-parse","HEAD")==head and
-         rt.git(root,"rev-parse","HEAD^")==HOST_SOURCE and
+         rt.git(root,"rev-list","--parents","-n","1","HEAD").split()==[head,PRIOR_SOURCE] and
+         rt.git(root,"rev-parse",PRIOR_SOURCE+"^{tree}")==PRIOR_TREE and
          rt.git(root,"rev-parse",HOST_SOURCE+"^{tree}")==HOST_TREE and
          not rt.git(root,"status","--porcelain","--untracked-files=no"),"NATIVE_SOURCE")
-    delta=set(rt.git(root,"diff","--name-only",HOST_SOURCE,"HEAD").splitlines())
+    delta=set(rt.git(root,"diff","--name-only",PRIOR_SOURCE,"HEAD").splitlines())
     need(FILES<=delta<=FILES|lm2.GOVERNANCE,"NATIVE_DIFF")
     for name in FILES | {"research/loco_manipulation/"+n for n in
-                          ("lm2.py","runtime.py","interface.py","evaluation.py")}:
+                          ("lm2.py","lm2_binding.py","runtime.py","interface.py","evaluation.py")}:
         p=root/name
         need(p.is_file() and not p.is_symlink() and
              abi.blob(p.read_bytes())==rt.git(root,"rev-parse","HEAD:"+name),"NATIVE_BLOB_"+name)
@@ -110,6 +154,7 @@ def geometry_delta(a,b):
 def admission(host_path,head):
     rt.assert_host()
     current=source_check(head)
+    prior=retained_prior()
     host,raw,files=read_lm2_host(host_path)
     old,_=original_receipt()
     playground=Path(old["playground_path"])
@@ -129,7 +174,10 @@ def admission(host_path,head):
     env,boot=rt.bootstrap_host(old)
     confirm=json.loads((rt.CONFIRM_SLOT/"plan.json").read_bytes())
     need(boot==confirm["native_bootstrap"],"BOOTSTRAP_DRIFT")
-    plan=dict(old,source=current,schema="IARL_LM2_NATIVE_ONCE_1",runtime_authorized=True,
+    plan=dict(old,source=current,schema=SCHEMA,runtime_authorized=True,
+              prior_lm2=prior,r1_contract=revision_contract(),
+              commands=[list(rt.COMMANDS[i]) for i in COMMAND_INDICES],policy_modes=list(MODES),
+              repeats=LANES,eval_episodes=16,unique_reset_lanes=8,seed=lm2.PILOT_SEED,horizon=500,
               host_plan_sha256=HOST_SHA,lm1_host_sha256=rt.HOST_SHA,geometry=host["geometry"],static_recompute_max_abs_delta=delta,
               lm2_contract=host["contract"],native_bootstrap=boot,schedule=schedule(),
               dispatched_controls_cap=CAP,optimizer_updates=0,training_transitions=0,
@@ -166,6 +214,7 @@ def matched_reset(a,b,*,cross_model=False):
 
 def native_scan(jax,jp,env,inference,params,init,action_mode,geometry,horizon):
     e=env.env
+    need(not e._lm2_loaded and horizon==500,"R1_SCAN_ONLY")
     default=jp.asarray(geometry["base_default_pose"],jp.float32)
     desired=jp.asarray(geometry["pose_adapter_normalized_target"],jp.float32)
     fixed=jp.broadcast_to(desired,(LANES,29))
@@ -192,16 +241,6 @@ def native_scan(jax,jp,env,inference,params,init,action_mode,geometry,horizon):
                   slip=s.metrics["terrain_slip"],reward=s.reward,height=s.metrics["terrain_height"],
                   min_plane_dist=s.metrics["terrain_min_plane_dist"],
                   joint_excess=s.metrics["terrain_joint_excess"],ctrl_excess=s.metrics["terrain_ctrl_excess"])
-        if e._lm2_loaded:
-            co=d.contact
-            load,floor,forbidden,ok=binding.contact_witness(jp,co.geom,jp.asarray(co.efc_address),
-                jp.asarray(co.dim),co.frame.reshape((-1,3,3)),co.dist,co.includemargin,d.efc_force,
-                e._lm2_tray_geom,jp.asarray(e._lm2_pad),e._floor_geom_id,jp.asarray(e._lm2_forbidden))
-            tray=d.xpos[e._lm2_tray]
-            delta=(tray-p)@r-jp.asarray(lm2.TRAY_CENTER,jp.float32)
-            vals.update(tray_z=tray[2],tray_tilt=jp.degrees(jp.arccos(jp.clip(d.xmat[e._lm2_tray,2,2],-1.,1.))),
-                tray_planar=jp.linalg.norm(delta[:2]),tray_height=jp.abs(delta[2]),
-                load=load,floor=floor,forbidden=forbidden,contact_ok=ok)
         return vals
     vm=jax.vmap(measure)
     def choose(mask,a,b):
@@ -211,7 +250,7 @@ def native_scan(jax,jp,env,inference,params,init,action_mode,geometry,horizon):
         safe=choose(active,state,init)
         raw,_=policy(safe.obs,jax.random.PRNGKey(0))
         action=jax.lax.switch(action_mode,(lambda:raw,
-            lambda:jp.concatenate((raw[:,:15],fixed[:,15:]),axis=-1),lambda:fixed))
+            lambda:jp.concatenate((raw[:,:15],fixed[:,15:]),axis=-1)))
         post=vstep(safe,action)
         vals=vm(post)
         target=default+.5*action
@@ -221,6 +260,7 @@ def native_scan(jax,jp,env,inference,params,init,action_mode,geometry,horizon):
         good_force=jp.all((applied>=cap[:,0]-joint_tol)&(applied<=cap[:,1]+joint_tol),axis=-1)
         good_force &= jp.all(~alim|((af>=acap[:,0]-act_tol)&(af<=acap[:,1]+act_tol)),axis=-1)
         finite=(post.metrics["terrain_valid"]==1)&jp.all(jp.isfinite(raw),axis=-1)
+        finite &= (post.done==0)|(post.done==1)
         for v in vals.values():finite &= jp.all(jp.isfinite(v).reshape((LANES,-1)),axis=-1)
         command=jp.all(post.info["command"]==safe.info["command"],axis=-1)
         for k in ("state","privileged_state"):
@@ -229,12 +269,11 @@ def native_scan(jax,jp,env,inference,params,init,action_mode,geometry,horizon):
         push=jp.all(post.info["push"]==0,axis=-1)&(post.info["m463_event"]==0)
         target_ok=jp.all(jp.abs(post.data.ctrl-target)<=2e-6,axis=-1)&jp.all(jp.abs(post.info["motor_targets"]-target)<=2e-6,axis=-1)
         target_ok &= jp.all(jp.abs(action)<=1.000001,axis=-1)&jp.all(jp.abs(raw)<=1.000001,axis=-1)
-        target_ok &= jp.where(action_mode==2,jp.all(action==fixed,axis=-1),
-            jp.all(action[:,:15]==raw[:,:15],axis=-1)&jp.where(action_mode==0,
-                jp.all(action==raw,axis=-1),jp.all(action[:,15:]==fixed[:,15:],axis=-1)))
-        if e._lm2_loaded:
-            contact=vals["contact_ok"]
-        else:contact=jp.ones(LANES,bool)
+        target_ok &= (action_mode==0)|(action_mode==1)
+        target_ok &= jp.all(action[:,:15]==raw[:,:15],axis=-1)&jp.where(action_mode==0,
+                jp.all(action==raw,axis=-1),jp.all(action[:,15:]==fixed[:,15:],axis=-1))
+        # Tray contact is not applicable: this executable has no tray.
+        contact=jp.ones(LANES,bool)
         # No applied external wrench, no mocap/kinematic following. Checking
         # actual solver inputs distinguishes target setting from support.
         external=jp.all(post.data.xfrc_applied==0,axis=(1,2))&jp.all(post.data.qfrc_applied==0,axis=-1)
@@ -253,6 +292,7 @@ def native_scan(jax,jp,env,inference,params,init,action_mode,geometry,horizon):
 
 
 def rows_for(job,out):
+    need(job["mode"] in MODES,"UNLOADED_MODE")
     ticks=out["ticks"]
     h=job["horizon"]
     need(all(v.shape[:2]==(h,LANES) for v in ticks.values()),"TRACE_SHAPE")
@@ -272,6 +312,15 @@ def rows_for(job,out):
             row["first_fault_control"]=bad+1
             row["fault_witness"]={k:np.where(np.isfinite(ticks[k][bad,i]),ticks[k][bad,i],None).tolist()
                                   for k in ("effective_action","target","ctrl","force","actuator_force","raw_qpos","raw_qvel")}
+        # Report failure horizon/height/penetration even for incomplete lanes;
+        # never compute a full-horizon tracking pass on a partial trajectory.
+        if active.any():
+            done=np.flatnonzero(active & (ticks["done"][:,i]!=0))
+            row["first_done_control"]=int(done[0]+1) if len(done) else None
+            for key,outkey,reduce in (("height","attempted_min_pelvis_height",np.min),
+                                     ("min_plane_dist","attempted_min_plane_dist",np.min)):
+                vals=np.asarray(ticks[key][:,i][active],np.float64)
+                row[outkey]=float(reduce(vals)) if np.isfinite(vals).all() else None
         if not survived:
             rows.append(dict(row,pass_gate=False));continue
         mode=job["mode"]
@@ -285,36 +334,8 @@ def rows_for(job,out):
                    mean_original_reward=float(a("reward")[sl].mean()),
                    joint_applied_force_abs_p95_nm=np.quantile(np.abs(a("force")[sl]),.95,axis=0).tolist(),
                    requested_ctrl_excess_max=float(a("ctrl_excess").max()),joint_excess_max=float(a("joint_excess").max()))
-        passed=True
-        if mode=="unsupported":
-            # Real negative control: free tray descends, reaches ground, no
-            # fake holder support, no forbidden contact. No locomotion credit.
-            row.update(initial_to_min_z_drop_m=float(a("tray_z")[0]-a("tray_z").min()),
-                       floor_hit=bool(ticks["floor"][:,i].any()),max_holder_load_n=float(a("load").max()),
-                       forbidden_hit=bool(ticks["forbidden"][:,i].any()))
-            passed=(row["initial_to_min_z_drop_m"]>=.5 and row["floor_hit"] and
-                    row["max_holder_load_n"]<.1 and not row["forbidden_hit"])
-        elif mode=="supported":
-            load=a("load")[50:]
-            ratio=float(np.mean(load.sum(axis=-1))/(lm2.TRAY_MASS*9.81))
-            row.update(gravity_load_ratio=ratio,bilateral_support_fraction=float(np.mean(np.all(load>=.1,axis=-1))),
-                       floor_hit=bool(ticks["floor"][:,i].any()),forbidden_hit=bool(ticks["forbidden"][:,i].any()),
-                       tilt_peak_deg=float(a("tray_tilt").max()),minimum_tray_z=float(a("tray_z").min()))
-            # Average vertical normal load should balance gravity for settled
-            # static support. Geometry alone or a force spike cannot pass.
-            passed=(.8<=ratio<=1.2 and row["bilateral_support_fraction"]>=.9 and
-                    not row["floor_hit"] and not row["forbidden_hit"] and row["tilt_peak_deg"]<=20)
-        elif mode=="arm_pose_blend":
-            passed=max(row["holder_rmse_m"])<=.05 and max(row["holder_tilt_p95_deg"])<=10
-        elif mode=="empty_tray":
-            tilt,load,planar,height=(a(k) for k in ("tray_tilt","load","tray_planar","tray_height"))
-            samples=[dict(tilt_deg=float(tilt[t]),bilateral_support=bool(np.all(load[t]>=.1)),
-                          planar_error_m=float(planar[t]),height_error_m=float(height[t]),
-                          forbidden_contact=bool(ticks["forbidden"][t,i]),floor_contact=bool(ticks["floor"][t,i]))
-                     for t in range(h)]
-            row["tray"]=lm2.empty_tray_episode(samples,True,True)
-            row["mean_holder_load_n"]=a("load")[50:].mean(axis=0).tolist()
-            passed=row["tray"]["success"]
+        need(mode in MODES,"UNLOADED_MODE")
+        passed=mode==MODES[0] or (max(row["holder_rmse_m"])<=.05 and max(row["holder_tilt_p95_deg"])<=10)
         row["pass_gate"]=bool(passed)
         rows.append(row)
     return rows
@@ -323,25 +344,28 @@ def rows_for(job,out):
 def tracking_pairs(rows,ref,candidate):
     a={(tuple(r["command"]),r["seed_index"]):r for r in rows if r["mode"]==ref}
     b={(tuple(r["command"]),r["seed_index"]):r for r in rows if r["mode"]==candidate}
-    need(a.keys()==b.keys() and len(a)==16,"PAIR_COVERAGE")
+    expected={(tuple(rt.COMMANDS[c]),i) for c in COMMAND_INDICES for i in range(LANES)}
+    need(a.keys()==b.keys()==expected,"PAIR_COVERAGE")
     return [dict(command=list(k[0]),seed_index=k[1],pass_gate=False) if not (
                 a[k]["survived"] and b[k]["survived"]) else dict(command=list(k[0]),seed_index=k[1],
                 **lm2.tracking_retention(a[k]["tracking_rmse"],b[k]["tracking_rmse"])) for k in sorted(a)]
 
 
 def stage_status(rows,completed):
+    need(1<=completed<=len(schedule()) and len(rows)==completed*LANES,"STAGE_COVERAGE")
+    for job in schedule()[:completed]:
+        batch=rows[job["index"]*LANES:(job["index"]+1)*LANES]
+        need(all(r["mode"]==job["mode"] and r["command"]==job["command"] and r["seed_index"]==i
+                 for i,r in enumerate(batch)),"STAGE_ROW_IDENTITY")
     if any(r["invalid"] for r in rows):return "STOP_TECHNICAL"
-    # Stop at the two prospectively defined stage boundaries. Within a
-    # scientific stage retain the entire matched set unless a technical fault.
-    if completed==2 and not all(r["pass_gate"] for r in rows):return "HOLD_PHYSICS_SANITY"
-    if completed==10:
-        paired=tracking_pairs(rows,"frozen_R38","arm_pose_blend")
-        if not all(r["pass_gate"] for r in rows) or not all(r["pass_gate"] for r in paired):
+    # Complete the matched set on scientific failure, never after technical fault.
+    if completed==len(schedule()):
+        if not all(r["survived"] and r["pass_gate"] for r in rows if r["mode"]==MODES[0]):
+            return "HOLD_REFERENCE"
+        pairs=tracking_pairs(rows,*MODES)
+        if not all(r["survived"] and r["pass_gate"] for r in rows) or not all(r["pass_gate"] for r in pairs):
             return "HOLD_POSE_COMPATIBILITY"
-    if completed==14:
-        paired=tracking_pairs(rows,"arm_pose_blend","empty_tray")
-        return ("CANDIDATE_PASS_REVIEW" if all(r["pass_gate"] for r in rows)
-                and all(r["pass_gate"] for r in paired) else "HOLD_EMPTY_TRAY")
+        return "CANDIDATE_PASS_REVIEW"
     return None
 
 
@@ -350,9 +374,9 @@ def result_for(rows,completed):
     need(status is not None,"INCOMPLETE_STAGE")
     return dict(status=status,rows=rows,completed_batches=completed,
                 charged_controls=sum(j["charged_controls"] for j in schedule()[:completed]),
-                pose_tracking_pairs=tracking_pairs(rows,"frozen_R38","arm_pose_blend") if completed>=10 else [],
-                tray_tracking_pairs=tracking_pairs(rows,"arm_pose_blend","empty_tray") if completed==14 else [],
+                pose_tracking_pairs=tracking_pairs(rows,*MODES) if completed==len(schedule()) else [],
                 typed_restore_verified=True,scientific_acceptance=False,parent_selected=None,
+                diagnostic_only=True,empty_tray_qualified=False,
                 optimizer_updates=0,training_transitions=0,LM3_authorized=False)
 
 
@@ -372,38 +396,35 @@ def evaluate(api,plan,files,slot):
     terrain.record(slot/"typed_restore.json",dict(verified=True,optimizer_updates=0,normalizer_counts={
         k:float(np.asarray(v[0].count)) for k,v in api["policies"].items()}))
     geometry=plan["geometry"]
-    environments={}
-    resets={};runs={}
-    def env_for(loaded,unsupported=False):
-        key=(loaded,unsupported)
-        if key not in environments:
-            cfg=api["locomotion"].get_default_config(api["ENV"])
-            need(cfg.reward_config.to_dict()==plan["checkpoints"]["parent_reward"] and
-                 cfg.push_config.enable and float(cfg.action_scale)==.5,"CONFIG")
-            cfg.push_config.enable=False
-            e=binding.build(rt.ROOT,cfg,geometry,files,loaded=loaded,unsupported=unsupported)
-            inv=abi.compiled_inventory(e._lm2_ref,plan["mechanics"])
-            abi.exact_array(np.asarray(e._default_pose),np.asarray(geometry["base_default_pose"],np.float32),"DEFAULT_POSE")
-            inv.update(lm2_layout=dict(nq=e.mj_model.nq,nv=e.mj_model.nv,nu=e.mj_model.nu,nbody=e.mj_model.nbody,
-                        neq=e.mj_model.neq,nmocap=e.mj_model.nmocap),loaded=loaded,unsupported=unsupported,
-                        holder_body_ids=e._lm2_wrist.tolist(),pelvis_body_id=int(e._lm2_pelvis))
-            if loaded:inv.update(tray_body_id=int(e._lm2_tray),tray_geom_id=int(e._lm2_tray_geom),
-                                 pad_geom_ids=e._lm2_pad.tolist(),forbidden_geom_ids=e._lm2_forbidden.tolist())
-            terrain.record(slot/("compiled_"+str(int(loaded))+"_"+str(int(unsupported))+".json"),inv)
-            wrapped=EpisodeWrapper(e,episode_length=1000,action_repeat=1)
-            environments[key]=wrapped
-            resets[key]=jax.jit(jax.vmap(wrapped.reset))
-        return key,environments[key]
-    rows=[];shared={};initial_states={}
+    need(plan["schedule"]==schedule() and plan["r1_contract"]==revision_contract(),"R1_PLAN")
+    cfg=api["locomotion"].get_default_config(api["ENV"])
+    need(cfg.reward_config.to_dict()==plan["checkpoints"]["parent_reward"] and
+         cfg.push_config.enable and float(cfg.action_scale)==.5,"CONFIG")
+    cfg.push_config.enable=False
+    e=binding.build(rt.ROOT,cfg,geometry,files,loaded=False,unsupported=False)
+    need(not e._lm2_loaded and (e.mj_model.nq,e.mj_model.nv,e.mj_model.nu)==(36,35,29)
+         and e.mj_model.neq==e.mj_model.nmocap==0,"UNLOADED_ONLY")
+    inv=abi.compiled_inventory(e._lm2_ref,plan["mechanics"])
+    abi.exact_array(np.asarray(e._default_pose),np.asarray(geometry["base_default_pose"],np.float32),"DEFAULT_POSE")
+    inv.update(lm2_layout=dict(nq=e.mj_model.nq,nv=e.mj_model.nv,nu=e.mj_model.nu,nbody=e.mj_model.nbody,
+                neq=e.mj_model.neq,nmocap=e.mj_model.nmocap,loaded=False,unsupported=False,
+                holder_body_ids=e._lm2_wrist.tolist(),pelvis_body_id=int(e._lm2_pelvis)))
+    terrain.record(slot/"compiled_0_0.json",inv)
+    env=EpisodeWrapper(e,episode_length=1000,action_repeat=1)
+    reset=jax.jit(jax.vmap(env.reset))
+    # Same executable and identical materialized reset state for A/B, no new
+    # reset or observation patch before B. Both still run R38 closed-loop.
+    run=jax.jit(lambda p,s,m:native_scan(jax,jp,env,api["inference"],p,s,m,geometry,500))
+    rows=[];shared={};initial_states={};first_raw={}
     for job in plan["schedule"]:
         bi=job["index"]; mode=job["mode"];ci=job["command_index"];h=job["horizon"]
-        key,env=env_for(mode in ("unsupported","supported","empty_tray"),mode=="unsupported")
-        # The sanity seeds are disjoint from pose/tray matched seeds.
-        seed=lm2.PILOT_SEED if bi>=2 else lm2.PILOT_SEED+1
-        keys=jax.random.split(jax.random.fold_in(jax.random.PRNGKey(seed),ci),LANES)
-        init=initial_states[ci] if mode=="arm_pose_blend" else resets[key](keys)
-        validate_initial_observation(jax.tree_util.tree_map(lambda x:x[0],init),jp)
-        init=jax.vmap(lambda s:patch_obs_and_info(s,jp.asarray(job["command"],jp.float32),jp))(init)
+        if mode==MODES[0]:
+            keys=jax.random.split(jax.random.fold_in(jax.random.PRNGKey(lm2.PILOT_SEED),ci),LANES)
+            init=reset(keys)
+            validate_initial_observation(jax.tree_util.tree_map(lambda x:x[0],init),jp)
+            init=jax.vmap(lambda s:patch_obs_and_info(s,jp.asarray(job["command"],jp.float32),jp))(init)
+        else:
+            init=initial_states[ci]
         abi.check_observation(jax.device_get(init.obs),np.broadcast_to(np.asarray(job["command"],np.float32),(LANES,3)))
         need(np.all(np.asarray(init.info["steps"])==0) and np.all(np.asarray(init.info["truncation"])==0)
              and np.all(np.asarray(init.metrics["terrain_valid"])==1)
@@ -411,26 +432,24 @@ def evaluate(api,plan,files,slot):
         witness=reset_witness(init)
         need(np.all(witness["qvel"]==0) and np.all(witness["qpos"][:,7:36]==np.asarray(geometry["pose_target"],np.float32)),"POSE_SEED")
         match=None
-        if mode=="frozen_R38":
+        if mode==MODES[0]:
             shared[ci]=witness;initial_states[ci]=init
-        if mode in ("arm_pose_blend","empty_tray"):
-            match=matched_reset(shared[ci],witness,cross_model=mode=="empty_tray")
-        if mode=="supported":match=matched_reset(shared["sanity"],witness,cross_model=True)
-        if mode=="unsupported":shared["sanity"]=witness
-        run_key=(key,h)
-        if run_key not in runs:
-            runs[run_key]=jax.jit(lambda p,s,m,env=env,h=h:native_scan(
-                jax,jp,env,api["inference"],p,s,m,geometry,h))
-        action_mode=2 if bi<2 else 0 if mode=="frozen_R38" else 1
+        else:
+            match=matched_reset(shared[ci],witness)
+        action_mode=MODES.index(mode)
         name=f"batch_{bi:02d}"
         need(sum(j["charged_controls"] for j in plan["schedule"][:bi+1])<=CAP,"BUDGET")
         terrain.record(slot/(name+"_dispatch.json"),dict(**job,reset=digest_reset(witness),matched=match))
         print("LM2_DISPATCH="+mode+" "+str(bi),flush=True)
-        out=jax.device_get(runs[run_key](params,init,jp.int32(action_mode)))
+        out=jax.device_get(run(params,init,jp.int32(action_mode)))
         rr=rows_for(job,out)
         trace=emit_trace(slot,name+"_trace",out,witness)
         terrain.record(slot/(name+"_result.json"),dict(rows=rr,trace=trace))
         rows.extend(rr)
+        if mode==MODES[0]:
+            first_raw[ci]=out["ticks"]["raw_action"][0].copy()
+        elif not any(r["invalid"] for r in rr):
+            abi.exact_array(first_raw[ci],out["ticks"]["raw_action"][0],"COMMON_FIRST_ACTOR")
         stop=stage_status(rows,bi+1)
         if stop is not None:
             return result_for(rows,bi+1)
@@ -438,11 +457,12 @@ def evaluate(api,plan,files,slot):
 
 
 def replay(slot,result):
-    jobs=schedule();rows=[];shared={}
+    jobs=schedule();rows=[];shared={};first_raw={}
     plan=json.loads((slot/"plan.json").read_bytes());geometry=plan["geometry"]
     dispatched=list(slot.glob("batch_*_dispatch.json"))
     completed=list(slot.glob("batch_*_result.json"))
-    need(len(dispatched)==len(completed)==result["completed_batches"]<=14,"REPLAY_COUNTS")
+    need(plan["schedule"]==jobs and plan["r1_contract"]==revision_contract(),"REPLAY_PLAN")
+    need(len(dispatched)==len(completed)==result["completed_batches"]<=len(jobs),"REPLAY_COUNTS")
     for job in jobs[:len(completed)]:
         i=job["index"];name=f"batch_{i:02d}"
         d=json.loads((slot/(name+"_dispatch.json")).read_bytes())
@@ -456,22 +476,18 @@ def replay(slot,result):
             out=dict(ticks=ticks,survived=z["lane_survived"],invalid=z["lane_invalid"])
         need(d["reset"]==digest_reset(witness),"RESET_REPLAY")
         ci=job["command_index"];mode=job["mode"];match=None
-        if mode=="frozen_R38":shared[ci]=witness
-        if mode in ("arm_pose_blend","empty_tray"):match=matched_reset(shared[ci],witness,cross_model=mode=="empty_tray")
-        if mode=="unsupported":shared["sanity"]=witness
-        if mode=="supported":match=matched_reset(shared["sanity"],witness,cross_model=True)
+        if mode==MODES[0]:shared[ci]=witness
+        else:match=matched_reset(shared[ci],witness)
         need(d["matched"]==match,"MATCH_REPLAY")
         # Lower-body policy commands must remain bit-identical, unloaded
         # frozen path all 29. Recheck actual targets independently of worker.
         active=ticks["valid"].astype(bool)
-        if mode in ("frozen_R38","arm_pose_blend","empty_tray"):
-            lim=29 if mode=="frozen_R38" else 15
-            abi.exact_array(ticks["raw_action"][active,:lim],ticks["effective_action"][active,:lim],"ACTION_REPLAY")
+        lim=29 if mode==MODES[0] else 15
+        abi.exact_array(ticks["raw_action"][active,:lim],ticks["effective_action"][active,:lim],"ACTION_REPLAY")
         effective=ticks["effective_action"][active]
         if mode!="frozen_R38":
             desired=np.asarray(geometry["pose_adapter_normalized_target"],np.float32)
-            lo=0 if mode in ("unsupported","supported") else 15
-            abi.exact_array(effective[:,lo:],np.broadcast_to(desired[lo:],effective[:,lo:].shape),"POSE_ACTION_REPLAY")
+            abi.exact_array(effective[:,15:],np.broadcast_to(desired[15:],effective[:,15:].shape),"POSE_ACTION_REPLAY")
         expected=abi.targets(np.asarray(geometry["base_default_pose"],np.float32),effective)
         need(np.allclose(ticks["ctrl"][active],expected,rtol=0,atol=2e-6) and
              np.allclose(ticks["target"][active],expected,rtol=0,atol=2e-6),"TARGET_REPLAY")
@@ -481,7 +497,19 @@ def replay(slot,result):
         attempted=ticks["attempted"].astype(bool)
         need(np.array_equal(active,attempted&all_ok) and
              np.array_equal(ticks["fault"],attempted&~all_ok),"FAULT_MASK_REPLAY")
+        # Independently reconstruct the no-autoreset lane lifecycle.
+        alive=np.ones(LANES,bool);invalid=np.zeros(LANES,bool)
+        for k in range(job["horizon"]):
+            need(np.array_equal(attempted[k],alive),"LIFECYCLE_ATTEMPT")
+            invalid |= alive & ~all_ok[k]
+            alive &= all_ok[k] & (ticks["done"][k]==0)
+        need(np.array_equal(out["invalid"],invalid) and np.array_equal(out["survived"],alive & ~invalid),
+             "LIFECYCLE_RESULT")
         rr=rows_for(job,out)
+        if mode==MODES[0]:
+            first_raw[ci]=ticks["raw_action"][0].copy()
+        elif not any(r["invalid"] for r in rr):
+            abi.exact_array(first_raw[ci],ticks["raw_action"][0],"COMMON_FIRST_ACTOR_REPLAY")
         need(rr==b["rows"],"ROW_REPLAY")
         rows.extend(rr)
         stop=stage_status(rows,i+1)
@@ -496,10 +524,12 @@ def worker(slot,token):
     raw=(slot/"plan.json").read_bytes();plan=json.loads(raw)
     need(os.getppid()==claim["supervisor_pid"] and secrets.compare_digest(claim["token"],token)
          and claim["plan_sha256"]==terrain.sha(raw) and plan["source"]==source_check(plan["source"]["head"])
+         and plan["schema"]==SCHEMA and plan["r1_contract"]==revision_contract()
          and plan["host_plan_sha256"]==HOST_SHA and plan["schedule"]==schedule() and plan["runtime_authorized"]
          and plan["optimizer_updates"]==plan["training_transitions"]==0,"WORKER_CLAIM")
     host,_,files=read_lm2_host(slot/"host_plan.json")
-    need(host["geometry"]==plan["geometry"] and host["contract"]==plan["lm2_contract"],"WORKER_HOST")
+    need(host["geometry"]==plan["geometry"] and host["contract"]==plan["lm2_contract"]
+         and retained_prior()==plan["prior_lm2"],"WORKER_HOST")
     env,boot=rt.bootstrap_host(plan)
     need(boot==plan["native_bootstrap"] and all(os.environ.get(k)==env[k] for k in
          ("PYTHONPATH","JAX_PLATFORMS","XLA_PYTHON_CLIENT_PREALLOCATE","JAX_ENABLE_X64","PYTHONNOUSERSITE"))
@@ -559,7 +589,7 @@ def supervise(host_path,head):
     slot.mkdir(mode=0o700)
     start=time.monotonic();peak=initial["used_mib"];process=None;rc=None;error=None;result=None
     raw=terrain.canonical(plan);token=secrets.token_hex(32)
-    print("LM2_SLOT="+str(slot),flush=True)
+    print("LM_SLOT="+str(slot),flush=True)
     def stop_signal(signum,frame):raise InterruptedError("LM2_SIGNAL_"+str(signum))
     previous=signal.signal(signal.SIGTERM,stop_signal)
     try:
@@ -613,7 +643,7 @@ def supervise(host_path,head):
         charged_controls=n,dispatched_batches=len(list(slot.glob("batch_*_dispatch.json"))),
         completed_batches=len(list(slot.glob("batch_*_result.json"))),optimizer_updates=0,
         training_transitions=0,scientific_acceptance=False,parent_selected=None,LM3_authorized=False,
-        plan_sha256=terrain.sha(raw))
+        diagnostic_only=True,empty_tray_qualified=False,plan_sha256=terrain.sha(raw))
     terrain.record(slot/"terminal.json",terminal)
     print(terrain.canonical(terminal).decode(),end="",flush=True)
     if error or terminal["status"]=="STOP_TECHNICAL":raise RuntimeError(error or "LM2_TECHNICAL_GATE")

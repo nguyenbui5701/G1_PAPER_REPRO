@@ -5,11 +5,11 @@ set -euo pipefail
 
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
-PHASE=LM2
-RUN_STATE=GO                   # Owner-approved one-use LM2 pilot only
+PHASE=LM2-R1
+RUN_STATE=GO                   # Owner-approved one-use unloaded LM2-R1 diagnostic
 MODULE=research.loco_manipulation.lm2_native
 HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
-SLOT_PREFIX=iarl_lm2_native_once_
+SLOT_PREFIX=iarl_lm2-r1_native_once_
 RECEIPT_GLOB=iarl_lm2_host_*
 # --- Stable Lab settings ---
 BASE=/home/labrobot/nguyenbui/humanoid
@@ -22,7 +22,7 @@ fail() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|run <approved-full-HEAD>]"
     printf 'Phase: %s  Run state: %s\n' "$PHASE" "$RUN_STATE"
-    printf '%s\n' 'Native pilot: up to 25000 controls, zero SGD; status/bundle are read-only toward the slot.'
+    printf '%s\n' 'Unloaded diagnostic: 16 episodes / up to 8000 controls, zero SGD; status/bundle are read-only toward the slot.'
 }
 
 status() {
@@ -71,7 +71,7 @@ find_receipt() {
 run() {
     [[ "$RUN_STATE" == GO ]] || fail 'Native HOLD.'
     check_head "$@"
-    [[ ! -e "$SLOT" && ! -L "$SLOT" ]] || fail 'LM2 one-use slot consumed.'
+    [[ ! -e "$SLOT" && ! -L "$SLOT" ]] || fail 'LM2-R1 one-use slot consumed.'
     local receipt
     receipt="$(find_receipt)"
     env -u PYTHONPATH -u PYTHONHOME -u LD_LIBRARY_PATH \
