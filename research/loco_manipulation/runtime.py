@@ -53,6 +53,7 @@ NATIVE_FILES = {"research/loco_manipulation/" + n + ".py"
 
 ALLOWED_DIFF = {
     "AGENTS.md",
+    "research/loco_manipulation/launch.sh",  # Owner-requested reusable shell; not native authority
     *("docs/research_rules/" + n + ".md" for n in
       ("CORE_RULES", "CURRENT_STATE", "ACTIVE_EXPERIMENT", "TASK_LEDGER", "CHANGELOG", "EVIDENCE_INDEX")),
     *("research/loco_manipulation/" + n + ".py" for n in
