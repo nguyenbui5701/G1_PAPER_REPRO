@@ -2109,3 +2109,7 @@ Fix: add `import math` in humanup_m1_ppo_p3 (stage_b_contact.py blob fbb169e571a
 ## 2026-12-21 — HF5 U32 source-target treatment
 
 HF5 U32 source-target treatment: owner GO implementation; pending application/commit and Lab --extend-check. Code scope: actual HF5 target, telemetry, exact U32 lineage and admission, existing launcher integrity pins, host regression. Do not train or extend without frozen result review and independent owner GO. Continue within P1 Stage I; no new roadmap stage.
+
+## 2026-12-21 — HF5 U32 joint continuation
+
+HF5 U32 joint continuation: Owner GO scoped implementation of 23-joint full20 reward path. Previous source-target check technical PASS / scientific HOLD (63/64 stochastic gross joint abort). Host tests 6/6 PASS with non-native mocks, not native qualification. Existing --extend-plan/--extend-check with exact original U32 full archive; fresh plan and distinct review receipt. No PPO, no auto-extend or hardware promotion. Preserve locomotion, CP3/M37/LF0/LF1 and terrain_recovery.py.

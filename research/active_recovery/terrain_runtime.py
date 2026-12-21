@@ -5091,7 +5091,12 @@ def humanup_m1_hf5_floor_residual_allowance(xp,proof,floor_mask,dist,margin,rel_
         worst_aref=row_ops['worst_aref'],worst_J=row_ops['worst_J'])
 
 
-def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False):
+# HF5 U33 joint continuation: simulation-only runaway envelope; old per-joint
+# gross threshold remains a shadow witness. This is NOT a HumanUP physical limit.
+HUMANUP_M1_HF5_JOINT_EMERGENCY_RAD=.10
+HUMANUP_M1_HF5_JOINT_EMERGENCY_MULT=5.
+
+def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,hf5_joint_continuation=False):
     """MJX-native 23 motor, 50Hz task. No hidden pushes, reset or reference.
     Caller wraps with the pinned EpisodeWrapper(VmapWrapper) at 500 controls.
     State is a Playground State; finished lanes are not re-integrated.
@@ -5107,6 +5112,10 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
           aborts immediately at substep.
       (iii) Old strict per-substep joint (>0.00025 rad) & task predicates and true 1ms integrated
           mechanical work sum(tau*qd*dt) are logged independently.
+      HF5 U33 joint continuation is a separately scoped exception to (ii):
+      all 23 old gross thresholds become shadow-only; valid finite excursions
+      below the emergency envelope continue to substep 20 and use the existing
+      endpoint source reward. Other technical and emergency gates are unchanged.
     When stage1_hf_map=True (requires stage1_env_mapping=True; isolated Stage I hard-fault mapping):
       (A) Retains exact 3mm enforced ground penetration gate + per-capsule deepest index + LF0-R8
           contact load/unloaded/invalid diagnostics.
@@ -5156,6 +5165,15 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
     if hf5_source_target:
         need(stage1_hf5 and hf5_self_shadow_only and stage1_hf_map and stage1_env_mapping
              and hf5_floor_residual_allowance,'M1_HF5_SOURCE_TARGET_SCOPE')
+    if hf5_joint_continuation:
+        need(hf5_source_target and stage1_hf5 and hf5_self_shadow_only and hf5_floor_residual_allowance
+             and decim_i==20,'M1_HF5_JOINT_CONTINUATION_SCOPE')
+    # Keep j_abort for all existing per-joint shadow diagnostics/accounting.
+    # Only the extreme simulation-integrity envelope is an enforced joint stop.
+    # No joint range, actuator, solver or reward changes.
+    j_emergency=(jp.minimum(jp.asarray(HUMANUP_M1_HF5_JOINT_EMERGENCY_RAD,jp.float32),
+                            j_abort*HUMANUP_M1_HF5_JOINT_EMERGENCY_MULT)
+                 if hf5_joint_continuation else j_abort)
     hf5_g_gross=jp.asarray(float(hf5_ground_gross_m),jp.float32)
     hf5_s_gross=jp.asarray(float(hf5_self_gross_m),jp.float32)
     mm=mjx.put_model(model)
@@ -5248,7 +5266,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                 |(b3_frc.astype(jp.int32)<<3)
                 |(b4_cmd.astype(jp.int32)<<4))
             pen_fault=jp.min(gap)<-gates['contact_penetration_m']
-            severe_joint_fault=jp.any(joint_vec>j_abort)
+            severe_joint_fault=jp.any(joint_vec>j_emergency)
             severe_root_fault=((root_speed>HUMANUP_M1_STAGE1_SEVERE_ROOT_SPEED)
                 |(d.qpos[2]<HUMANUP_M1_STAGE1_SEVERE_ROOT_Z_LO)|(d.qpos[2]>HUMANUP_M1_STAGE1_SEVERE_ROOT_Z_HI))
             if stage1_hf_map:
@@ -5521,6 +5539,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                     j_exc_hi=jp.maximum(q-lim[:,1],jp.asarray(0.,q.dtype))
                     j_soft_hit=(q<soft_lo)|(q>soft_hi)
                     j_strict_hit=joint_vec>gates['joint_rad']
+                    # Historical threshold hit is passive even when the U33 joint gate is relaxed.
                     j_hard_hit=joint_vec>j_abort
                     j_restoring=((j_exc_hi>0.)&(jlim_gen_force_23<-1e-6))|((j_exc_lo>0.)&(jlim_gen_force_23>1e-6))
                     j_wrong_sign=((j_exc_hi>0.)&(jlim_gen_force_23>1e-6))|((j_exc_lo>0.)&(jlim_gen_force_23<-1e-6))
@@ -6248,7 +6267,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                         #   logical control boundary with done=1, timeout=0 (zero bootstrap).
                         # C (src_fault / timeout): evaluated ONCE at full 20-substep boundary; ordinary 24-term HumanUP
                         #   Stage I reward computed ONCE from actual substep-20 endpoint and delivered iff is_full.
-                        # D (shadow 3mm ground/self, 0.25mrad joint, chatter>=8): logged, NOT hard stop.
+                        # D (shadow 3mm ground/self, 0.25mrad joint, chatter>=8, U33 old gross joint): logged, NOT hard stop.
                         is_tech0=h_tech|w['tech_fault']|(~action_finite)
                         h_gg_all=h_ggross|w['gross_ground_fault']
                         h_sg_all=h_sgross|w['gross_self_fault']
@@ -7633,7 +7652,8 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
         gates,*,horizon=HUMANUP_M1_TIMEOUT,num_stochastic=16,seed=HUMANUP_M1_SEED+99,
         fallen_std_scale=None,standing_std_scale=None,p3_arm=None,limits=None,prior_head=None,
         capture_traces=False,direct_gaussian=False,stage1_hf5=False,hf5_self_shadow_only=False,
-        known_pairs=None,expected_ms_im=0.001,cone=0,geom_names=None,allow_prior_floor_engineering=True):
+        known_pairs=None,expected_ms_im=0.001,cone=0,geom_names=None,allow_prior_floor_engineering=True,
+        hf5_joint_continuation=False):
     """Independent post-pilot evaluation: deterministic mean + stochastic K=16 on both
     fallen and standing resets, for BOTH privileged and history actors.
     Zero optimizer, zero hold-action, zero reset assistance, no AutoReset.
@@ -7645,6 +7665,8 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
         raise ValueError('M1_HF5_EVAL_DIRECT_GAUSSIAN_CONFLICT')
     if hf5_self_shadow_only and not (direct_gaussian and stage1_hf5):
         raise ValueError('M1_HF5_EVAL_SELF_SHADOW_REQUIRES_DIRECT_HF5')
+    if hf5_joint_continuation and not (hf5_self_shadow_only and stage1_hf5 and direct_gaussian and capture_traces):
+        raise ValueError('M1_HF5_JOINT_EVAL_SCOPE')
     if p3_arm is not None and p3_arm not in ('B','C'):raise ValueError(f'M1_P3_ARM:{p3_arm}')
     if prior_head is not None and p3_arm!='B':raise ValueError('M1_P3_PRIOR_HEAD_REQUIRES_B')
     if p3_arm is not None and prior_head is None and limits is None:raise ValueError('M1_P3_LIMITS_REQUIRED')
@@ -7832,6 +7854,16 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
                         floor_res_tol_neg_max=jp.where(was_done,z_fe,frt_mxe),
                         floor_res_tol_tau_max=jp.where(was_done,z_fe,frt_tme),
                         floor_res_tol_ratio_max=jp.where(was_done,z_fe,frt_rme))
+            if hf5_joint_continuation:
+                j_e=ns.info['m1_hf5_jnt']
+                out.update(
+                    joint_old_gate_hit=j_e['c_hard_hit'],
+                    joint_peak_exc=jp.maximum(j_e['c_exc_lo_max'],j_e['c_exc_hi_max']),
+                    joint_ord_delivered=ns.info['m1_ordinary_reward_delivered'],
+                    joint_emergency_penalty=ns.info['m1_emergency_penalty_applied'],
+                    joint_raw_penalty=ns.info['m1_raw_reward']['dof_pos_limits'],
+                    joint_weighted_penalty=ns.info['m1_weighted_reward']['dof_pos_limits'],
+                    joint_reg_scale=ns.info['m1_regularization'])
             if capture_traces:
                 out.update(
                     qpos=ns.data.qpos,qvel=ns.data.qvel,time=ns.data.time,

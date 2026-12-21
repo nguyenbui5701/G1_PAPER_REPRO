@@ -2204,3 +2204,7 @@ Held check contract: frozen P3 CP4 (0 updates), single vectorized 8,192-lane (4,
 ## 2026-12-21 — HF5 U32 source-target treatment
 
 P1 — HumanUP Recovery Teacher PPO, Stage I / HF5 U32→U48: owner authorizes removal of the additional PD position-target clamp. U32 remains a reviewed checkpoint, no unsupported get-up demonstrated. Pending: candidate-only frozen U32 evaluation, then separate owner review for PPO U33–48. Retain 8192 environments, 32 controls/unroll, all established model, torque caps, physical joint limits, reward, contact, reset, and numerical integrity contracts. No changes to locomotion, CP3, or LF0/LF1.
+
+## 2026-12-21 — HF5 U32 joint continuation
+
+P1 Stage I / HF5 U32: source-target frozen check archive 69260bfd8fd466fbfd78f728d6ee7e91c8337ea5ac17f20e274732e29ac978a0 (source 672e78538d2ce8a236d495325ee75721601c887d) passed technical execution but 63/64 stochastic episodes had gross joint abort; 32/32 fallen gross joint abort, 60/64 stochastic episodes truncated physics. No recovery. Owner authorizes all-23 joint continuation. Preserve U32 checkpoint and unclamped source target; existing gross joint threshold becomes shadow; finite residuals below the explicit simulation-only emergency envelope complete 20 substeps and receive unchanged reward. Frozen candidate-only check pending. No PPO until review and owner GO.

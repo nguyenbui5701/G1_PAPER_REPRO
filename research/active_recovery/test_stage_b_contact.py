@@ -6100,13 +6100,13 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
         fj.block_until_ready=lambda x:x
         return fj
 
-    def _build_hf5_mock_env(self,*,stage1_hf5=True,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,
+    def _build_hf5_mock_env(self,*,stage1_hf5=True,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,hf5_joint_continuation=False,
                             ground_z=.0168,self_sep=.0368,
                             floor_active=True,self_active=True,lf0_invalid=False,
                             floor_zero_res=None,floor_vn=0.,floor_margin=0.,self_lf0_invalid=False,
                             force_exc=False,joint_q_offset=0.,root_vx=0.,chatter_toggle=False,
                             body_step_counter=None,self_sep_fn=None,self_im=0.,self_vn=0.,
-                            jlim_f=0.,j_qd=0.,j_q_override_fn=None):
+                            jlim_f=0.,j_qd=0.,j_q_override_fn=None,joint_all_offset=None):
         """Non-native mock step state machine exercising real humanup_m1_native_environment."""
         from dataclasses import dataclass, replace
         from types import SimpleNamespace
@@ -6179,6 +6179,9 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
             if not is_reset:
                 off_now=(float(j_q_override_fn(si)) if j_q_override_fn is not None else float(joint_q_offset))
                 qp[7+0]=lim[0,1]+off_now
+                if joint_all_offset is not None:
+                    off_all=float(joint_all_offset)
+                    qp[7:]=lim[:,1 if off_all>=0. else 0]+off_all
             qv=np.zeros(29,np.float32);qv[0]=(0. if is_reset else float(root_vx))
             if not is_reset and float(floor_vn)!=0.:qv[2]=float(floor_vn)
             if not is_reset:qv[6+0]=float(j_qd)
@@ -6242,7 +6245,8 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
                 jax,np,fake_mjx,fake_model,bank,receipt,fake_contact,b.HUMANUP_M1_R2_GATES,
                 diagnostic=False,r5=True,stage1_env_mapping=True,joint_abort_vec=j_abort,
                 stage1_hf_map=True,stage1_hf5=stage1_hf5,hf5_self_shadow_only=hf5_self_shadow_only,
-                hf5_floor_residual_allowance=hf5_floor_residual_allowance,hf5_source_target=hf5_source_target)
+                hf5_floor_residual_allowance=hf5_floor_residual_allowance,hf5_source_target=hf5_source_target,
+                hf5_joint_continuation=hf5_joint_continuation)
         return env
 
     def test_hf5_u9_floor_residual_witness_scoped_allowance(self):
@@ -6455,6 +6459,79 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
         self.assertAlmostEqual(float(st1_b.info['m1_hf5_tech']['c_row_force']),-5.0,places=5)
         self.assertEqual(int(st1_b.info['m1_floor_res_tol_n']),1)  # only 1 executed substep!
         self.assertEqual(int(st1_b.info['m1_floor_res_tol_app_n']),1)
+
+    def test_hf5_joint_continuation_all23_full20_endpoint_reward(self):
+        # Mock only: both sides of every physical joint bound, within the new
+        # emergency envelope but beyond ALL historic gross thresholds.
+        from unittest import mock
+        kw=dict(hf5_self_shadow_only=True,hf5_floor_residual_allowance=True,
+                hf5_source_target=True,hf5_joint_continuation=True)
+        lim=HumanUPM1Stage1EnvMapTest._g1_real_limits()
+        mid=.5*(lim[:,0]+lim[:,1]);half=.475*(lim[:,1]-lim[:,0])
+        for offset in (.030,-.030):
+            count=[0];env=self._build_hf5_mock_env(**kw,joint_all_offset=offset,body_step_counter=count)
+            with mock.patch.object(b.tr,'humanup_m1_reward',wraps=b.tr.humanup_m1_reward) as reward:
+                st=env.step(env.reset(np.array([0,1],np.uint32)),np.zeros(23,np.float32))
+            self.assertEqual(count[0],20);self.assertEqual(int(st.info['m1_substeps']),20)
+            self.assertEqual(reward.call_count,1)
+            self.assertTrue(np.all(st.info['m1_hf5_jnt']['c_hard_hit']))
+            self.assertFalse(bool(st.info['m1_hard_joint_fault']))
+            self.assertFalse(bool(st.info['m1_tech_fault']))
+            self.assertFalse(bool(st.info['m1_emergency_penalty_applied']))
+            self.assertTrue(bool(st.info['m1_ordinary_reward_delivered']))
+            self.assertEqual(float(st.done),0.)
+            expected=float(np.maximum(np.abs(st.data.qpos[7:]-mid)-half,0.).sum())
+            self.assertAlmostEqual(float(st.info['m1_raw_reward']['dof_pos_limits']),expected,places=5)
+            self.assertAlmostEqual(float(st.info['m1_weighted_reward']['dof_pos_limits']),-.1*expected,places=5)
+        # Transient excursion resolves before boundary: old witness remains, but reward
+        # uses the actual final state, NOT the transient peak.
+        env=self._build_hf5_mock_env(**kw,j_q_override_fn=lambda si:.03 if si<=5 else -.3)
+        st=env.step(env.reset(np.array([0,1],np.uint32)),np.zeros(23,np.float32))
+        self.assertTrue(bool(st.info['m1_hf5_jnt']['c_hard_hit'][0]))
+        self.assertTrue(bool(st.info['m1_hf5_jnt']['ep_returned_env'][0]))
+        self.assertEqual(int(st.info['m1_substeps']),20)
+        self.assertAlmostEqual(float(st.info['m1_raw_reward']['dof_pos_limits']),0.,places=5)
+
+    def test_hf5_joint_continuation_extreme_and_other_emergencies_unchanged(self):
+        kw=dict(hf5_self_shadow_only=True,hf5_floor_residual_allowance=True,
+                hf5_source_target=True,hf5_joint_continuation=True)
+        for cause,flag in ((dict(joint_q_offset=.11),'m1_hard_joint_fault'),
+                           (dict(ground_z=.0115),'m1_gross_ground_fault'),
+                           (dict(root_vx=12.),'m1_hard_severe_root_fault')):
+            env=self._build_hf5_mock_env(**kw,**cause)
+            st=env.step(env.reset(np.array([0,1],np.uint32)),np.zeros(23,np.float32))
+            self.assertTrue(bool(st.info[flag]));self.assertTrue(bool(st.info['m1_gross_fault']))
+            self.assertEqual(int(st.info['m1_substeps']),1)
+            self.assertFalse(bool(st.info['m1_ordinary_reward_delivered']))
+            self.assertAlmostEqual(float(st.reward),-10.)
+        env=self._build_hf5_mock_env(**kw,force_exc=True)
+        st=env.step(env.reset(np.array([0,1],np.uint32)),np.zeros(23,np.float32))
+        self.assertTrue(bool(st.info['m1_tech_fault']));self.assertEqual(float(st.reward),0.)
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_JOINT_CONTINUATION_SCOPE'):
+            self._build_hf5_mock_env(hf5_joint_continuation=True)
+
+    def test_hf5_joint_eval_review_population_and_real_endpoint_reward(self):
+        lim=HumanUPM1Stage1EnvMapTest._g1_real_limits().astype(np.float32)
+        names=list(b.tr.HUMANUP_JOINTS);eps,_=b.rt.humanup_m1_stage1_joint_envelope(names,lim)
+        q=np.broadcast_to(np.r_[np.zeros(7,np.float32),lim[:,1]+.03],(32,34,30)).copy()
+        mid=.5*(lim[:,0]+lim[:,1]);half=.475*(lim[:,1]-lim[:,0])
+        raw=np.maximum(np.abs(q[...,7:]-mid)-half,0.).sum(-1)
+        active=np.ones((32,34),bool);peak=np.full((32,34,23),.03,np.float32)
+        z=dict(active=active,valid=active.copy(),qpos=q,joint_old_gate_hit=peak>eps,
+               joint_peak_exc=peak,substeps=np.full((32,34),20,np.int8),joint_ord_delivered=active.copy(),
+               joint_emergency_penalty=np.zeros_like(active),joint_raw_penalty=raw,
+               joint_weighted_penalty=-.1*raw,joint_reg_scale=np.ones((32,34),np.float32))
+        eps_rows=[dict(lane=i,stratum='fallen' if i<17 else 'standing',deterministic=i in (0,17),
+                       gross_joint_abort=False,survival_controls=32) for i in range(34)]
+        report={a:dict(episodes=eps_rows) for a in ('privileged','history')}
+        traces={a:z for a in report};model=dict(joints=names,limits=lim,source_reward_limits=lim)
+        good=b.humanup_m1_hf5_joint_eval_review(report,traces,model,eps)
+        self.assertTrue(good['ok']);self.assertEqual(good['all_actors_old_gate_full20_reward_controls'],32*34*2)
+        bad=dict(z,joint_weighted_penalty=np.zeros_like(raw))
+        self.assertFalse(b.humanup_m1_hf5_joint_eval_review(report,{'privileged':bad,'history':z},model,eps)['reward_parity_ok'])
+        for e in eps_rows:
+            if not e['deterministic']:e.update(gross_joint_abort=True,survival_controls=2)
+        self.assertTrue(b.humanup_m1_hf5_joint_eval_review(report,traces,model,eps)['population_collapse'])
 
     def test_hf5_source_target_mapping_native_adapter_mock(self):
         # Existing fake MJX state machine: this is a host mock, NOT native physics.

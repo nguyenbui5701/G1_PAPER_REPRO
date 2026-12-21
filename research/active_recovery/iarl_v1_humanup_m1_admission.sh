@@ -7,7 +7,7 @@
 #                          new transitions, 80 new PPO Adam, 0 new hist, RMA 5->9, paired U6/U8 CPs, lossless obs
 #                          boundary save, pre-reset Cat A witness capture, 68-episode direct-Gaussian eval; cap 7200s).
 #   --extend-plan        : zero-native continuation plan, reviewed U8 -> U16 -> U32 ... -> U128, max 16 unrolls/block.
-#   --extend-check SHA256: U32 source-target frozen candidate check, same digest, no SGD.
+#   --extend-check SHA256: U32 source-target + joint-continuation frozen candidate check, no SGD.
 #   --extend-run SHA256  : exact fresh block digest; U33 requires frozen check receipt, never auto-extends.
 #   --run-plan           : STRICTLY ZERO-NATIVE / ZERO-GPU / ZERO-OPTIMIZER dry plan & fresh U1..U8 PPO digest.
 #   --run SHA256         : Authorized fresh U8-max continuous PPO (8,192 envs x 32 ctrls x 8 = 2,097,152 transitions;
@@ -148,15 +148,15 @@ research/active_recovery/iarl_v1_humanup_m1_admission.sh
 research/active_recovery/stage_b_contact.py
 research/active_recovery/terrain_runtime.py
 research/active_recovery/test_stage_b_contact.py' ]] || fail UNREVIEWED_DIFF
-[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == b38978269685262a97025f072e1b7307b3f1c46a ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
-[[ $(git hash-object docs/research_rules/CHANGELOG.md) == 6fb26af87aa77228a085fcf9c80eeb9c90102268 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
-[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 505de057418dade59d1ff9a1cc6964a9be055979 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
-[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 849a059971a6fe21af1714ef6bc6f208bc431b62 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
-[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == d4b5efec7e31678d6b616ef03895e500baf30b81 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
-[[ $(git hash-object research/active_recovery/stage_b_contact.py) == db0bb9608fde8056c40a0954dd79e702c8a37a96 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
+[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == e0d216022896751ac8e8909af30aa645c36bdb24 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
+[[ $(git hash-object docs/research_rules/CHANGELOG.md) == b467dee2081068b1d9766109ba3ba38987239484 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
+[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == a2e411f599b4b5b9f496b531add565d7146cdea3 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
+[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 5c3a36fcdc46262c20f461677bfa9a5bbef64125 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
+[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == a80ff4269fb96a04243365f852ec88b1e543cb29 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
+[[ $(git hash-object research/active_recovery/stage_b_contact.py) == cf31c8c4c8f0c6f606fe3bf854fe4c894828bc59 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
 [[ $(git hash-object research/active_recovery/terrain_recovery.py) == 64092e0e2dfd7cfb594907dae0b4254fe1821f97 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_recovery.py
-[[ $(git hash-object research/active_recovery/terrain_runtime.py) == d7d5503bd3688d2c86dcadcff1cc93c3f0e86ae3 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
-[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 316626c7916cbbfa6c1ec471f2f3c491eef16b51 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
+[[ $(git hash-object research/active_recovery/terrain_runtime.py) == e3158f5ace95fb984d088871d59f912c3f7b62c4 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
+[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == b496d7215b1cb24192d136d309e01efe90c50bf7 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
 [[ $(git hash-object "$launcher") == $(git rev-parse HEAD:research/active_recovery/iarl_v1_humanup_m1_admission.sh) ]] || fail LAUNCHER_BLOB_MISMATCH
 git rev-parse HEAD > "$work/source_head.txt"
 [[ -f "$r2" && ! -L "$r2" ]] || fail "R2 archive missing: $r2"
@@ -286,7 +286,7 @@ if [[ $rc == 0 ]]; then
     emitted_status=$(grep -E '^IARL_HUMANUP_M1_STATUS=' "$work/runtime.log" | tail -n 1 | cut -d'=' -f2-)
     complete_status=$("$python" -c 'import json,sys; c=json.load(open(sys.argv[1])); assert c["optimizer_updates"]==0 and not c["training_authorized"]; print(c["status"])' "$slot/complete.json") || fail COMPLETE_STATUS_PARSE_FAILED
     [[ "$emitted_status" == "$complete_status" ]] || fail COMPLETE_STATUS_MISMATCH
-    [[ "$complete_status" == GO_REVIEW_HF5_SOURCE_TARGET_PPO || "$complete_status" == HOLD_HF5_SOURCE_TARGET_TECHNICAL ]] || fail MAPPING_CHECK_STATUS_INVALID
+    [[ "$complete_status" == GO_REVIEW_HF5_JOINT_LIMIT_PPO || "$complete_status" == HOLD_HF5_JOINT_LIMIT_TECHNICAL || "$complete_status" == HOLD_HF5_JOINT_LIMIT_REVIEW ]] || fail MAPPING_CHECK_STATUS_INVALID
  else
    grep -q '^IARL_HUMANUP_M1_NATIVE_IMPORT_OK ' "$work/runtime.log" || fail GPU_IMPORT_RECEIPT_MISSING
    grep -Eq '^IARL_HUMANUP_M1_MODEL_RECEIPT_OK [0-9a-f]{64}$' "$work/runtime.log" || fail MODEL_RECEIPT_PREFLIGHT_MISSING

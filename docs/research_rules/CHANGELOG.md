@@ -2051,3 +2051,7 @@ Status: HELD source + targeted offline tests ready for independent ChatGPT revie
 ## 2026-12-21 — HF5 U32 source-target treatment
 
 HF5 U33 source-target patch: scoped runtime opt-in, frozen candidate admission and exact U32 source-changing boundary, existing launcher pins/mode and host regression. No native or optimizer runs in this change. Preserve original action helper and all physical torque/position constraints; this removes the additional reference saturation only.
+
+## 2026-12-21 — HF5 U32 joint continuation
+
+HF5 scoped U33 joint continuation: reuse existing measure/scan/endpoint reward and shadow-joint telemetry across all 23 motors; add simulation-only emergency envelope, all-lane frozen evaluation evidence and new admission receipt, unchanged historical source/model. Existing source-target U32 parent and launcher retained, fresh source pins. Six targeted host/mock tests passed (all-23 upper/lower excursions, restored endpoint, retained true gross/technical gates, reward parity and population review, previous source target and HF5 full20/gross regression); no native/optimizer. No governance version change.

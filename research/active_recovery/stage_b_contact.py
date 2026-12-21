@@ -13166,7 +13166,8 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
             extra_ev['reviewed_source_target_transition']=True
         elif u>=32:
             need(plan.get('policy_contract',{}).get('q_target_clamp_retained') is False
-                 and plan.get('source_target_treatment',{}).get('enabled') is True,
+                 and plan.get('source_target_treatment',{}).get('enabled') is True
+                 and plan.get('joint_continuation_treatment',{}).get('enabled') is True,
                  'M1_HF5_SOURCE_TARGET_PARENT_TREATMENT')
     with np.load(io.BytesIO(get(lrn_name)),allow_pickle=False) as a:
         need(len(a.files)==104 and len(set(a.files))==104,'M1_HF5_EXTEND_LRN_KEYS')
@@ -13264,6 +13265,70 @@ def humanup_m1_validate_learner_update(jax,params_before,opt_before,rma_before,p
     return (len(reasons)==0),reasons
 
 
+def humanup_m1_hf5_joint_eval_review(eval_report,raw_traces,model_receipt,joint_abort_vec):
+    """All 68 lanes, actual active controls only; validate endpoint reward and old-gate exposure.
+    This is technical/opportunity evidence, not a get-up requirement or hardware safety proof.
+    """
+    limits=np.asarray(model_receipt['limits'],np.float32)
+    soft_lim=np.asarray(model_receipt['source_reward_limits'],np.float32)
+    mid=.5*(soft_lim[:,0]+soft_lim[:,1]);half=.475*(soft_lim[:,1]-soft_lim[:,0])
+    old=np.asarray(joint_abort_vec,np.float32)
+    names=list(model_receipt['joints'])
+    need(limits.shape==soft_lim.shape==(23,2) and old.shape==(23,) and len(names)==23,
+         'M1_HF5_JOINT_REVIEW_ABI')
+    by_actor={};total_full=0;max_raw_err=0.;max_wgt_err=0.;pop_collapse=False;parity=True
+    for actor in ('privileged','history'):
+        z=raw_traces[actor];active=np.asarray(z['active'],bool)
+        valid=np.asarray(z['valid'],bool);q=np.asarray(z['qpos'],np.float32)[...,7:]
+        old_hit=np.asarray(z['joint_old_gate_hit'],bool);peak=np.asarray(z['joint_peak_exc'],np.float32)
+        full=active&valid&(np.asarray(z['substeps'])==20)&np.asarray(z['joint_ord_delivered'],bool)
+        emg=np.asarray(z['joint_emergency_penalty'],bool)
+        actual_raw=np.asarray(z['joint_raw_penalty'],np.float32)
+        actual_wgt=np.asarray(z['joint_weighted_penalty'],np.float32)
+        reg=np.asarray(z['joint_reg_scale'],np.float32)
+        need(q.shape==old_hit.shape==peak.shape==active.shape+(23,), 'M1_HF5_JOINT_TRACE_SHAPE')
+        exc=np.maximum(np.maximum(limits[:,0]-q,q-limits[:,1]),0.)
+        raw=np.sum(np.maximum(np.abs(q-mid)-half,0.),axis=-1)
+        wgt=raw*np.float32(.02*tr.HUMANUP_M1_WEIGHTS['dof_pos_limits'])*reg
+        raw_err=float(np.max(np.abs(actual_raw[full]-raw[full]),initial=0.))
+        wgt_err=float(np.max(np.abs(actual_wgt[full]-wgt[full]),initial=0.))
+        max_raw_err=max(max_raw_err,raw_err);max_wgt_err=max(max_wgt_err,wgt_err)
+        parity &= bool(np.isfinite(peak[active]).all() and np.isfinite(raw_err) and np.isfinite(wgt_err)
+                       and raw_err<=2e-5 and wgt_err<=2e-6
+                       and not np.any(full&emg)
+                       and np.array_equal(old_hit[active],(peak>old)[active]))
+        had=np.any(old_hit,axis=-1);old_full=full&had
+        total_full+=int(old_full.sum())
+        strata={}
+        for stratum in ('fallen','standing'):
+            episodes=[e for e in eval_report[actor]['episodes'] if e['stratum']==stratum and not e['deterministic']]
+            lanes=[int(e['lane']) for e in episodes]
+            n=len(lanes);need(n==16,'M1_HF5_JOINT_REVIEW_STOCHASTIC_COUNT')
+            early=sum(bool(e['gross_joint_abort']) and e['survival_controls']<32 for e in episodes)
+            survive=sum(e['survival_controls']>=32 for e in episodes)
+            collapsed=(early/n>.5 and survive/n<.1)
+            pop_collapse |= collapsed
+            a=active[:,lanes];f=full[:,lanes];h=old_hit[:,lanes];ex=exc[:,lanes];pk=peak[:,lanes]
+            strata[stratum]=dict(episodes=n,early_joint_emergency_count=early,survive_32_count=survive,
+                mean_survival=float(np.mean([e['survival_controls'] for e in episodes])),
+                population_collapse=collapsed,controls=int(a.sum()),full20_reward_controls=int(f.sum()),
+                old_gate_full20_reward_controls=int((f&np.any(h,axis=-1)).sum()),
+                old_gate_full20_negative_position_penalty_controls=int((f&np.any(h,axis=-1)&(actual_wgt[:,lanes]<0.)).sum()),
+                per_joint={name:dict(
+                    old_gate_controls=int((a&h[...,i]).sum()),
+                    old_gate_full20_reward_controls=int((f&h[...,i]).sum()),
+                    old_gate_recovered_at_boundary_controls=int((f&h[...,i]&(ex[...,i]<=old[i])).sum()),
+                    peak_excess_rad=float(np.max(pk[...,i][a],initial=0.)),
+                    endpoint_excess_rad=float(np.max(ex[...,i][a],initial=0.)))
+                    for i,name in enumerate(names)})
+        by_actor[actor]=dict(strata=strata,all_full20_controls=int(full.sum()),
+                             old_gate_full20_reward_controls=int(old_full.sum()))
+    return dict(ok=bool(parity and total_full>0 and not pop_collapse),reward_parity_ok=bool(parity),
+                all_actors_old_gate_full20_reward_controls=total_full,max_raw_position_penalty_error=max_raw_err,
+                max_weighted_position_penalty_error=max_wgt_err,population_collapse=bool(pop_collapse),
+                actor_strata=by_actor)
+
+
 def humanup_m1_hf5_pack_eval_traces(eval_report,raw_traces,*,bank,digest,model_sha,param_sha):
     """Reuse humanup_m1_p3_pack_eval_traces and append HF5 opt-in active-prefix trace keys +
     exact canonical initial bank poses for full-state get-up replay (ZERO extra native calls).
@@ -13272,7 +13337,9 @@ def humanup_m1_hf5_pack_eval_traces(eval_report,raw_traces,*,bank,digest,model_s
         eval_report,raw_traces,arm='hf5_direct_gaussian',digest=digest,param_sha=param_sha)
     extra_keys=('a_clipped','done','reward','substeps','shadow_self_3mm','shadow_self_6mm',
         'self_depth_max','self_rsum_ratio_max','ground_gap','joint_excess',
-        'gross_ground','gross_joint','gross_root','source_fault')
+        'gross_ground','gross_joint','gross_root','source_fault',
+        'joint_old_gate_hit','joint_peak_exc','joint_ord_delivered','joint_emergency_penalty',
+        'joint_raw_penalty','joint_weighted_penalty','joint_reg_scale')
     for rec in index:
         actor=rec['actor'];lane=int(rec['lane']);pfx=rec['key_prefix']
         surv=max(1,int(rec['survival_controls']))
@@ -13591,6 +13658,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         max_u,sched_cps=humanup_m1_hf5_extension_schedule(
             start_u,allow_reviewed_hold=(u4_ref_ev.get('resume_kind') in ('REVIEWED_HOLD_COMMITTED_PREFIX','REVIEWED_HOLD_SCHEDULED_CP_PREFIX','REVIEWED_HOLD_ROLLING_PREFIX')))
     source_target_enabled=bool(is_extend and start_u>=32)
+    joint_continuation_enabled=source_target_enabled
     mapping_transition=bool(source_target_enabled and start_u==32)
     need(not mapping_transition or u4_ref_ev.get('reviewed_source_target_transition') is True,
          'M1_HF5_SOURCE_TARGET_REVIEWED_PARENT_REQUIRED')
@@ -13624,6 +13692,18 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             frozen_check_episodes=68,frozen_check_optimizer_updates=0,
             checkpoint_transition='same_learner_and_collector_new_transition_dynamics_not_bit_exact'))
             if source_target_enabled else {}),
+        **(dict(joint_continuation_treatment=dict(enabled=True,start_unroll=33,
+            prior_mapping_check_plan='b38d2e7ded527f4aaddda42200f5397bc32a172fa22e5da27b833979a698e7d0',
+            semantics='all_23_old_gross_joint_thresholds_shadow_only_full20_source_reward',
+            old_joint_threshold='min(0.020,0.015*joint_span)',
+            emergency_joint_threshold='min(0.10,5*old_joint_threshold)',
+            emergency_rad=float(rt.HUMANUP_M1_HF5_JOINT_EMERGENCY_RAD),
+            emergency_multiplier=float(rt.HUMANUP_M1_HF5_JOINT_EMERGENCY_MULT),
+            emergency_is_target_engineering_not_source=True,solver_parameters_unchanged=True,
+            joint_ranges_caps_action_mapping_reward_unchanged=True,
+            non_joint_gates_unchanged=True,full20_penalty_parity_required=True,
+            candidate_only_frozen_eval=True,requires_frozen_mapping_check=mapping_transition))
+            if joint_continuation_enabled else {}),
         prior_m1_r5=r5_ev,prior_s1_hf5_p1_ref=p1_ref_ev,
         prior_s1_hf5_p2_ref=p2_ref_ev,prior_s1_hf5_final_ref=final_ref_ev,
         **(dict(parent_resume_ref=u4_ref_ev) if is_extend else (dict(parent_u4_resume_ref=u4_ref_ev) if is_resume else {})),
@@ -13891,7 +13971,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         need(not mapping_check_slot.is_symlink() and all(p.is_file() and not p.is_symlink()
              for p in (check_receipt,check_report,check_traces)),'M1_HF5_SOURCE_TARGET_CHECK_REQUIRED')
         checked=json.loads(check_receipt.read_bytes())
-        need(checked.get('status')=='GO_REVIEW_HF5_SOURCE_TARGET_PPO'
+        need(checked.get('status')=='GO_REVIEW_HF5_JOINT_LIMIT_PPO'
+             and checked.get('joint_review',{}).get('ok') is True
              and checked.get('plan_sha256')==digest and checked.get('source')==head
              and checked.get('param_sha256')==parent_param and checked.get('optimizer_updates')==0
              and checked.get('normalizer_unchanged') is True
@@ -14147,7 +14228,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             hf5_self_gross_m=rt.HUMANUP_M1_S1_HF5_SELF_GROSS_M,
             hf5_self_shadow_only=True,
             hf5_floor_residual_allowance=is_extend,
-            hf5_source_target=source_target_enabled)
+            hf5_source_target=source_target_enabled,hf5_joint_continuation=joint_continuation_enabled)
         task_prod=episode(vmap(env_prod),episode_length=rt.HUMANUP_M1_TIMEOUT,action_repeat=1)
         with warnings.catch_warnings(record=True) as cw:
             warnings.simplefilter('always')
@@ -14174,7 +14255,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         if is_mapping_check:
             # Frozen candidate-only evaluation: no 8192-lane collector, Adam initialization,
             # moment update, reset of the saved collector, or optimizer. Same bank/seeds as U32.
-            phase='SOURCE_TARGET_FROZEN_CHECK'
+            phase='JOINT_CONTINUATION_FROZEN_CHECK'
             params=humanup_m1_unflatten_pytree('params',params,u4_lrn_arr,xp=jp)
             nm=jp.asarray(u4_lrn_arr['norm_mean'],jp.float32)
             nv=jp.asarray(u4_lrn_arr['norm_var'],jp.float32)
@@ -14185,7 +14266,10 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 jax,jp,task_prod,f_tpl_prod,s_tpl_prod,None,params,nm,nv,gates_run,
                 capture_traces=True,direct_gaussian=True,stage1_hf5=True,hf5_self_shadow_only=True,
                 known_pairs=known_pairs_run,expected_ms_im=known_pairs_run['expected_ms_im'],
-                cone=int(m_run.opt.cone),geom_names=geom_names_list,allow_prior_floor_engineering=True)
+                cone=int(m_run.opt.cone),geom_names=geom_names_list,allow_prior_floor_engineering=True,
+                hf5_joint_continuation=joint_continuation_enabled)
+            joint_review=humanup_m1_hf5_joint_eval_review(eval_report,raw_eval_traces,act_b_run,joint_abort_vec)
+            eval_report['joint_review']=joint_review
             eval_arrays,eval_trace_index=humanup_m1_hf5_pack_eval_traces(
                 eval_report,raw_eval_traces,bank=active_bank,digest=digest,
                 model_sha=model_run_sha,param_sha=p_before)
@@ -14211,10 +14295,16 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             tech_ok=all(not eval_report[a]['decision_gates']['any_technical_fault']
                         and eval_report[a]['decision_gates']['exact_revalidation']['ok']
                         for a in ('privileged','history'))
-            status=('GO_REVIEW_HF5_SOURCE_TARGET_PPO' if tech_ok else 'HOLD_HF5_SOURCE_TARGET_TECHNICAL')
+            if not (tech_ok and joint_review['reward_parity_ok']):
+                status='HOLD_HF5_JOINT_LIMIT_TECHNICAL'
+            elif not joint_review['ok']:
+                status='HOLD_HF5_JOINT_LIMIT_REVIEW'
+            else:
+                status='GO_REVIEW_HF5_JOINT_LIMIT_PPO'
             rt.record(slot/'complete.json',dict(
                 status=status,phase=phase,plan_sha256=digest,source=head,param_sha256=p_before,
                 optimizer_updates=0,normalizer_unchanged=True,training_authorized=False,
+                joint_review=joint_review,
                 max_source_target_trace_error_rad=max_target_err,
                 selected_trace_controls_outside_old_target_bounds=outside_bound_ctrls,
                 scientific_recovery=False,derived_model_sha256=model_run_sha,
@@ -14660,12 +14750,15 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                     known_pairs=known_pairs_run,
                     expected_ms_im=(known_pairs_run['expected_ms_im'] if known_pairs_run is not None else 0.001),
                     cone=int(getattr(m_run.opt,'cone',0)),geom_names=geom_names_list,
-                    allow_prior_floor_engineering=True)
+                    allow_prior_floor_engineering=True,hf5_joint_continuation=joint_continuation_enabled)
             t_ev=float(time.monotonic()-t_ev0)
             record_warnings('final_eval',cw)
             eval_arrays,eval_trace_index=humanup_m1_hf5_pack_eval_traces(
                 eval_report,raw_eval_traces,bank=active_bank,digest=digest,
                 model_sha=model_run_sha,param_sha=param_digest(params))
+            if joint_continuation_enabled:
+                eval_report['joint_review']=humanup_m1_hf5_joint_eval_review(
+                    eval_report,raw_eval_traces,act_b_run,joint_abort_vec)
             del raw_eval_traces
             eval_traces_receipt=humanup_m1_save_checkpoint(slot,'eval_trajectories.npz',eval_arrays,compressed=True)
             del eval_arrays
