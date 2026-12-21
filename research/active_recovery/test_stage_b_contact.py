@@ -7452,8 +7452,9 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
                 b.humanup_m1_stage1_hf5_ppo(['r3','r2','.','r5','p1','p2','fin',b.HUMANUP_M1_S1_HF5_FINAL_REF_DIGEST],mode='run')
 
-            # Extension dry plans preserve the global iteration schedule, including U10 reviewed HOLD & U21..U121.
-            sched_cases=[(10,16,[12,16],'REVIEWED_HOLD_COMMITTED_PREFIX')]+[
+            # Extension dry plans preserve the global iteration schedule, including U10/U24 reviewed HOLD & U21..U121.
+            sched_cases=[(10,16,[12,16],'REVIEWED_HOLD_COMMITTED_PREFIX'),
+                         (24,32,[28,32],'REVIEWED_HOLD_SCHEDULED_CP_PREFIX')]+[
                 (s,e,[(s+e)//2,e],'COMPLETE_SCHEDULE_ENDPOINT')
                 for s,e in zip((8,16,32,48,64,80,96,112),(16,32,48,64,80,96,112,128))]
             for start,end,exp_cps,rkind in sched_cases:
@@ -7508,11 +7509,22 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                             b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_S1_HF5_EXTEND_U10_PLAN],mode='extend-run')
                         with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
                             b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_DIGEST],mode='extend-run')
+                        with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
+                            b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_S1_HF5_EXTEND_U24_PLAN],mode='extend-run')
                     self.assertTrue(ep['exact_revalidation']['enabled'])
                     self.assertEqual(ep['exact_revalidation']['mode'],'PROVISIONAL_DEVICE_HOST_EXACT_DYADIC_FP32')
                     self.assertEqual(ep['exact_revalidation']['global_slot_cap'],64)
                     self.assertEqual(ep['prior_consumed_u11_b_hold']['sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_SHA)
                     self.assertEqual(ep['prior_consumed_u11_b_hold']['plan_sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_DIGEST)
+                    ac=ep['allocator_contract']
+                    self.assertEqual((ac['preallocate'],ac['mem_fraction'],ac['allocator'],ac['startup_reserve_mib']),
+                                     (True,0.85,'default',256))
+                    self.assertEqual(ep['rolling_checkpoint_contract']['max_non_scheduled_retained'],1)
+                    self.assertEqual(ep['prior_consumed_u26_oom_hold']['sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_U24_SHA)
+                    self.assertEqual(ep['prior_consumed_u26_oom_hold']['plan_sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_U24_PLAN)
+                    self.assertEqual(ep['prior_consumed_u26_oom_hold']['last_durable_checkpoint'],'U24')
+                    self.assertEqual(ep['prior_consumed_u26_oom_hold']['lost_non_durable_unroll'],25)
+                    self.assertEqual(ep['prior_consumed_u26_oom_hold']['incomplete_unroll'],26)
 
     def test_hf5_ppo_extend_schedule_and_normalizer_float32(self):
         exp_table={
@@ -7531,17 +7543,19 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
             rma_c=end+b.humanup_m1_hf5_history_calls(0,end);norm_u=1+32*end
             norm_c=b.humanup_m1_hf5_norm_count(8192,32*end)
             self.assertEqual((tr_n,ppo_u,hist_u,rma_c,norm_u,norm_c),exp_table[end],f'endpoint U{end}')
-        # Reviewed U10 HOLD schedule: fail-closed by default, explicitly allowed ONLY with allow_reviewed_hold=True -> (16, (12, 16))
-        with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP'):
-            b.humanup_m1_hf5_extension_schedule(10)
-        self.assertEqual(b.humanup_m1_hf5_extension_schedule(10,allow_reviewed_hold=True),(16,(12,16)))
-        for bad in (0,4,9,11,12,127,128,144):
+        # Reviewed U10/U24 HOLD schedules: fail-closed by default, explicitly allowed ONLY with allow_reviewed_hold=True
+        for hu,exp_sc in ((10,(16,(12,16))),(24,(32,(28,32)))):
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP'):
+                b.humanup_m1_hf5_extension_schedule(hu)
+            self.assertEqual(b.humanup_m1_hf5_extension_schedule(hu,allow_reviewed_hold=True),exp_sc)
+        for bad in (0,4,9,11,12,23,25,127,128,144):
             with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP'):
                 b.humanup_m1_hf5_extension_schedule(bad,allow_reviewed_hold=True)
         self.assertEqual(b.humanup_m1_hf5_history_calls(0,128),7)
         self.assertEqual(b.humanup_m1_hf5_history_calls(8,16),0)
         self.assertEqual(b.humanup_m1_hf5_history_calls(10,16),0)
         self.assertEqual(b.humanup_m1_hf5_history_calls(16,32),1)
+        self.assertEqual(b.humanup_m1_hf5_history_calls(24,32),0)
         self.assertEqual([u+1 for u in range(128) if u%20==0],[1,21,41,61,81,101,121])
         count=np.float32(1)
         for controls in range(4097):
@@ -8551,7 +8565,9 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                     mock.patch.object(b.rt,'git',side_effect=_fake_git),
                     mock.patch.object(b.subprocess,'check_output',return_value=(b.HUMANUP_COMMIT+'\n').encode()),
                     mock.patch.object(b.subprocess,'run',return_value=SimpleNamespace(returncode=0)),
-                    mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_LAUNCHER_SHA256':'b'*64})]
+                    mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_LAUNCHER_SHA256':'b'*64,
+                    'XLA_PYTHON_CLIENT_PREALLOCATE':'true','XLA_PYTHON_CLIENT_MEM_FRACTION':'0.85',
+                    'XLA_PYTHON_CLIENT_ALLOCATOR':'default'})]
                 with contextlib.ExitStack() as stk:
                     for p_ctx in patches:stk.enter_context(p_ctx)
                     buf1=io.StringIO()
@@ -9307,7 +9323,9 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                     mock.patch.object(b.rt,'git',side_effect=_fake_git),
                     mock.patch.object(b.subprocess,'check_output',return_value=(b.HUMANUP_COMMIT+'\n').encode()),
                     mock.patch.object(b.subprocess,'run',return_value=SimpleNamespace(returncode=0)),
-                    mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_LAUNCHER_SHA256':'b'*64})]
+                    mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_LAUNCHER_SHA256':'b'*64,
+                    'XLA_PYTHON_CLIENT_PREALLOCATE':'true','XLA_PYTHON_CLIENT_MEM_FRACTION':'0.85',
+                    'XLA_PYTHON_CLIENT_ALLOCATOR':'default'})]
                 with contextlib.ExitStack() as stk:
                     for p_ctx in patches:stk.enter_context(p_ctx)
                     buf1=io.StringIO()
@@ -9777,7 +9795,9 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                 mock.patch.object(b.rt,'git',side_effect=_fake_git),
                 mock.patch.object(b.subprocess,'check_output',return_value=(b.HUMANUP_COMMIT+'\n').encode()),
                 mock.patch.object(b.subprocess,'run',return_value=SimpleNamespace(returncode=0)),
-                mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_LAUNCHER_SHA256':'b'*64})]
+                mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_LAUNCHER_SHA256':'b'*64,
+                    'XLA_PYTHON_CLIENT_PREALLOCATE':'true','XLA_PYTHON_CLIENT_MEM_FRACTION':'0.85',
+                    'XLA_PYTHON_CLIENT_ALLOCATOR':'default'})]
             with contextlib.ExitStack() as stk:
                 for p_ctx in patches:stk.enter_context(p_ctx)
                 buf1=io.StringIO()
@@ -9816,6 +9836,16 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                 self.assertIn('hold_committed_learner.npz',files)
                 self.assertNotIn('hold_committed_collector.npz',files)
                 self.assertNotIn('hold_committed_pair_receipt.json',files)
+                # Fix B rolling pair check: U20 durable rolling pair retained, U17..U19 cleaned up, U21 partial commit did NOT overwrite!
+                self.assertEqual(comp['last_durable_unroll'],20)
+                self.assertTrue(comp['last_durable_pair']['rolling_generation'])
+                self.assertIn('rolling_latest_receipt.json',files)
+                rptr=json.loads((slot_p/'rolling_latest_receipt.json').read_text(encoding='utf-8'))
+                self.assertEqual(rptr['unroll'],20)
+                self.assertIn(rptr['file'],files)
+                self.assertIn(rptr['collector_file'],files)
+                self.assertFalse(any(fn.startswith('cp_rolling_u17_') for fn in files))
+                self.assertFalse(any(fn.startswith('cp_rolling_u21_') for fn in files))
                 with np.load(slot_p/'hold_committed_learner.npz',allow_pickle=False) as h_lrn:
                     self.assertEqual(int(h_lrn['unroll']),21)
                     self.assertEqual(int(h_lrn['norm_updates']),1+r_l*21)
@@ -10306,6 +10336,172 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
             hf5_self_shadow_only=True,known_pairs=kp_syn,expected_ms_im=0.001)
         self.assertTrue(ev_bad['privileged']['decision_gates']['any_technical_fault'])
         self.assertFalse(ev_bad['privileged']['decision_gates']['exact_revalidation']['ok'])
+
+    def test_hf5_u24_oom_resume_allocator_contract_and_rolling_pair_atomicity(self):
+        import io,json,tarfile
+        from types import SimpleNamespace
+        from unittest import mock
+        # (1) Fix A: Allocator env check, startup headroom math, device memory stats, and launcher contract
+        ok_env=dict(XLA_PYTHON_CLIENT_PREALLOCATE='true',XLA_PYTHON_CLIENT_MEM_FRACTION='0.85',
+                    XLA_PYTHON_CLIENT_ALLOCATOR='default')
+        ok_f,ok_errs=b.humanup_m1_hf5_allocator_env_check(ok_env)
+        self.assertTrue(ok_f);self.assertEqual(ok_errs,[])
+        for bad_e in (
+            dict(ok_env,XLA_PYTHON_CLIENT_PREALLOCATE='false'),
+            dict(ok_env,XLA_PYTHON_CLIENT_MEM_FRACTION='0.90'),
+            dict(ok_env,XLA_PYTHON_CLIENT_ALLOCATOR='platform'),
+            dict(ok_env,JAX_CUDA_CLIENT_MEM_FRACTION='0.85'),
+            dict(ok_env,TF_FORCE_GPU_ALLOW_GROWTH='true'),
+            dict(ok_env,XLA_FLAGS='--xla_gpu_memory_limit_mb=8000'),
+        ):
+            bf,be=b.humanup_m1_hf5_allocator_env_check(bad_e)
+            self.assertFalse(bf,f'expected fail for {bad_e}');self.assertTrue(len(be)>0)
+        # RTX 3060 12288 MiB: 652 + ceil(12288*0.85)=10445 + 256 = 11353 <= 11673 (95%) -> OK!
+        h_ok,h_proj,h_pool=b.humanup_m1_hf5_prealloc_headroom_ok(652,12288)
+        self.assertTrue(h_ok);self.assertEqual((h_pool,h_proj),(10445,11353))
+        # High external occupancy (1100 MiB) -> 1100+10445+256=11801 > 11673 -> FAIL!
+        self.assertFalse(b.humanup_m1_hf5_prealloc_headroom_ok(1100,12288)[0])
+        self.assertFalse(b.humanup_m1_hf5_prealloc_headroom_ok(0,0)[0])
+        # Device memory stats helper (available & unavailable fallback)
+        fake_dev=SimpleNamespace(platform='gpu',memory_stats=lambda:dict(
+            bytes_in_use=1024**3,peak_bytes_in_use=2*1024**3,bytes_limit=10*1024**3,largest_free_block_bytes=512*1024**2))
+        ms_ok=b.humanup_m1_hf5_device_memory_stats(SimpleNamespace(devices=lambda:[fake_dev]))
+        self.assertTrue(ms_ok['available']);self.assertEqual(ms_ok['bytes_in_use'],1024**3)
+        self.assertEqual(ms_ok['peak_bytes_in_use'],2*1024**3)
+        ms_na=b.humanup_m1_hf5_device_memory_stats(SimpleNamespace(devices=lambda:[SimpleNamespace(platform='cpu')]))
+        self.assertFalse(ms_na['available'])
+        # Launcher tokens: extend preallocate=0.85 + headroom guard + legacy preallocate=false preserved!
+        sh=Path(__file__).resolve().with_name('iarl_v1_humanup_m1_admission.sh').read_text(encoding='utf-8')
+        for tok in ('XLA_PYTHON_CLIENT_PREALLOCATE=true','XLA_PYTHON_CLIENT_MEM_FRACTION=0.85',
+                    'XLA_PYTHON_CLIENT_ALLOCATOR=default','EXTEND_GPU_PREALLOC_HEADROOM_STOP',
+                    'EXTEND_CONFLICTING_XLA_FLAGS','XLA_PYTHON_CLIENT_PREALLOCATE=false'):
+            self.assertIn(tok,sh)
+
+        # (2) Fix B: Rolling pair atomic publish, old-pair cleanup, fault-injection preservation, & scheduled CP cleanup
+        with tempfile.TemporaryDirectory() as tmp:
+            sp=Path(tmp)
+            def _win_write(path,data):
+                fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_BINARY',0),0o600)
+                try:os.write(fd,data)
+                finally:os.close(fd)
+            def _mk_fns(u,fail_col=False):
+                lrn={'unroll':np.int32(u),'control_counter':np.int32(u*32),'ppo_updates':np.int32(u*20)}
+                col={'control_counter':np.int32(u*32),'m1_tick':np.zeros(4,np.int32)}
+                def _sl(nm):return b.save_npz(sp,nm,lrn)
+                def _sc(nm):
+                    if fail_col:raise OSError('simulated_disk_full')
+                    return b.save_npz(sp,nm,col)
+                return _sl,_sc,dict(param_sha256=f'{u:064x}',plan_sha256='p'*64)
+            with mock.patch.object(b.rt,'write',side_effect=_win_write):
+                sl25,sc25,m25=_mk_fns(25)
+                r25,_=b.humanup_m1_hf5_publish_rolling_pair(sp,u1=25,ctrl=800,trans=6553600,
+                    save_learner_fn=sl25,save_collector_fn=sc25,meta_dict=m25)
+                self.assertEqual(r25['unroll'],25)
+                self.assertTrue((sp/r25['file']).is_file())
+                self.assertTrue((sp/r25['collector_file']).is_file())
+                self.assertTrue((sp/r25['receipt_file']).is_file())
+                self.assertEqual(json.loads((sp/'rolling_latest_receipt.json').read_text(encoding='utf-8'))['unroll'],25)
+                # Publish U26 rolling -> U25 files removed cleanly, pointer atomically updated to U26!
+                sl26,sc26,m26=_mk_fns(26)
+                r26,_=b.humanup_m1_hf5_publish_rolling_pair(sp,u1=26,ctrl=832,trans=6815744,
+                    save_learner_fn=sl26,save_collector_fn=sc26,meta_dict=m26,prev_rolling=r25)
+                self.assertFalse((sp/r25['file']).exists())
+                self.assertFalse((sp/r25['collector_file']).exists())
+                self.assertFalse((sp/r25['receipt_file']).exists())
+                self.assertTrue((sp/r26['file']).is_file())
+                self.assertEqual(json.loads((sp/'rolling_latest_receipt.json').read_text(encoding='utf-8'))['unroll'],26)
+                # Fault injection during U27 collector write -> U26 pair & pointer MUST remain 100% intact!
+                sl27,sc27,m27=_mk_fns(27,fail_col=True)
+                with self.assertRaises(OSError):
+                    b.humanup_m1_hf5_publish_rolling_pair(sp,u1=27,ctrl=864,trans=7077888,
+                        save_learner_fn=sl27,save_collector_fn=sc27,meta_dict=m27,prev_rolling=r26)
+                self.assertTrue((sp/r26['file']).is_file())
+                self.assertTrue((sp/r26['collector_file']).is_file())
+                self.assertTrue((sp/r26['receipt_file']).is_file())
+                self.assertEqual(json.loads((sp/'rolling_latest_receipt.json').read_text(encoding='utf-8'))['unroll'],26)
+                # No leftover partial U27 learner/tmp files
+                self.assertFalse(any(p.name.startswith('cp_rolling_u27_') or p.name.endswith('.tmp') for p in sp.iterdir()))
+                # Scheduled CP U28 cleanup removes U26 rolling pair cleanly!
+                sched28=dict(checkpoint='U28',file='cp_u28_0896_7340032.npz',unroll=28)
+                r_none,last_d=b.humanup_m1_hf5_publish_rolling_pair(sp,u1=28,ctrl=896,trans=7340032,
+                    save_learner_fn=None,save_collector_fn=None,meta_dict={},prev_rolling=r26,
+                    is_scheduled_cp=True,sched_rec=sched28)
+                self.assertIsNone(r_none);self.assertEqual(last_d,sched28)
+                self.assertFalse((sp/r26['file']).exists())
+                self.assertFalse((sp/r26['collector_file']).exists())
+                self.assertFalse((sp/r26['receipt_file']).exists())
+
+        # (3) Fix C: Real pDHAkcvk U24 scheduled-CP HOLD authentication & negative guards
+        cands=[os.environ.get('IARL_HUMANUP_M1_HF5_EXTEND_U24_ARCHIVE',''),
+               os.environ.get('IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE',''),
+               str(b.rt.ROOT/'upload/iarl_humanup_m1_s1_hf5_ppo_resume_pDHAkcvk.tar.gz'),
+               str(Path.home()/'Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_pDHAkcvk.tar.gz')]
+        u24_arc=next((Path(p) for p in cands if p and Path(p).is_file() and 'pDHAkcvk' in Path(p).name),None)
+        if u24_arc is None:
+            self.skipTest('Exact U24 OOM HOLD archive (pDHAkcvk) unavailable')
+        args=(u24_arc,b.HUMANUP_M1_S1_HF5_EXTEND_U24_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        ev,lrn,col,hist=b.humanup_m1_hf5_extend_resume_ref(*args,load_arrays=True)
+        self.assertEqual(ev['resume_kind'],'REVIEWED_HOLD_SCHEDULED_CP_PREFIX')
+        self.assertEqual(ev['param_sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_U24_PARAM_SHA)
+        self.assertNotEqual(ev['param_sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_U24_LOST_U25_PARAM_SHA)
+        self.assertEqual(ev['learner']['sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_U24_LRN_SHA)
+        self.assertEqual(ev['collector']['sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_U24_COL_SHA)
+        self.assertIsNone(ev['eval_report_sha256'])
+        st=ev['state']
+        self.assertEqual((st['unroll'],st['control_counter'],st['committed_ppo_rows'],st['ppo_updates'],
+                          st['history_updates'],st['rma_counter'],st['normalizer_updates'],
+                          st['normalizer_count'],st['standing_lanes']),
+                         (24,768,6291456,480,40,26,769,6299649.0,1638))
+        pa=ev['parent_accounting']
+        self.assertEqual(pa,dict(
+            historical_status='HOLD_PPO_TECHNICAL',
+            parent_collected_unrolls=25,parent_completed_unrolls=24,
+            parent_committed_ppo_trained_rows=6291456,parent_discarded_u5_rows=262144,
+            parent_physical_dispatched_controls=6553600,parent_physical_actual_substeps=131007790,
+            parent_ppo_updates=480,parent_history_updates=40,parent_rma_counter=26,parent_normalizer_updates=769))
+        lp=ev['lost_u25_and_u26_provenance']
+        self.assertEqual((lp['lost_non_durable_u25_unroll'],lp['lost_u25_rows'],lp['lost_u25_actual_substeps'],
+                          lp['lost_u25_param_sha256'],lp['incomplete_u26_unroll']),
+                         (25,262144,5241578,b.HUMANUP_M1_S1_HF5_EXTEND_U24_LOST_U25_PARAM_SHA,26))
+        self.assertEqual([r['unroll'] for r in hist],[1,23,24])  # U25 excluded; U24 is durable baseline!
+        self.assertEqual((len(lrn),len(col)),(104,79))
+        self.assertEqual(col['obs_oldest_old_history'].shape,(8192,74))
+        self.assertGreater(float(np.min(lrn['params__std'])),0.54)
+        del lrn,col
+        # Wrong expected SHA rejected fail-closed!
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_ARCHIVE_HASH'):
+            b.humanup_m1_hf5_extend_resume_ref(u24_arc,'0'*64,*args[2:])
+        # Unpinned irregular start=24 complete U32 (fake parent_resume_ref SHA) -> rejected fail-closed!
+        cand_u8=[os.environ.get('IARL_HUMANUP_M1_HF5_EXTEND_U8_ARCHIVE',''),
+                 str(b.rt.ROOT/'upload/iarl_humanup_m1_s1_hf5_ppo_resume_vrJMzDsf.tar.gz'),
+                 str(Path.home()/'Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_vrJMzDsf.tar.gz')]
+        u8_p=next((Path(p) for p in cand_u8 if p and Path(p).is_file()),None)
+        if u8_p is not None:
+            with tempfile.TemporaryDirectory() as tmp2:
+                m8={};d8=[]
+                with tarfile.open(u8_p,'r:gz') as tf:
+                    for m in tf:
+                        if m.isdir():d8.append(m.name)
+                        else:m8[m.name]=tf.extractfile(m).read()
+                pk8=[k for k in m8 if k.endswith('/plan.json')][0]
+                old_s8=pk8.split('/')[0];m_bad=dict(m8);p_obj=json.loads(m_bad[pk8])
+                p_obj['schema']=b.HUMANUP_M1_S1_HF5_EXTEND_SCHEMA;p_obj['extension_cap_unroll']=128
+                p_obj['budget'].update(start_unroll=24,max_unrolls=32,run_max_unrolls=8,max_transitions=32*8192*32,
+                                       max_ppo_updates=640,max_history_updates=40,max_rma_counter=34,
+                                       expected_normalizer_update_steps=1025)
+                p_obj['parent_resume_ref']=dict(archive=dict(sha256='e'*64),resume_kind='REVIEWED_HOLD_SCHEDULED_CP_PREFIX',state=dict(unroll=24))
+                p_raw8=b.rt.canonical(p_obj);ndig8=b.rt.sha(p_raw8);new_s8='iarl_humanup_m1_s1_hf5_ppo_resume_'+ndig8
+                m_bad[pk8]=p_raw8
+                m_bad3={((new_s8+'/'+k.split('/',1)[1]) if k.startswith(old_s8+'/') else k):v for k,v in m_bad.items()}
+                p_u32_bad=Path(tmp2)/'u32_bad_origin.tar.gz'
+                with tarfile.open(p_u32_bad,'w:gz') as tf:
+                    for dn in d8:
+                        ti=tarfile.TarInfo(new_s8 if dn==old_s8 else dn);ti.type=tarfile.DIRTYPE;tf.addfile(ti)
+                    for nm_k,dat in m_bad3.items():
+                        ti=tarfile.TarInfo(nm_k);ti.size=len(dat);tf.addfile(ti,io.BytesIO(dat))
+                with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP'):
+                    b.humanup_m1_hf5_extend_resume_ref(p_u32_bad,b.rt.sha(p_u32_bad.read_bytes()),*args[2:])
 
 
 if __name__=='__main__':unittest.main()
