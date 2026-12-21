@@ -11108,6 +11108,44 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                             b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
 
 
+    def test_hf5_u49_u128_low_head_treatment_and_schedule(self):
+        for start in (0,8,16,32,46,128,129):
+            self.assertEqual(b.humanup_m1_hf5_low_head_treatment(start,is_extend=True),{})
+        self.assertEqual(b.humanup_m1_hf5_low_head_treatment(48,is_extend=False),{})
+        expected=b.humanup_m1_hf5_low_head_treatment(47,is_extend=True)
+        self.assertEqual(expected['scope'],'U48_through_U128')
+        self.assertEqual((expected['start_unroll'],expected['end_unroll']),(48,128))
+        self.assertEqual(expected['terms'],list(b.rt.HUMANUP_M1_HF5_LOW_HEAD_PENALTY_TERMS))
+        self.assertEqual((expected['factor_low'],expected['head_low_m'],expected['head_full_m']),(.5,.25,.60))
+        for start in (48,64,80,96,112):
+            self.assertEqual(b.humanup_m1_hf5_low_head_treatment(start,is_extend=True),expected)
+            self.assertEqual(b.humanup_m1_hf5_extension_schedule(start),(start+16,(start+8,start+16)))
+        self.assertEqual(b.humanup_m1_hf5_history_calls(48,128),4)
+
+    def test_hf5_u48_full_archive_resume_pair(self):
+        from unittest import mock
+        name='iarl_humanup_m1_s1_hf5_ppo_resume_SHHInCKQ.tar.gz'
+        paths=[os.environ.get('IARL_HUMANUP_M1_HF5_U48_ARCHIVE',''),
+               str(b.rt.ROOT/'upload'/name),str(b.rt.STORAGE/name),str(Path.home()/'Downloads'/name)]
+        archive=next((Path(p) for p in paths if p and Path(p).is_file()),None)
+        if archive is None:
+            self.skipTest('Exact full U48 archive unavailable')
+        args=(archive,b.HUMANUP_M1_S1_HF5_LOW_HEAD_U48_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        ev,lrn,col,hist=b.humanup_m1_hf5_extend_resume_ref(*args,load_arrays=True)
+        self.assertTrue(ev['reviewed_low_head_u48_transition'])
+        self.assertEqual(ev['param_sha256'],b.HUMANUP_M1_S1_HF5_LOW_HEAD_U48_PARAM)
+        self.assertEqual((ev['state']['unroll'],ev['state']['committed_ppo_rows'],
+                          ev['state']['ppo_updates'],ev['state']['history_updates'],
+                          ev['state']['rma_counter'],ev['state']['normalizer_count']),
+                         (48,12582912,960,60,51,12591105.0))
+        self.assertEqual((len(lrn),len(col)),(104,79))
+        self.assertEqual([x['unroll'] for x in hist],[1,48])
+        self.assertEqual(ev['parent_accounting']['parent_physical_dispatched_controls'],12845056)
+        with mock.patch.object(b,'HUMANUP_M1_S1_HF5_LOW_HEAD_U48_SHA','0'*64):
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_LOW_HEAD_U48_PARENT_PINS'):
+                b.humanup_m1_hf5_extend_resume_ref(*args)
+
     def test_hf5_u48_low_head_reward_scope_and_sum(self):
         w={k:np.float32(-2.) for k in b.rt.HUMANUP_M1_HF5_LOW_HEAD_PENALTY_TERMS}
         w.update(termination=np.float32(-10),dof_pos_limits=np.float32(-.1),base_height_exp=np.float32(.1))

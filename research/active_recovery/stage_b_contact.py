@@ -12798,6 +12798,34 @@ HUMANUP_M1_S1_HF5_SOURCE_TARGET_PARENT_MANIFEST='eb44f4fa3a3f3753c518339bedb517f
 HUMANUP_M1_S1_HF5_SOURCE_TARGET_PARENT_PARAM='6070aeb235b3676d72c60142bcf3ea8c2ffa91256a141b716e50224e8b29c436'
 
 
+# Reviewed U48 complete parent, the only additional source-changing boundary.
+HUMANUP_M1_S1_HF5_LOW_HEAD_U48_SHA='001fa260f6fa7a390c6f57eb2fd229b1762613186e7216a008a05a9deaeabccb'
+HUMANUP_M1_S1_HF5_LOW_HEAD_U48_BYTES=41981129
+HUMANUP_M1_S1_HF5_LOW_HEAD_U48_PLAN='dd5d62ebdbfd199e28c6b47633008757067ea2979db643657a5393e271e3e937'
+HUMANUP_M1_S1_HF5_LOW_HEAD_U48_HEAD='77a92634249872b285dd7a44abf9e79530cdb2ce'
+HUMANUP_M1_S1_HF5_LOW_HEAD_U48_PARAM='1d4b87a6f99288b53821e5b6f1519e953e74713ba04faac92d12c65d44ccdf47'
+HUMANUP_M1_S1_HF5_LOW_HEAD_U48_MANIFEST='d7a309d103c04aafbc0d2565a305d18a73fd2f75097a5d2e96275da73f433da3'
+HUMANUP_M1_S1_HF5_LOW_HEAD_U48_PINS={
+    'complete.json':'9fd921faf757756f9679205fcc1ab7635612cf13ae47441f086e343c05e420d8',
+    'training_metrics.json':'2a86ab090d6730b1d80f17ea958be5e5e7d2dd821e86dc53f57b04580e030b2d',
+    'cp_u48_receipt.json':'2d4cdee9f41cfb559360e6829538a8ecbb301d02e5f5d9ce2da08f32e7349259',
+    'eval_report.json':'783a5c9fd996c10eb8d7d8ddf9cc9bf1d87eebe3e9b32db2e5ed3bc0a870e4ac',
+    'cp_u48_1536_12582912.npz':'ed76efa47ffd2bc0ca83f234572b9c9546484d12988d0ab20722791e3e327cb3',
+    'collector_state_resume.npz':'aa807bcd0c983f52b495165b1d32e6eae0ea885b2048588dce1449aec3994277',
+    'eval_trajectories.npz':'76abcb86293f1e80431f6a0de148708bebb26bca495bcfe3a99d2ac06265e761'}
+
+
+def humanup_m1_hf5_low_head_treatment(start_u,*,is_extend):
+    """Keep the same U48 treatment for every authorized HF5 continuation through U128."""
+    if not is_extend or not 47<=int(start_u)<128:
+        return {}
+    return dict(enabled=True,start_unroll=48,end_unroll=128,
+        source_fidelity=False,scope='U48_through_U128',terms=list(rt.HUMANUP_M1_HF5_LOW_HEAD_PENALTY_TERMS),
+        factor_low=.5,head_low_m=.25,head_full_m=.60,formula='0.5+0.5*clip((head_z-0.25)/0.35,0,1)',
+        source_raw_terms_retained=True,termination_and_joint_penalty_unchanged=True,
+        hypothesis='reduce suppression of low-head exploration; recovery remains subject to scientific evaluation')
+
+
 def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expected_parent_f_sha,expected_source_sha,*,load_arrays=False):
     """Verify full, owner-pinned complete parent archive, clean boundary pair and source lineage.
     U8 must be the exact reviewed archive; subsequent archives must carry an authorized extension
@@ -12917,7 +12945,7 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
          'M1_HF5_EXTEND_PLAN_ENV')
     need(subprocess.run(['git','merge-base','--is-ancestor',head,rt.git('rev-parse','HEAD')],cwd=rt.ROOT).returncode==0,
          'M1_HF5_EXTEND_HEAD_ANCESTRY')
-    # One exact reviewed source-changing boundary; the other complete parents retain
+    # Exact reviewed source-changing boundaries; other complete parents retain
     # current-source equality. Historical git-show and full checkpoint validation remain.
     source_target_transition=(u==32 and start==25 and digest==HUMANUP_M1_S1_HF5_SOURCE_TARGET_PARENT_PLAN
                               and head==HUMANUP_M1_S1_HF5_SOURCE_TARGET_PARENT_HEAD)
@@ -12926,6 +12954,23 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
              and all(rt.sha(get(k))==v for k,v in HUMANUP_M1_S1_HF5_SOURCE_TARGET_PARENT_PINS.items())
              and plan['policy_contract']['q_target_clamp_retained'] is True,
              'M1_HF5_SOURCE_TARGET_U32_PINS')
+    low_head_u48_transition=(u==48 and start==47 and digest==HUMANUP_M1_S1_HF5_LOW_HEAD_U48_PLAN
+                            and head==HUMANUP_M1_S1_HF5_LOW_HEAD_U48_HEAD)
+    if u==48 and not (is_pinned_u10_hold or is_pinned_u24_hold or is_reviewed_rolling_hold):
+        need(low_head_u48_transition and archive_sha==HUMANUP_M1_S1_HF5_LOW_HEAD_U48_SHA
+             and len(raw)==HUMANUP_M1_S1_HF5_LOW_HEAD_U48_BYTES
+             and rt.sha(lg('review_manifest.json'))==HUMANUP_M1_S1_HF5_LOW_HEAD_U48_MANIFEST
+             and all(rt.sha(get(k))==v for k,v in HUMANUP_M1_S1_HF5_LOW_HEAD_U48_PINS.items()),
+             'M1_HF5_LOW_HEAD_U48_PARENT_PINS')
+        old_treatment=plan.get('low_head_penalty_treatment',{})
+        expected_treatment=humanup_m1_hf5_low_head_treatment(47,is_extend=True)
+        need(old_treatment.get('scope')=='U48_only_candidate'
+             and all(old_treatment.get(k)==v for k,v in expected_treatment.items()
+                     if k not in ('scope','end_unroll','hypothesis')),
+             'M1_HF5_LOW_HEAD_U48_PARENT_TREATMENT')
+    elif u>=64 and not is_reviewed_rolling_hold:
+        need(plan.get('low_head_penalty_treatment')==humanup_m1_hf5_low_head_treatment(start,is_extend=True),
+             'M1_HF5_LOW_HEAD_PARENT_TREATMENT')
     hist_src={}
     expected_paths={'research/active_recovery/stage_b_contact.py','research/active_recovery/terrain_runtime.py','research/active_recovery/terrain_recovery.py'}
     need(set(plan['source_pins'])==expected_paths,'M1_HF5_EXTEND_SOURCE_PATHS')
@@ -12934,7 +12979,10 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
         got=rt.sha(subprocess.check_output(['git','show',f'{head}:{rel}'],cwd=rt.ROOT,timeout=30))
         need(got==expected,'M1_HF5_EXTEND_HIST_SRC:'+rel)
         if u!=8 and not is_pinned_u10_hold and not is_pinned_u24_hold and not is_reviewed_rolling_hold and not source_target_transition:
-            need(got==rt.sha((rt.ROOT/rel).read_bytes()),'M1_HF5_EXTEND_SOURCE_CHANGED:'+rel)
+            # Only runner/launcher may differ at the exact, fully pinned U48 transition.
+            if not (low_head_u48_transition and rel in (
+                    'research/active_recovery/stage_b_contact.py','research/active_recovery/iarl_v1_humanup_m1_admission.sh')):
+                need(got==rt.sha((rt.ROOT/rel).read_bytes()),'M1_HF5_EXTEND_SOURCE_CHANGED:'+rel)
         hist_src[rel]=got
     complete=json.loads(get('complete.json'));metrics=json.loads(get('training_metrics.json'))
     rows=8192*32;ctrl=u*32;trans=u*rows
@@ -13193,6 +13241,9 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
         eval_report_sha=rt.sha(get('eval_report.json'))
         resume_kind='COMPLETE_BLOCK_ENDPOINT'
         extra_ev=dict(resume_kind=resume_kind)
+        if low_head_u48_transition:
+            need(cp['param_sha256']==HUMANUP_M1_S1_HF5_LOW_HEAD_U48_PARAM,'M1_HF5_LOW_HEAD_U48_PARAM')
+            extra_ev['reviewed_low_head_u48_transition']=True
         if source_target_transition:
             need(cp['param_sha256']==HUMANUP_M1_S1_HF5_SOURCE_TARGET_PARENT_PARAM,'M1_HF5_SOURCE_TARGET_U32_PARAM')
             extra_ev['reviewed_source_target_transition']=True
@@ -13691,7 +13742,10 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             start_u,allow_reviewed_hold=(u4_ref_ev.get('resume_kind') in ('REVIEWED_HOLD_COMMITTED_PREFIX','REVIEWED_HOLD_SCHEDULED_CP_PREFIX','REVIEWED_HOLD_ROLLING_PREFIX')))
     source_target_enabled=bool(is_extend and start_u>=32)
     joint_continuation_enabled=source_target_enabled
-    low_head_penalty_enabled=bool(is_extend and start_u==47)
+    low_head_penalty_treatment=humanup_m1_hf5_low_head_treatment(start_u,is_extend=is_extend)
+    low_head_penalty_enabled=bool(low_head_penalty_treatment)
+    need(not (is_extend and start_u==48) or u4_ref_ev.get('reviewed_low_head_u48_transition') is True,
+         'M1_HF5_LOW_HEAD_REVIEWED_U48_PARENT_REQUIRED')
     mapping_transition=bool(source_target_enabled and start_u==32)
     need(not mapping_transition or u4_ref_ev.get('reviewed_source_target_transition') is True,
          'M1_HF5_SOURCE_TARGET_REVIEWED_PARENT_REQUIRED')
@@ -13741,12 +13795,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             enabled=True,scope='HF5_extend_known_pairs_only',velocity_epsilon_mps=float(rt.HUMANUP_M1_HF5_STATIONARY_VN_MPS),
             requires_sign_mismatch=True,device_all_rows_nonnegative=True,host_all_exact_rows_nonnegative=True,
             no_floor_negative_exception_for_stationary=True,unknown_or_overlapping_rows_rejected=True)) if is_extend else {}),
-        **(dict(low_head_penalty_treatment=dict(enabled=True,start_unroll=48,
-            source_fidelity=False,scope='U48_only_candidate',terms=list(rt.HUMANUP_M1_HF5_LOW_HEAD_PENALTY_TERMS),
-            factor_low=.5,head_low_m=.25,head_full_m=.60,formula='0.5+0.5*clip((head_z-0.25)/0.35,0,1)',
-            source_raw_terms_retained=True,termination_and_joint_penalty_unchanged=True,
-            hypothesis='reduce suppression of low-head exploration; no claim of recovery from one update block'))
-            if low_head_penalty_enabled else {}),
+        **(dict(low_head_penalty_treatment=low_head_penalty_treatment) if low_head_penalty_enabled else {}),
         prior_m1_r5=r5_ev,prior_s1_hf5_p1_ref=p1_ref_ev,
         prior_s1_hf5_p2_ref=p2_ref_ev,prior_s1_hf5_final_ref=final_ref_ev,
         **(dict(parent_resume_ref=u4_ref_ev) if is_extend else (dict(parent_u4_resume_ref=u4_ref_ev) if is_resume else {})),
@@ -14002,6 +14051,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     need(digest!=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_DIGEST,'M1_S1_HF5_PPO_STALE_BOOT_ENV_HOLD_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_EXTEND_U25_PLAN,'M1_S1_HF5_PPO_STALE_U26_FLOOR_DEPTH_DIGEST')
     need(digest!='1a33cfd7f57c1af1475d817f8798201880d49dfc3c4d22ecf61fb67aec3cc798','M1_S1_HF5_PPO_STALE_U48_HOLD_DIGEST')
+    need(digest!=HUMANUP_M1_S1_HF5_LOW_HEAD_U48_PLAN,'M1_S1_HF5_PPO_STALE_U48_COMPLETE_DIGEST')
     if is_extend:
         alloc_ok,alloc_errs=humanup_m1_hf5_allocator_env_check()
         need(alloc_ok,'M1_HF5_EXTEND_ALLOCATOR_ENV:'+','.join(alloc_errs))
