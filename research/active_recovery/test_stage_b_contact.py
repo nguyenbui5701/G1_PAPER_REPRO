@@ -7407,19 +7407,30 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
         def _fake_subproc_run(cmd,**kw):
             return SimpleNamespace(returncode=0)
         buf=io.StringIO()
+        fake_boot_rec=dict(
+            historical_bootstrap_sha256='f'*64,expected_historical_bootstrap_sha256='f'*64,
+            verified_via='HOST_SUBPROCESS_HISTORICAL_ENV_PROJECTION',
+            historical_projection_env_override=dict(XLA_PYTHON_CLIENT_PREALLOCATE='false',
+                stripped_extend_vars=['XLA_PYTHON_CLIENT_ALLOCATOR','XLA_PYTHON_CLIENT_MEM_FRACTION']),
+            active_process_allocator_env=dict(XLA_PYTHON_CLIENT_PREALLOCATE='true',
+                XLA_PYTHON_CLIENT_MEM_FRACTION='0.85',XLA_PYTHON_CLIENT_ALLOCATOR='default'),
+            parent_env_mutated=False,native_imported_in_verifier=False)
         with mock.patch.object(b,'humanup_m1_ppo_p1_prior',return_value=(dict(archive=dict(sha256='r5')),dict(),None,dict(),dict(),fake_src,fake_r5_plan)), \
              mock.patch.object(b,'humanup_m1_m0_evidence',return_value=(dict(m0='ok'),None,dict())), \
-             mock.patch.object(b,'humanup_r3_archive',return_value=(dict(cp3_pd=dict()),)), \
+             mock.patch.object(b,'humanup_r3_archive',return_value=(dict(cp3_pd=dict(),bootstrap='f'*64),)), \
              mock.patch.object(b,'humanup_m1_binding_source',return_value=dict(a=1)), \
              mock.patch.object(b,'humanup_m1_r2_source_reset',return_value=dict(q=[0.])), \
              mock.patch.object(b,'humanup_m1_s1_hf5_p1_ref',return_value=(dict(ref='p1'),dict())), \
              mock.patch.object(b,'humanup_m1_s1_hf5_p2_ref',return_value=dict(ref='p2')), \
              mock.patch.object(b,'humanup_m1_s1_hf5_final_ref',return_value=dict(ref='final',historical_status='GO_REVIEW_HF5_PPO')), \
+             mock.patch.object(b,'humanup_m1_hf5_historical_bootstrap_verify',return_value=fake_boot_rec), \
              mock.patch.object(b,'humanup_m1_native_import',side_effect=AssertionError('MUST_NOT_IMPORT_NATIVE')), \
              mock.patch.object(b.rt,'git',side_effect=_fake_git), \
              mock.patch.object(b.subprocess,'check_output',side_effect=_fake_subproc_out), \
              mock.patch.object(b.subprocess,'run',side_effect=_fake_subproc_run), \
-             mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_LAUNCHER_SHA256':'a'*64}), \
+             mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_LAUNCHER_SHA256':'a'*64,
+                 'XLA_PYTHON_CLIENT_PREALLOCATE':'true','XLA_PYTHON_CLIENT_MEM_FRACTION':'0.85',
+                 'XLA_PYTHON_CLIENT_ALLOCATOR':'default'}), \
              mock.patch('sys.stdout',buf):
             b.humanup_m1_stage1_hf5_ppo(['r3','r2','.','r5','p1','p2','fin'],mode='run-plan')
             out=buf.getvalue()
@@ -7511,6 +7522,13 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                             b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_DIGEST],mode='extend-run')
                         with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
                             b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_S1_HF5_EXTEND_U24_PLAN],mode='extend-run')
+                        with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
+                            b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_DIGEST],mode='extend-run')
+                    self.assertEqual(ep['prior_consumed_u24_boot_env_hold']['sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_SHA)
+                    self.assertEqual(ep['prior_consumed_u24_boot_env_hold']['plan_sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_DIGEST)
+                    self.assertEqual(ep['bootstrap_projection_contract']['verified_via'],'HOST_SUBPROCESS_HISTORICAL_ENV_PROJECTION')
+                    self.assertFalse(ep['bootstrap_projection_contract']['parent_env_mutated'])
+                    self.assertFalse(ep['bootstrap_projection_contract']['native_imported_in_verifier'])
                     self.assertTrue(ep['exact_revalidation']['enabled'])
                     self.assertEqual(ep['exact_revalidation']['mode'],'PROVISIONAL_DEVICE_HOST_EXACT_DYADIC_FP32')
                     self.assertEqual(ep['exact_revalidation']['global_slot_cap'],64)
@@ -8543,7 +8561,15 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                     mock.patch.object(b,'HUMANUP_M1_S1_HF5_INIT_NORM_SHA',n0_sha),
                     mock.patch.object(b,'humanup_m1_ppo_p1_prior',return_value=(dict(a=1),bank,None,trt,dict(),fake_src,fake_r5_plan)),
                     mock.patch.object(b,'humanup_m1_m0_evidence',return_value=(dict(m0='ok'),None,dict())),
-                    mock.patch.object(b,'humanup_r3_archive',return_value=(dict(cp3_pd=dict()),)),
+                    mock.patch.object(b,'humanup_r3_archive',return_value=(dict(cp3_pd=dict(),bootstrap='f'*64),)),
+                mock.patch.object(b,'humanup_m1_hf5_historical_bootstrap_verify',return_value=dict(
+                    historical_bootstrap_sha256='f'*64,expected_historical_bootstrap_sha256='f'*64,
+                    verified_via='HOST_SUBPROCESS_HISTORICAL_ENV_PROJECTION',
+                    historical_projection_env_override=dict(XLA_PYTHON_CLIENT_PREALLOCATE='false',
+                        stripped_extend_vars=['XLA_PYTHON_CLIENT_ALLOCATOR','XLA_PYTHON_CLIENT_MEM_FRACTION']),
+                    active_process_allocator_env=dict(XLA_PYTHON_CLIENT_PREALLOCATE='true',
+                        XLA_PYTHON_CLIENT_MEM_FRACTION='0.85',XLA_PYTHON_CLIENT_ALLOCATOR='default'),
+                    parent_env_mutated=False,native_imported_in_verifier=False)),
                     mock.patch.object(b,'humanup_m1_binding_source',return_value=dict(a=1)),
                     mock.patch.object(b,'humanup_m1_r2_source_reset',return_value=dict(q=[0.])),
                     mock.patch.object(b,'humanup_m1_s1_hf5_p1_ref',return_value=(dict(ref='p1'),dict())),
@@ -9301,7 +9327,15 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                     mock.patch.object(b,'HUMANUP_M1_S1_HF5_INIT_NORM_SHA',n0_sha),
                     mock.patch.object(b,'humanup_m1_ppo_p1_prior',return_value=(dict(a=1),bank,None,trt,dict(),fake_src,fake_r5_plan)),
                     mock.patch.object(b,'humanup_m1_m0_evidence',return_value=(dict(m0='ok'),None,dict())),
-                    mock.patch.object(b,'humanup_r3_archive',return_value=(dict(cp3_pd=dict()),)),
+                    mock.patch.object(b,'humanup_r3_archive',return_value=(dict(cp3_pd=dict(),bootstrap='f'*64),)),
+                mock.patch.object(b,'humanup_m1_hf5_historical_bootstrap_verify',return_value=dict(
+                    historical_bootstrap_sha256='f'*64,expected_historical_bootstrap_sha256='f'*64,
+                    verified_via='HOST_SUBPROCESS_HISTORICAL_ENV_PROJECTION',
+                    historical_projection_env_override=dict(XLA_PYTHON_CLIENT_PREALLOCATE='false',
+                        stripped_extend_vars=['XLA_PYTHON_CLIENT_ALLOCATOR','XLA_PYTHON_CLIENT_MEM_FRACTION']),
+                    active_process_allocator_env=dict(XLA_PYTHON_CLIENT_PREALLOCATE='true',
+                        XLA_PYTHON_CLIENT_MEM_FRACTION='0.85',XLA_PYTHON_CLIENT_ALLOCATOR='default'),
+                    parent_env_mutated=False,native_imported_in_verifier=False)),
                     mock.patch.object(b,'humanup_m1_binding_source',return_value=dict(a=1)),
                     mock.patch.object(b,'humanup_m1_r2_source_reset',return_value=dict(q=[0.])),
                     mock.patch.object(b,'humanup_m1_s1_hf5_p1_ref',return_value=(dict(ref='p1'),dict())),
@@ -9774,7 +9808,15 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                 mock.patch.object(b,'HUMANUP_M1_S1_HF5_INIT_NORM_SHA',n0_sha),
                 mock.patch.object(b,'humanup_m1_ppo_p1_prior',return_value=(dict(a=1),bank,None,trt,dict(),fake_src,fake_r5_plan)),
                 mock.patch.object(b,'humanup_m1_m0_evidence',return_value=(dict(m0='ok'),None,dict())),
-                mock.patch.object(b,'humanup_r3_archive',return_value=(dict(cp3_pd=dict()),)),
+                mock.patch.object(b,'humanup_r3_archive',return_value=(dict(cp3_pd=dict(),bootstrap='f'*64),)),
+                mock.patch.object(b,'humanup_m1_hf5_historical_bootstrap_verify',return_value=dict(
+                    historical_bootstrap_sha256='f'*64,expected_historical_bootstrap_sha256='f'*64,
+                    verified_via='HOST_SUBPROCESS_HISTORICAL_ENV_PROJECTION',
+                    historical_projection_env_override=dict(XLA_PYTHON_CLIENT_PREALLOCATE='false',
+                        stripped_extend_vars=['XLA_PYTHON_CLIENT_ALLOCATOR','XLA_PYTHON_CLIENT_MEM_FRACTION']),
+                    active_process_allocator_env=dict(XLA_PYTHON_CLIENT_PREALLOCATE='true',
+                        XLA_PYTHON_CLIENT_MEM_FRACTION='0.85',XLA_PYTHON_CLIENT_ALLOCATOR='default'),
+                    parent_env_mutated=False,native_imported_in_verifier=False)),
                 mock.patch.object(b,'humanup_m1_binding_source',return_value=dict(a=1)),
                 mock.patch.object(b,'humanup_m1_r2_source_reset',return_value=dict(q=[0.])),
                 mock.patch.object(b,'humanup_m1_s1_hf5_p1_ref',return_value=(dict(ref='p1'),dict())),
@@ -10421,8 +10463,12 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                 self.assertEqual(json.loads((sp/'rolling_latest_receipt.json').read_text(encoding='utf-8'))['unroll'],26)
                 # No leftover partial U27 learner/tmp files
                 self.assertFalse(any(p.name.startswith('cp_rolling_u27_') or p.name.endswith('.tmp') for p in sp.iterdir()))
-                # Scheduled CP U28 cleanup removes U26 rolling pair cleanly!
-                sched28=dict(checkpoint='U28',file='cp_u28_0896_7340032.npz',unroll=28)
+                # Scheduled CP U28 cleanup updates rolling_latest_receipt.json atomically to U28 BEFORE removing U26 rolling pair!
+                (sp/'cp_u28_0896_7340032.npz').write_bytes(b'U28_LRN')
+                (sp/'cp_u28_0896_7340032_collector.npz').write_bytes(b'U28_COL')
+                (sp/'cp_u28_receipt.json').write_bytes(b'{"checkpoint":"U28"}')
+                sched28=dict(checkpoint='U28',file='cp_u28_0896_7340032.npz',
+                    collector_file='cp_u28_0896_7340032_collector.npz',param_sha256='d'*64,unroll=28)
                 r_none,last_d=b.humanup_m1_hf5_publish_rolling_pair(sp,u1=28,ctrl=896,trans=7340032,
                     save_learner_fn=None,save_collector_fn=None,meta_dict={},prev_rolling=r26,
                     is_scheduled_cp=True,sched_rec=sched28)
@@ -10430,6 +10476,9 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                 self.assertFalse((sp/r26['file']).exists())
                 self.assertFalse((sp/r26['collector_file']).exists())
                 self.assertFalse((sp/r26['receipt_file']).exists())
+                ptr28=json.loads((sp/'rolling_latest_receipt.json').read_text(encoding='utf-8'))
+                self.assertEqual((ptr28['checkpoint_kind'],ptr28['checkpoint'],ptr28['unroll'],ptr28['file'],ptr28['collector_file']),
+                                 ('scheduled','U28',28,'cp_u28_0896_7340032.npz','cp_u28_0896_7340032_collector.npz'))
 
         # (3) Fix C: Real pDHAkcvk U24 scheduled-CP HOLD authentication & negative guards
         cands=[os.environ.get('IARL_HUMANUP_M1_HF5_EXTEND_U24_ARCHIVE',''),
@@ -10502,6 +10551,212 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                         ti=tarfile.TarInfo(nm_k);ti.size=len(dat);tf.addfile(ti,io.BytesIO(dat))
                 with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP'):
                     b.humanup_m1_hf5_extend_resume_ref(p_u32_bad,b.rt.sha(p_u32_bad.read_bytes()),*args[2:])
+
+    def test_hf5_u24_boot_projection_adapter_and_rolling_pointer_lifecycle(self):
+        import io,json,sys
+        from types import SimpleNamespace
+        from unittest import mock
+        # (1) Real subprocess test of humanup_m1_hf5_historical_bootstrap_verify (ZERO native, parent env unmutated!)
+        exp_sha='ab'*32
+        with tempfile.TemporaryDirectory() as tmp:
+            troot=Path(tmp)
+            stub=(
+                'import os, sys\n'
+                'def ssrpc_bootstrap_identity(root):\n'
+                '    if os.environ.get("XLA_PYTHON_CLIENT_PREALLOCATE") != "false":\n'
+                '        raise RuntimeError("M470_H4M12_SSRPC_BOOT_ENV")\n'
+                '    if "XLA_PYTHON_CLIENT_MEM_FRACTION" in os.environ or "XLA_PYTHON_CLIENT_ALLOCATOR" in os.environ:\n'
+                '        raise RuntimeError("M470_H4M12_SSRPC_BOOT_EXTEND_LEAK")\n'
+                '    if os.environ.get("INJECT_NATIVE_LEAK") == "1":\n'
+                '        sys.modules["jax"] = object()\n'
+                f'    return "{exp_sha}"\n'
+            )
+            (troot/'m463_push_ppo_train.py').write_text(stub,encoding='utf-8')
+            parent_env=dict(os.environ,
+                JAX_PLATFORMS='cuda',XLA_PYTHON_CLIENT_PREALLOCATE='true',
+                XLA_PYTHON_CLIENT_MEM_FRACTION='0.85',XLA_PYTHON_CLIENT_ALLOCATOR='default')
+            for k in b.HUMANUP_M1_S1_HF5_EXTEND_CONFLICT_ENVS:
+                parent_env.pop(k,None)
+            parent_env.pop('XLA_FLAGS',None)
+            with mock.patch.dict(os.environ,parent_env,clear=True):
+                rec=b.humanup_m1_hf5_historical_bootstrap_verify(troot,exp_sha)
+                self.assertEqual(rec['historical_bootstrap_sha256'],exp_sha)
+                self.assertEqual(rec['verified_via'],'HOST_SUBPROCESS_HISTORICAL_ENV_PROJECTION')
+                self.assertFalse(rec['parent_env_mutated'])
+                self.assertFalse(rec['native_imported_in_verifier'])
+                self.assertEqual(rec['active_process_allocator_env'],dict(
+                    XLA_PYTHON_CLIENT_PREALLOCATE='true',
+                    XLA_PYTHON_CLIENT_MEM_FRACTION='0.85',
+                    XLA_PYTHON_CLIENT_ALLOCATOR='default'))
+                # Parent process env MUST remain untouched!
+                self.assertEqual(os.environ['XLA_PYTHON_CLIENT_PREALLOCATE'],'true')
+                self.assertEqual(os.environ['XLA_PYTHON_CLIENT_MEM_FRACTION'],'0.85')
+                self.assertEqual(os.environ['XLA_PYTHON_CLIENT_ALLOCATOR'],'default')
+                # Wrong expected bootstrap SHA rejected fail-closed
+                with self.assertRaisesRegex(RuntimeError,'M1_HF5_HISTORICAL_BOOTSTRAP_DRIFT'):
+                    b.humanup_m1_hf5_historical_bootstrap_verify(troot,'cd'*32)
+                # Native leak in verifier subprocess rejected fail-closed
+                with mock.patch.dict(os.environ,{'INJECT_NATIVE_LEAK':'1'}):
+                    with self.assertRaisesRegex(RuntimeError,'M1_HF5_HISTORICAL_BOOTSTRAP_SUBPROCESS'):
+                        b.humanup_m1_hf5_historical_bootstrap_verify(troot,exp_sha)
+            # Wrong active allocator env rejected BEFORE subprocess
+            for bad_alloc in (
+                dict(parent_env,XLA_PYTHON_CLIENT_PREALLOCATE='false'),
+                dict(parent_env,XLA_PYTHON_CLIENT_MEM_FRACTION='0.90'),
+                dict(parent_env,XLA_PYTHON_CLIENT_ALLOCATOR='platform'),
+            ):
+                with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_ALLOCATOR_ENV'):
+                    b.humanup_m1_hf5_historical_bootstrap_verify(troot,exp_sha,env=bad_alloc)
+
+        # (2) Legacy vs HF5 extend adapter behavior in humanup_m1_native_import
+        old_stub=dict(bootstrap=exp_sha,nvcc=dict(path='nvcc_compat.py',bytes=1,sha256='0'*64))
+        fake_mj=SimpleNamespace(__version__='3.2.7')
+        fake_jax=SimpleNamespace(__version__='0.4.35',numpy=np,default_backend=lambda:'gpu',
+            process_count=lambda:1,local_device_count=lambda:1,
+            config=SimpleNamespace(x64_enabled=False),
+            local_devices=lambda backend=None:[SimpleNamespace(device_kind='RTX 3060')],
+            devices=lambda:[SimpleNamespace(device_kind='RTX 3060')])
+        fake_jaxlib=SimpleNamespace(__version__='0.4.35')
+        fake_mjx=SimpleNamespace()
+        fake_train=SimpleNamespace(EpisodeWrapper=object,VmapWrapper=object)
+        seen_alloc_at_import=[]
+        def _fake_load_model_imports(old_d,**kw):
+            seen_alloc_at_import.append((os.environ.get('XLA_PYTHON_CLIENT_PREALLOCATE'),
+                os.environ.get('XLA_PYTHON_CLIENT_MEM_FRACTION'),
+                os.environ.get('XLA_PYTHON_CLIENT_ALLOCATOR')))
+            return fake_mj,None,None
+        # Ensure jax/jaxlib absent during preimport check and stubbed on import
+        import builtins
+        real_import=builtins.__import__
+        def _stub_import(name,globals=None,locals=None,fromlist=(),level=0):
+            if name in ('jax','jax.numpy'):return fake_jax
+            if name=='jaxlib':return fake_jaxlib
+            if name=='mujoco' and 'mjx' in fromlist:return SimpleNamespace(mjx=fake_mjx)
+            if name=='brax.envs.wrappers.training':return fake_train
+            if name=='m463_push_ppo_train':return SimpleNamespace(ssrpc_bootstrap_identity=lambda r:exp_sha)
+            return real_import(name,globals,locals,fromlist,level)
+        boot_out={}
+        fake_brec=dict(historical_bootstrap_sha256=exp_sha,expected_historical_bootstrap_sha256=exp_sha,
+            verified_via='HOST_SUBPROCESS_HISTORICAL_ENV_PROJECTION',
+            active_process_allocator_env=dict(XLA_PYTHON_CLIENT_PREALLOCATE='true',
+                XLA_PYTHON_CLIENT_MEM_FRACTION='0.85',XLA_PYTHON_CLIENT_ALLOCATOR='default'),
+            parent_env_mutated=False,native_imported_in_verifier=False)
+        env_ext=dict(os.environ,JAX_PLATFORMS='cuda',XLA_PYTHON_CLIENT_PREALLOCATE='true',
+                     XLA_PYTHON_CLIENT_MEM_FRACTION='0.85',XLA_PYTHON_CLIENT_ALLOCATOR='default')
+        for k in b.HUMANUP_M1_S1_HF5_EXTEND_CONFLICT_ENVS:env_ext.pop(k,None)
+        env_ext.pop('XLA_FLAGS',None)
+        with mock.patch.dict(os.environ,env_ext,clear=True), \
+             mock.patch.object(b,'humanup_m1_hf5_historical_bootstrap_verify',return_value=fake_brec) as m_bv, \
+             mock.patch.object(b,'load_model_imports',side_effect=_fake_load_model_imports), \
+             mock.patch.object(b,'humanup_r2_wrapper_pin',return_value=dict(sha='w')), \
+             mock.patch.object(builtins,'__import__',side_effect=_stub_import), \
+             mock.patch('sys.stdout',io.StringIO()):
+            # Strip any preloaded jax/jaxlib keys in sys.modules copy for preimport guard
+            with mock.patch.dict(sys.modules,{},clear=False):
+                sys.modules.pop('jax',None);sys.modules.pop('jaxlib',None)
+                nat,jx,_,_,_,_=b.humanup_m1_native_import(old_stub,extend_allocator_adapter=True,bootstrap_receipt_out=boot_out)
+                self.assertEqual(nat['bootstrap'],exp_sha)
+                self.assertEqual(boot_out['historical_bootstrap_sha256'],exp_sha)
+                self.assertEqual(seen_alloc_at_import[-1],('true','0.85','default'))
+                self.assertEqual(m_bv.call_count,1)
+        # Legacy route (extend_allocator_adapter=False) calls historical ssrpc_bootstrap_identity directly, NOT extend adapter!
+        env_leg=dict(os.environ,JAX_PLATFORMS='cuda',XLA_PYTHON_CLIENT_PREALLOCATE='false')
+        with mock.patch.dict(os.environ,env_leg,clear=True), \
+             mock.patch.object(b,'humanup_m1_hf5_historical_bootstrap_verify',side_effect=AssertionError('LEGACY_MUST_NOT_USE_ADAPTER')), \
+             mock.patch.object(b,'load_model_imports',side_effect=_fake_load_model_imports), \
+             mock.patch.object(b,'humanup_r2_wrapper_pin',return_value=dict(sha='w')), \
+             mock.patch.object(builtins,'__import__',side_effect=_stub_import), \
+             mock.patch('sys.stdout',io.StringIO()):
+            with mock.patch.dict(sys.modules,{},clear=False):
+                sys.modules.pop('jax',None);sys.modules.pop('jaxlib',None)
+                nat_l,_,_,_,_,_=b.humanup_m1_native_import(old_stub,extend_allocator_adapter=False)
+                self.assertEqual(nat_l['bootstrap'],exp_sha)
+
+        # (3) Real xAGnqRBg archive MUST be rejected as parent (NEVER resumable)
+        xag_cands=[os.environ.get('IARL_HUMANUP_M1_HF5_XAGNQRBG_ARCHIVE',''),
+                   str(b.rt.ROOT/'upload/iarl_humanup_m1_s1_hf5_ppo_resume_xAGnqRBg.tar.gz'),
+                   str(Path.home()/'Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_xAGnqRBg.tar.gz')]
+        xag_p=next((Path(p) for p in xag_cands if p and Path(p).is_file()),None)
+        if xag_p is not None:
+            self.assertEqual(b.rt.sha(xag_p.read_bytes()),b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_SHA)
+            with self.assertRaises(RuntimeError):
+                b.humanup_m1_hf5_extend_resume_ref(
+                    xag_p,b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_SHA,
+                    b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,
+                    b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+
+        # (4) Rolling pointer full lifecycle U25 -> U28 (scheduled) -> U29 (rolling) -> U30 (post-publish exception!) -> U32 (scheduled)
+        with tempfile.TemporaryDirectory() as tmp2:
+            sp=Path(tmp2)
+            def _win_write(path,data):
+                fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_BINARY',0),0o600)
+                try:os.write(fd,data)
+                finally:os.close(fd)
+            def _assert_ptr_valid(exp_u,exp_kind):
+                ptr=json.loads((sp/'rolling_latest_receipt.json').read_text(encoding='utf-8'))
+                self.assertEqual((ptr['unroll'],ptr['checkpoint_kind']),(exp_u,exp_kind))
+                self.assertTrue((sp/ptr['file']).is_file(),f"dangling file {ptr['file']}")
+                self.assertTrue((sp/ptr['collector_file']).is_file(),f"dangling collector {ptr['collector_file']}")
+                self.assertTrue((sp/ptr['receipt_file']).is_file(),f"dangling receipt {ptr['receipt_file']}")
+                return ptr
+            def _mk_roll(u):
+                lrn={'unroll':np.int32(u)};col={'unroll':np.int32(u)}
+                return (lambda nm:b.save_npz(sp,nm,lrn)),(lambda nm:b.save_npz(sp,nm,col)),dict(param_sha256=f'{u:064x}')
+            with mock.patch.object(b.rt,'write',side_effect=_win_write):
+                # U25..U27 rolling
+                prev=None
+                for u in (25,26,27):
+                    sl,sc,md=_mk_roll(u)
+                    prev,_=b.humanup_m1_hf5_publish_rolling_pair(sp,u1=u,ctrl=u*32,trans=u*32*8192,
+                        save_learner_fn=sl,save_collector_fn=sc,meta_dict=md,prev_rolling=prev)
+                    _assert_ptr_valid(u,'rolling')
+                # U28 scheduled CP: pointer advances atomically to U28 BEFORE U27 rolling is removed
+                (sp/'cp_u28_0896_7340032.npz').write_bytes(b'U28L')
+                (sp/'cp_u28_0896_7340032_collector.npz').write_bytes(b'U28C')
+                (sp/'cp_u28_receipt.json').write_bytes(b'{"checkpoint":"U28"}')
+                s28=dict(checkpoint='U28',file='cp_u28_0896_7340032.npz',
+                    collector_file='cp_u28_0896_7340032_collector.npz',param_sha256='28'*32,unroll=28)
+                prev,_=b.humanup_m1_hf5_publish_rolling_pair(sp,u1=28,ctrl=896,trans=7340032,
+                    save_learner_fn=None,save_collector_fn=None,meta_dict={},prev_rolling=prev,
+                    is_scheduled_cp=True,sched_rec=s28)
+                self.assertIsNone(prev)
+                _assert_ptr_valid(28,'scheduled')
+                self.assertFalse(any(p.name.startswith('cp_rolling_u27_') for p in sp.iterdir()))
+                # U29 rolling: pointer moves to ROLLING_U29 while scheduled U28 stays untouched
+                sl29,sc29,md29=_mk_roll(29)
+                prev,_=b.humanup_m1_hf5_publish_rolling_pair(sp,u1=29,ctrl=928,trans=7602176,
+                    save_learner_fn=sl29,save_collector_fn=sc29,meta_dict=md29,prev_rolling=prev)
+                _assert_ptr_valid(29,'rolling')
+                self.assertTrue((sp/'cp_u28_0896_7340032.npz').is_file())
+                # U30 rolling with injected exception AFTER pointer publish (during readback!) ->
+                # pointer MUST remain valid pointing to U30 and U30 files MUST NOT be deleted!
+                sl30,sc30,md30=_mk_roll(30)
+                orig_sha=b.rt.sha
+                sha_calls=[0]
+                def _fail_after_ptr(data):
+                    sha_calls[0]+=1
+                    # Call 1=rcp, 2=rcp readback, 3=ptr_raw (after os.replace), 4=ptr readback -> fail on 4!
+                    if sha_calls[0]==4:raise OSError('simulated_readback_io_err_after_replace')
+                    return orig_sha(data)
+                with mock.patch.object(b.rt,'sha',side_effect=_fail_after_ptr):
+                    with self.assertRaises(OSError):
+                        b.humanup_m1_hf5_publish_rolling_pair(sp,u1=30,ctrl=960,trans=7864320,
+                            save_learner_fn=sl30,save_collector_fn=sc30,meta_dict=md30,prev_rolling=prev)
+                # Pointer was already atomically published to U30 -> all 3 U30 files MUST still exist!
+                ptr30=_assert_ptr_valid(30,'rolling')
+                # U32 scheduled CP (collector_state_resume.npz): pointer advances atomically to U32!
+                (sp/'cp_u32_1024_8388608.npz').write_bytes(b'U32L')
+                (sp/'collector_state_resume.npz').write_bytes(b'U32C')
+                (sp/'cp_u32_receipt.json').write_bytes(b'{"checkpoint":"U32"}')
+                s32=dict(checkpoint='U32',file='cp_u32_1024_8388608.npz',
+                    collector_file='collector_state_resume.npz',param_sha256='32'*32,unroll=32)
+                r30_rec=dict(file=ptr30['file'],collector_file=ptr30['collector_file'],receipt_file=ptr30['receipt_file'])
+                prev,_=b.humanup_m1_hf5_publish_rolling_pair(sp,u1=32,ctrl=1024,trans=8388608,
+                    save_learner_fn=None,save_collector_fn=None,meta_dict={},prev_rolling=r30_rec,
+                    is_scheduled_cp=True,sched_rec=s32)
+                self.assertIsNone(prev)
+                _assert_ptr_valid(32,'scheduled')
+                self.assertFalse(any(p.name.startswith('cp_rolling_u30_') for p in sp.iterdir()))
 
 
 if __name__=='__main__':unittest.main()

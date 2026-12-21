@@ -3594,15 +3594,30 @@ def humanup_m1_binding_source(read,old_model):
     return source
 
 
-def humanup_m1_native_import(old):
+def humanup_m1_native_import(old,*,extend_allocator_adapter=False,bootstrap_receipt_out=None):
     """Use prior GPU bootstrap identity and nvcc shim without loading CP3
     policy/checkpoint or unrelated training state. Real GPU backend required.
+    When extend_allocator_adapter=True (HF5 extend only), historical bootstrap
+    identity is verified in a pure-host subprocess with historical env projection
+    while keeping the active process allocator env (PREALLOCATE=true, 0.85, default)
+    strictly intact before importing JAX/MuJoCo.
     """
-    from m463_push_ppo_train import ssrpc_bootstrap_identity
     need(os.environ.get('JAX_PLATFORMS')=='cuda' and 'jax' not in sys.modules and
          'jaxlib' not in sys.modules,'M1_GPU_PREIMPORT')
-    boot=ssrpc_bootstrap_identity(rt.ROOT)
-    need(boot==old['bootstrap'],'M1_BOOTSTRAP_DRIFT')
+    if extend_allocator_adapter:
+        alloc_ok,alloc_errs=humanup_m1_hf5_allocator_env_check()
+        need(alloc_ok,'M1_HF5_EXTEND_ALLOCATOR_ENV:'+','.join(alloc_errs))
+        boot_rec=humanup_m1_hf5_historical_bootstrap_verify(rt.ROOT,old['bootstrap'])
+        boot=boot_rec['historical_bootstrap_sha256']
+        alloc_ok2,alloc_errs2=humanup_m1_hf5_allocator_env_check()
+        need(alloc_ok2,'M1_HF5_EXTEND_ALLOCATOR_ENV_POST_BOOT:'+','.join(alloc_errs2))
+        if isinstance(bootstrap_receipt_out,dict):
+            bootstrap_receipt_out.update(boot_rec)
+        print('IARL_HUMANUP_M1_HF5_EXTEND_BOOTSTRAP_OK '+rt.sha(rt.canonical(boot_rec)),flush=True)
+    else:
+        from m463_push_ppo_train import ssrpc_bootstrap_identity
+        boot=ssrpc_bootstrap_identity(rt.ROOT)
+        need(boot==old['bootstrap'],'M1_BOOTSTRAP_DRIFT')
     os.environ['JAX_PLATFORMS']=rt.WORKER_PLATFORMS
     mj,_,_=load_model_imports(old,apply_nvcc=True,log_nvcc=True)
     import jax,jaxlib
@@ -12469,6 +12484,11 @@ HUMANUP_M1_S1_HF5_EXTEND_U24_RUNTIME_LOG_SHA='1032fb591cfe39ee44e4793a7649cfd7c1
 HUMANUP_M1_S1_HF5_EXTEND_ALLOC_FRAC='0.85'
 HUMANUP_M1_S1_HF5_EXTEND_ALLOC_RESERVE_MIB=256
 HUMANUP_M1_S1_HF5_EXTEND_CONFLICT_ENVS=('JAX_CUDA_CLIENT_MEM_FRACTION','JAX_MEM_FRACTION','TF_FORCE_GPU_ALLOW_GROWTH','TF_GPU_ALLOCATOR')
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_ARCHIVE='iarl_humanup_m1_s1_hf5_ppo_resume_xAGnqRBg.tar.gz'
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_BYTES=12848
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_SHA='6eab609f564901aa1328f2187c5aad11b3205967b1ac612d1bf573c604ec42bb'
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_DIGEST='223fe51a199f1ffaf25c631e8edbd772bf16085a925406cf5c6d31666d1bf7b4'
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_HEAD='29285c7959c715f1f29b554e91761f2bc3a0f0cc'
 
 
 def humanup_m1_hf5_allocator_env_check(env=None):
@@ -12484,6 +12504,58 @@ def humanup_m1_hf5_allocator_env_check(env=None):
     for bad_tok in ('xla_gpu_memory_limit','xla_gpu_allocator','preallocate','mem_fraction'):
         if bad_tok in xf.lower():errs.append(f'conflicting_xla_flag:{bad_tok}')
     return (len(errs)==0),errs
+
+
+def humanup_m1_hf5_historical_bootstrap_verify(root,expected_boot_sha,*,env=None,timeout_s=60):
+    """Verify historical ssrpc_bootstrap_identity() in a pure-host child subprocess using
+    historical env projection (PREALLOCATE=false; extend allocator vars stripped) WITHOUT
+    mutating the active parent process environment or importing JAX/MuJoCo.
+    Returns a separate, honest receipt recording both historical bootstrap SHA and active
+    process allocator env."""
+    e=dict(os.environ if env is None else env)
+    alloc_ok,alloc_errs=humanup_m1_hf5_allocator_env_check(e)
+    need(alloc_ok,'M1_HF5_EXTEND_ALLOCATOR_ENV:'+','.join(alloc_errs))
+    proj_env=dict(e)
+    proj_env['XLA_PYTHON_CLIENT_PREALLOCATE']='false'
+    stripped=[]
+    for k in ('XLA_PYTHON_CLIENT_MEM_FRACTION','XLA_PYTHON_CLIENT_ALLOCATOR',*HUMANUP_M1_S1_HF5_EXTEND_CONFLICT_ENVS):
+        if k in proj_env:
+            proj_env.pop(k,None)
+            stripped.append(k)
+    root_p=Path(root).resolve()
+    code=(
+        'import sys\n'
+        'from pathlib import Path\n'
+        'root=Path(sys.argv[1]).resolve()\n'
+        'if str(root) not in sys.path:sys.path.insert(0,str(root))\n'
+        'from m463_push_ppo_train import ssrpc_bootstrap_identity\n'
+        'boot=ssrpc_bootstrap_identity(root)\n'
+        'if any(m in sys.modules for m in ("jax","jaxlib","mujoco")):\n'
+        '    raise RuntimeError("M1_HF5_BOOT_VERIFIER_NATIVE_LEAK")\n'
+        'print("IARL_HF5_HIST_BOOT_SHA="+str(boot),flush=True)\n'
+    )
+    res=subprocess.run([sys.executable,'-c',code,str(root_p)],env=proj_env,cwd=str(root_p),
+                       capture_output=True,text=True,timeout=int(timeout_s))
+    if res.returncode!=0:
+        detail=(res.stderr.strip() or res.stdout.strip())[-300:]
+        need(False,'M1_HF5_HISTORICAL_BOOTSTRAP_SUBPROCESS:'+detail)
+    found=[ln.split('=',1)[1].strip() for ln in res.stdout.splitlines() if ln.startswith('IARL_HF5_HIST_BOOT_SHA=')]
+    need(len(found)==1 and len(found[0])==64,'M1_HF5_HISTORICAL_BOOTSTRAP_OUTPUT')
+    boot=found[0]
+    need(boot==str(expected_boot_sha),'M1_HF5_HISTORICAL_BOOTSTRAP_DRIFT')
+    return dict(
+        historical_bootstrap_sha256=boot,
+        expected_historical_bootstrap_sha256=str(expected_boot_sha),
+        verified_via='HOST_SUBPROCESS_HISTORICAL_ENV_PROJECTION',
+        historical_projection_env_override=dict(
+            XLA_PYTHON_CLIENT_PREALLOCATE='false',
+            stripped_extend_vars=sorted(stripped)),
+        active_process_allocator_env=dict(
+            XLA_PYTHON_CLIENT_PREALLOCATE=e.get('XLA_PYTHON_CLIENT_PREALLOCATE'),
+            XLA_PYTHON_CLIENT_MEM_FRACTION=e.get('XLA_PYTHON_CLIENT_MEM_FRACTION'),
+            XLA_PYTHON_CLIENT_ALLOCATOR=e.get('XLA_PYTHON_CLIENT_ALLOCATOR')),
+        parent_env_mutated=False,
+        native_imported_in_verifier=False)
 
 
 def humanup_m1_hf5_prealloc_headroom_ok(used_mib,total_mib,*,frac=0.85,reserve_mib=HUMANUP_M1_S1_HF5_EXTEND_ALLOC_RESERVE_MIB,cap_mib=11673,max_pct=95):
@@ -12518,10 +12590,13 @@ def humanup_m1_hf5_device_memory_stats(jax_mod):
 
 def humanup_m1_hf5_publish_rolling_pair(slot,*,u1,ctrl,trans,save_learner_fn,save_collector_fn,
         meta_dict,prev_rolling=None,is_scheduled_cp=False,sched_rec=None):
-    """Atomically publish one rolling learner+collector pair after a fully committed unroll.
-    Never overwrites prior valid generation in place; removes obsolete temporary rolling pair ONLY
-    after the new pair + receipt + pointer are durably written and read-back verified."""
+    """Atomically publish one rolling learner+collector pair after a fully committed unroll,
+    or atomically advance rolling_latest_receipt.json to a verified scheduled CP before
+    cleaning up the obsolete rolling pair.
+    Guarantees rolling_latest_receipt.json ALWAYS points to a valid on-disk checkpoint pair,
+    even if an exception occurs before or after publishing the pointer."""
     slot=Path(slot)
+    tmp_p=slot/'rolling_latest_receipt.json.tmp'
     def _cleanup_old(old_r):
         if not isinstance(old_r,dict):return
         for fk in ('file','collector_file','receipt_file'):
@@ -12530,14 +12605,42 @@ def humanup_m1_hf5_publish_rolling_pair(slot,*,u1,ctrl,trans,save_learner_fn,sav
                 p_old=slot/fn
                 if p_old.is_file() and not p_old.is_symlink():
                     p_old.unlink()
+    def _write_ptr_atomic(ptr_obj):
+        ptr_raw=rt.canonical(ptr_obj)
+        fd=os.open(tmp_p,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|getattr(os,'O_BINARY',0),0o600)
+        try:
+            os.write(fd,ptr_raw);os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_p,slot/'rolling_latest_receipt.json')
+        return rt.sha(ptr_raw)
     if is_scheduled_cp:
         need(isinstance(sched_rec,dict),'M1_HF5_ROLLING_SCHED_REC_MISSING')
+        s_lrn=sched_rec.get('file');s_col=sched_rec.get('collector_file')
+        s_rcp=sched_rec.get('receipt_file') or f'cp_u{int(u1)}_receipt.json'
+        s_psha=sched_rec.get('param_sha256');s_cp=sched_rec.get('checkpoint',f'U{int(u1)}')
+        need(isinstance(s_lrn,str) and isinstance(s_col,str) and isinstance(s_psha,str)
+             and (slot/s_lrn).is_file() and (slot/s_col).is_file() and (slot/s_rcp).is_file(),
+             'M1_HF5_ROLLING_SCHED_FILES_MISSING')
+        s_rcp_sha=rt.sha((slot/s_rcp).read_bytes())
+        ptr_obj=dict(schema='IARL_HUMANUP_M1_HF5_ROLLING_LATEST_1',
+            checkpoint_kind='scheduled',checkpoint=str(s_cp),
+            receipt_file=str(s_rcp),receipt_sha256=s_rcp_sha,unroll=int(u1),
+            file=str(s_lrn),collector_file=str(s_col),param_sha256=str(s_psha))
+        try:
+            exp_ptr_sha=_write_ptr_atomic(ptr_obj)
+        except Exception:
+            if tmp_p.is_file() and not tmp_p.is_symlink():
+                try:tmp_p.unlink()
+                except OSError:pass
+            raise
+        need(rt.sha((slot/'rolling_latest_receipt.json').read_bytes())==exp_ptr_sha,'M1_HF5_ROLLING_PTR_READBACK')
         _cleanup_old(prev_rolling)
         return None,sched_rec
     lrn_name=f'cp_rolling_u{u1}_{ctrl:04d}_{trans}.npz'
     col_name=f'cp_rolling_u{u1}_{ctrl:04d}_{trans}_collector.npz'
     rcp_name=f'cp_rolling_u{u1}_receipt.json'
-    tmp_p=slot/'rolling_latest_receipt.json.tmp'
+    ptr_published=False
     try:
         lrn_rec=save_learner_fn(lrn_name)
         col_rec=save_collector_fn(col_name)
@@ -12552,22 +12655,22 @@ def humanup_m1_hf5_publish_rolling_pair(slot,*,u1,ctrl,trans,save_learner_fn,sav
         rt.write(slot/rcp_name,raw_rcp)
         need(rt.sha((slot/rcp_name).read_bytes())==rcp_sha,'M1_HF5_ROLLING_RECEIPT_READBACK')
         ptr_obj=dict(schema='IARL_HUMANUP_M1_HF5_ROLLING_LATEST_1',
+            checkpoint_kind='rolling',checkpoint=f'ROLLING_U{u1}',
             receipt_file=rcp_name,receipt_sha256=rcp_sha,unroll=int(u1),
             file=lrn_name,collector_file=col_name,param_sha256=meta_dict['param_sha256'])
-        ptr_raw=rt.canonical(ptr_obj)
-        fd=os.open(tmp_p,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|getattr(os,'O_BINARY',0),0o600)
-        try:
-            os.write(fd,ptr_raw);os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.replace(tmp_p,slot/'rolling_latest_receipt.json')
-        need(rt.sha((slot/'rolling_latest_receipt.json').read_bytes())==rt.sha(ptr_raw),'M1_HF5_ROLLING_PTR_READBACK')
+        exp_ptr_sha=_write_ptr_atomic(ptr_obj)
+        ptr_published=True
+        need(rt.sha((slot/'rolling_latest_receipt.json').read_bytes())==exp_ptr_sha,'M1_HF5_ROLLING_PTR_READBACK')
     except Exception:
-        for fn in (lrn_name,col_name,rcp_name,'rolling_latest_receipt.json.tmp'):
-            p_cur=slot/fn
-            if p_cur.is_file() and not p_cur.is_symlink():
-                try:p_cur.unlink()
-                except OSError:pass
+        if tmp_p.is_file() and not tmp_p.is_symlink():
+            try:tmp_p.unlink()
+            except OSError:pass
+        if not ptr_published:
+            for fn in (lrn_name,col_name,rcp_name):
+                p_cur=slot/fn
+                if p_cur.is_file() and not p_cur.is_symlink():
+                    try:p_cur.unlink()
+                    except OSError:pass
         raise
     _cleanup_old(prev_rolling)
     return roll_rec,roll_rec
@@ -13314,6 +13417,11 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     run_history_calls=humanup_m1_hf5_history_calls(start_u,max_u)
     total_history_calls=humanup_m1_hf5_history_calls(0,max_u)
     exp_upd_per_u=int(rt.HUMANUP_M1_PPO_EPOCHS*rt.HUMANUP_M1_PPO_MINIBATCHES)
+    plan_boot_rec=None
+    if is_extend:
+        alloc_ok_p,alloc_errs_p=humanup_m1_hf5_allocator_env_check()
+        need(alloc_ok_p,'M1_HF5_EXTEND_ALLOCATOR_ENV:'+','.join(alloc_errs_p))
+        plan_boot_rec=humanup_m1_hf5_historical_bootstrap_verify(rt.ROOT,old['bootstrap'])
     plan=dict(
         schema=(HUMANUP_M1_S1_HF5_EXTEND_SCHEMA if is_extend else ('IARL_HUMANUP_M1_STAGE1_HF5_PPO_RESUME_1' if is_resume else 'IARL_HUMANUP_M1_STAGE1_HF5_PPO_RUN_1')),
         run_name='P1 Stage I PPO — admitted HF5',
@@ -13411,6 +13519,17 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 error='ValueError:RESOURCE_EXHAUSTED',
                 last_durable_checkpoint='U24',lost_non_durable_unroll=25,incomplete_unroll=26,
                 note='U24 scheduled CP authenticated separately; non-durable U25 & interrupted U26 excluded from resumed lineage'),
+            prior_consumed_u24_boot_env_hold=dict(
+                archive=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_ARCHIVE,
+                bytes=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_BYTES,
+                sha256=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_SHA,
+                plan_sha256=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_DIGEST,
+                source_head=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_HEAD,
+                historical_status='HOLD_PPO_TECHNICAL',
+                phase='INIT',error='RuntimeError',detail='M470_H4M12_SSRPC_BOOT_ENV',
+                new_physics_controls=0,new_optimizer_updates=0,
+                note='Consumed INIT boot-env conflict archive; NEVER used as parent'),
+            bootstrap_projection_contract=plan_boot_rec,
             allocator_contract=dict(
                 jax_version_pin='0.4.35',
                 preallocate=True,
@@ -13553,6 +13672,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     need(digest!=HUMANUP_M1_S1_HF5_EXTEND_U10_PLAN,'M1_S1_HF5_PPO_STALE_U11_HOLD_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_DIGEST,'M1_S1_HF5_PPO_STALE_U11_B_HOLD_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_EXTEND_U24_PLAN,'M1_S1_HF5_PPO_STALE_U26_OOM_DIGEST')
+    need(digest!=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_DIGEST,'M1_S1_HF5_PPO_STALE_BOOT_ENV_HOLD_DIGEST')
     if is_extend:
         alloc_ok,alloc_errs=humanup_m1_hf5_allocator_env_check()
         need(alloc_ok,'M1_HF5_EXTEND_ALLOCATOR_ENV:'+','.join(alloc_errs))
@@ -13717,9 +13837,18 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         rec['obs_oldest_old_history_saved']=('obs_oldest_old_history' in r_arr)
         return rec
 
+    runtime_boot_rec={}
     try:
         # 2) Authorized native import & exact admitted HF5 model/bank verification
-        native,jax,jp,mjx,episode,vmap=humanup_m1_native_import(old)
+        if is_extend:
+            native,jax,jp,mjx,episode,vmap=humanup_m1_native_import(
+                old,extend_allocator_adapter=True,bootstrap_receipt_out=runtime_boot_rec)
+            if runtime_boot_rec:
+                need(runtime_boot_rec['historical_bootstrap_sha256']==plan_boot_rec['historical_bootstrap_sha256']
+                     and runtime_boot_rec['active_process_allocator_env']==plan_boot_rec['active_process_allocator_env'],
+                     'M1_S1_HF5_PPO_BOOT_PLAN_RUN_PARITY')
+        else:
+            native,jax,jp,mjx,episode,vmap=humanup_m1_native_import(old)
         need(rt.canonical(native)==rt.canonical(r5_plan['native']),'M1_S1_HF5_PPO_NATIVE_DRIFT')
         rt.write(slot/'source_contract.json',source_raw)
 
@@ -14345,6 +14474,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             init_param_sha256=init_param_sha,init_norm_sha256=init_norm_sha,
             start_param_sha256=start_param_sha,final_param_sha256=param_digest(params),
             resume_restore_audit=resume_restore_audit,
+            historical_bootstrap_verification=(runtime_boot_rec or plan_boot_rec),
             u1_pre_sgd_validation=u1_val_report,
             technical_fault_report=tech_fault_report,
             fault_witness_receipt=fault_witness_receipt,
@@ -14361,6 +14491,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             derived_model_sha256=model_run_sha,init_param_sha256=init_param_sha,
             start_param_sha256=start_param_sha,final_param_sha256=param_digest(params),
             resume_restore_audit=resume_restore_audit,
+            historical_bootstrap_verification=(runtime_boot_rec or plan_boot_rec),
             **accounting_dict(),
             transitions=int(p_comm_rows+committed_ppo_rows),
             transitions_definition='cumulative_unique_ppo_committed_training_rows_not_multiplied_by_epochs',
@@ -14385,6 +14516,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             error=type(exc).__name__,detail=str(exc)[:512],
             continuation_from_u4=bool(is_resume and not is_extend),
             resume_restore_audit=resume_restore_audit,
+            historical_bootstrap_verification=(runtime_boot_rec or plan_boot_rec),
             u1_pre_sgd_validation=u1_val_report,accounting=accounting_dict(),
             unrolls=unroll_logs,checkpoints=checkpoints,
             last_durable_pair=last_durable_pair,
@@ -14399,6 +14531,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             detail=str(exc)[:512],run_name=plan['run_name'],
             roadmap_stage=plan['roadmap_stage'],plan_sha256=digest,
             derived_model_sha256=model_run_sha,
+            historical_bootstrap_verification=(runtime_boot_rec or plan_boot_rec),
             **accounting_dict(),
             transitions=int(p_comm_rows+committed_ppo_rows),
             transitions_definition='cumulative_unique_ppo_committed_training_rows_not_multiplied_by_epochs',
