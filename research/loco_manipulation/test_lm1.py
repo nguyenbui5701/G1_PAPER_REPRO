@@ -51,32 +51,53 @@ class LM1Host(unittest.TestCase):
             rt.typed_restore_held({}, {"runtime_authorized": True})
         rt.assert_host()
 
-    def test_gpu_idle_and_foreign_process(self):
-        g = dict(uuid="GPU-fixture", used_mib=200, compute_pids=[])
+    def test_gpu_manual_scheduling_keeps_vram_cap(self):
+        g = dict(uuid="GPU-fixture", used_mib=200)
         rt.check_gpu(g)
-        with self.assertRaisesRegex(RuntimeError, "GPU_BUSY"):
-            rt.check_gpu(dict(g, compute_pids=[123]))
-        with self.assertRaisesRegex(RuntimeError, "GPU_NOT_IDLE_MEMORY"):
-            rt.check_gpu(dict(g, used_mib=1025))
-        rt.check_gpu(dict(g, used_mib=11000, compute_pids=[123]), "GPU-fixture", 123)
+        rt.check_gpu(dict(g, used_mib=11000, compute_pids=[123, 456]), "GPU-fixture")
         with self.assertRaisesRegex(RuntimeError, "GPU_CAP"):
-            rt.check_gpu(dict(g, used_mib=11673), "GPU-fixture", 123)
-        with self.assertRaisesRegex(RuntimeError, "GPU_BUSY"):
-            rt.check_gpu(dict(g, compute_pids=[123, 456]), "GPU-fixture", 123)
+            rt.check_gpu(dict(g, used_mib=11673), "GPU-fixture")
         with self.assertRaisesRegex(RuntimeError, "GPU_CHANGED"):
-            rt.check_gpu(g, "GPU-other", 123)
+            rt.check_gpu(g, "GPU-other")
 
-    def test_busy_does_not_consume_slot(self):
+    def test_gpu_sample_never_queries_compute_apps(self):
+        with patch.object(rt.subprocess, "check_output",
+                          return_value="0, GPU-fixture, NVIDIA GeForce RTX 3060, 12288, 2048\n") as probe:
+            g = rt.gpu_sample()
+        self.assertEqual(g["used_mib"], 2048)
+        self.assertNotIn("compute_pids", g)
+        probe.assert_called_once_with(
+            ["nvidia-smi", "--query-gpu=index,uuid,name,memory.total,memory.used",
+             "--format=csv,noheader,nounits"], text=True, timeout=5)
+
+    def test_manual_scheduling_admits_foreign_process_and_nonidle_memory(self):
         from tempfile import TemporaryDirectory
         with TemporaryDirectory() as temp:
             root = Path(temp)
             slot = root / "test-slot"
-            g = dict(uuid="GPU-fixture", used_mib=200, compute_pids=[123])
+            g = dict(uuid="GPU-fixture", used_mib=2048, compute_pids=[123])
+            # Stop at the mocked spawn; no actual GPU/native worker.
+            with patch.object(rt, "native_plan", return_value=({}, b"", {})), \
+                 patch.object(rt.terrain, "STORAGE", root), patch.object(rt, "SLOT", slot), \
+                 patch.object(rt.shutil, "disk_usage", return_value=type("Disk", (), {"free":rt.FREE_RESERVE})()), \
+                 patch.object(rt, "gpu_sample", return_value=g), \
+                 patch.object(rt.subprocess, "Popen", side_effect=RuntimeError("MOCK_SPAWN")) as spawn:
+                with self.assertRaisesRegex(RuntimeError, "MOCK_SPAWN"):
+                    rt.supervise(None, None)
+                self.assertTrue(slot.exists())
+                spawn.assert_called_once()
+
+    def test_vram_cap_before_claim_no_spawn(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            slot = root / "test-slot"
+            g = dict(uuid="GPU-fixture", used_mib=rt.GPU_CAP)
             with patch.object(rt, "native_plan", return_value=({}, b"", {})), \
                  patch.object(rt.terrain, "STORAGE", root), patch.object(rt, "SLOT", slot), \
                  patch.object(rt.shutil, "disk_usage", return_value=type("Disk", (), {"free":rt.FREE_RESERVE})()), \
                  patch.object(rt, "gpu_sample", return_value=g), patch.object(rt.subprocess, "Popen") as spawn:
-                with self.assertRaisesRegex(RuntimeError, "GPU_BUSY"):
+                with self.assertRaisesRegex(RuntimeError, "GPU_CAP"):
                     rt.supervise(None, None)
                 self.assertFalse(slot.exists())
                 spawn.assert_not_called()

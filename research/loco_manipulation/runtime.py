@@ -41,6 +41,7 @@ NATIVE_AUTHORIZED = False  # only set inside the authenticated child
 HOST_SHA = "91dad0f6e52d4f870de2865a67c6b0a586cc0707fcac873bcf35f2baf1803a98"
 HOST_SOURCE = "029f7f8c62984de216921c53dbb3fa54747877c6"
 HOST_TREE = "190143832c3e0225b013f57f98d6382753bede4c"
+PRIOR_NATIVE_SOURCE = "706896a60cefe9464235a753166eafca39568888"
 GPU_CAP, DEADLINE = 11673, 600
 LOG_CAP, OUTPUT_CAP, FREE_RESERVE = 16*1024**2, 64*1024**2, 2*1024**3
 SLOT = terrain.STORAGE / ("iarl_lm1_native_once_" + HOST_SHA)
@@ -293,12 +294,18 @@ def typed_restore_held(api, plan):
 def source_native(expected_head):
     source = source_check(ROOT)
     abi.require(source["head"] == expected_head and
-                git(ROOT, "rev-parse", "HEAD^") == HOST_SOURCE and
+                git(ROOT, "rev-parse", "HEAD^") == PRIOR_NATIVE_SOURCE and
+                git(ROOT, "rev-parse", PRIOR_NATIVE_SOURCE+"^") == HOST_SOURCE and
                 git(ROOT, "rev-parse", HOST_SOURCE+"^{tree}") == HOST_TREE,
                 "NATIVE_SOURCE_LINEAGE")
     diff = set(git(ROOT, "diff", "--name-only", HOST_SOURCE, "HEAD").splitlines())
     abi.require(NATIVE_FILES <= diff <= (NATIVE_FILES | (ALLOWED_DIFF - {
         "research/loco_manipulation/interface.py"})), "NATIVE_DIFF")
+    # Only the Owner's launch-policy correction after native source GO.
+    correction = set(git(ROOT, "diff", "--name-only", PRIOR_NATIVE_SOURCE, "HEAD").splitlines())
+    runtime_test = NATIVE_FILES - {"research/loco_manipulation/evaluation.py"}
+    docs = ALLOWED_DIFF - NATIVE_FILES - {"research/loco_manipulation/interface.py"}
+    abi.require(runtime_test <= correction <= (runtime_test | docs), "LAUNCH_POLICY_DIFF")
     # A clean tracked worktree plus exact expected HEAD, no replacement source.
     for path in NATIVE_FILES | {"research/loco_manipulation/interface.py"}:
         p = ROOT / path
@@ -385,19 +392,14 @@ def gpu_sample():
                if len(row) == 5 and "RTX 3060" in row[2] and int(row[3]) == 12288]
     abi.require(len(devices) == 1, "GPU_ID")
     idx, uuid, name, total, used = devices[0]
-    apps = query("gpu_uuid,pid,used_gpu_memory", "compute-apps")
-    abi.require(all(len(x) == 3 and x[1].isdigit() for x in apps), "GPU_PROCESS_QUERY")
-    return dict(index=int(idx), uuid=uuid, name=name, total_mib=int(total), used_mib=int(used),
-                compute_pids=[int(x[1]) for x in apps if x[0] == uuid])
+    # Scheduling is explicitly Owner-managed: no compute-apps query or idle threshold.
+    return dict(index=int(idx), uuid=uuid, name=name, total_mib=int(total), used_mib=int(used))
 
 
-def check_gpu(g, uuid=None, worker_pid=None):
+def check_gpu(g, uuid=None):
+    """Protect device identity and sampled VRAM cap, never infer busyness."""
     abi.require(uuid is None or g["uuid"] == uuid, "GPU_CHANGED")
     abi.require(g["used_mib"] < GPU_CAP, "GPU_CAP")
-    abi.require(set(g["compute_pids"]) <= ({worker_pid} if worker_pid else set()), "GPU_BUSY")
-    if worker_pid is None:
-        # Conservative bound for display/context overhead; no compute work.
-        abi.require(g["used_mib"] <= 1024, "GPU_NOT_IDLE_MEMORY")
 
 
 def native_plan(host_path, expected_head):
@@ -409,7 +411,7 @@ def native_plan(host_path, expected_head):
     abi.require(terrain.canonical(current) == raw, "HOST_PLAN_DRIFT")
     env, boot = bootstrap_host(old)
     plan = dict(old, source=source, host_plan_sha256=HOST_SHA, runtime_authorized=True,
-                native_bootstrap=boot, zero_sgd=True)
+                native_bootstrap=boot, zero_sgd=True, gpu_scheduling="owner_manual_no_process_probe")
     return plan, raw, env
 
 
@@ -481,7 +483,7 @@ def supervise(host_path, expected_head):
                 shutil.disk_usage(terrain.STORAGE).free >= FREE_RESERVE, "DISK_RESERVE")
     abi.require(not SLOT.exists(), "SLOT_CONSUMED")
     initial = gpu_sample()
-    check_gpu(initial)  # busy => no slot, no GPU process, no retry loop
+    check_gpu(initial)  # Owner schedules the run; retain only the device/VRAM gate.
     SLOT.mkdir(mode=0o700)
     t = time.monotonic()
     process = None
@@ -499,28 +501,28 @@ def supervise(host_path, expected_head):
         terrain.write(SLOT/"plan.json", raw)
         terrain.record(SLOT/"claim.json", dict(supervisor_pid=os.getpid(), token=token,
                        plan_sha256=terrain.sha(raw), gpu_uuid=initial["uuid"]))
-        def resources(pid, stream):
+        def resources(stream):
             nonlocal peak
             g = gpu_sample()
             peak = max(peak, g["used_mib"])
             stream.write(terrain.canonical(dict(elapsed_seconds=time.monotonic()-t, **g)))
             stream.flush()
-            check_gpu(g, initial["uuid"], pid)
+            check_gpu(g, initial["uuid"])
             abi.require(time.monotonic()-t < DEADLINE, "WATCHDOG")
             abi.require(shutil.disk_usage(terrain.STORAGE).free >= FREE_RESERVE, "DISK_RESERVE")
             abi.require(sum(p.stat().st_size for p in SLOT.iterdir() if p.is_file()) <= OUTPUT_CAP, "OUTPUT_CAP")
             abi.require((SLOT/"worker.log").stat().st_size <= LOG_CAP, "LOG_CAP")
         env["CUDA_VISIBLE_DEVICES"] = initial["uuid"]
         with (SLOT/"worker.log").open("xb") as log, (SLOT/"gpu.jsonl").open("xb") as gpu_log:
-            resources(None, gpu_log)
+            resources(gpu_log)
             process = subprocess.Popen([sys.executable, "-B", "-m", "research.loco_manipulation.runtime",
                 "--worker", str(SLOT), "--token", token], cwd=ROOT, env=env, stdout=log,
                 stderr=subprocess.STDOUT, start_new_session=True)
             while process.poll() is None:
-                resources(process.pid, gpu_log)
+                resources(gpu_log)
                 time.sleep(1)
             rc = process.wait()
-            resources(process.pid, gpu_log)
+            resources(gpu_log)
         abi.require(rc == 0 and (SLOT/"worker_complete.json").is_file(), "WORKER_FAILED")
         complete = json.loads((SLOT/"worker_complete.json").read_bytes())
         result = json.loads((SLOT/"evaluation.json").read_bytes())
