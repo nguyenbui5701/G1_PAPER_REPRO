@@ -5,11 +5,11 @@ set -euo pipefail
 
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
-PHASE=LM1-CONFIRM
-RUN_STATE=GO                   # Owner GO: one confirmation only, 48000 controls/0 SGD
-MODULE=research.loco_manipulation.runtime
+PHASE=LM2-HOST
+RUN_STATE=HOLD                 # LM2 source/host only; separate native GO required
+MODULE=research.loco_manipulation.lm2
 HOST_SHA=91dad0f6e52d4f870de2865a67c6b0a586cc0707fcac873bcf35f2baf1803a98
-SLOT_PREFIX=iarl_lm1_confirm_once_
+SLOT_PREFIX=iarl_lm2_native_pending_
 RECEIPT_GLOB=iarl_lm1_host_*
 # --- Stable Lab settings ---
 BASE=/home/labrobot/nguyenbui/humanoid
@@ -20,9 +20,9 @@ SLOT="$STORAGE/$SLOT_PREFIX$HOST_SHA"
 
 fail() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 usage() {
-    printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|run <approved-full-HEAD>]"
+    printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|plan <approved-full-HEAD>|run <approved-full-HEAD>]"
     printf 'Phase: %s  Run state: %s\n' "$PHASE" "$RUN_STATE"
-    printf '%s\n' 'status and bundle are read-only toward the slot. run requires separate Owner GO and an admitted runtime.'
+    printf '%s\n' 'plan is host-only (no CUDA or SGD). Native run is HOLD; status/bundle are read-only toward the slot.'
 }
 
 status() {
@@ -48,44 +48,42 @@ bundle() {
     printf 'LM_EVIDENCE=%s\n' "$archive"
 }
 
-run() {
-    [[ "$RUN_STATE" = GO ]] || fail 'Runtime HOLD: obtain new Owner GO and reviewed source; no retry.'
+check_head() {
     [[ $# = 1 && "$1" =~ ^[0-9a-f]{40}$ ]] || fail 'Pass the exact approved commit SHA.'
-    local expected_head="$1" plan rc=0
     cd -- "$ROOT"
     [[ "$(git branch --show-current)" = "$BRANCH" ]] || fail 'Wrong worktree branch.'
     [[ -z "$(git status --porcelain --untracked-files=no)" ]] || fail 'Tracked source is dirty.'
-    [[ "$(git rev-parse HEAD)" = "$expected_head" ]] || fail 'Wrong source HEAD; pull the approved commit first.'
-    [[ ! -e "$SLOT" && ! -L "$SLOT" ]] || fail 'Slot consumed. Do not retry.'
+    [[ "$(git rev-parse HEAD)" = "$1" ]] || fail 'Wrong source HEAD; pull the approved commit first.'
     [[ -x "$PY" ]] || fail 'Pinned Lab Python not found.'
+}
+find_receipt() {
     shopt -s nullglob
     local -a matches=()
     local p digest
     for p in "$STORAGE"/$RECEIPT_GLOB/host_plan.json; do
         [[ -f "$p" ]] || continue
         digest="$(sha256sum -- "$p")"
-        if [[ "${digest%% *}" = "$HOST_SHA" ]]; then
-            matches+=("$p")
-        fi
+        if [[ "${digest%% *}" = "$HOST_SHA" ]]; then matches+=("$p"); fi
     done
-    [[ ${#matches[@]} = 1 ]] || fail 'Cannot uniquely identify approved host receipt.'
-    plan="${matches[0]}"
-    # No nvidia-smi or idle/process admission here. The runtime supervisor
-    # retains its device/VRAM/watchdog and exact source/receipt/slot gates.
+    [[ ${#matches[@]} = 1 ]] || fail 'Cannot uniquely identify approved LM1 host receipt.'
+    printf '%s\n' "${matches[0]}"
+}
+plan() {
+    check_head "$@"
+    local receipt
+    receipt="$(find_receipt)"
     env -u PYTHONPATH -u PYTHONHOME -u LD_LIBRARY_PATH \
         PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
-        "$PY" -B -m "$MODULE" --run-confirm \
-        --host-plan "$plan" --expected-head "$expected_head" || rc=$?
-    if [[ -f "$SLOT/terminal.json" ]]; then
-        status
-        bundle
-    fi
-    return "$rc"
+        "$PY" -B -m "$MODULE" --host-plan "$receipt" --expected-head "$1"
+}
+run() {
+    fail 'LM2 native HOLD: source/host only; separate Owner GO and reviewed native integration required.'
 }
 
 case "${1:-status}" in
     status) [[ $# -le 1 ]] || fail 'Unexpected arguments.'; status ;;
     bundle) [[ $# = 1 ]] || fail 'Unexpected arguments.'; bundle ;;
+    plan) shift; plan "$@" ;;
     run) shift; run "$@" ;;
     -h|--help|help) usage ;;
     *) usage >&2; exit 2 ;;
