@@ -51,6 +51,51 @@ class LM1Host(unittest.TestCase):
             rt.typed_restore_held({}, {"runtime_authorized": True})
         rt.assert_host()
 
+    def test_gpu_idle_and_foreign_process(self):
+        g = dict(uuid="GPU-fixture", used_mib=200, compute_pids=[])
+        rt.check_gpu(g)
+        with self.assertRaisesRegex(RuntimeError, "GPU_BUSY"):
+            rt.check_gpu(dict(g, compute_pids=[123]))
+        with self.assertRaisesRegex(RuntimeError, "GPU_NOT_IDLE_MEMORY"):
+            rt.check_gpu(dict(g, used_mib=1025))
+        rt.check_gpu(dict(g, used_mib=11000, compute_pids=[123]), "GPU-fixture", 123)
+        with self.assertRaisesRegex(RuntimeError, "GPU_CAP"):
+            rt.check_gpu(dict(g, used_mib=11673), "GPU-fixture", 123)
+        with self.assertRaisesRegex(RuntimeError, "GPU_BUSY"):
+            rt.check_gpu(dict(g, compute_pids=[123, 456]), "GPU-fixture", 123)
+        with self.assertRaisesRegex(RuntimeError, "GPU_CHANGED"):
+            rt.check_gpu(g, "GPU-other", 123)
+
+    def test_busy_does_not_consume_slot(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            slot = root / "test-slot"
+            g = dict(uuid="GPU-fixture", used_mib=200, compute_pids=[123])
+            with patch.object(rt, "native_plan", return_value=({}, b"", {})), \
+                 patch.object(rt.terrain, "STORAGE", root), patch.object(rt, "SLOT", slot), \
+                 patch.object(rt.shutil, "disk_usage", return_value=type("Disk", (), {"free":rt.FREE_RESERVE})()), \
+                 patch.object(rt, "gpu_sample", return_value=g), patch.object(rt.subprocess, "Popen") as spawn:
+                with self.assertRaisesRegex(RuntimeError, "GPU_BUSY"):
+                    rt.supervise(None, None)
+                self.assertFalse(slot.exists())
+                spawn.assert_not_called()
+
+    def test_consumed_slot_no_spawn(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            slot = root / "test-slot"
+            slot.mkdir()
+            with patch.object(rt, "native_plan", return_value=({}, b"", {})), \
+                 patch.object(rt.terrain, "STORAGE", root), patch.object(rt, "SLOT", slot), \
+                 patch.object(rt.shutil, "disk_usage", return_value=type("Disk", (), {"free":rt.FREE_RESERVE})()), \
+                 patch.object(rt, "gpu_sample") as probe, patch.object(rt.subprocess, "Popen") as spawn:
+                with self.assertRaisesRegex(RuntimeError, "SLOT_CONSUMED"):
+                    rt.supervise(None, None)
+                probe.assert_not_called()
+                spawn.assert_not_called()
+
     def test_identity_signed_zero(self):
         x = np.linspace(-1, 1, 29, dtype=np.float32)
         x[2] = -0.
@@ -126,6 +171,33 @@ class LM1Host(unittest.TestCase):
         self.assertTrue(ev.zero_comparison(rows)["all_predeclared_metrics_equivalent"])
         rows[-1]["palm_world_speed_p95"] = [.3,.1]
         self.assertFalse(ev.zero_comparison(rows)["all_predeclared_metrics_equivalent"])
+
+    def test_parent_comparison(self):
+        rows = [dict(policy=m, command=list(c), seed_index=i, survived=True, active_controls=500,
+                     tracking_rmse=[.1, .1, .1])
+                for m in ("M37", "R38") for c in rt.COMMANDS for i in range(rt.REPEATS)]
+        r = ev.parent_comparison(rows)
+        self.assertEqual(len(r["groups"]), 4)
+        self.assertIsNone(r["parent_selected"])
+        rows[-1]["tracking_rmse"] = [.5, .1, .1]
+        self.assertFalse(ev.parent_comparison(rows)["groups"][-1]["pairs"][-1]
+                         ["tracking_within_preservation_margin"])
+
+    def test_fault_receipt_json_safe(self):
+        n = rt.REPEATS
+        ticks = {k:np.ones((1,n), bool) for k in ("numeric_ok", "applied_ok", "command_ok",
+                 "push_ok", "clock_ok", "target_ok", "attempted")}
+        ticks["numeric_ok"][:]=False
+        ticks["valid"]=np.zeros((1,n), bool)
+        ticks["fault"]=np.ones((1,n), bool)
+        for k in ("requested_targets", "actuator_force", "joint_applied_force", "applied_excess"):
+            ticks[k] = np.full((1,n,29), np.nan)
+        ticks["min_plane_dist"] = np.full((1,n), np.nan)
+        rows = ev.episode_rows(dict(ticks=ticks, invalid=np.ones(n,bool), survived=np.zeros(n,bool)),
+                               "M37", rt.COMMANDS[0])
+        self.assertEqual(rows[0]["first_fault_control"], 1)
+        self.assertIsNone(rows[0]["fault_witness"]["min_plane_dist"])
+        rt.terrain.canonical(rows)
 
     @unittest.skipUnless(os.environ.get("LM1_XML_FIXTURE"), "optional pinned XML bytes")
     def test_exact_upstream_xml(self):

@@ -1,9 +1,9 @@
-"""Held native candidate for LM1. No executable dispatch in this source GO.
+"""Matched native evaluation for the authenticated one-use LM1 worker.
 
 This uses the terrain constructor, historical metric channel and shared reset
 pattern, but needs a separate scan to observe palms, torso and force before
 terminal masking. Nominal flat/no push; zero optimizer and no AutoReset.
-Actual MJX compilation, typed restore and resource admission remain HOLD.
+No training or optimizer. Native execution requires supervisor admission.
 """
 from __future__ import annotations
 
@@ -47,6 +47,8 @@ def _telemetry(jp, env, inventory, before, after):
         tracking_yaw2=after.metrics["terrain_tracking_yaw2"],
         slip=after.metrics["terrain_slip"], height=after.metrics["terrain_height"],
         ctrl_excess=after.metrics["terrain_ctrl_excess"],
+        min_plane_dist=after.metrics["terrain_min_plane_dist"],
+        requested_targets=new.ctrl,
         joint_excess=after.metrics["terrain_joint_excess"],
         torso_gyro_xy=gyro[:2], torso_world_accel_z=tor_accel[2],
         palm_world_speed=jp.linalg.norm(p1-p0, axis=-1)/.02,
@@ -68,7 +70,7 @@ def scan(jax, jp, env, inference, params, init, inventory, *, zero):
     """
     n = init.data.qpos.shape[0]
     vstep = jax.vmap(env.step)
-    telemetry = jax.vmap(lambda s, t: _telemetry(jp, env, inventory, s, t))
+    telemetry = jax.vmap(lambda s, t: _telemetry(jp, env.env, inventory, s, t))
     policy = inference(params, deterministic=True)
     def choose(mask, a, b):
         return jax.tree_util.tree_map(lambda x, y: jp.where(
@@ -86,13 +88,26 @@ def scan(jax, jp, env, inference, params, init, inventory, *, zero):
         for v in vals.values():
             numeric_ok &= jp.all(jp.reshape(jp.isfinite(v), (n, -1)), axis=-1)
         command_ok = jp.all(next_state.info["command"] == safe.info["command"], axis=-1)
+        command_ok &= jp.all(safe.obs["state"][:, 9:12] == safe.info["command"], axis=-1)
+        command_ok &= jp.all(safe.obs["privileged_state"][:, 9:12] == safe.info["command"], axis=-1)
         command_ok &= jp.all(next_state.obs["state"][:, 9:12] == safe.info["command"], axis=-1)
         command_ok &= jp.all(next_state.obs["privileged_state"][:, 9:12] == safe.info["command"], axis=-1)
         push_ok = jp.all(next_state.info["push"] == 0, axis=-1)
+        push_ok &= next_state.info["m463_event"] == 0
+        # EpisodeWrapper provides the clock that M37 _r12 requires. No autoreset.
+        clock_ok = (next_state.info["steps"] == safe.info["steps"] + 1) & (
+                    next_state.info["truncation"] == 0)
+        # Original actuator target ABI; do not reinterpret requested CTRL
+        # overshoot as applied force or clamp it in the adapter.
+        expected = jp.asarray(inventory["default_pose"], action.dtype) + .5 * action
+        target_ok = jp.all(jp.abs(next_state.data.ctrl - expected) <= 2e-6, axis=-1)
+        target_ok &= jp.all(jp.abs(next_state.info["motor_targets"] - expected) <= 2e-6, axis=-1)
         vals["numeric_ok"] = numeric_ok
         vals["command_ok"] = command_ok
         vals["push_ok"] = push_ok
-        good = numeric_ok & vals["applied_ok"] & command_ok & push_ok
+        vals["clock_ok"] = clock_ok
+        vals["target_ok"] = target_ok
+        good = numeric_ok & vals["applied_ok"] & command_ok & push_ok & clock_ok & target_ok
         valid = active & good
         invalid |= active & ~good
         vals["valid"] = valid
@@ -115,14 +130,22 @@ def episode_rows(output, mode, command):
         count = int(mask.sum())
         f = bool(output["invalid"][i])
         data = {k: np.asarray(v)[mask, i] for k, v in ticks.items()
-                if k not in ("valid", "attempted", "fault", "applied_ok", "numeric_ok", "command_ok", "push_ok")}
+                if k not in ("valid", "attempted", "fault", "applied_ok", "numeric_ok", "command_ok", "push_ok", "clock_ok", "target_ok")}
         row = dict(policy=mode, command=list(command), seed_index=i, active_controls=count,
                    attempted_controls=int(ticks["attempted"][:, i].sum()),
                    dispatched_controls=rt.HORIZON,
                    finite=bool(np.all(np.asarray(ticks["numeric_ok"][:, i])[ticks["attempted"][:, i]])),
                    invalid=f, fault_counts={key:int(np.sum(ticks["attempted"][:, i] & ~ticks[key][:, i]))
-                      for key in ("numeric_ok", "applied_ok", "command_ok", "push_ok")},
+                      for key in ("numeric_ok", "applied_ok", "command_ok", "push_ok", "clock_ok", "target_ok")},
                    survived=bool(output["survived"][i]) and count == rt.HORIZON and not f)
+        if f:
+            bad = int(np.flatnonzero(ticks["fault"][:, i])[0])
+            row["first_fault_control"] = bad + 1
+            # Preserve bounded first-fault physical witnesses, JSON-safe even if NaN.
+            for key in ("requested_targets", "actuator_force", "joint_applied_force",
+                        "applied_excess", "min_plane_dist"):
+                v = np.asarray(ticks[key][bad, i])
+                row.setdefault("fault_witness", {})[key] = np.where(np.isfinite(v), v, None).tolist()
         if count and not f:
             row.update(tracking_rmse=[float(np.sqrt(data[k].mean())) for k in
                          ("tracking_x2", "tracking_y2", "tracking_yaw2")],
@@ -141,6 +164,7 @@ def episode_rows(output, mode, command):
                        mean_requested_ctrl_excess=float(data["ctrl_excess"].mean()),
                        mean_joint_excess=float(data["joint_excess"].mean()),
                        mean_slip=float(data["slip"].mean()), minimum_pelvis_height=float(data["height"].min()),
+                       minimum_plane_distance_m=float(data["min_plane_dist"].min()),
                        world_displacement=data["world_displacement_delta"].sum(axis=0).tolist())
         rows.append(row)
     return rows
@@ -186,17 +210,44 @@ def zero_comparison(rows):
                 upper_body_equivalence_requires_owner_review=True)
 
 
-def evaluate_held(api, plan, root):
-    """Prepared binding only; no CLI path and immutable HOLD before imports.
+def parent_comparison(rows):
+    """Paired descriptive comparison; no automatic choice or promotion."""
+    groups = []
+    for c in rt.COMMANDS:
+        by_mode = {m: {r["seed_index"]:r for r in rows
+                   if r["policy"] == m and tuple(r["command"]) == c}
+                   for m in ("M37", "R38")}
+        a, b = by_mode["M37"], by_mode["R38"]
+        abi.require(set(a) == set(b) == set(range(rt.REPEATS)), "PARENT_PAIR_COVERAGE")
+        pairs = []
+        for seed in sorted(a):
+            x, y = a[seed], b[seed]
+            d = np.asarray(y["tracking_rmse"])-np.asarray(x["tracking_rmse"]) if (
+                "tracking_rmse" in x and "tracking_rmse" in y) else None
+            margins = rt.contract()["margins"]
+            eps = np.maximum([margins["parent_tracking_linear_abs"]]*2 +
+                             [margins["parent_tracking_yaw_abs"]],
+                             margins["parent_tracking_relative"]*np.asarray(x.get("tracking_rmse", [0]*3)))
+            pairs.append(dict(seed_index=seed, m37_survived=x["survived"], r38_survived=y["survived"],
+                m37_active_controls=x["active_controls"], r38_active_controls=y["active_controls"],
+                tracking_delta_r38_minus_m37=None if d is None else d.tolist(),
+                tracking_within_preservation_margin=None if d is None else bool(np.all(d <= eps))))
+        groups.append(dict(command=list(c), pairs=pairs,
+            m37_survival=sum(r["survived"] for r in a.values()),
+            r38_survival=sum(r["survived"] for r in b.values())))
+    return dict(groups=groups, provisional=True, parent_selected=None, scientific_acceptance=False)
 
-    A future reviewed supervisor must authenticate the plan, check idle GPU,
-    enforce watchdog/VRAM and atomically persist staged receipts before this
-    entry is made callable. No runtime authorization exists in LM1 source GO.
-    """
+
+def evaluate_held(api, plan, root, *, emit=None):
+    """Frozen policy evaluation, only after supervisor/worker admission."""
     abi.require(rt.NATIVE_AUTHORIZED and plan.get("runtime_authorized") is True, "NATIVE_HOLD")
     from research.active_recovery import terrain_recovery as tr, terrain_runtime as terrain
     from m434_manual_command_viewer import patch_obs_and_info, validate_initial_observation
+    from brax.envs.wrappers.training import EpisodeWrapper
+    abi.require(callable(emit), "NATIVE_RECEIPT")
     api = rt.typed_restore_held(api, plan)
+    emit("typed_restore", dict(verified=True, normalizer_counts={
+        k:float(np.asarray(v[0].count)) for k,v in api["policies"].items()}, optimizer_updates=0))
     jax, jp = api["jax"], api["jp"]
     cfg = api["locomotion"].get_default_config(api["ENV"])
     abi.require(cfg.reward_config.to_dict() == plan["checkpoints"]["parent_reward"]
@@ -209,11 +260,21 @@ def evaluate_held(api, plan, root):
     env = tr.build_native_environment(root, cfg, claim, evaluation=(0., .2))
     abi.require(seen == [env] and env.action_size == 29 and env.dt == .02, "LM_ENV")
     inventory = abi.compiled_inventory(env.mj_model, plan["mechanics"])
+    abi.exact_array(np.asarray(env._default_pose), np.asarray(plan["mechanics"]["default_pose"], np.float32),
+                    "COMPILED_DEFAULT_POSE")
+    inventory["default_pose"] = plan["mechanics"]["default_pose"]
+    emit("compiled_inventory", inventory)
+    # Keep original 1000-control episode clock, no AutoReset, horizon 500.
+    env = EpisodeWrapper(env, episode_length=1000, action_repeat=1)
     reset = jax.jit(jax.vmap(env.reset))
+    normal_run = jax.jit(lambda p, s: scan(jax, jp, env, api["inference"], p, s, inventory, zero=False))
+    zero_run = jax.jit(lambda p, s: scan(jax, jp, env, api["inference"], p, s, inventory, zero=True))
     rows, witnesses = [], []
     for ci, command in enumerate(rt.COMMANDS):
         keys = jax.random.split(jax.random.fold_in(jax.random.PRNGKey(rt.SEED), ci), rt.REPEATS)
         init = reset(keys)
+        abi.require(np.all(np.asarray(init.info["steps"]) == 0) and
+                    np.all(np.asarray(init.info["truncation"]) == 0), "RESET_CLOCK")
         one = jax.tree_util.tree_map(lambda x: x[0], init)
         validate_initial_observation(one, jp)
         cmd = jp.asarray(command, jp.float32)
@@ -225,21 +286,26 @@ def evaluate_held(api, plan, root):
                   initial_qvel=init.data.qvel, initial_obs=init.obs["state"],
                   initial_privileged_obs=init.obs["privileged_state"]).items()}
         witnesses.append(dict(command=list(command), digests={k: terrain.sha(v.tobytes()) for k, v in shared.items()}))
-        for mode in rt.POLICIES:
+        for mi, mode in enumerate(rt.POLICIES):
             params = api["policies"]["M37" if mode == "M37" else "R38"]
-            run = jax.jit(lambda p, s: scan(jax, jp, env, api["inference"], p, s, inventory,
-                                           zero=mode == "R38_ZERO"))
+            run = zero_run if mode == "R38_ZERO" else normal_run
+            batch = "batch_%02d" % (ci*len(rt.POLICIES)+mi)
+            emit(batch+"_dispatch", dict(policy=mode, command=list(command), episodes=rt.REPEATS,
+                 charged_controls=rt.REPEATS*rt.HORIZON, shared_reset=witnesses[-1]))
             out = jax.device_get(run(params, init))
             for k, v in shared.items():
                 abi.exact_array(v, out[k], "SHARED_" + k)
-            rows.extend(episode_rows(out, mode, command))
+            batch_rows = episode_rows(out, mode, command)
+            emit(batch+"_result", dict(rows=batch_rows, shared_reset_exact=True))
+            rows.extend(batch_rows)
             if np.any(out["invalid"]):
                 return dict(status="STOP_TECHNICAL", reason="NATIVE_INVALID",
                     rows=rows, shared_reset_witnesses=witnesses, inventory=inventory,
                     training_transitions=0, optimizer_updates=0, scientific_acceptance=False,
-                    parent_selected=None)
+                    typed_restore_verified=True, parent_selected=None)
     abi.require(len(rows) == 96 and sum(r["dispatched_controls"] for r in rows) == 48000,
                 "EVAL_BUDGET")
     return dict(status="COMPLETE_EVALUATION", rows=rows, shared_reset_witnesses=witnesses, inventory=inventory,
-                zero_comparison=zero_comparison(rows), training_transitions=0, optimizer_updates=0,
-                scientific_acceptance=False, parent_selected=None)
+                zero_comparison=zero_comparison(rows), parent_comparison=parent_comparison(rows),
+                training_transitions=0, optimizer_updates=0,
+                typed_restore_verified=True, scientific_acceptance=False, parent_selected=None)
