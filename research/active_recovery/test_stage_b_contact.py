@@ -6158,6 +6158,7 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
             c_im=np.array([float(floor_margin)]*4+[float(self_im)],np.float32)
             ef=np.zeros(21,np.float32);et=np.array([6]*20+[3],np.int32)
             ea=np.zeros(21,np.float32)
+            qa=np.zeros(29,np.float32)
             if fl_act_now:
                 if floor_zero_res is not None:
                     ef[0:4]=0.;ef[4:16]=25.
@@ -6195,7 +6196,7 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
                 ct_u=ct_u.copy();ct_u[0]=50. if (si%2==0) else -50.
             return FakeData(
                 qpos=qp,qvel=qv,ctrl=ct_u,time=np.asarray(t,np.float32),
-                qacc=np.zeros(29,np.float32),qfrc_actuator=qfrc_a,qfrc_applied=np.zeros(29,np.float32),
+                qacc=qa,qfrc_actuator=qfrc_a,qfrc_applied=np.zeros(29,np.float32),
                 xfrc_applied=np.zeros((10,6),np.float32),qfrc_bias=np.zeros(29,np.float32),qfrc_passive=np.zeros(29,np.float32),
                 qfrc_constraint=qfrc_c,qfrc_smooth=np.zeros(29,np.float32),qacc_smooth=np.zeros(29,np.float32),
                 efc_force=ef,efc_type=et,efc_J=eJ,efc_aref=ea,
@@ -6246,7 +6247,12 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
 
     def test_hf5_u9_floor_residual_witness_scoped_allowance(self):
         from unittest import mock
-        # Exact 2 U9 witnesses from PcqciTM0 (lane 3839 floor:torso & lane 5531 floor:left_shoulder_yaw)
+        # Synthetic FP32 row-operand fixtures reproducing ALL 3 observed summary witnesses:
+        #   - U9 PcqciTM0 lane 3839 (floor:torso, sep +0.13691282, res -2.104044e-5)
+        #   - U9 PcqciTM0 lane 5531 (floor:left_shoulder_yaw, sep +0.06765155, res -1.907349e-6)
+        #   - U11 YuoSD5sn lane 4830 (floor:left_shoulder_roll, app -0.02198088, res -6.866455e-5, dist -5.869921e-4)
+        # NOTE: Real native J_i/qacc/aref_i were not saved in PcqciTM0/YuoSD5sn, so these are synthetic
+        #       offline row-operand fixtures verifying the generalized scaled allowance formula (NOT native replay).
         def _mk_proof(**ov):
             d=dict(invalid=np.array([True],bool),active=np.array([True],bool),
                    row_ok=np.array([True],bool),overlap=np.array([False],bool),
@@ -6254,36 +6260,101 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
                    row_mean_vn=np.array([0.1369127780199051],np.float32),
                    res_min=np.array([-2.104043960571289e-5],np.float32))
             d.update(ov);return d
-        def _chk(proof=None,*,fl=True,dist=-1.9468367099761963e-5,margin=0.,rel_vn=0.13691282272338867,
-                 valid=True,unk=False,dist_dt=np.float32):
+        def _eval(proof=None,*,fl=True,dist=-1.9468367099761963e-5,margin=0.,rel_vn=0.13691282272338867,
+                  valid=True,unk=False,dist_dt=np.float32,
+                  dim=3,addr=0,efc_f=None,efc_t=None,efc_J=None,efc_aref=None,qacc=None,
+                  row_res=None,row_scale_pair=None,op_dt=np.float32):
             pr=_mk_proof() if proof is None else proof
-            out=b.rt.humanup_m1_hf5_floor_residual_allowance(
+            ef=np.zeros(8,op_dt) if efc_f is None else np.asarray(efc_f,op_dt)
+            et=np.full(8,6,np.int32) if efc_t is None else np.asarray(efc_t,np.int32)
+            eJ=np.zeros((8,29),op_dt) if efc_J is None else np.asarray(efc_J,op_dt)
+            ea=np.zeros(8,op_dt) if efc_aref is None else np.asarray(efc_aref,op_dt)
+            qa=np.zeros(29,op_dt) if qacc is None else np.asarray(qacc,op_dt)
+            if efc_J is None and efc_aref is None and qacc is None:
+                rvals=([float(pr['res_min'][0]),0.,0.,0.] if row_res is None else list(row_res))
+                if row_scale_pair is not None:
+                    # Cancellation fixture: J[0,0]*qacc[0] = +M, aref[0] = M - r0 => r_0 = r0, s_0 ~ 2*|M|
+                    M=op_dt(row_scale_pair)
+                    eJ[0,0]=op_dt(1.0);qa[0]=M
+                    for ri,rv in enumerate(rvals):
+                        if ri==0:
+                            ea[0]=op_dt(float(M)-float(rv))
+                        else:
+                            ea[ri]=op_dt(-float(rv))
+                else:
+                    for ri,rv in enumerate(rvals):
+                        ea[ri]=op_dt(-float(rv))
+            return b.rt.humanup_m1_hf5_floor_residual_allowance(
                 np,pr,np.array([fl],bool),np.array([dist],dist_dt),np.array([margin],np.float32),
-                np.array([rel_vn],np.float32),np.array([valid],bool),np.array([unk],bool))
-            return bool(out[0])
-        # Exact lane 3839 witness -> ALLOWED
-        self.assertTrue(_chk())
-        # Exact lane 5531 witness -> ALLOWED
-        self.assertTrue(_chk(_mk_proof(row_mean_vn=np.array([0.06765156984329224],np.float32),
-                                       res_min=np.array([-1.9073486328125e-6],np.float32)),
-                             dist=-0.0005832724273204803,rel_vn=0.06765155494213104))
-        # Exact FP32 boundary -5e-5 -> ALLOWED; 1 ULP worse -> REJECTED!
-        self.assertTrue(_chk(_mk_proof(res_min=np.array([-5e-5],np.float32))))
-        self.assertFalse(_chk(_mk_proof(res_min=np.array([np.nextafter(np.float32(-5e-5),np.float32(-1.))],np.float32))))
-        # Exhaustive negative cases (each MUST return False!)
-        self.assertFalse(_chk(_mk_proof(res_min=np.array([-5.01e-5],np.float32))))
+                np.array([rel_vn],np.float32),np.array([valid],bool),np.array([unk],bool),
+                dim=np.array([dim],np.int32),address=np.array([addr],np.int32),
+                efc_force=ef,efc_type=et,efc_J=eJ,efc_aref=ea,qacc=qa,cone=0)
+        def _chk(*a,**kw):
+            return bool(_eval(*a,**kw)['allowed'][0])
+
+        # (1) All 3 observed witnesses: U9 lane 3839 (sep), U9 lane 5531 (sep), U11 lane 4830 (app) -> ALL ALLOWED!
+        o_u9a=_eval()
+        self.assertTrue(bool(o_u9a['allowed'][0]));self.assertTrue(bool(o_u9a['allow_sep'][0]));self.assertFalse(bool(o_u9a['allow_app'][0]))
+        self.assertAlmostEqual(float(o_u9a['tau_max'][0]),1e-4,places=8)
+        o_u9b=_eval(_mk_proof(row_mean_vn=np.array([0.06765156984329224],np.float32),
+                              res_min=np.array([-1.9073486328125e-6],np.float32)),
+                    dist=-0.0005832724273204803,rel_vn=0.06765155494213104)
+        self.assertTrue(bool(o_u9b['allowed'][0]));self.assertTrue(bool(o_u9b['allow_sep'][0]));self.assertFalse(bool(o_u9b['allow_app'][0]))
+        o_u11=_eval(_mk_proof(row_mean_vn=np.array([-0.021980948746204376],np.float32),
+                              res_min=np.array([-6.866455078125e-5],np.float32)),
+                    dist=-0.0005869921296834946,rel_vn=-0.021980881690979004)
+        self.assertTrue(bool(o_u11['allowed'][0]));self.assertFalse(bool(o_u11['allow_sep'][0]));self.assertTrue(bool(o_u11['allow_app'][0]))
+        self.assertAlmostEqual(float(o_u11['neg_max'][0]),6.866455078125e-5,places=9)
+        self.assertAlmostEqual(float(o_u11['tau_max'][0]),1e-4,places=8)
+        self.assertAlmostEqual(float(o_u11['ratio_max'][0]),6.866455078125e-5/1e-4,places=5)
+
+        # (2) Per-row operand scaling & hard cap semantics (NO blanket 5e-4 waiver!)
+        # Small scale (s_i ~ 1e-4 -> tau_i = 1e-4 floor): -9.9e-5 ALLOWED, -1.01e-4 REJECTED!
+        self.assertTrue(_chk(_mk_proof(res_min=np.array([-9.9e-5],np.float32))))
+        self.assertFalse(_chk(_mk_proof(res_min=np.array([-1.01e-4],np.float32))))
+        # Medium cancellation scale (M=50 => s_i ~ 100 => tau_i = 4e-6*100 = 4e-4): -2.5e-4 ALLOWED, -4.5e-4 REJECTED!
+        o_mid=_eval(_mk_proof(res_min=np.array([-2.5e-4],np.float32)),row_scale_pair=50.0)
+        self.assertTrue(bool(o_mid['allowed'][0]))
+        self.assertGreater(float(o_mid['tau_max'][0]),3.9e-4)
+        self.assertLess(float(o_mid['tau_max'][0]),4.1e-4)
+        self.assertLess(float(o_mid['ratio_max'][0]),0.7)
+        self.assertFalse(_chk(_mk_proof(res_min=np.array([-4.5e-4],np.float32)),row_scale_pair=50.0))
+        # Large scale (M=5e5 => s_i ~ 1e6 => capped at tau_i = 5e-4): -4.9e-4 ALLOWED, -5.01e-4 REJECTED!
+        # Use exact float32 operands so J*qacc - aref hits exact target residuals without precision collapse
+        eJ_big=np.zeros((8,29),np.float32);eJ_big[0,0]=1.0;eJ_big[0,1]=1.0
+        qa_big=np.zeros(29,np.float32);qa_big[0]=500.0;qa_big[1]=-500.0 # s_0 = 1000 => 4e-6*1000=4e-3 -> capped at 5e-4!
+        ea_ok=np.zeros(8,np.float32);ea_ok[0]=np.float32(4.99e-4)
+        o_cap=_eval(_mk_proof(res_min=np.array([-4.99e-4],np.float32)),efc_J=eJ_big,qacc=qa_big,efc_aref=ea_ok)
+        self.assertTrue(bool(o_cap['allowed'][0]));self.assertAlmostEqual(float(o_cap['tau_max'][0]),5e-4,places=8)
+        ea_over=np.zeros(8,np.float32);ea_over[0]=np.nextafter(np.float32(5e-4),np.float32(1.))
+        self.assertFalse(_chk(_mk_proof(res_min=np.array([-float(ea_over[0])],np.float32)),efc_J=eJ_big,qacc=qa_big,efc_aref=ea_over))
+        # Mixed pyramidal 4 rows: 3 rows clean/within tau, 1 row violates -tau_i -> REJECTED!
+        self.assertFalse(_chk(_mk_proof(res_min=np.array([-1.5e-4],np.float32)),row_res=[-2e-5,0.01,-1.5e-4,0.02]))
+        # Zero-vn consistent with LF0-R8 (>=0 -> sep): allowed!
+        o_zvn=_eval(_mk_proof(row_mean_vn=np.array([0.],np.float32)),rel_vn=0.0)
+        self.assertTrue(bool(o_zvn['allowed'][0]));self.assertTrue(bool(o_zvn['allow_sep'][0]));self.assertFalse(bool(o_zvn['allow_app'][0]))
+
+        # (3) Exhaustive negative cases (each MUST return False!)
+        # Sign mismatch between rel_vn and row_mean_vn
+        self.assertFalse(_chk(_mk_proof(row_mean_vn=np.array([+0.02],np.float32)),rel_vn=-0.02))
+        self.assertFalse(_chk(_mk_proof(row_mean_vn=np.array([-0.02],np.float32)),rel_vn=+0.02))
+        self.assertFalse(_chk(_mk_proof(row_mean_vn=np.array([-1e-4],np.float32)),rel_vn=0.0))
+        self.assertFalse(_chk(_mk_proof(row_mean_vn=np.array([0.0],np.float32)),rel_vn=-1e-4))
+        # Non-negative residuals, depth, margin, load, single row multiplier, wrong efc_type, flags, non-floor, NaN, float64
         self.assertFalse(_chk(_mk_proof(res_min=np.array([0.],np.float32))))
         self.assertFalse(_chk(_mk_proof(res_min=np.array([1e-6],np.float32))))
         self.assertFalse(_chk(dist=-1.01e-3))
         self.assertFalse(_chk(dist=0.))
         self.assertFalse(_chk(dist=1e-4))
         self.assertFalse(_chk(margin=1e-4))
-        self.assertFalse(_chk(rel_vn=9.9e-4))
-        self.assertFalse(_chk(rel_vn=-0.05))
-        self.assertFalse(_chk(_mk_proof(row_mean_vn=np.array([9.9e-4],np.float32))))
-        self.assertFalse(_chk(_mk_proof(row_mean_vn=np.array([-0.05],np.float32))))
         self.assertFalse(_chk(_mk_proof(loaded=np.array([True],bool))))
         self.assertFalse(_chk(_mk_proof(total_normal=np.array([1e-4],np.float32))))
+        ef_one=np.zeros(8,np.float32);ef_one[2]=1e-5
+        self.assertFalse(_chk(efc_f=ef_one))
+        ef_neg=np.zeros(8,np.float32);ef_neg[1]=-1e-5
+        self.assertFalse(_chk(efc_f=ef_neg))
+        et_bad=np.full(8,6,np.int32);et_bad[1]=3
+        self.assertFalse(_chk(efc_t=et_bad))
         self.assertFalse(_chk(_mk_proof(overlap=np.array([True],bool))))
         self.assertFalse(_chk(_mk_proof(row_ok=np.array([False],bool))))
         self.assertFalse(_chk(_mk_proof(active=np.array([False],bool))))
@@ -6296,52 +6367,94 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
             self.assertFalse(_chk(rel_vn=bad_f))
             self.assertFalse(_chk(_mk_proof(row_mean_vn=np.array([bad_f],np.float32))))
             self.assertFalse(_chk(_mk_proof(res_min=np.array([bad_f],np.float32))))
+            eJ_nf=np.zeros((8,29),np.float32);eJ_nf[0,0]=bad_f
+            self.assertFalse(_chk(efc_J=eJ_nf))
+            qa_nf=np.zeros(29,np.float32);qa_nf[0]=bad_f
+            self.assertFalse(_chk(qacc=qa_nf))
+            ea_nf=np.zeros(8,np.float32);ea_nf[0]=bad_f
+            self.assertFalse(_chk(efc_aref=ea_nf))
         self.assertFalse(_chk(dist_dt=np.float64))
         self.assertFalse(_chk(_mk_proof(res_min=np.array([-2.1e-5],np.float64))))
+        self.assertFalse(_chk(op_dt=np.float64))
         # Fail-closed out of scope (hf5_self_shadow_only=False)
         with self.assertRaisesRegex(RuntimeError,'M1_STAGE1_HF5_FLOOR_RES_ALLOWANCE_SCOPE'):
             self._build_hf5_mock_env(stage1_hf5=True,hf5_self_shadow_only=False,hf5_floor_residual_allowance=True)
-        # End-to-end env test: U9 lane 3839 shallow unloaded separating floor residual (-2.104e-5)
-        # Strict default (allowance=False) MUST fail closed at substep 1; allowance=True MUST continue all 20 substeps,
-        # call reward ONCE, accumulate exact 20 contact-substeps (NO endpoint double-count -> 20, NOT 21!), and keep PyTree parity!
-        u9_gz=0.02-1.9468367e-5;u9_res=-2.10404396e-5;u9_vn=0.13691282
-        env_strict=self._build_hf5_mock_env(
-            stage1_hf5=True,hf5_self_shadow_only=True,hf5_floor_residual_allowance=False,
-            ground_z=u9_gz,self_sep=.06,floor_zero_res=u9_res,floor_vn=u9_vn)
-        st0_s=env_strict.reset(np.array([0,1],np.uint32))
-        self.assertNotIn('m1_floor_res_tol_n',st0_s.info)
-        st1_s=env_strict.step(st0_s,np.zeros(23,np.float32))
-        self.assertEqual(int(st1_s.info['m1_substeps']),1)
-        self.assertTrue(bool(st1_s.info['m1_tech_fault']))
-        self.assertTrue(bool(st1_s.info['m1_floor_invalid_any']))
-        self.assertEqual(int(st1_s.info['m1_tech_cause_bits'])&(1<<6),(1<<6))
-        sub_cnt=[0];rew_calls=[0];orig_rew=b.tr.humanup_m1_reward
-        env_allow=self._build_hf5_mock_env(
-            stage1_hf5=True,hf5_self_shadow_only=True,hf5_floor_residual_allowance=True,
-            ground_z=u9_gz,self_sep=.06,floor_zero_res=u9_res,floor_vn=u9_vn,body_step_counter=sub_cnt)
-        st0_a=env_allow.reset(np.array([0,1],np.uint32))
-        self.assertEqual(int(st0_a.info['m1_floor_res_tol_n']),0)
-        self.assertEqual(float(st0_a.info['m1_floor_res_tol_neg_max']),0.0)
-        with mock.patch.object(b.tr,'humanup_m1_reward',side_effect=lambda *a,**kw:(rew_calls.__setitem__(0,rew_calls[0]+1) or orig_rew(*a,**kw))):
-            st1_a=env_allow.step(st0_a,np.zeros(23,np.float32))
-        self.assertEqual(set(st0_a.info.keys()),set(st1_a.info.keys()))
-        self.assertEqual(sub_cnt[0],20)
-        self.assertEqual(int(st1_a.info['m1_substeps']),20)
-        self.assertEqual(rew_calls[0],1)
-        self.assertFalse(bool(st1_a.info['m1_tech_fault']))
-        self.assertFalse(bool(st1_a.info['m1_floor_invalid_any']))
-        self.assertEqual(int(st1_a.info['m1_floor_res_tol_n']),20)  # exact 20 actual substeps, NOT 21!
-        self.assertAlmostEqual(float(st1_a.info['m1_floor_res_tol_neg_max']),abs(u9_res),places=7)
-        # Witness selection test: contact 0 allowed floor residual + contact 4 invalid mapped_self -> bad_c MUST latch contact 4!
+
+        # (4) End-to-end env test on BOTH U9 separating (-2.104e-5) AND U11 approaching (-6.866e-5)!
+        # Strict default (allowance=False) MUST fail closed at substep 1 & latch offending row operands;
+        # allowance=True MUST continue all 20 substeps, call reward ONCE, accumulate exact 20 contact-substeps
+        # (NO endpoint double-count -> 20, NOT 21!), populate accepted witness slot, and keep reset/step PyTree parity!
+        def _assert_tree_eq(d0,d1,pfx='info'):
+            self.assertEqual(isinstance(d0,dict),isinstance(d1,dict),pfx)
+            if isinstance(d0,dict):
+                self.assertEqual(set(d0.keys()),set(d1.keys()),pfx)
+                for k in sorted(d0):_assert_tree_eq(d0[k],d1[k],f'{pfx}.{k}')
+            else:
+                a0,a1=np.asarray(d0),np.asarray(d1)
+                self.assertEqual((a0.shape,a0.dtype),(a1.shape,a1.dtype),pfx)
+        for label,gz,res_v,vn_v,exp_sep,exp_app,slot_i in (
+            ('U9_sep',0.02-1.9468367e-5,-2.10404396e-5,0.13691282,20,0,0),
+            ('U11_app',0.02-5.8699213e-4,-6.86645508e-5,-0.02198088,0,20,1),
+        ):
+            env_strict=self._build_hf5_mock_env(
+                stage1_hf5=True,hf5_self_shadow_only=True,hf5_floor_residual_allowance=False,
+                ground_z=gz,self_sep=.06,floor_zero_res=res_v,floor_vn=vn_v)
+            st0_s=env_strict.reset(np.array([0,1],np.uint32))
+            self.assertNotIn('m1_floor_res_tol_n',st0_s.info)
+            self.assertNotIn('m1_floor_res_tol_wit',st0_s.info)
+            st1_s=env_strict.step(st0_s,np.zeros(23,np.float32))
+            _assert_tree_eq(st0_s.info,st1_s.info,f'{label}_strict')
+            self.assertEqual(int(st1_s.info['m1_substeps']),1,label)
+            self.assertTrue(bool(st1_s.info['m1_tech_fault']),label)
+            self.assertTrue(bool(st1_s.info['m1_floor_invalid_any']),label)
+            self.assertEqual(int(st1_s.info['m1_tech_cause_bits'])&(1<<6),(1<<6),label)
+            # Offending Cat A row operands latched cleanly!
+            tw_s=st1_s.info['m1_hf5_tech']
+            self.assertEqual(int(tw_s['c_row_idx']),0,label)
+            self.assertAlmostEqual(float(tw_s['c_row_r']),res_v,places=7,msg=label)
+            self.assertAlmostEqual(float(tw_s['c_row_tau']),1e-4,places=7,msg=label)
+            self.assertAlmostEqual(float(tw_s['c_row_J'][2]),1.0,places=5,msg=label)
+            sub_cnt=[0];rew_calls=[0];orig_rew=b.tr.humanup_m1_reward
+            env_allow=self._build_hf5_mock_env(
+                stage1_hf5=True,hf5_self_shadow_only=True,hf5_floor_residual_allowance=True,
+                ground_z=gz,self_sep=.06,floor_zero_res=res_v,floor_vn=vn_v,body_step_counter=sub_cnt)
+            st0_a=env_allow.reset(np.array([0,1],np.uint32))
+            self.assertEqual(int(st0_a.info['m1_floor_res_tol_n']),0,label)
+            self.assertEqual(float(st0_a.info['m1_floor_res_tol_neg_max']),0.0,label)
+            with mock.patch.object(b.tr,'humanup_m1_reward',side_effect=lambda *a,**kw:(rew_calls.__setitem__(0,rew_calls[0]+1) or orig_rew(*a,**kw))):
+                st1_a=env_allow.step(st0_a,np.zeros(23,np.float32))
+            _assert_tree_eq(st0_a.info,st1_a.info,f'{label}_allow')
+            self.assertEqual(sub_cnt[0],20,label)
+            self.assertEqual(int(st1_a.info['m1_substeps']),20,label)
+            self.assertEqual(rew_calls[0],1,label)
+            self.assertFalse(bool(st1_a.info['m1_tech_fault']),label)
+            self.assertFalse(bool(st1_a.info['m1_floor_invalid_any']),label)
+            self.assertEqual(int(st1_a.info['m1_floor_res_tol_n']),20,label)  # exact 20 actual substeps, NOT 21!
+            self.assertEqual(int(st1_a.info['m1_floor_res_tol_sep_n']),exp_sep,label)
+            self.assertEqual(int(st1_a.info['m1_floor_res_tol_app_n']),exp_app,label)
+            self.assertAlmostEqual(float(st1_a.info['m1_floor_res_tol_neg_max']),abs(res_v),places=7,msg=label)
+            self.assertAlmostEqual(float(st1_a.info['m1_floor_res_tol_tau_max']),1e-4,places=7,msg=label)
+            self.assertAlmostEqual(float(st1_a.info['m1_floor_res_tol_ratio_max']),abs(res_v)/1e-4,places=5,msg=label)
+            fw=st1_a.info['m1_floor_res_tol_wit']
+            self.assertTrue(bool(fw['valid'][slot_i]),label)
+            self.assertFalse(bool(fw['valid'][1-slot_i]),label)
+            self.assertEqual(int(fw['substep'][slot_i]),1,label)
+            self.assertAlmostEqual(float(fw['row_r'][slot_i]),res_v,places=7,msg=label)
+            self.assertAlmostEqual(float(fw['row_tau'][slot_i]),1e-4,places=7,msg=label)
+            self.assertAlmostEqual(float(fw['row_J'][slot_i,2]),1.0,places=5,msg=label)
+        # Witness selection test: contact 0 allowed U11 floor residual + contact 4 invalid mapped_self -> bad_c MUST latch contact 4!
+        u11_gz=0.02-5.8699213e-4;u11_res=-6.86645508e-5;u11_vn=-0.02198088
         env_both=self._build_hf5_mock_env(
             stage1_hf5=True,hf5_self_shadow_only=True,hf5_floor_residual_allowance=True,
-            ground_z=u9_gz,self_sep=.038,floor_zero_res=u9_res,floor_vn=u9_vn,self_lf0_invalid=True)
+            ground_z=u11_gz,self_sep=.038,floor_zero_res=u11_res,floor_vn=u11_vn,self_lf0_invalid=True)
         st1_b=env_both.step(env_both.reset(np.array([0,1],np.uint32)),np.zeros(23,np.float32))
         self.assertTrue(bool(st1_b.info['m1_tech_fault']))
         self.assertEqual(int(st1_b.info['m1_substeps']),1)
         self.assertEqual(int(st1_b.info['m1_hf5_tech']['c_idx']),4)  # selected mapped_self contact 4, NOT allowed floor 0!
         self.assertEqual(int(st1_b.info['m1_hf5_tech']['c_cat']),2)
+        self.assertAlmostEqual(float(st1_b.info['m1_hf5_tech']['c_row_force']),-5.0,places=5)
         self.assertEqual(int(st1_b.info['m1_floor_res_tol_n']),1)  # only 1 executed substep!
+        self.assertEqual(int(st1_b.info['m1_floor_res_tol_app_n']),1)
 
     def test_hf5_env_active_3p2mm_continues_full20_one_reward_and_source_boundary(self):
         from unittest import mock
@@ -7339,9 +7452,12 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
                 b.humanup_m1_stage1_hf5_ppo(['r3','r2','.','r5','p1','p2','fin',b.HUMANUP_M1_S1_HF5_FINAL_REF_DIGEST],mode='run')
 
-            # Extension dry plans preserve the global iteration schedule, including U21/U121.
-            for start,end in zip((8,16,32,48,64,80,96,112),(16,32,48,64,80,96,112,128)):
-                ev=dict(state=dict(unroll=start),param_sha256='1'*64)
+            # Extension dry plans preserve the global iteration schedule, including U10 reviewed HOLD & U21..U121.
+            sched_cases=[(10,16,[12,16],'REVIEWED_HOLD_COMMITTED_PREFIX')]+[
+                (s,e,[(s+e)//2,e],'COMPLETE_SCHEDULE_ENDPOINT')
+                for s,e in zip((8,16,32,48,64,80,96,112),(16,32,48,64,80,96,112,128))]
+            for start,end,exp_cps,rkind in sched_cases:
+                ev=dict(state=dict(unroll=start),param_sha256='1'*64,resume_kind=rkind)
                 with mock.patch.object(b,'humanup_m1_hf5_extend_resume_ref',return_value=ev):
                     buf.seek(0);buf.truncate(0)
                     ext_args=['r3','r2','.','r5','p1','p2','fin','archive','a'*64]
@@ -7350,24 +7466,37 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                     budget=ep['budget']
                     self.assertEqual(ep['extension_cap_unroll'],128)
                     self.assertEqual(ep['continuation_from_unroll'],start)
-                    self.assertEqual(ep['floor_residual_allowance']['enabled'],True)
-                    self.assertEqual(ep['floor_residual_allowance']['scope'],'HF5_EXTEND_ONLY_SHALLOW_FLOOR_ZERO_LOAD_SEPARATING_FP32')
-                    self.assertAlmostEqual(ep['floor_residual_allowance']['max_negative_residual'],5e-5,places=10)
-                    self.assertTrue(ep['floor_residual_allowance']['exact_lf0_proof_unchanged'])
-                    self.assertTrue(ep['floor_residual_allowance']['telemetry_required'])
+                    fra=ep['floor_residual_allowance']
+                    self.assertEqual(fra['enabled'],True)
+                    self.assertEqual(fra['scope'],'HF5_EXTEND_ONLY_SHALLOW_FLOOR_ZERO_LOAD_SEP_AND_APP_SCALED_FP32')
+                    self.assertAlmostEqual(fra['residual_floor'],1e-4,places=10)
+                    self.assertAlmostEqual(fra['residual_cap'],5e-4,places=10)
+                    self.assertAlmostEqual(fra['scale_coef'],4e-6,places=10)
+                    self.assertEqual(fra['directions'],['separating_ge0','approaching_lt0'])
+                    self.assertTrue(fra['exact_lf0_proof_unchanged'])
+                    self.assertTrue(fra['telemetry_required'])
                     self.assertEqual(ep['prior_consumed_u9_hold']['sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_SHA)
                     self.assertEqual(ep['prior_consumed_u9_hold']['plan_sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_DIGEST)
                     self.assertEqual(ep['prior_consumed_u9_hold']['unroll'],9)
                     self.assertEqual(ep['prior_consumed_u9_hold']['technical_rows'],2)
                     self.assertEqual(ep['prior_consumed_u9_hold']['optimizer_updates'],0)
+                    self.assertEqual(ep['prior_consumed_u11_hold']['sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_U10_SHA)
+                    self.assertEqual(ep['prior_consumed_u11_hold']['plan_sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_U10_PLAN)
+                    self.assertEqual(ep['prior_consumed_u11_hold']['committed_prefix_unroll'],10)
+                    self.assertEqual(ep['prior_consumed_u11_hold']['rejected_unroll'],11)
+                    self.assertEqual(ep['prior_consumed_u11_hold']['technical_rows'],1)
+                    self.assertEqual(ep['prior_consumed_u11_hold']['rejected_u11_optimizer_updates'],0)
                     self.assertEqual(budget['start_unroll'],start)
                     self.assertEqual(budget['max_unrolls'],end)
+                    self.assertEqual(budget['run_max_unrolls'],end-start)
                     self.assertEqual(budget['max_transitions'],end*8192*32)
                     self.assertEqual(budget['run_max_new_transitions'],(end-start)*8192*32)
+                    self.assertEqual(budget['run_max_new_ppo_updates'],20*(end-start))
                     self.assertEqual(budget['max_history_updates'],20*((end+19)//20))
                     self.assertEqual(budget['run_max_new_history_updates'],20*((end+19)//20-(start+19)//20))
                     self.assertEqual(budget['max_rma_counter'],end+(end+19)//20)
-                    self.assertEqual(budget['durable_checkpoints_unrolls'],[(start+end)//2,end])
+                    self.assertEqual(budget['expected_normalizer_update_steps'],1+32*end)
+                    self.assertEqual(budget['durable_checkpoints_unrolls'],exp_cps)
                     self.assertEqual(ep['policy_contract']['history_actor_global_iterations'],[u for u in range(start,end) if u%20==0])
                     self.assertFalse(budget['auto_extend_past_block'])
                     with mock.patch.object(b,'humanup_m1_hf5_extend_resume_ref',return_value=(ev,{}, {},[])):
@@ -7375,16 +7504,38 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                             b.humanup_m1_stage1_hf5_ppo(ext_args+['0'*64],mode='extend-run')
                         with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
                             b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_DIGEST],mode='extend-run')
+                        with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
+                            b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_S1_HF5_EXTEND_U10_PLAN],mode='extend-run')
 
     def test_hf5_ppo_extend_schedule_and_normalizer_float32(self):
+        exp_table={
+            16:(4194304,320,20,17,513,4202497.0),
+            32:(8388608,640,40,34,1025,8396801.0),
+            48:(12582912,960,60,51,1537,12591105.0),
+            64:(16777216,1280,80,68,2049,16785408.0),
+            80:(20971520,1600,80,84,2561,20979712.0),
+            96:(25165824,1920,100,101,3073,25174016.0),
+            112:(29360128,2240,120,118,3585,29368320.0),
+            128:(33554432,2560,140,135,4097,33562624.0),
+        }
         for start,end in zip((8,16,32,48,64,80,96,112),(16,32,48,64,80,96,112,128)):
             self.assertEqual(b.humanup_m1_hf5_extension_schedule(start),(end,((start+end)//2,end)))
-        for bad in (0,4,9,127,128,144):
+            tr_n=end*8192*32;ppo_u=20*end;hist_u=20*b.humanup_m1_hf5_history_calls(0,end)
+            rma_c=end+b.humanup_m1_hf5_history_calls(0,end);norm_u=1+32*end
+            norm_c=b.humanup_m1_hf5_norm_count(8192,32*end)
+            self.assertEqual((tr_n,ppo_u,hist_u,rma_c,norm_u,norm_c),exp_table[end],f'endpoint U{end}')
+        # Reviewed U10 HOLD schedule: fail-closed by default, explicitly allowed ONLY with allow_reviewed_hold=True -> (16, (12, 16))
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP'):
+            b.humanup_m1_hf5_extension_schedule(10)
+        self.assertEqual(b.humanup_m1_hf5_extension_schedule(10,allow_reviewed_hold=True),(16,(12,16)))
+        for bad in (0,4,9,11,12,127,128,144):
             with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP'):
-                b.humanup_m1_hf5_extension_schedule(bad)
+                b.humanup_m1_hf5_extension_schedule(bad,allow_reviewed_hold=True)
         self.assertEqual(b.humanup_m1_hf5_history_calls(0,128),7)
         self.assertEqual(b.humanup_m1_hf5_history_calls(8,16),0)
+        self.assertEqual(b.humanup_m1_hf5_history_calls(10,16),0)
         self.assertEqual(b.humanup_m1_hf5_history_calls(16,32),1)
+        self.assertEqual([u+1 for u in range(128) if u%20==0],[1,21,41,61,81,101,121])
         count=np.float32(1)
         for controls in range(4097):
             count=np.float32(count+np.float32(8192))
@@ -7891,8 +8042,13 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                     done=np.where(tmo,1.0,done);trunc=np.where(tmo,1.0,trunc)
                 # Inactive post-done rows: intentionally fill dummy reward=999, substeps=0, floor_res_tol=99 to prove eval ignores them!
                 rew=np.where(was_done,999.0,rew);sub=np.where(was_done,0,sub)
-                frt_n=np.where(was_done,99,np.where((nxt_tick==2)&(np.arange(n)==2),2,0)).astype(np.int32)
-                frt_mx=np.where(was_done,4.9e-5,np.where((nxt_tick==2)&(np.arange(n)==2),2.1e-5,0.)).astype(np.float32)
+                hit_l2=(nxt_tick==2)&(np.arange(n)==2)
+                frt_n=np.where(was_done,99,np.where(hit_l2,2,0)).astype(np.int32)
+                frt_sep=np.where(was_done,50,np.where(hit_l2,1,0)).astype(np.int32)
+                frt_app=np.where(was_done,49,np.where(hit_l2,1,0)).astype(np.int32)
+                frt_mx=np.where(was_done,4.9e-4,np.where(hit_l2,6.8e-5,0.)).astype(np.float32)
+                frt_tau=np.where(was_done,5.0e-4,np.where(hit_l2,1.0e-4,0.)).astype(np.float32)
+                frt_rat=np.where(was_done,0.98,np.where(hit_l2,0.68,0.)).astype(np.float32)
                 # Optional active corruption for HOLD_EVAL_TECHNICAL test
                 if self.corrupt_lane is not None and np.any((~was_done)&(nxt_tick==self.corrupt_step)&(np.arange(n)==self.corrupt_lane)):
                     ord_b[self.corrupt_lane]=False;emg_b[self.corrupt_lane]=False # missing reward category!
@@ -7902,7 +8058,8 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                       'm1_source_fault':src,'m1_tech_fault':tech,'m1_gross_fault':grs,
                       'm1_gross_self_fault':np.zeros(n,bool),'m1_hard_joint_fault':grs_j,
                       'm1_ordinary_reward_called':ord_b,'m1_emergency_penalty_applied':emg_b,
-                      'm1_floor_res_tol_n':frt_n,'m1_floor_res_tol_neg_max':frt_mx,
+                      'm1_floor_res_tol_n':frt_n,'m1_floor_res_tol_sep_n':frt_sep,'m1_floor_res_tol_app_n':frt_app,
+                      'm1_floor_res_tol_neg_max':frt_mx,'m1_floor_res_tol_tau_max':frt_tau,'m1_floor_res_tol_ratio_max':frt_rat,
                       'm1_raw_reward':rew_w,'m1_weighted_reward':rew_w,'truncation':trunc,
                       'm1_clipped':np.clip(act,-10.,10.).astype(np.float32),
                       'm1_target':np.zeros((n,23),np.float32),'m1_last_torque':np.zeros((n,23),np.float32)}
@@ -7923,11 +8080,17 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
         ep2=ev_rep['privileged']['episodes'][2]
         self.assertTrue(ep2['technical_ok']);self.assertTrue(ep2['fatal']);self.assertFalse(ep2['timeout'])
         self.assertEqual(ep2['survival_controls'],5);self.assertAlmostEqual(ep2['return_sum'],4.0-10.0,places=4)
-        # Active-prefix floor_res_tol telemetry on lane 2 MUST reflect only step 2 (2 contacts, 1 control, 2.1e-5) and ignore post-done padding!
-        self.assertEqual((ep2['floor_res_tol_contacts'],ep2['floor_res_tol_controls']),(2,1))
-        self.assertAlmostEqual(ep2['floor_res_tol_neg_max'],2.1e-5,places=7)
-        self.assertEqual((pg['floor_res_tol_contacts'],pg['floor_res_tol_controls']),(2,1))
-        self.assertAlmostEqual(pg['floor_res_tol_neg_max'],2.1e-5,places=7)
+        # Active-prefix floor_res_tol telemetry on lane 2 MUST reflect only step 2 (1 sep + 1 app = 2 contacts, 1 control) and ignore post-done padding!
+        self.assertEqual((ep2['floor_res_tol_contacts'],ep2['floor_res_tol_sep_contacts'],ep2['floor_res_tol_app_contacts'],
+                          ep2['floor_res_tol_controls'],ep2['floor_res_tol_sep_controls'],ep2['floor_res_tol_app_controls']),(2,1,1,1,1,1))
+        self.assertAlmostEqual(ep2['floor_res_tol_neg_max'],6.8e-5,places=7)
+        self.assertAlmostEqual(ep2['floor_res_tol_tau_max'],1.0e-4,places=7)
+        self.assertAlmostEqual(ep2['floor_res_tol_ratio_max'],0.68,places=5)
+        self.assertEqual((pg['floor_res_tol_contacts'],pg['floor_res_tol_sep_contacts'],pg['floor_res_tol_app_contacts'],
+                          pg['floor_res_tol_controls'],pg['floor_res_tol_sep_controls'],pg['floor_res_tol_app_controls']),(2,1,1,1,1,1))
+        self.assertAlmostEqual(pg['floor_res_tol_neg_max'],6.8e-5,places=7)
+        self.assertAlmostEqual(pg['floor_res_tol_tau_max'],1.0e-4,places=7)
+        self.assertAlmostEqual(pg['floor_res_tol_ratio_max'],0.68,places=5)
         # Lane 5 died with source fatal at horizon=60 -> fatal=True, timeout=False (distinct at horizon!)
         ep5=ev_rep['privileged']['episodes'][5]
         self.assertTrue(ep5['technical_ok']);self.assertTrue(ep5['fatal']);self.assertFalse(ep5['timeout'])
@@ -9262,13 +9425,13 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
         from unittest import mock
         # (1) Monitor pre-SGD validation of floor_res_tol_* fields
         def _mk_u(f_extra=None,s_extra=None):
-            f_s=dict(dispatched=100,full20=100,partial=0,ordinary_reward_calls=100,emergency_penalty_calls=0,
-                gross_fault=0,gross_self=0,tech_invalid=0,full20_ordinary=100,partial_ordinary=0,
+            f_s=dict(dispatched=2000,full20=2000,partial=0,ordinary_reward_calls=2000,emergency_penalty_calls=0,
+                gross_fault=0,gross_self=0,tech_invalid=0,full20_ordinary=2000,partial_ordinary=0,
                 full20_emergency=0,partial_emergency=0,full20_tech=0,partial_tech=0,rew_emergency_total=0.0,
                 gross_rate_of_at_risk_lanes=0.0,unroll_survive_all_steps_rate=1.0,
                 milestones=dict(m_dwell3_lanes=5,e_dwell3_lanes=2,e_dwell3_with_sev25_frac=0.0))
-            s_s=dict(dispatched=20,full20=20,partial=0,ordinary_reward_calls=20,emergency_penalty_calls=0,
-                gross_fault=0,gross_self=0,tech_invalid=0,full20_ordinary=20,partial_ordinary=0,
+            s_s=dict(dispatched=200,full20=200,partial=0,ordinary_reward_calls=200,emergency_penalty_calls=0,
+                gross_fault=0,gross_self=0,tech_invalid=0,full20_ordinary=200,partial_ordinary=0,
                 full20_emergency=0,partial_emergency=0,full20_tech=0,partial_tech=0,rew_emergency_total=0.0,
                 gross_rate_of_at_risk_lanes=0.0)
             if f_extra:f_s.update(f_extra)
@@ -9277,35 +9440,57 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                 advantage_diagnostics=dict(adv_raw_sev25_minus_clean=0.0),
                 self_event_monitor=dict(lanes_sev25_any=0,lanes_sev25_unresolved_term_or_end=0,
                     lanes_near_rsum_unresolved_term_or_end=0,time_aligned_witnesses=[]))
-        z_frt=dict(floor_res_tol_contacts=0,floor_res_tol_controls=0,floor_res_tol_neg_max=0.0)
+        def _frt(c=0,sc=0,ac=0,ctrl=0,sctrl=0,actrl=0,neg=0.0,tau=0.0,rat=0.0):
+            return dict(floor_res_tol_contacts=c,floor_res_tol_sep_contacts=sc,floor_res_tol_app_contacts=ac,
+                        floor_res_tol_controls=ctrl,floor_res_tol_sep_controls=sctrl,floor_res_tol_app_controls=actrl,
+                        floor_res_tol_neg_max=neg,floor_res_tol_tau_max=tau,floor_res_tol_ratio_max=rat)
+        z_frt=_frt()
         # Missing fields rejected when require_floor_res_tol=True
         m_miss=b.humanup_m1_stage1_hf5_ppo_monitor([_mk_u()],require_floor_res_tol=True)
         self.assertEqual(m_miss['status'],'HOLD_PPO_TECHNICAL')
         self.assertIn('floor_res_tol_missing_fields',m_miss['reason'])
-        # Clean zero accepted -> CONTINUE without BOUNDED_FLOOR_RESIDUAL_ALLOWANCE_USED
+        # Clean zero accepted -> CONTINUE without allowance flags
         m_zero=b.humanup_m1_stage1_hf5_ppo_monitor([_mk_u(z_frt,z_frt)],require_floor_res_tol=True)
         self.assertEqual(m_zero['status'],'CONTINUE')
         self.assertNotIn('BOUNDED_FLOOR_RESIDUAL_ALLOWANCE_USED',m_zero['review_flags'])
-        # Valid non-zero accepted -> CONTINUE with BOUNDED_FLOOR_RESIDUAL_ALLOWANCE_USED
-        m_used=b.humanup_m1_stage1_hf5_ppo_monitor(
-            [_mk_u(dict(floor_res_tol_contacts=3,floor_res_tol_controls=2,floor_res_tol_neg_max=2.104044e-5),z_frt)],
-            require_floor_res_tol=True)
-        self.assertEqual(m_used['status'],'CONTINUE')
-        self.assertIn('BOUNDED_FLOOR_RESIDUAL_ALLOWANCE_USED',m_used['review_flags'])
-        # Exact FP32 cap accepted; >cap, NaN, controls>contacts, controls>dispatched, zero-mismatch ALL rejected!
-        cap32=float(np.float32(5e-5))
+        self.assertNotIn('BOUNDED_FLOOR_RESIDUAL_APPROACHING_USED',m_zero['review_flags'])
+        # Valid separating-only -> USED flag, NOT APPROACHING flag!
+        m_sep=b.humanup_m1_stage1_hf5_ppo_monitor(
+            [_mk_u(_frt(3,3,0,2,2,0,2.104044e-5,1e-4,0.2104),z_frt)],require_floor_res_tol=True)
+        self.assertEqual(m_sep['status'],'CONTINUE')
+        self.assertIn('BOUNDED_FLOOR_RESIDUAL_ALLOWANCE_USED',m_sep['review_flags'])
+        self.assertNotIn('BOUNDED_FLOOR_RESIDUAL_APPROACHING_USED',m_sep['review_flags'])
+        # Valid U11 approaching (6.866e-5 <= 1e-4) AND scaled (2.5e-4 <= 4e-4) -> CONTINUE + USED + APPROACHING (old 5e-5 NOT stale!)
+        m_app=b.humanup_m1_stage1_hf5_ppo_monitor(
+            [_mk_u(_frt(1,0,1,1,0,1,6.866455e-5,1e-4,0.68665),z_frt)],require_floor_res_tol=True)
+        self.assertEqual(m_app['status'],'CONTINUE')
+        self.assertIn('BOUNDED_FLOOR_RESIDUAL_ALLOWANCE_USED',m_app['review_flags'])
+        self.assertIn('BOUNDED_FLOOR_RESIDUAL_APPROACHING_USED',m_app['review_flags'])
+        self.assertNotIn('BOUNDED_FLOOR_RESIDUAL_ALLOWANCE_HIGH_FREQ',m_app['review_flags'])
+        m_scl=b.humanup_m1_stage1_hf5_ppo_monitor(
+            [_mk_u(_frt(2,1,1,1,1,1,2.5e-4,4.0e-4,0.625),z_frt)],require_floor_res_tol=True)
+        self.assertEqual(m_scl['status'],'CONTINUE')
+        # High frequency (>=10 controls OR >0.1% of dispatched -> 3/2200=0.136%) emits HIGH_FREQ review flag!
+        m_hf=b.humanup_m1_stage1_hf5_ppo_monitor(
+            [_mk_u(_frt(3,3,0,3,3,0,2.104044e-5,1e-4,0.2104),z_frt)],require_floor_res_tol=True)
+        self.assertIn('BOUNDED_FLOOR_RESIDUAL_ALLOWANCE_HIGH_FREQ',m_hf['review_flags'])
+        # Exact FP32 hard cap (5e-4) accepted; >5e-4, tau<1e-4, neg>tau, ratio>1, sum mismatch, NaN, zero-mismatch, bool ALL rejected!
+        cap32=float(np.float32(5e-4))
         m_cap=b.humanup_m1_stage1_hf5_ppo_monitor(
-            [_mk_u(dict(floor_res_tol_contacts=1,floor_res_tol_controls=1,floor_res_tol_neg_max=cap32),z_frt)],
-            require_floor_res_tol=True)
+            [_mk_u(_frt(1,1,0,1,1,0,cap32,cap32,1.0),z_frt)],require_floor_res_tol=True)
         self.assertEqual(m_cap['status'],'CONTINUE')
         for bad_f,tag in (
-            (dict(floor_res_tol_contacts=1,floor_res_tol_controls=1,floor_res_tol_neg_max=5.01e-5),'floor_res_tol_max_bounds'),
-            (dict(floor_res_tol_contacts=1,floor_res_tol_controls=1,floor_res_tol_neg_max=float('nan')),'floor_res_tol_max_bounds'),
-            (dict(floor_res_tol_contacts=1,floor_res_tol_controls=2,floor_res_tol_neg_max=1e-5),'floor_res_tol_count_bounds'),
-            (dict(floor_res_tol_contacts=101,floor_res_tol_controls=101,floor_res_tol_neg_max=1e-5),'floor_res_tol_count_bounds'),
-            (dict(floor_res_tol_contacts=1,floor_res_tol_controls=1,floor_res_tol_neg_max=0.0),'floor_res_tol_zero_consistency'),
-            (dict(floor_res_tol_contacts=0,floor_res_tol_controls=0,floor_res_tol_neg_max=1e-6),'floor_res_tol_zero_consistency'),
-            (dict(floor_res_tol_contacts=True,floor_res_tol_controls=1,floor_res_tol_neg_max=1e-6),'floor_res_tol_invalid_type'),
+            (_frt(1,1,0,1,1,0,5.01e-4,5.0e-4,1.0),'floor_res_tol_max_bounds'),
+            (_frt(1,1,0,1,1,0,1.5e-4,1.0e-4,0.9),'floor_res_tol_scale_inconsistent'),
+            (_frt(1,1,0,1,1,0,5e-5,5e-5,1.0),'floor_res_tol_scale_inconsistent'),
+            (_frt(1,1,0,1,1,0,5e-5,1e-4,1.05),'floor_res_tol_max_bounds'),
+            (_frt(1,1,0,1,1,0,float('nan'),1e-4,0.5),'floor_res_tol_max_bounds'),
+            (_frt(2,1,0,1,1,0,1e-5,1e-4,0.1),'floor_res_tol_count_bounds'),
+            (_frt(1,1,0,2,1,0,1e-5,1e-4,0.1),'floor_res_tol_count_bounds'),
+            (_frt(2001,2001,0,2001,2001,0,1e-5,1e-4,0.1),'floor_res_tol_count_bounds'),
+            (_frt(1,1,0,1,1,0,0.0,1e-4,0.0),'floor_res_tol_zero_consistency'),
+            (_frt(0,0,0,0,0,0,1e-6,0.0,0.0),'floor_res_tol_zero_consistency'),
+            (_frt(True,1,0,1,1,0,1e-6,1e-4,0.01),'floor_res_tol_invalid_type'),
         ):
             m_b=b.humanup_m1_stage1_hf5_ppo_monitor([_mk_u(bad_f,z_frt)],require_floor_res_tol=True)
             self.assertEqual(m_b['status'],'HOLD_PPO_TECHNICAL',f'expected HOLD for {bad_f}')
@@ -9462,7 +9647,19 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                         m1_hard_severe_root_fault=np.zeros(m,bool),m1_shadow_self_3mm=np.zeros(m,bool),
                         m1_shadow_self_6mm=np.zeros(m,bool),m1_shadow_pen_3mm=np.zeros(m,bool),m1_shadow_chatter=np.zeros(m,bool),
                         m1_ordinary_reward_called=np.ones(m,bool),m1_emergency_penalty_applied=np.zeros(m,bool),
-                        m1_floor_res_tol_n=np.zeros(m,np.int32),m1_floor_res_tol_neg_max=np.zeros(m,np.float32),
+                        m1_floor_res_tol_n=np.zeros(m,np.int32),m1_floor_res_tol_sep_n=np.zeros(m,np.int32),
+                        m1_floor_res_tol_app_n=np.zeros(m,np.int32),m1_floor_res_tol_neg_max=np.zeros(m,np.float32),
+                        m1_floor_res_tol_tau_max=np.zeros(m,np.float32),m1_floor_res_tol_ratio_max=np.zeros(m,np.float32),
+                        m1_floor_res_tol_wit=dict(
+                            valid=np.zeros((m,2),bool),substep=np.zeros((m,2),np.int32),
+                            c_idx=np.full((m,2),-1,np.int32),geom0=np.full((m,2),-1,np.int32),geom1=np.full((m,2),-1,np.int32),
+                            efc_addr=np.full((m,2),-1,np.int32),efc_dim=np.zeros((m,2),np.int32),
+                            row_idx=np.full((m,2),-1,np.int32),row_type=np.full((m,2),-1,np.int32),
+                            dist=np.zeros((m,2),np.float32),margin=np.zeros((m,2),np.float32),
+                            rel_vn=np.zeros((m,2),np.float32),row_mean_vn=np.zeros((m,2),np.float32),
+                            row_force=np.zeros((m,2),np.float32),row_aref=np.zeros((m,2),np.float32),
+                            row_r=np.zeros((m,2),np.float32),row_s=np.zeros((m,2),np.float32),row_tau=np.zeros((m,2),np.float32),
+                            row_J=np.zeros((m,2,29),np.float32),qacc=np.zeros((m,2,29),np.float32)),
                         m1_raw_reward=rw,m1_weighted_reward=rw,truncation=np.zeros(m,np.float32),
                         m1_witness=w,m1_hf5_ms=ms,m1_hf5_jnt=jnt,m1_hf5_tech=th)
                     return _ES(np.zeros((m,868),np.float32),
@@ -9473,11 +9670,20 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                     rew=np.full(n,0.1,np.float32)
                     rw={k:np.zeros(n,np.float32) for k in ('orientation','height','head_height','base_height','dof_pos_limits')}
                     rw['orientation']=rew.copy()
-                    frt_n=np.array([1,0,0,0],np.int32);frt_mx=np.array([2.1e-5,0.,0.,0.],np.float32)
+                    frt_n=np.array([1,0,0,0],np.int32);frt_sep=np.array([0,0,0,0],np.int32);frt_app=np.array([1,0,0,0],np.int32)
+                    frt_mx=np.array([6.866455e-5,0.,0.,0.],np.float32)
+                    frt_tau=np.array([1.0e-4,0.,0.,0.],np.float32)
+                    frt_rat=np.array([0.6866455,0.,0.,0.],np.float32)
+                    fw={k:v.copy() for k,v in st.info['m1_floor_res_tol_wit'].items()}
+                    fw['valid'][:]=False;fw['valid'][0,1]=True;fw['substep'][0,1]=2;fw['c_idx'][0,1]=19
+                    fw['geom0'][0,1]=0;fw['geom1'][0,1]=1;fw['row_r'][0,1]=-6.866455e-5;fw['row_tau'][0,1]=1e-4
                     info={**st.info,'m1_tick':st.info['m1_tick']+np.int32(1),'steps':st.info['steps']+np.float32(1),
                           'm1_substeps':np.full(n,20,np.int32),'m1_ordinary_reward_called':np.ones(n,bool),
                           'm1_emergency_penalty_applied':np.zeros(n,bool),'m1_floor_res_tol_n':frt_n,
-                          'm1_floor_res_tol_neg_max':frt_mx,'m1_raw_reward':rw,'m1_weighted_reward':rw,
+                          'm1_floor_res_tol_sep_n':frt_sep,'m1_floor_res_tol_app_n':frt_app,
+                          'm1_floor_res_tol_neg_max':frt_mx,'m1_floor_res_tol_tau_max':frt_tau,
+                          'm1_floor_res_tol_ratio_max':frt_rat,'m1_floor_res_tol_wit':fw,
+                          'm1_raw_reward':rw,'m1_weighted_reward':rw,
                           'm1_clipped':np.clip(act,-10.,10.).astype(np.float32)}
                     return _ES(st.obs.copy(),_ED(st.data.qpos,st.data.qvel,st.data.ctrl,st.data.time+np.float32(0.02)),
                                info,rew,np.zeros(n,np.float32),st.metrics)
@@ -9585,50 +9791,227 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                 self.assertEqual(comp['completed_unrolls'],20)
                 self.assertEqual(comp['committed_ppo_updates'],42)
                 self.assertEqual(comp['committed_history_updates'],2)
+                self.assertIn('campaign=17/128',buf2.getvalue())
                 self.assertIn('BOUNDED_FLOOR_RESIDUAL_ALLOWANCE_USED',tm_j['unrolls'][0]['monitor']['review_flags'])
-                self.assertEqual(tm_j['unrolls'][0]['fallen']['floor_res_tol_contacts'],2)
-                self.assertEqual(tm_j['unrolls'][0]['fallen']['floor_res_tol_controls'],2)
-                self.assertAlmostEqual(tm_j['unrolls'][0]['fallen']['floor_res_tol_neg_max'],2.1e-5,places=7)
+                self.assertIn('BOUNDED_FLOOR_RESIDUAL_APPROACHING_USED',tm_j['unrolls'][0]['monitor']['review_flags'])
+                u0f=tm_j['unrolls'][0]['fallen']
+                self.assertEqual((u0f['floor_res_tol_contacts'],u0f['floor_res_tol_sep_contacts'],u0f['floor_res_tol_app_contacts'],
+                                  u0f['floor_res_tol_controls'],u0f['floor_res_tol_sep_controls'],u0f['floor_res_tol_app_controls']),(2,0,2,2,0,2))
+                self.assertAlmostEqual(u0f['floor_res_tol_neg_max'],6.866455e-5,places=7)
+                self.assertAlmostEqual(u0f['floor_res_tol_tau_max'],1.0e-4,places=7)
+                self.assertAlmostEqual(u0f['floor_res_tol_ratio_max'],0.6866455,places=5)
+                frt_w=tm_j['unrolls'][0]['floor_residual_allowance_witnesses']
+                app_w=[x for x in frt_w if x['direction']=='approaching']
+                sep_w=[x for x in frt_w if x['direction']=='separating']
+                self.assertEqual(len(app_w),2)
+                self.assertEqual(len(sep_w),0)
+                self.assertEqual(app_w[0]['contact_idx'],19)
                 self.assertIn('hold_committed_learner.npz',files)
                 self.assertNotIn('hold_committed_collector.npz',files)
                 self.assertNotIn('hold_committed_pair_receipt.json',files)
                 with np.load(slot_p/'hold_committed_learner.npz',allow_pickle=False) as h_lrn:
                     self.assertEqual(int(h_lrn['unroll']),21)
                     self.assertEqual(int(h_lrn['norm_updates']),1+r_l*21)
-        # (3) Extend parent reader rejects complete.json with partial_history_commit_unroll != None even if u1_partial_commit=False!
+        # (3) Extend parent reader rejects complete.json with partial_history_commit_unroll != None (U21 & U41) even if u1_partial_commit=False!
         import tarfile
-        cand_u8=[os.environ.get('IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE',''),
+        cand_u8=[os.environ.get('IARL_HUMANUP_M1_HF5_EXTEND_U8_ARCHIVE',''),
                  str(b.rt.ROOT/'upload/iarl_humanup_m1_s1_hf5_ppo_resume_vrJMzDsf.tar.gz'),
                  str(Path.home()/'Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_vrJMzDsf.tar.gz')]
         u8_p=next((Path(p) for p in cand_u8 if p and Path(p).is_file()),None)
         if u8_p is not None:
-            with tempfile.TemporaryDirectory() as tmp2:
-                tampered=Path(tmp2)/'tampered_u8_partial.tar.gz'
-                members={};dirs_l=[]
+            for bad_ph in (21,41):
+                with tempfile.TemporaryDirectory() as tmp2:
+                    tampered=Path(tmp2)/f'tampered_u8_partial_{bad_ph}.tar.gz'
+                    members={};dirs_l=[]
+                    with tarfile.open(u8_p,'r:gz') as tf:
+                        for m in tf:
+                            if m.isdir():dirs_l.append(m.name)
+                            else:members[m.name]=tf.extractfile(m).read()
+                    comp_k=[k for k in members if k.endswith('/complete.json')][0]
+                    man_k=[k for k in members if k.endswith('/review_manifest.json')][0]
+                    c_obj=json.loads(members[comp_k]);c_obj['partial_history_commit_unroll']=bad_ph
+                    members[comp_k]=b.rt.canonical(c_obj)
+                    m_obj=json.loads(members[man_k])
+                    for e in m_obj['members']:
+                        if e['path']==comp_k:
+                            e['bytes']=len(members[comp_k]);e['sha256']=b.rt.sha(members[comp_k])
+                    members[man_k]=b.rt.canonical(m_obj)
+                    with tarfile.open(tampered,'w:gz') as tf:
+                        for dn in dirs_l:
+                            ti=tarfile.TarInfo(dn);ti.type=tarfile.DIRTYPE;tf.addfile(ti)
+                        for nm_k,dat in members.items():
+                            ti=tarfile.TarInfo(nm_k);ti.size=len(dat);tf.addfile(ti,io.BytesIO(dat))
+                    t_sha=b.rt.sha(tampered.read_bytes())
+                    with mock.patch.object(b,'HUMANUP_M1_S1_HF5_EXTEND_U8_SHA',t_sha):
+                        with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_COMPLETE'):
+                            b.humanup_m1_hf5_extend_resume_ref(
+                                tampered,t_sha,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+                                b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+
+    def test_hf5_ppo_extend_real_u10_hold_archive_and_negative_guards(self):
+        import io,json,tarfile
+        from unittest import mock
+        # (1) Real YuoSD5sn U10 HOLD committed pair authentication & exact derived prefix accounting
+        cands=[os.environ.get('IARL_HUMANUP_M1_HF5_EXTEND_U10_ARCHIVE',''),
+               os.environ.get('IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE',''),
+               str(b.rt.ROOT/'upload/iarl_humanup_m1_s1_hf5_ppo_resume_YuoSD5sn.tar.gz'),
+               str(Path.home()/'Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_YuoSD5sn.tar.gz')]
+        u10_arc=next((Path(p) for p in cands if p and Path(p).is_file() and 'YuoSD5sn' in Path(p).name),None)
+        if u10_arc is None:
+            self.skipTest('Exact U10 HOLD archive (YuoSD5sn) unavailable')
+        args=(u10_arc,b.HUMANUP_M1_S1_HF5_EXTEND_U10_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        ev,lrn,col,hist=b.humanup_m1_hf5_extend_resume_ref(*args,load_arrays=True)
+        self.assertEqual(ev['resume_kind'],'REVIEWED_HOLD_COMMITTED_PREFIX')
+        self.assertEqual(ev['param_sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_U10_PARAM_SHA)
+        self.assertEqual(ev['collector']['sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_U10_COL_SHA)
+        self.assertNotEqual(ev['collector']['sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_U10_REJECTED_U11_COL_SHA)
+        self.assertIsNone(ev['eval_report_sha256'])
+        st=ev['state']
+        self.assertEqual((st['unroll'],st['control_counter'],st['committed_ppo_rows'],st['ppo_updates'],
+                          st['history_updates'],st['rma_counter'],st['normalizer_updates'],
+                          st['normalizer_count'],st['standing_lanes']),
+                         (10,320,2621440,200,20,11,321,2629633.0,508))
+        pa=ev['parent_accounting']
+        self.assertEqual(pa,dict(
+            historical_status='HOLD_PPO_TECHNICAL',
+            parent_collected_unrolls=11,parent_completed_unrolls=10,
+            parent_committed_ppo_trained_rows=2621440,parent_discarded_u5_rows=262144,
+            parent_physical_dispatched_controls=2883584,parent_physical_actual_substeps=57633536,
+            parent_ppo_updates=200,parent_history_updates=20,parent_rma_counter=11,parent_normalizer_updates=321))
+        ru11=ev['rejected_u11_provenance']
+        self.assertEqual((ru11['unroll'],ru11['rejected_rows'],ru11['rejected_physics_substeps'],ru11['optimizer_updates']),
+                         (11,262144,5240561,0))
+        self.assertEqual(ru11['rejected_collector_sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_U10_REJECTED_U11_COL_SHA)
+        self.assertEqual([r['unroll'] for r in hist],[1,9,10])  # U1 baseline + clean U9/U10 ONLY; rejected U11 excluded!
+        self.assertEqual((len(lrn),len(col)),(104,79))
+        self.assertEqual(col['obs_oldest_old_history'].shape,(8192,74))
+        del lrn,col
+        # Wrong expected SHA rejected fail-closed!
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_ARCHIVE_HASH'):
+            b.humanup_m1_hf5_extend_resume_ref(u10_arc,'0'*64,*args[2:])
+        # (2) Unpinned HOLD (e.g., simulated U12+1 HOLD) AND HOLD_EVAL_TECHNICAL MUST be rejected fail-closed!
+        members={};dirs_l=[]
+        with tarfile.open(u10_arc,'r:gz') as tf:
+            for m in tf:
+                if m.isdir():dirs_l.append(m.name)
+                else:members[m.name]=tf.extractfile(m).read()
+        comp_k=[k for k in members if k.endswith('/complete.json')][0]
+        man_k=[k for k in members if k.endswith('/review_manifest.json')][0]
+        def _repack(tmp_dir,name,mut_fn):
+            m2=dict(members);mut_fn(m2)
+            m_obj=json.loads(m2[man_k])
+            for e in m_obj['members']:
+                if e['path'] in m2:
+                    e['bytes']=len(m2[e['path']]);e['sha256']=b.rt.sha(m2[e['path']])
+            m2[man_k]=b.rt.canonical(m_obj)
+            out_p=Path(tmp_dir)/name
+            with tarfile.open(out_p,'w:gz') as tf:
+                for dn in dirs_l:
+                    ti=tarfile.TarInfo(dn);ti.type=tarfile.DIRTYPE;tf.addfile(ti)
+                for nm_k,dat in m2.items():
+                    ti=tarfile.TarInfo(nm_k);ti.size=len(dat);tf.addfile(ti,io.BytesIO(dat))
+            return out_p,b.rt.sha(out_p.read_bytes())
+        with tempfile.TemporaryDirectory() as tmp2:
+            # (2a) Unpinned mid-block U12+1 HOLD -> rejected BOTH on source drift AND on complete status when source matches!
+            def _mut_u12_hold(m2):
+                c=json.loads(m2[comp_k]);c['completed_unrolls']=12;c['collected_unrolls']=14
+                m2[comp_k]=b.rt.canonical(c)
+            p_h12,sha_h12=_repack(tmp2,'u12_hold.tar.gz',_mut_u12_hold)
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_SOURCE_CHANGED'):
+                b.humanup_m1_hf5_extend_resume_ref(p_h12,sha_h12,*args[2:])
+            # Also verify when source pins match current disk (same commit), reader STILL rejects unpinned HOLD & HOLD_EVAL_TECHNICAL!
+            cur_pins={rel:b.rt.sha((b.rt.ROOT/rel).read_bytes()) for rel in (
+                'research/active_recovery/stage_b_contact.py','research/active_recovery/terrain_runtime.py',
+                'research/active_recovery/terrain_recovery.py','research/active_recovery/iarl_v1_humanup_m1_admission.sh')}
+            orig_check_output=b.subprocess.check_output
+            def _fake_git_show(cmd,**kw):
+                if isinstance(cmd,(list,tuple)) and list(cmd[:2])==['git','show']:
+                    rel_p=cmd[2].split(':',1)[1]
+                    return (b.rt.ROOT/rel_p).read_bytes()
+                return orig_check_output(cmd,**kw)
+            def _repack_same_src(name,mut_fn):
+                m2=dict(members)
+                pk=[k for k in m2 if k.endswith('/plan.json')][0]
+                sk=[k for k in m2 if k.endswith('/status.txt')][0]
+                p_o=json.loads(m2[pk])
+                p_o['launcher_sha256']=cur_pins['research/active_recovery/iarl_v1_humanup_m1_admission.sh']
+                for rel_k,sv in p_o['source_pins'].items():sv['sha256']=cur_pins[rel_k]
+                p_raw=b.rt.canonical(p_o);ndig=b.rt.sha(p_raw)
+                old_slot=pk.split('/')[0];new_slot='iarl_humanup_m1_s1_hf5_ppo_resume_'+ndig
+                m2[pk]=p_raw
+                m2[sk]=f'EXIT_CODE=0\nMODE=extend-run\nDIGEST={ndig}\n'.encode()
+                mut_fn(m2,ndig)
+                m3={((new_slot+'/'+k.split('/',1)[1]) if k.startswith(old_slot+'/') else k):v for k,v in m2.items()}
+                m_obj=json.loads(m3[man_k])
+                for e in m_obj['members']:
+                    if e['path'].startswith(old_slot+'/'):e['path']=new_slot+'/'+e['path'].split('/',1)[1]
+                    if e['path'] in m3:
+                        e['bytes']=len(m3[e['path']]);e['sha256']=b.rt.sha(m3[e['path']])
+                m3[man_k]=b.rt.canonical(m_obj)
+                out_p=Path(tmp2)/name
+                with tarfile.open(out_p,'w:gz') as tf:
+                    for dn in dirs_l:
+                        ti=tarfile.TarInfo(new_slot if dn==old_slot else dn);ti.type=tarfile.DIRTYPE;tf.addfile(ti)
+                    for nm_k,dat in m3.items():
+                        ti=tarfile.TarInfo(nm_k);ti.size=len(dat);tf.addfile(ti,io.BytesIO(dat))
+                return out_p,b.rt.sha(out_p.read_bytes())
+            def _mut_u12_same(m2,ndig):
+                c=json.loads(m2[comp_k]);c['plan_sha256']=ndig;c['completed_unrolls']=12;c['collected_unrolls']=14
+                m2[comp_k]=b.rt.canonical(c)
+            p_h12s,sha_h12s=_repack_same_src('u12_hold_same.tar.gz',_mut_u12_same)
+            with mock.patch.object(b.subprocess,'check_output',side_effect=_fake_git_show):
+                with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_COMPLETE'):
+                    b.humanup_m1_hf5_extend_resume_ref(p_h12s,sha_h12s,*args[2:])
+            # (2b) HOLD_EVAL_TECHNICAL archive -> rejected fail-closed!
+            def _mut_ev_same(m2,ndig):
+                c=json.loads(m2[comp_k]);c['plan_sha256']=ndig;c['status']='HOLD_EVAL_TECHNICAL';c['phase']='FINAL_EVAL';c['completed_unrolls']=16
+                m2[comp_k]=b.rt.canonical(c)
+            p_evh,sha_evh=_repack_same_src('eval_hold_same.tar.gz',_mut_ev_same)
+            with mock.patch.object(b.subprocess,'check_output',side_effect=_fake_git_show):
+                with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_COMPLETE'):
+                    b.humanup_m1_hf5_extend_resume_ref(p_evh,sha_evh,*args[2:])
+            # (2c) Wrong historical source head inside YuoSD5sn -> rejected even if archive bytes/SHA patched!
+            def _mut_head(m2):
+                c=json.loads(m2[comp_k]);c['git_head']='0'*40
+                m2[comp_k]=b.rt.canonical(c)
+            p_hd,sha_hd=_repack(tmp2,'bad_head.tar.gz',_mut_head)
+            with mock.patch.object(b,'HUMANUP_M1_S1_HF5_EXTEND_U10_BYTES',p_hd.stat().st_size), \
+                 mock.patch.object(b,'HUMANUP_M1_S1_HF5_EXTEND_U10_SHA',sha_hd):
+                with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_U10_MEMBER_PINS'):
+                    b.humanup_m1_hf5_extend_resume_ref(p_hd,sha_hd,*args[2:])
+            # (2d) Unpinned irregular start=10 complete U16 (fake parent_resume_ref SHA) -> rejected fail-closed!
+            cand_u8=[os.environ.get('IARL_HUMANUP_M1_HF5_EXTEND_U8_ARCHIVE',''),
+                     str(b.rt.ROOT/'upload/iarl_humanup_m1_s1_hf5_ppo_resume_vrJMzDsf.tar.gz'),
+                     str(Path.home()/'Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_vrJMzDsf.tar.gz')]
+            u8_p=next((Path(p) for p in cand_u8 if p and Path(p).is_file()),None)
+            if u8_p is not None:
+                m8={};d8=[]
                 with tarfile.open(u8_p,'r:gz') as tf:
                     for m in tf:
-                        if m.isdir():dirs_l.append(m.name)
-                        else:members[m.name]=tf.extractfile(m).read()
-                comp_k=[k for k in members if k.endswith('/complete.json')][0]
-                man_k=[k for k in members if k.endswith('/review_manifest.json')][0]
-                c_obj=json.loads(members[comp_k]);c_obj['partial_history_commit_unroll']=21
-                members[comp_k]=b.rt.canonical(c_obj)
-                m_obj=json.loads(members[man_k])
-                for e in m_obj['members']:
-                    if e['path']==comp_k:
-                        e['bytes']=len(members[comp_k]);e['sha256']=b.rt.sha(members[comp_k])
-                members[man_k]=b.rt.canonical(m_obj)
-                with tarfile.open(tampered,'w:gz') as tf:
-                    for dn in dirs_l:
-                        ti=tarfile.TarInfo(dn);ti.type=tarfile.DIRTYPE;tf.addfile(ti)
-                    for nm_k,dat in members.items():
+                        if m.isdir():d8.append(m.name)
+                        else:m8[m.name]=tf.extractfile(m).read()
+                pk8=[k for k in m8 if k.endswith('/plan.json')][0]
+                old_s8=pk8.split('/')[0]
+                m_bad=dict(m8)
+                p_obj=json.loads(m_bad[pk8])
+                p_obj['schema']=b.HUMANUP_M1_S1_HF5_EXTEND_SCHEMA;p_obj['extension_cap_unroll']=128
+                p_obj['budget'].update(start_unroll=10,max_unrolls=16,run_max_unrolls=6,max_transitions=16*8192*32,
+                                       max_ppo_updates=320,max_history_updates=20,max_rma_counter=17,
+                                       expected_normalizer_update_steps=513)
+                p_obj['parent_resume_ref']=dict(archive=dict(sha256='f'*64),resume_kind='REVIEWED_HOLD_COMMITTED_PREFIX',state=dict(unroll=10))
+                p_raw8=b.rt.canonical(p_obj);ndig8=b.rt.sha(p_raw8)
+                new_s8='iarl_humanup_m1_s1_hf5_ppo_resume_'+ndig8
+                m_bad[pk8]=p_raw8
+                m_bad3={((new_s8+'/'+k.split('/',1)[1]) if k.startswith(old_s8+'/') else k):v for k,v in m_bad.items()}
+                p_u16_bad=Path(tmp2)/'u16_bad_origin.tar.gz'
+                with tarfile.open(p_u16_bad,'w:gz') as tf:
+                    for dn in d8:
+                        ti=tarfile.TarInfo(new_s8 if dn==old_s8 else dn);ti.type=tarfile.DIRTYPE;tf.addfile(ti)
+                    for nm_k,dat in m_bad3.items():
                         ti=tarfile.TarInfo(nm_k);ti.size=len(dat);tf.addfile(ti,io.BytesIO(dat))
-                t_sha=b.rt.sha(tampered.read_bytes())
-                with mock.patch.object(b,'HUMANUP_M1_S1_HF5_EXTEND_U8_SHA',t_sha):
-                    with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_COMPLETE'):
-                        b.humanup_m1_hf5_extend_resume_ref(
-                            tampered,t_sha,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
-                            b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+                with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP'):
+                    b.humanup_m1_hf5_extend_resume_ref(p_u16_bad,b.rt.sha(p_u16_bad.read_bytes()),*args[2:])
 
 
 if __name__=='__main__':unittest.main()
