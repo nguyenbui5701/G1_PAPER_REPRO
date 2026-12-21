@@ -6100,7 +6100,7 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
         fj.block_until_ready=lambda x:x
         return fj
 
-    def _build_hf5_mock_env(self,*,stage1_hf5=True,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,
+    def _build_hf5_mock_env(self,*,stage1_hf5=True,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,
                             ground_z=.0168,self_sep=.0368,
                             floor_active=True,self_active=True,lf0_invalid=False,
                             floor_zero_res=None,floor_vn=0.,floor_margin=0.,self_lf0_invalid=False,
@@ -6242,7 +6242,7 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
                 jax,np,fake_mjx,fake_model,bank,receipt,fake_contact,b.HUMANUP_M1_R2_GATES,
                 diagnostic=False,r5=True,stage1_env_mapping=True,joint_abort_vec=j_abort,
                 stage1_hf_map=True,stage1_hf5=stage1_hf5,hf5_self_shadow_only=hf5_self_shadow_only,
-                hf5_floor_residual_allowance=hf5_floor_residual_allowance)
+                hf5_floor_residual_allowance=hf5_floor_residual_allowance,hf5_source_target=hf5_source_target)
         return env
 
     def test_hf5_u9_floor_residual_witness_scoped_allowance(self):
@@ -6455,6 +6455,27 @@ class HumanUPM1Stage1HF5Test(unittest.TestCase):
         self.assertAlmostEqual(float(st1_b.info['m1_hf5_tech']['c_row_force']),-5.0,places=5)
         self.assertEqual(int(st1_b.info['m1_floor_res_tol_n']),1)  # only 1 executed substep!
         self.assertEqual(int(st1_b.info['m1_floor_res_tol_app_n']),1)
+
+    def test_hf5_source_target_mapping_native_adapter_mock(self):
+        # Existing fake MJX state machine: this is a host mock, NOT native physics.
+        a=np.zeros(23,np.float32);a[5]=2.
+        results=[]
+        for flag in (False,True):
+            env=self._build_hf5_mock_env(stage1_hf5=True,hf5_self_shadow_only=True,
+                hf5_floor_residual_allowance=True,hf5_source_target=flag)
+            st=env.step(env.reset(np.array([0,1],np.uint32)),a)
+            self.assertEqual(int(st.info['m1_substeps']),20)
+            self.assertFalse(bool(st.info['m1_tech_fault']))
+            self.assertFalse(bool(st.info['m1_gross_fault']))
+            self.assertTrue(bool(st.info['m1_ordinary_reward_delivered']))
+            self.assertAlmostEqual(float(st.info['m1_source_target'][5]),1.,places=6)
+            self.assertAlmostEqual(float(st.info['m1_target'][5]),1. if flag else .2618,places=5)
+            self.assertAlmostEqual(float(st.info['m1_target_clamp'][5]),0. if flag else .7382,places=5)
+            self.assertTrue(np.all(np.abs(st.info['m1_last_torque'])<=50.))
+            results.append(float(st.info['m1_last_torque'][5]))
+        self.assertGreater(results[1],results[0])
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_SOURCE_TARGET_SCOPE'):
+            self._build_hf5_mock_env(hf5_source_target=True)
 
     def test_hf5_env_active_3p2mm_continues_full20_one_reward_and_source_boundary(self):
         from unittest import mock

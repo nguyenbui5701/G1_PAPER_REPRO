@@ -2047,3 +2047,7 @@ Status: HELD source + targeted offline tests ready for independent ChatGPT revie
 - `research/active_recovery/stage_b_contact.py` (`0d93d3fa9745b379a3c19c3bc95cfbed473753b1`): Added reusable `HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS` registry with `DlHs336A` U25 rolling pair pins (`930a9a64...` + `8f46f408...`, param `a6991dba...`), `.review.tar.gz` fail-closed rejection, `U25→U32` schedule (`7` unrolls, `140` PPO, `0` hist, CPs `U28/U32`), U25-origin U32 future reader support, and stale `462e38a5...` digest guard.
 - `research/active_recovery/test_stage_b_contact.py` (`55093bf94684db557136a405e6234c689dfb0715`): Added `test_hf5_u25_floor_depth_8mm_exact_tau_and_rolling_resume_dlhs336a` (`6/6` targeted regression tests PASS).
 - `research/active_recovery/iarl_v1_humanup_m1_admission.sh` & 5 governance docs: Refreshed 9 exact blob pins and appended `DlHs336A` provenance.
+
+## 2026-12-21 — HF5 U32 source-target treatment
+
+HF5 U33 source-target patch: scoped runtime opt-in, frozen candidate admission and exact U32 source-changing boundary, existing launcher pins/mode and host regression. No native or optimizer runs in this change. Preserve original action helper and all physical torque/position constraints; this removes the additional reference saturation only.

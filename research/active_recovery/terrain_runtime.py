@@ -5091,7 +5091,7 @@ def humanup_m1_hf5_floor_residual_allowance(xp,proof,floor_mask,dist,margin,rel_
         worst_aref=row_ops['worst_aref'],worst_J=row_ops['worst_J'])
 
 
-def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False):
+def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False):
     """MJX-native 23 motor, 50Hz task. No hidden pushes, reset or reference.
     Caller wraps with the pinned EpisodeWrapper(VmapWrapper) at 500 controls.
     State is a Playground State; finished lanes are not re-integrated.
@@ -5153,6 +5153,9 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
         need(stage1_hf5 and stage1_env_mapping and stage1_hf_map,'M1_STAGE1_HF5_SELF_SHADOW_REQUIRES_HF5')
     if hf5_floor_residual_allowance:
         need(stage1_hf5 and hf5_self_shadow_only and stage1_hf_map and stage1_env_mapping,'M1_STAGE1_HF5_FLOOR_RES_ALLOWANCE_SCOPE')
+    if hf5_source_target:
+        need(stage1_hf5 and hf5_self_shadow_only and stage1_hf_map and stage1_env_mapping
+             and hf5_floor_residual_allowance,'M1_HF5_SOURCE_TARGET_SCOPE')
     hf5_g_gross=jp.asarray(float(hf5_ground_gross_m),jp.float32)
     hf5_s_gross=jp.asarray(float(hf5_self_gross_m),jp.float32)
     mm=mjx.put_model(model)
@@ -5971,7 +5974,11 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
         def step(self,state,action):
             def active(s):
                 prior=s.info;mapping=tr.humanup_m1_action(jp,action,qdefault,ids,lo,hi)
-                target=mapping['target'][:23]
+                # HF5 U33+: HumanUP clips raw action and PD torque, not the PD position reference.
+                # Keep the historical oracle and model bounds immutable; actual clamp telemetry must be zero
+                # in the source-target mode (source_target remains available for offline shadow comparison).
+                target=mapping['source_target' if hf5_source_target else 'target'][:23]
+                target_clamp=(jp.zeros_like(target) if hf5_source_target else mapping['clamp_excess'][:23])
                 action_finite=jp.all(jp.isfinite(action))&jp.all(jp.isfinite(target))
                 if stage1_env_mapping:
                     dt_sim=jp.asarray(sim_dt_f,jp.float32)
@@ -6312,7 +6319,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                         'm1_physical_fault':hard_phys,'m1_source_fault':src_fault,
                         'm1_timeout':timeout_out,'m1_witness':_pub_w(w),'m1_last_torque':tau,
                         'm1_target':target,'m1_source_target':mapping['source_target'][:23],
-                        'm1_target_clamp':mapping['clamp_excess'][:23],
+                        'm1_target_clamp':target_clamp,
                         'm1_raw_reward':raw,'m1_weighted_reward':weighted,
                         'm1_work_signed':w_sig,'m1_work_pos':w_pos,'m1_work_abs':w_abs,
                         'm1_tech_fault':h_tech,'m1_tech_cause_bits':t_bits,'m1_first_tech_substep':t_fsub,
@@ -6486,7 +6493,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                     'm1_last_qd':d.qvel[6:],'m1_last_force':w['foot_force'],'m1_last_height':d.qpos[2],
                     'm1_substeps':substeps,'m1_chatter_run':chatter,'m1_chatter_peak':peak,'m1_physical_fault':bad,'m1_source_fault':term['source_fault'],
                     'm1_timeout':term['timeout']&~bad,'m1_witness':w,'m1_last_torque':tau,'m1_target':target,'m1_source_target':mapping['source_target'][:23],
-                    'm1_target_clamp':mapping['clamp_excess'][:23],
+                    'm1_target_clamp':target_clamp,
                     'm1_raw_reward':raw,'m1_weighted_reward':weighted}
                 if diagnostic:info['m1_diagnostic']=diagnostics
                 return s.replace(data=d,obs=obs,reward=reward,done=(term['fatal']|bad).astype(jp.float32),info=info)

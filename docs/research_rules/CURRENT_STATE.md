@@ -2200,3 +2200,7 @@ Held check contract: frozen P3 CP4 (0 updates), single vectorized 8,192-lane (4,
 - Branch: `experiment/iarl-v1-recovery` (parent `27a6af4d3e92af0ec749bfe2fd936957b1d66884`). `terrain_recovery.py` (`64092e0e...`) and `m463_push_ppo_train.py` 100% UNCHANGED.
 - Durable lineage: U1–U25 (`6,553,600` committed PPO rows, `500` PPO Adam, `40` history Adam, `rma_counter=27`, `norm_updates=801`, `norm_count=6,561,793.0`, `ctrl=800`, `phys_disp=6,815,744`, `phys_sub=136,249,327`, U25 param `a6991dba...`). Rejected U26 (`262,144` controls / `5,241,660` substeps, `0` SGD, `collector_state_resume.npz` `953186ea...`) excluded from resumed lineage; consumed digest `462e38a5...` blocked.
 - Ready for Lab Owner: `--extend-plan` with FULL `iarl_humanup_m1_s1_hf5_ppo_resume_DlHs336A.tar.gz` + its Lab SHA256 -> review fresh digest -> `--extend-run <FRESH_DIGEST>` (`U25→U32`, `7` unrolls / `1,835,008` transitions / `140` PPO / `0` hist / CPs `U28, U32`). Targeted regression tests: `6/6` PASS.
+
+## 2026-12-21 — HF5 U32 source-target treatment
+
+P1 — HumanUP Recovery Teacher PPO, Stage I / HF5 U32→U48: owner authorizes removal of the additional PD position-target clamp. U32 remains a reviewed checkpoint, no unsupported get-up demonstrated. Pending: candidate-only frozen U32 evaluation, then separate owner review for PPO U33–48. Retain 8192 environments, 32 controls/unroll, all established model, torque caps, physical joint limits, reward, contact, reset, and numerical integrity contracts. No changes to locomotion, CP3, or LF0/LF1.
