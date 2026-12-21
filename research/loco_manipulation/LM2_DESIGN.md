@@ -653,3 +653,133 @@ COMPLETE_PREFLIGHT; no LM2-B, tray/payload/slope/crouch/push/DR,
 hardware or LM3. Native runtime remains to be verified on Lab.
 Rollback through reviewed Git revert of LM source only; never
 delete or modify either evidence slot.
+
+
+## 2026-12-21 ICT — LM2-A preflight R2 COMPLETE_PREFLIGHT; technical GO to review PPO, runtime HOLD
+
+Owner evidence `iarl_lm2-a-preflight-r2_native_KgR5dr.tar.gz`,
+SHA256 72c2db41f75cd5bb93f32eca774a6d41d223e593c84a495025c77c429ef46587;
+source 49b05c5173ea842a245edbc1bdcf6e604bd5327c/tree
+6a010523314842b6702be8ff6c3d560fdddedb48. Plan SHA256
+f486085b4fb6b969494026bd4fea246fb18f7106b28046ebf9ee6019cd005cc1;
+terminal b3e02e098bfbf16630bbb0cfbe59dd189f64f25ef53b78533f1156c3ab67bfe6;
+preflight 7126d6b68dacff2b1e055c282da9ef663ed8a56fba4a573b85c7654bbd195045;
+rollout_masks.npz 25da18f583cf8dd475680a9bc4ef3ac96653ba070fbc342fcefd65df9c2b01d4;
+worker_complete 092f9e372e112c87449cc648aebe424f641c5c207ee4ff3d4ba45bd022850557.
+Independently replayed actual 17 compact mask arrays (8192,32),
+verified result/dispatch/mask and plan/claim/terminal SHA receipts,
+outer log bytes/sha and both exit codes, exact GPU sample peak.
+262144/262144 charged/valid, zero faults in all 12 gates and mask
+coherence, all transition leaves finite and reward identity per
+worker report, 0 SGD/optimizer updates/training transitions. Source
+typed restore verified R38 actor/critic/normalizer exact count
+446693376, fresh Adam count 0. 8192/8192 initial lanes; 6098 pose,
+2094 nominal (74.43848/25.56152%); commands [3032,3078,1031,1051]
+lanes, [97024,98496,32992,33632] controls. Zero command or pose changes,
+zero true terminals/truncations/reset controls; all discount 1.
+76.6859 s end-to-end including compile, 77 sampled GPU rows,
+668 MiB initial, 4970 MiB sampled peak/12288 MiB total, 657 MiB final.
+This proves a full production-shape **collection** on Lab, not full
+PPO gradient/optimizer/eval memory feasibility; two XLA overflow-cast
+warnings in worker log, no fatal exception and reported finite result,
+must retain warnings and validate actual gradients/updates in training.
+
+Untrained mixed-reset stochastic R38, all 32 controls (0.64 s) per
+lane: mean left/right holder position error .211673/.224611 m
+(not RMSE), mean world tilt .840279/.845905 rad (48.14/48.47 deg),
+max .432854/.450414 m and 83.64/86.76 deg; native reward mean
+.03121751, shaping delta mean .00365811 (about 11.72% of mean
+native reward), positive delta range .000701255 to .019357072.
+Not evidence of learned transport, tracking retention, 500-control
+survival, matched evaluation or real tray; comparisons to future
+RMSE/P95 gates cannot be used as matched evaluation. There were no
+live terminal/truncation/AutoReset events in the preflight, nor
+original command refresh at >500. Host boundary tests already PASS,
+but production native boundary and carry semantics remain a risk.
+Do not repeat full 8192x32; propose targeted boundary qualification
+as part of next source/runtime review (distinct budget/GO if extra
+physical controls), verify true-terminal versus timeout, cached
+state/advanced RNG and source command refresh coherency before SGD
+where feasible, and fail closed throughout training.
+
+Next source preparation proposed, not approved for runtime:
+preserve exact held numerical contract, bind typed fresh Adam warm
+start; guard each collection before normalizer/gradient/optimizer,
+check actual finite gradients/updates, explicit count/charge, save
+A10/A20 at 10/20 rollouts, then separately evaluate on frozen paired
+conditions. Prospective 20 x 262144 = 5242880 training transitions,
+8 minibatches x5 epochs x20 = 800 updates, four train command bins,
+6000 internal eval controls, 72000 matched eval controls; remaining
+original planned controls 5320880 excluding the completed 262144
+preflight and any separately approved boundary probe. GPU train
+memory/time must not be inferred from preflight elapsed. PPO source
+entry still unconditional HOLD; no native retry, no SGD/LM2-B,
+promotion, tray/slope/crouch/push/DR/hardware, or scientific acceptance
+without distinct Owner GO. Existing slots immutable. Evidence-review
+documents prepared locally at exact R2 HEAD; integrate with next
+approved source commit, no launcher/code/authorization modified.
+
+## 2026-12-21 ICT — LM2-A PPO continuation source GO (runtime HOLD)
+
+Owner GO covers the source-only implementation proposed after R2. New isolated
+`lm2_a_ppo.py`, `lm2_a_train.py`, and CPU regression suite; reusable
+`launch.sh` switched to LM2-A-PPO **HOLD**. Exact direct child of
+49b05c5173ea842a245edbc1bdcf6e604bd5327c/tree
+6a010523314842b6702be8ff6c3d560fdddedb48. Existing R2 bindings, contract, collector,
+preflight, R38 model/checkpoints, previous archives, other refs and legacy routes
+unchanged. Separate reviewed authorization/lineage is required to open
+`RUNTIME_GO` and launcher GO. No runtime command is authorized by this commit.
+
+- Hypothesis: whole-body fine-tuning can improve unloaded holder stability
+  without sacrificing R38 locomotion. Retain exact previously approved flat
+  reward, mixed initialization and four commands; no new reward tuning,
+  architecture, termination, terrain/crouch, tray/contact payload, push or DR.
+- Admission authenticates and independently replays R2 pinned receipts and masks,
+  earlier LM2-R1/failed preflight/LM1/host evidence, original typed R38
+  policy/fullstate, clean exact branch/HEAD, upstream/model/geometry/config,
+  overlay origins and pinned Brax training/acting/loss/gradients/statistics.
+  Actual compiled model inventory must hash-match R2.
+- Warm start exact actor, critic and running statistics (count 446693376).
+  Fresh clipped Adam count zero; never restore historical optimizer moments.
+  Same actual stochastic R2 collector and pinned Brax loss/GAE; singleton-device
+  host orchestration splits original pmap/scan only at technical guard boundaries.
+  Preserve source RNG splitting, 10 rollouts per reset epoch, normalizer update
+  before PPO, same permutation for all leaves, 8 x 5 ordered minibatches.
+  This is source-level equivalence, not verified bitwise native parity.
+- Before normalizer and SGD: exact transition shapes, every R2 physical/clock
+  mask, reward identity, finite transitions, exclusive true terminal/truncation.
+  Running statistics finite with expected count and positive std/nonnegative
+  variance. Each actual loss/gradient/global norm must be finite before
+  optimizer dispatch; finite delta/parameters/optimizer state and correct Adam
+  count before accepting result. No dropped rows, reshaped budget, retry or
+  resumed failed optimizer event.
+- Internal eval at 0/10/20 rollouts: stock stochastic inference/key schedule,
+  two lanes x 1000 controls each, first-episode reward and length. Additional
+  audit of actual cached data/obs/info on done, advanced RNG and next-row clock
+  where observable; each lane must exhibit a boundary. Native event types are
+  reported, not assumed; a timeout at final row cannot witness its next row.
+  No extra 262144-control preflight. Native reset operations themselves are
+  not charged physical controls (no step).
+- Tiered physical cap 5242880 train + 6000 internal eval = 5248880; 823 durable
+  ordered dispatch/result events (20 collections, 800 optimizer attempts,
+  3 evaluations). Interrupted dispatch conservatively charged in full;
+  optimizer attempts and verified accepted optimizer results distinct.
+  Missing results never count as verified updates. Corrupt accounting reported
+  unverified and capped conservatively. A10/A20 checkpoint policy and fullstate
+  bytes, typed readback, host schema/counter cross-check, RNG keys, explicit
+  reset edge; no resume authority. Expected train rows 2621440/5242880,
+  Adam 400/800 and norm counts 449314816/451936256.
+- Prospective supervisor one-use slot iarl_lm2-a_ppo_once_<same LM2 host SHA>,
+  10800s watchdog and 512MiB output cap inherited from terrain production
+  supervisor as proposed engineering limits; 16MiB log/file limit, 2GiB
+  storage reserve, sampled aggregate VRAM strictly below 11673MiB, manual
+  Owner scheduling, no busy/process query. Stop only own process group.
+  Independent 144 x 500 = 72000 matched evaluation stays HELD.
+  COMPLETE_TRAINING is technical completion, not scientific acceptance.
+- Launch `status` or `plan <exact full HEAD>` on Lab for host-only admission.
+  `run` refused before outer log/slot/GPU. This commit performs no CUDA,
+  native physics, normalizer update, optimizer dispatch or training. Actual
+  native boundary coverage, full PPO gradient/optimizer numerical behavior,
+  memory and wall-time remain unverified; R2 sampled 4970 MiB is not PPO
+  capacity evidence. Owner must separately approve exact runtime and limits.
+  Rollback via reviewed revert on LM only; never reopen any consumed slot.

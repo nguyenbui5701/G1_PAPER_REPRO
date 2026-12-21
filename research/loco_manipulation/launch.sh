@@ -5,11 +5,11 @@ set -euo pipefail
 
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
-PHASE=LM2-A-PREFLIGHT-R2
-RUN_STATE=GO                   # Owner-run one-use stochastic preflight only
-MODULE=research.loco_manipulation.lm2_a_preflight
+PHASE=LM2-A-PPO
+RUN_STATE=HOLD                 # Source GO only; separate runtime GO required
+MODULE=research.loco_manipulation.lm2_a_train
 HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
-SLOT_PREFIX=iarl_lm2-a_preflight-r2_once_
+SLOT_PREFIX=iarl_lm2-a_ppo_once_
 RECEIPT_GLOB=iarl_lm2_host_*
 # --- Stable Lab settings ---
 BASE=/home/labrobot/nguyenbui/humanoid
@@ -20,9 +20,9 @@ SLOT="$STORAGE/$SLOT_PREFIX$HOST_SHA"
 
 fail() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 usage() {
-    printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|run <approved-full-HEAD>]"
+    printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|plan <approved-full-HEAD>|run <approved-full-HEAD>]"
     printf 'Phase: %s  Run state: %s\n' "$PHASE" "$RUN_STATE"
-    printf '%s\n' 'Object-free preflight: 8192 x 32 = 262144 controls, zero SGD; PPO HOLD. Status/bundle are read-only toward the slot.'
+    printf '%s\n' 'Object-free PPO HOLD: 5242880 train + 6000 internal evaluation controls; 800 Adam attempts. Plan is host-only.'
 }
 
 status() {
@@ -73,20 +73,30 @@ find_receipt() {
     [[ ${#matches[@]} = 1 ]] || fail 'Cannot uniquely identify approved LM2 host receipt.'
     printf '%s\n' "${matches[0]}"
 }
-run() {
-    [[ "$RUN_STATE" == GO ]] || fail 'Native HOLD.'
+plan() {
     check_head "$@"
-    [[ ! -e "$SLOT" && ! -L "$SLOT" ]] || fail 'LM2-A preflight one-use slot consumed.'
     local receipt
     receipt="$(find_receipt)"
     env -u PYTHONPATH -u PYTHONHOME -u LD_LIBRARY_PATH \
         PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
-        "$PY" -B -m "$MODULE" --run-preflight --host-plan "$receipt" --expected-head "$1"
+        "$PY" -B -m "$MODULE" --plan --host-plan "$receipt" --expected-head "$1"
+}
+
+run() {
+    [[ "$RUN_STATE" == GO ]] || fail 'Native HOLD.'
+    check_head "$@"
+    [[ ! -e "$SLOT" && ! -L "$SLOT" ]] || fail 'LM2-A PPO one-use slot consumed.'
+    local receipt
+    receipt="$(find_receipt)"
+    env -u PYTHONPATH -u PYTHONHOME -u LD_LIBRARY_PATH \
+        PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
+        "$PY" -B -m "$MODULE" --run-training --host-plan "$receipt" --expected-head "$1"
 }
 
 # Unique outer capture; no reused/truncated logs. A failed admission may
 # leave a log, but never reopens a claimed simulation slot.
 captured_run() {
+    [[ "$RUN_STATE" == GO ]] || fail 'PPO runtime HOLD; source GO is not runtime GO.'
     local outer digest bytes
     local -a codes
     outer="$(mktemp "$STORAGE/iarl_${PHASE,,}_outer_${HOST_SHA}_XXXXXX.log")"
@@ -106,6 +116,7 @@ captured_run() {
 case "${1:-status}" in
     status) [[ $# -le 1 ]] || fail 'Unexpected arguments.'; status ;;
     bundle) [[ $# = 1 ]] || fail 'Unexpected arguments.'; bundle ;;
+    plan) shift; plan "$@" ;;
     run) shift; captured_run "$@" ;;
     -h|--help|help) usage ;;
     *) usage >&2; exit 2 ;;
