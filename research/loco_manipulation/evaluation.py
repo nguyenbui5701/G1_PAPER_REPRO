@@ -62,10 +62,11 @@ def _telemetry(jp, env, inventory, before, after):
         world_displacement_delta=new.qpos[:2]-old.qpos[:2])
 
 
-def scan(jax, jp, env, inference, params, init, inventory, *, zero):
+def scan(jax, jp, env, inference, params, init, inventory, *, zero,
+         horizon=rt.HORIZON, diagnostic=False, dynamic_zero=False, normalize=None):
     """Same reset leaves for all modes; active terminal tick included once.
 
-    All 500 control dispatches are charged; dead lanes' computational dummy
+    All bounded control dispatches are charged; dead lanes' computational dummy
     transitions are never included in the metrics, success or exposure.
     """
     n = init.data.qpos.shape[0]
@@ -79,7 +80,10 @@ def scan(jax, jp, env, inference, params, init, inventory, *, zero):
         state, active, invalid = carry
         safe = choose(active, state, init)
         raw, _ = policy(safe.obs, jax.random.PRNGKey(0))
-        action = abi.zero_boundary(raw) if zero else raw
+        if dynamic_zero:
+            action = jax.lax.cond(zero, abi.zero_boundary, lambda x: x, raw)
+        else:
+            action = abi.zero_boundary(raw) if zero else raw
         # No stochastic sampling or post-add clipping. Preserve original ctrl.
         next_state = vstep(safe, action)
         vals = telemetry(safe, next_state)
@@ -102,6 +106,27 @@ def scan(jax, jp, env, inference, params, init, inventory, *, zero):
         expected = jp.asarray(inventory["default_pose"], action.dtype) + .5 * action
         target_ok = jp.all(jp.abs(next_state.data.ctrl - expected) <= 2e-6, axis=-1)
         target_ok &= jp.all(jp.abs(next_state.info["motor_targets"] - expected) <= 2e-6, axis=-1)
+        if diagnostic:
+            # Passive diagnostic witnesses, never used as an extra action or reward.
+            norm = normalize(safe.obs, params[0])
+            def foot_contact(d):
+                co = d.contact
+                geom = co.geom
+                floor = env.env._floor_geom_id
+                pair = ((geom[:,0] == floor) | (geom[:,1] == floor)) & jp.all(geom >= 0, axis=-1)
+                return jp.stack(tuple(jp.any(pair & ((geom[:,0] == foot) | (geom[:,1] == foot)) &
+                    (co.dist <= co.includemargin)) for foot in env.env._feet_geom_id))
+            witnesses = dict(pre_qpos=safe.data.qpos, pre_qvel=safe.data.qvel,
+                pre_obs=safe.obs["state"], pre_privileged_obs=safe.obs["privileged_state"],
+                normalized_obs=norm["state"], normalized_privileged_obs=norm["privileged_state"],
+                raw_action=raw, effective_action=action, expected_target=expected,
+                info_target=next_state.info["motor_targets"], post_qpos=next_state.data.qpos,
+                post_qvel=next_state.data.qvel, post_obs=next_state.obs["state"],
+                post_privileged_obs=next_state.obs["privileged_state"], post_done=next_state.done,
+                feet_contact=jax.vmap(foot_contact)(next_state.data))
+            for v in witnesses.values():
+                numeric_ok &= jp.all(jp.reshape(jp.isfinite(v), (n,-1)), axis=-1)
+            vals.update(witnesses)
         vals["numeric_ok"] = numeric_ok
         vals["command_ok"] = command_ok
         vals["push_ok"] = push_ok
@@ -115,7 +140,7 @@ def scan(jax, jp, env, inference, params, init, inventory, *, zero):
         vals["fault"] = active & ~good
         return (choose(valid, next_state, state), valid & (next_state.done == 0), invalid), vals
     start = (init, jp.ones(n, bool), jp.zeros(n, bool))
-    (end, active, invalid), ticks = jax.lax.scan(one, start, None, length=rt.HORIZON)
+    (end, active, invalid), ticks = jax.lax.scan(one, start, None, length=horizon)
     return dict(ticks=ticks, survived=active & ~invalid, invalid=invalid,
                 initial_qpos=init.data.qpos, initial_qvel=init.data.qvel,
                 initial_obs=init.obs["state"], initial_privileged_obs=init.obs["privileged_state"],
@@ -238,11 +263,10 @@ def parent_comparison(rows):
     return dict(groups=groups, provisional=True, parent_selected=None, scientific_acceptance=False)
 
 
-def evaluate_held(api, plan, root, *, emit=None):
-    """Frozen policy evaluation, only after supervisor/worker admission."""
+def _prepare_eval(api, plan, root, emit):
+    """Shared frozen restore, original flat environment and compiled inventory."""
     abi.require(rt.NATIVE_AUTHORIZED and plan.get("runtime_authorized") is True, "NATIVE_HOLD")
-    from research.active_recovery import terrain_recovery as tr, terrain_runtime as terrain
-    from m434_manual_command_viewer import patch_obs_and_info, validate_initial_observation
+    from research.active_recovery import terrain_recovery as tr
     from brax.envs.wrappers.training import EpisodeWrapper
     abi.require(callable(emit), "NATIVE_RECEIPT")
     api = rt.typed_restore_held(api, plan)
@@ -266,6 +290,15 @@ def evaluate_held(api, plan, root, *, emit=None):
     emit("compiled_inventory", inventory)
     # Keep original 1000-control episode clock, no AutoReset, horizon 500.
     env = EpisodeWrapper(env, episode_length=1000, action_repeat=1)
+    return api, env, inventory
+
+
+def evaluate_held(api, plan, root, *, emit=None):
+    abi.require(rt.NATIVE_AUTHORIZED and plan.get("runtime_authorized") is True, "NATIVE_HOLD")
+    from research.active_recovery import terrain_runtime as terrain
+    from m434_manual_command_viewer import patch_obs_and_info, validate_initial_observation
+    api, env, inventory = _prepare_eval(api, plan, root, emit)
+    jax, jp = api["jax"], api["jp"]
     reset = jax.jit(jax.vmap(env.reset))
     normal_run = jax.jit(lambda p, s: scan(jax, jp, env, api["inference"], p, s, inventory, zero=False))
     zero_run = jax.jit(lambda p, s: scan(jax, jp, env, api["inference"], p, s, inventory, zero=True))
@@ -309,3 +342,156 @@ def evaluate_held(api, plan, root, *, emit=None):
                 zero_comparison=zero_comparison(rows), parent_comparison=parent_comparison(rows),
                 training_transitions=0, optimizer_updates=0,
                 typed_restore_verified=True, scientific_acceptance=False, parent_selected=None)
+
+# Ordered control-boundary witnesses. Physics equality is descriptive, not
+# a new scientific threshold. Signed zero differences are preserved.
+DIAG_FIELDS = ("pre_qpos", "pre_qvel", "pre_obs", "pre_privileged_obs",
+    "normalized_obs", "normalized_privileged_obs", "raw_action", "effective_action",
+    "expected_target", "requested_targets", "info_target", "post_qpos", "post_qvel",
+    "post_obs", "post_privileged_obs", "post_done", "feet_contact", "actuator_force",
+    "joint_applied_force", "slip", "torso_gyro_xy", "torso_world_accel_z",
+    "joint_margin", "applied_excess", "ctrl_excess", "joint_excess")
+
+
+def bitwise_ticks(a, b):
+    """Exact equality of each [time,lane] slice, including signed zero."""
+    a, b = np.asarray(a), np.asarray(b)
+    abi.require(a.shape == b.shape and a.dtype == b.dtype and a.ndim >= 2,
+                "DIAG_COMPARE_SHAPE")
+    x = np.ascontiguousarray(a).view(np.uint8).reshape(*a.shape[:2], -1)
+    y = np.ascontiguousarray(b).view(np.uint8).reshape(*b.shape[:2], -1)
+    return np.all(x == y, axis=-1)
+
+
+def diagnostic_rows(out, mode, command):
+    t = out["ticks"]
+    same = bitwise_ticks(t["raw_action"], t["effective_action"])
+    rows = []
+    for i in range(rt.REPEATS):
+        attempted = np.asarray(t["attempted"][:,i], bool)
+        rows.append(dict(policy=mode, command=list(command), seed_index=i,
+            dispatched_controls=rt.DIAG_HORIZON, active_controls=int(t["valid"][:,i].sum()),
+            attempted_controls=int(attempted.sum()), invalid=bool(out["invalid"][i]),
+            boundary_exact=bool(np.all(same[:,i][attempted])),
+            survived_horizon=bool(out["survived"][i])))
+    return rows
+
+
+def diagnostic_pairs(a, b, command, pair):
+    """Compare only jointly attempted controls and report per-field first bit divergence."""
+    ta, tb = a["ticks"], b["ticks"]
+    active_a, active_b = np.asarray(ta["attempted"],bool), np.asarray(tb["attempted"],bool)
+    active = active_a & active_b
+    masks = {k:~bitwise_ticks(ta[k],tb[k]) & active for k in DIAG_FIELDS}
+    result = []
+    for i in range(rt.REPEATS):
+        differences = {}
+        for k, mask in masks.items():
+            idx = np.flatnonzero(mask[:,i])
+            av,bv = (np.asarray(t[k])[:,i][active[:,i]] for t in (ta,tb))
+            delta = np.abs(av.astype(np.float64)-bv.astype(np.float64))
+            differences[k] = dict(first_different_control=int(idx[0])+1 if len(idx) else None,
+                differing_controls=len(idx), max_abs_delta=float(np.max(delta)) if delta.size else None)
+        first = min((v["first_different_control"] for v in differences.values()
+                     if v["first_different_control"] is not None),default=None)
+        stage = [k for k,v in differences.items() if first is not None and
+                 v["first_different_control"] == first]
+        mismatch = np.flatnonzero(active_a[:,i] != active_b[:,i])
+        result.append(dict(command=list(command), seed_index=i, pair=pair,
+            jointly_attempted_controls=int(active[:,i].sum()),
+            first_different_control=first, first_different_fields=stage,
+            first_exposure_mismatch_control=int(mismatch[0])+1 if len(mismatch) else None,
+            fields=differences))
+    return result
+
+
+def evaluate_diag(api, plan, root, *, emit=None, emit_trace=None):
+    """One bounded R38 diagnostic, not a parent qualification or scientific acceptance."""
+    abi.require(rt.NATIVE_AUTHORIZED and plan.get("runtime_authorized") is True, "NATIVE_HOLD")
+    abi.require(all(plan[k] == v for k,v in rt.diag_contract().items()) and
+        callable(emit) and callable(emit_trace), "DIAG_CONTRACT")
+    from research.active_recovery import terrain_runtime as terrain
+    from m434_manual_command_viewer import patch_obs_and_info, validate_initial_observation
+    api, env, inv = _prepare_eval(api, plan, root, emit)
+    abi.require(terrain.sha(terrain.canonical(inv)) ==
+        plan["retained_lm1"]["receipts"]["compiled_inventory.json"]["sha256"], "DIAG_COMPILED_DRIFT")
+    jax, jp = api["jax"], api["jp"]
+    params = api["policies"]["R38"]
+    norm = api["running_statistics"].normalize
+    reset = jax.jit(jax.vmap(env.reset))
+    def probe(p, obs):
+        raw, _ = api["inference"](p, deterministic=True)(obs, jax.random.PRNGKey(0))
+        z = abi.zero_boundary(raw)
+        pose = jp.asarray(inv["default_pose"], raw.dtype)
+        return dict(raw=raw, effective=z, base_target=pose+.5*raw, zero_target=pose+.5*z)
+    actor_probe = jax.jit(probe)
+    common_jit = jax.jit(lambda p,s,z:scan(jax,jp,env,api["inference"],p,s,inv,
+        zero=z,horizon=rt.DIAG_HORIZON,diagnostic=True,dynamic_zero=True,normalize=norm))
+    separate_jit = jax.jit(lambda p,s:scan(jax,jp,env,api["inference"],p,s,inv,
+        zero=True,horizon=rt.DIAG_HORIZON,diagnostic=True,normalize=norm))
+    common, separate = None, None
+    rows, comparisons, resets = [], [], []
+    for ci, command in enumerate(rt.COMMANDS):
+        keys = jax.random.split(jax.random.fold_in(jax.random.PRNGKey(rt.SEED),ci),rt.REPEATS)
+        init = reset(keys)
+        abi.require(np.all(np.asarray(init.info["steps"]) == 0) and
+                    np.all(np.asarray(init.info["truncation"]) == 0), "RESET_CLOCK")
+        validate_initial_observation(jax.tree_util.tree_map(lambda x:x[0],init),jp)
+        cmd = jp.asarray(command,jp.float32)
+        init = jax.vmap(lambda s:patch_obs_and_info(s,cmd,jp))(init)
+        abi.check_observation(jax.device_get(init.obs),np.broadcast_to(np.asarray(cmd),(rt.REPEATS,3)))
+        abi.require(np.all(np.asarray(init.metrics["terrain_valid"]) == 1) and
+                    np.min(np.asarray(init.metrics["terrain_min_plane_dist"])) >= -.08,"LM_RESET")
+        shared = {k:np.asarray(v) for k,v in dict(initial_qpos=init.data.qpos,
+            initial_qvel=init.data.qvel,initial_obs=init.obs["state"],
+            initial_privileged_obs=init.obs["privileged_state"]).items()}
+        witness = dict(command=list(command),digests={k:terrain.sha(v.tobytes()) for k,v in shared.items()})
+        resets.append(dict(**witness,historical_reset_exact=
+            witness == plan["retained_lm1"]["shared_reset_witnesses"][ci]))
+        observed = jax.device_get(actor_probe(params,init.obs))
+        exact = all(np.isfinite(v).all() for v in observed.values()) and all(
+            np.asarray(observed[a]).tobytes() == np.asarray(observed[b]).tobytes()
+            for a,b in (("raw","effective"),("base_target","zero_target")))
+        probe_receipt = emit_trace("actor_probe_%02d"%ci,observed)
+        emit("actor_probe_%02d"%ci,dict(command=list(command),exact=bool(exact),trace=probe_receipt))
+        abi.require(exact,"DIAG_ACTOR_BOUNDARY")
+        if common is None:
+            # Compile once, then call the very same executable on A1/A2/B1.
+            # XLA can erase the identity cond; that is not an independent implementation.
+            lower_a = common_jit.lower(params,init,jp.asarray(False))
+            lower_b = separate_jit.lower(params,init)
+            common, separate = lower_a.compile(), lower_b.compile()
+            emit("executables",dict(common_lowered_sha256=terrain.sha(lower_a.as_text().encode()),
+                separate_lowered_sha256=terrain.sha(lower_b.as_text().encode()),
+                common_modes=["A1","A2","B1"],separate_modes=["B2"],
+                same_compiled_object_common=True,diagnostic_instrumentation=True,
+                legacy_executable_replay=False))
+        outputs = {}
+        for mi, mode in enumerate(rt.DIAG_MODES):
+            name = "batch_%02d"%(ci*len(rt.DIAG_MODES)+mi)
+            emit(name+"_dispatch",dict(policy=mode,command=list(command),episodes=rt.REPEATS,
+                charged_controls=rt.REPEATS*rt.DIAG_HORIZON,shared_reset=witness))
+            if mode == "B2":
+                out = jax.device_get(separate(params,init))
+            else:
+                out = jax.device_get(common(params,init,jp.asarray(mode=="B1")))
+            for k,v in shared.items():
+                abi.exact_array(v,out[k],"DIAG_SHARED_"+k)
+            batch_rows = diagnostic_rows(out,mode,command)
+            receipt = emit_trace(name+"_trace",dict(out["ticks"],**shared,
+                lane_invalid=out["invalid"],lane_survived=out["survived"]))
+            emit(name+"_result",dict(rows=batch_rows,trace=receipt,shared_reset_exact=True))
+            rows.extend(batch_rows)
+            if not all(not r["invalid"] and r["boundary_exact"] for r in batch_rows):
+                return dict(status="STOP_TECHNICAL",reason="DIAG_INVALID_OR_BOUNDARY",rows=rows,
+                    optimizer_updates=0,training_transitions=0,scientific_acceptance=False,parent_selected=None,
+                    typed_restore_verified=True)
+            outputs[mode] = out
+        for a,b in (("A1","A2"),("A1","B1"),("B1","B2")):
+            comparisons.extend(diagnostic_pairs(outputs[a],outputs[b],command,a+"_"+b))
+        emit("comparison_%02d"%ci,dict(command=list(command),comparisons=comparisons[-rt.REPEATS*3:]))
+    abi.require(len(rows)==128 and sum(x["dispatched_controls"] for x in rows)==rt.DIAG_CAP,"DIAG_BUDGET")
+    return dict(status="COMPLETE_DIAGNOSTIC",rows=rows,comparisons=comparisons,
+        shared_reset_witnesses=resets,inventory=inv,typed_restore_verified=True,
+        optimizer_updates=0,training_transitions=0,scientific_acceptance=False,parent_selected=None,
+        full_horizon_equivalence_tested=False)

@@ -5,11 +5,11 @@ set -euo pipefail
 
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
-PHASE=LM1
-RUN_STATE=HOLD                 # LM1 native slot consumed; no new GO
+PHASE=LM1-DIAG
+RUN_STATE=GO                   # Owner GO: one diagnostic only, 2048 controls/0 SGD
 MODULE=research.loco_manipulation.runtime
 HOST_SHA=91dad0f6e52d4f870de2865a67c6b0a586cc0707fcac873bcf35f2baf1803a98
-SLOT_PREFIX=iarl_lm1_native_once_
+SLOT_PREFIX=iarl_lm1_diag_once_
 RECEIPT_GLOB=iarl_lm1_host_*
 # --- Stable Lab settings ---
 BASE=/home/labrobot/nguyenbui/humanoid
@@ -74,7 +74,7 @@ run() {
     # retains its device/VRAM/watchdog and exact source/receipt/slot gates.
     env -u PYTHONPATH -u PYTHONHOME -u LD_LIBRARY_PATH \
         PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
-        "$PY" -B -m "$MODULE" --run-native \
+        "$PY" -B -m "$MODULE" --run-diag \
         --host-plan "$plan" --expected-head "$expected_head" || rc=$?
     if [[ -f "$SLOT/terminal.json" ]]; then
         status

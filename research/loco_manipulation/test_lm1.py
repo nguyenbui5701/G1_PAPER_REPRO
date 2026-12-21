@@ -117,6 +117,105 @@ class LM1Host(unittest.TestCase):
                 probe.assert_not_called()
                 spawn.assert_not_called()
 
+    def test_diag_contract_distinct_budget_and_gate(self):
+        c = rt.diag_contract()
+        self.assertEqual(c["dispatched_controls_cap"], 2048)
+        self.assertEqual(c["eval_episodes"], 128)
+        self.assertEqual(c["batches"], 16)
+        self.assertEqual(c["training_transitions"], 0)
+        self.assertEqual(c["optimizer_updates"], 0)
+        self.assertFalse(c["scientific_acceptance"])
+        self.assertNotEqual(rt.SLOT, rt.DIAG_SLOT)
+        self.assertEqual(rt.contract()["dispatched_controls_cap"],48000)
+        with self.assertRaisesRegex(RuntimeError,"NATIVE_HOLD"):
+            ev.evaluate_diag({}, {}, None)
+        rt.assert_host()
+
+    def test_diag_first_divergent_tick_ignores_dummy(self):
+        a = {k:np.zeros((rt.DIAG_HORIZON,rt.REPEATS,2),np.float32) for k in ev.DIAG_FIELDS}
+        a["attempted"] = np.ones((rt.DIAG_HORIZON,rt.REPEATS),bool)
+        b = {k:v.copy() for k,v in a.items()}
+        b["post_qpos"][2,0,0] = .125
+        b["raw_action"][3,0,0] = .25
+        b["effective_action"][3,0,0] = .25
+        b["pre_obs"][0,1,0] = -0.
+        b["post_qvel"][5,2,0] = 99.
+        a["attempted"][4:,2] = b["attempted"][4:,2] = False
+        b["attempted"][8:,3] = False
+        r = ev.diagnostic_pairs(dict(ticks=a),dict(ticks=b),rt.COMMANDS[0],"A1_A2")
+        self.assertEqual(r[0]["first_different_control"],3)
+        self.assertEqual(r[0]["first_different_fields"],["post_qpos"])
+        self.assertEqual(r[0]["fields"]["raw_action"]["first_different_control"],4)
+        self.assertEqual(r[1]["first_different_control"],1)
+        self.assertEqual(r[1]["fields"]["pre_obs"]["max_abs_delta"],0.)
+        self.assertIsNone(r[2]["first_different_control"])
+        self.assertEqual(r[3]["first_exposure_mismatch_control"],9)
+
+    def test_diag_separate_slot_and_worker(self):
+        import json
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as temp:
+            root = Path(temp); old = root/"old"; old.mkdir(); (old/"terminal.json").write_text("untouched")
+            new = root/"diag"
+            g = dict(uuid="GPU-fixture",used_mib=2048)
+            with patch.object(rt,"diagnostic_plan",return_value=({},b"",{})), \
+                 patch.object(rt.terrain,"STORAGE",root), patch.object(rt,"SLOT",old), \
+                 patch.object(rt,"DIAG_SLOT",new), \
+                 patch.object(rt.shutil,"disk_usage",return_value=type("Disk",(),{"free":rt.FREE_RESERVE})()), \
+                 patch.object(rt,"gpu_sample",return_value=g), \
+                 patch.object(rt.subprocess,"Popen",side_effect=RuntimeError("MOCK_DIAG")) as spawn:
+                with self.assertRaisesRegex(RuntimeError,"MOCK_DIAG"):
+                    rt.supervise(None,None,diagnostic=True)
+                self.assertIn("--diag-worker",spawn.call_args.args[0])
+                self.assertEqual((old/"terminal.json").read_text(),"untouched")
+                self.assertEqual(json.loads((new/"terminal.json").read_bytes())["charged_controls"],0)
+                with self.assertRaisesRegex(RuntimeError,"SLOT_CONSUMED"):
+                    rt.supervise(None,None,diagnostic=True)
+                spawn.assert_called_once()
+
+    def test_diag_replay_full_budget_and_tamper(self):
+        import io
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as temp:
+            slot=Path(temp)
+            def trace(name,arrays):
+                buf=io.BytesIO()
+                np.savez_compressed(buf,**arrays)
+                return rt.terrain.write(slot/(name+".npz"),buf.getvalue())
+            rows,pairs,resets=[],[],[]
+            for ci, command in enumerate(rt.COMMANDS):
+                obs=np.zeros((rt.REPEATS,29),np.float32)
+                probe=trace("actor_probe_%02d"%ci,dict(raw=obs,effective=obs,base_target=obs,zero_target=obs))
+                rt.terrain.record(slot/("actor_probe_%02d.json"%ci),dict(command=list(command),exact=True,trace=probe))
+                shared={k:np.zeros((rt.REPEATS,2),np.float32) for k in
+                    ("initial_qpos","initial_qvel","initial_obs","initial_privileged_obs")}
+                witness=dict(command=list(command),digests={k:rt.terrain.sha(v.tobytes()) for k,v in shared.items()})
+                resets.append(dict(**witness,historical_reset_exact=True))
+                outs={}
+                for mi,mode in enumerate(rt.DIAG_MODES):
+                    name="batch_%02d"%(ci*len(rt.DIAG_MODES)+mi)
+                    ticks={k:np.zeros((rt.DIAG_HORIZON,rt.REPEATS,2),np.float32) for k in ev.DIAG_FIELDS}
+                    ticks.update(valid=np.ones((rt.DIAG_HORIZON,rt.REPEATS),bool),
+                                 attempted=np.ones((rt.DIAG_HORIZON,rt.REPEATS),bool))
+                    out=dict(ticks=ticks,invalid=np.zeros(rt.REPEATS,bool),survived=np.ones(rt.REPEATS,bool))
+                    rr=ev.diagnostic_rows(out,mode,command)
+                    receipt=trace(name+"_trace",dict(ticks,**shared,lane_invalid=out["invalid"],lane_survived=out["survived"]))
+                    rt.terrain.record(slot/(name+"_dispatch.json"),dict(policy=mode,command=list(command),
+                        episodes=rt.REPEATS,charged_controls=rt.REPEATS*rt.DIAG_HORIZON,shared_reset=witness))
+                    rt.terrain.record(slot/(name+"_result.json"),dict(rows=rr,trace=receipt,shared_reset_exact=True))
+                    rows.extend(rr)
+                    outs[mode]=out
+                for a,b in (("A1","A2"),("A1","B1"),("B1","B2")):
+                    pairs.extend(ev.diagnostic_pairs(outs[a],outs[b],command,a+"_"+b))
+                rt.terrain.record(slot/("comparison_%02d.json"%ci),dict(command=list(command),comparisons=pairs[-rt.REPEATS*3:]))
+            result=dict(status="COMPLETE_DIAGNOSTIC",typed_restore_verified=True,optimizer_updates=0,
+                training_transitions=0,scientific_acceptance=False,parent_selected=None,full_horizon_equivalence_tested=False,
+                rows=rows,comparisons=pairs,shared_reset_witnesses=resets)
+            rt.validate_diag_completion(slot,result)
+            with (slot/"batch_00_trace.npz").open("ab") as f:f.write(b"x")
+            with self.assertRaisesRegex(RuntimeError,"DIAG_BATCH_RECEIPT"):
+                rt.validate_diag_completion(slot,result)
+
     def test_identity_signed_zero(self):
         x = np.linspace(-1, 1, 29, dtype=np.float32)
         x[2] = -0.
