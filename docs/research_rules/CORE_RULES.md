@@ -243,3 +243,18 @@ Owner source/preflight GO continues the held numerical contract at d687680203fe8
 
 ## 2026-12-21 ICT — LM2-A preflight R2 Owner GO, zero-dispatch schema correction
 Owner archive iarl_lm2-a-preflight_native_DRefp6.tar.gz SHA256 2fc488c65d49aecf8d02d0b96d7b2cf182e772abfad39a2d5302b6ff9227eae3, source 2975af8c4f40b4f0000c88fd634d8ef336ff964b/tree 109f8427feb166746408a9a06081d0455ea60a5c, terminal SHA256 c41d110e55288a05132d52dce7ca0307b8b14308f47dffc9d441cf461aafd67d, plan SHA256 8875b8ccf33f018d54c1bfe9d9d150f3b92d62bff973fccb752e68c5b1780c3d. STOP_TECHNICAL, 25.747s, 1881 MiB peak, 8192 valid resets (6098 pose), typed R38 exact, fresh Adam zero, KeyError r11_bad during trace, 0 charged controls/SGD/training, absent dispatch/rollout. R11 optional reward branch disabled in R12 red mode (R11 geometry sampling retained). SA synthetic fixture incorrectly included both incompatible branches. Private binding only: require R38 R11-off/R12-red-on, existing iarl_pre_valid/iarl_post_valid and r12_bad scalar keys at reset/trace; no substitute defaults, no changed reward/physics/ABI/collector/termination/curriculum. New regression actual source constructor and r12_init + V1 fields_init, fail-closed missing/invalid fields, retained evidence and tamper. 70/70 host PASS exact pinned upstream fixtures and retained archives. Owner separately GO for one corrected preflight, exact direct child on experiment/iarl-v1-loco-manipulation; new slot iarl_lm2-a_preflight-r2_once_<same host SHA>, prior slot immutable, 11 failed attempt SHA/size pins and no-dispatch proof checked in admission and child. Same 8192 x 32 = 262144 control cap, seed 2602110, zero SGD/updates/training, manual GPU/no busy probe, strict existing memory/time/storage/log caps. See research/loco_manipulation/LM2_DESIGN.md. Owner runs exact new HEAD; no automatic retry. No actual native compile/physics here, PPO training HOLD even on COMPLETE_PREFLIGHT, no tray/terrain/crouch/push/DR/hardware/LM3/promotion. No governance version or root ABI change.
+
+## 2026-12-21 ICT — LM2-A deterministic matched evaluation, bounded Owner GO
+Supersedes the LM-branch matched-evaluation HOLD only for the exact
+single LM2-A-EVAL source and Lab owner-run slot described in LM2_DESIGN.md.
+Preserve the consumed PPO/preflight slots, all original parameters and
+model, and all other refs. R38/A10/A20, common materialized reset, four
+commands x (8 pose + 4 nominal) x 3 policies x500 controls = 144 episodes,
+72000 charged controls maximum, deterministic inference, no autoreset or
+post-terminal physical step, no SGD/normalizer update/training. Technical
+failure stops dispatch; scientific gate failure is retained and reported.
+All approved pose/tracking/survival gates, no automatic parent selection
+or scientific acceptance. Source test is not native evidence. Strict
+sampled device memory cap, storage/log caps and 1800s watchdog, manual
+GPU scheduling without process probe. No retries, additional scope or
+promotion; see modular governance and exact retained-evidence pins.

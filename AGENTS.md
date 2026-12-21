@@ -120,3 +120,16 @@ launches when desired; one-use PPO cap 5248880 physical controls (5242880
 train + 6000 internal eval), 800 Adam attempts; all gates and A10/A20.
 See LM2_DESIGN.md and latest modular governance. No busy query, no retry,
 resume, matched eval, promotion, tray/terrain/crouch/push/DR/hardware/LM3.
+
+## 2026-12-21 ICT — LM2-A-EVAL Owner GO
+PPO one-use training authority consumed (actual evidence verified); Owner
+explicitly authorizes one independent deterministic R38/A10/A20 matched
+evaluation on experiment/iarl-v1-loco-manipulation only. Exact immediate
+child of a23f468ebcce63b3bf728625587066ee8dc0534d, authenticated retained
+PPO manifest and prior receipts, immutable original model/checkpoints.
+48 shared conditions per policy, 144 episodes x500 controls, 72000 maximum
+charged controls, 0 SGD/training/normalizer updates. No AutoReset; stop
+physical lane on terminal/fault. See latest LM2_DESIGN.md/CURRENT_STATE/
+ACTIVE_EXPERIMENT and CORE_RULES. Manual GPU scheduling, no busy/process
+probe; one new slot, no retry/reopen, no further training or automatic
+promotion. LM2-B, payload/tray, slope/crouch/push/DR/hardware/LM3 HOLD.

@@ -5,11 +5,11 @@ set -euo pipefail
 
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
-PHASE=LM2-A-PPO
-RUN_STATE=GO                   # Owner GO, one exact Lab PPO attempt
-MODULE=research.loco_manipulation.lm2_a_train
+PHASE=LM2-A-EVAL
+RUN_STATE=GO                   # Owner GO, one matched frozen evaluation
+MODULE=research.loco_manipulation.lm2_a_eval
 HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
-SLOT_PREFIX=iarl_lm2-a_ppo_once_
+SLOT_PREFIX=iarl_lm2-a_eval_once_
 RECEIPT_GLOB=iarl_lm2_host_*
 # --- Stable Lab settings ---
 BASE=/home/labrobot/nguyenbui/humanoid
@@ -22,7 +22,7 @@ fail() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|plan <approved-full-HEAD>|run <approved-full-HEAD>]"
     printf 'Phase: %s  Run state: %s\n' "$PHASE" "$RUN_STATE"
-    printf '%s\n' 'Object-free PPO GO: 5242880 train + 6000 internal evaluation controls; 800 Adam attempts. Plan is host-only; matched evaluation HOLD.'
+    printf '%s\n' 'Frozen R38/A10/A20: 144 matched episodes, 72000 controls maximum, 0 SGD. Plan is host-only.'
 }
 
 status() {
@@ -85,18 +85,18 @@ plan() {
 run() {
     [[ "$RUN_STATE" == GO ]] || fail 'Native HOLD.'
     check_head "$@"
-    [[ ! -e "$SLOT" && ! -L "$SLOT" ]] || fail 'LM2-A PPO one-use slot consumed.'
+    [[ ! -e "$SLOT" && ! -L "$SLOT" ]] || fail 'LM2-A EVAL one-use slot consumed.'
     local receipt
     receipt="$(find_receipt)"
     env -u PYTHONPATH -u PYTHONHOME -u LD_LIBRARY_PATH \
         PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
-        "$PY" -B -m "$MODULE" --run-training --host-plan "$receipt" --expected-head "$1"
+        "$PY" -B -m "$MODULE" --run-eval --host-plan "$receipt" --expected-head "$1"
 }
 
 # Unique outer capture; no reused/truncated logs. A failed admission may
 # leave a log, but never reopens a claimed simulation slot.
 captured_run() {
-    [[ "$RUN_STATE" == GO ]] || fail 'PPO runtime HOLD; source GO is not runtime GO.'
+    [[ "$RUN_STATE" == GO ]] || fail 'EVAL runtime HOLD; source GO is not runtime GO.'
     local outer digest bytes
     local -a codes
     outer="$(mktemp "$STORAGE/iarl_${PHASE,,}_outer_${HOST_SHA}_XXXXXX.log")"

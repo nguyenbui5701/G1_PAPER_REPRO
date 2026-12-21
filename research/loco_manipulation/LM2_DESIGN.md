@@ -830,3 +830,154 @@ No native import, GPU query/compile/dispatch, PPO/SGD/normalizer update or new
 Lab slot by SA. Actual PPO backward memory/time and native reset path still
 untested; fail closed. Owner invokes launcher run with exact new SHA; status
 and bundle after completion/technical stop for evidence review.
+
+## 2026-12-21 ICT — LM2-A PPO native COMPLETE_TRAINING; independent matched evaluation HOLD
+
+Owner supplied iarl_lm2-a-ppo_native_216Gv8.tar.gz (14,149,393 bytes),
+SHA256 1e1c589d0b27edddf96c07bfc3e930543b833cb3307bfd6fe4528ffd37949d7b,
+1694 unique archive members, 15,767,121 uncompressed member bytes.
+Actual source a23f468ebcce63b3bf728625587066ee8dc0534d/tree
+d395ecf446b16d5c3c7908748f08ecebfc7f7fa5, live plan SHA256
+bf5e86999050b45cc9d6013b7230e44348fc7e54260aa5103fbe7a4c7d8667d5,
+terminal 496437417a349640bfdb5bcfe101db176eb7fd7b2053ab1f29fa2ef55842137b,
+training 671e40091b9b63bc6c5f55c32f4e0a19aabf99ae946ad0f8ea79eba75496ace5.
+Independently reconstructed exact archived live plan from retained R2
+and approved HELD SHA; source check PASS at current clean HEAD (before
+this documentation-only review). Claim/worker plan link, host receipt,
+compiled inventory vs R2, 823/823 dispatch/result chain, 23 mask NPZs
+with hashes and exact host replay, worker complete, outer log/hash and
+both rc=0, two typed checkpoint schemas and policy/fullstate tensor
+equivalence, all 66 decoded array leaves finite in each fullstate and
+Adam counts verified host-only. No native import or optimizer execution
+by SA in this review. All prior runtime authority now consumed.
+
+- COMPLETE_TRAINING: 20/20 rollouts, 5,242,880/5,242,880 valid train
+  transitions, 6000/6000 internal eval controls, total charged 5,248,880,
+  800/800 verified Adam updates, no technical/mask/finite/reward-identity
+  fault reported. 715.836s end-to-end (~7324 train transitions/s including
+  compile/eval; not peak SPS); 703 GPU samples, peak aggregate 5013/12288
+  MiB (40.80% of physical total); not an isolated process allocation or
+  guarantee of unsampled peak. Four XLA overflow-cast warnings retained,
+  internal origin unverified; all recorded finite gates PASS. No runtime
+  failures, no automatic retry/resume.
+- A10 policy SHA256 533f50d46061b3e68e7723b424799fd31e3d611674688e5e4bc389d5002726a3
+  (1,836,606 B), fullstate 674a94d06ef6c4b371a93bd8e560a28b2f273ac03b8352df169933c637f6a189
+  (5,567,444 B); Adam 400, norm 449314816, 2621440 transitions.
+  A20 policy 99bf95a128174cebfbbc3ad918fde4453d2def5d983478c59c72da0516ebfee0
+  (1,836,606 B), fullstate a3048a365cbbdbc69a1009611fd37e2542696a9b443691b662d6a26b5ffba251
+  (5,567,444 B); Adam 800, norm 451936256, 5242880 transitions.
+  Exact initial typed R38/Adam0 receipt. A10->A20 actor 204794/204794
+  weights differ, relative L2 delta 1.6092%, critic 253185/253185,
+  0.7158%. No original R38 raw tensor bytes in archive, so no offline
+  R38-to-A10/A20 parameter delta claim. All 800 raw gradient norms
+  finite, 2.88566 to 31.49821, median 10.75725; pre-clip norm >1 on
+  every update, intended clip cap unchanged. Finite loss and optimizer
+  evidence is not proof of policy improvement.
+- Training exposure: 3924160 pose controls (74.8474%), command control
+  counts [1996800,1950400,627200,668480] (38.09/37.20/11.96/12.75%).
+  161 true-terminal rows (92 then 69), zero training truncation, 0
+  technical faults; all true-terminal rows in nominal cohort. 23/8192
+  reset lanes in first 320-control epoch, 17/8192 in second had at least
+  one true terminal, with repeated events in 16/10 lanes; cannot count
+  161 distinct episodes of physical falls or infer causal reset effect.
+  Explicit cached resets each 320-control epoch, not a 1000-control
+  survival trial. Internal eval 6/6 first episodes reached 1000 controls,
+  all six actual timeout/reset rows at index999, boundary audit zero
+  faults, actual cached reset data/obs/info and advanced RNG covered
+  at timeout. No observed next-row after timeout in eval, no true
+  terminal in eval; training true-terminal masks valid, but eval-only
+  full cached state boundary audit did not directly witness true terminal.
+- Descriptive internal eval (different stochastic resets/commands
+  and cohort mix, 2 episodes per checkpoint, not matched):
+  R38/A10/A20 average first-episode reward 41.81518/42.17542/40.91091;
+  mean left/right holder error (m) .223407/.241290,
+  .221109/.237703, .216532/.235979; mean left/right world tilt (deg)
+  48.116/50.327, 46.643/48.659, 45.828/47.859; mean shaping delta
+  .00259283/.00277781/.00294256; mean normalized torque cost
+  .02379322/.02353031/.02230413. A20 vs initial descriptive shaping
+  +13.49%, error -3.08/-2.20%, mean tilt -4.76/-4.90%, native reward
+  -3.20%, total eval episode return -2.16%; no causal/statistical
+  comparison, mean error/tilt not post-settle RMSE/P95. Training
+  rollout 10 vs20 (same epoch position, new randomized cohort) holder
+  errors .221390/.233699 -> .218170/.231783; shape delta +5.09%;
+  normalized torque cost -2.22%, native reward +1.76%. Improvement
+  modest; holder target still far from demonstrated. No scientific
+  acceptance, locomotion retention or payload proof and no promotion.
+- Primary next proposal, distinct Owner GO: implement one independent
+  deterministic matched evaluation per frozen contract: R38/A10/A20,
+  4 commands x (8 pose +4 nominal) =48 shared conditions, 144x500
+  <=72000 charged controls, no autoreset, no PPO or SGD. Exact A10/A20
+  receipt/byte pins and original R38; preserve same private flat object-free
+  physics/action/obs, materialize and hash shared initial states, fixed
+  commands, use exact seed labels 2602121..2602168. All controls for
+  technical/survival, pose after 50 controls, nominal after 100;
+  both-side holder position RMSE <=.05m and world tilt P95 <=10deg,
+  original tracking margin component-wise max(.02,.02,.03, 10% of
+  paired R38 RMSE) using the vector of absolute margins. Proposed
+  reference role: R38 full horizon and valid technical evidence; report
+  R38 holder metrics without requiring untrained R38 to meet candidate
+  skill threshold; A10/A20 must separately meet all candidate gates.
+  If reference fails hold comparison; if neither candidate passes hold
+  LM2-A. No automatic selection even if candidate passes, report A10/A20
+  comparative tradeoffs. No additional training or repeated preflight,
+  no LM2-B/tray/slope/crouch/push/DR/hardware/LM3. Evidence review
+  documented locally; no source/launcher change, no new run authorization.
+
+## 2026-12-21 ICT — Owner GO, independent LM2-A-EVAL
+- Source only from exact parent a23f468ebcce63b3bf728625587066ee8dc0534d /
+  d395ecf446b16d5c3c7908748f08ecebfc7f7fa5. Owner explicitly GO for
+  one Lab matched evaluation, not another PPO attempt. Pin all 1691
+  files in retained training slot via canonical name:receipt manifest
+  SHA256 870a26020957393410dbe44d21569155af29beeedf9340fc48d1a99d8bed1588;
+  replay its 823 events and both checkpoint schemas, exact prior PPO
+  plan and all admission inputs before any new native claim.
+- New independent lm2_a_eval.py, test_lm2_a_eval.py, launcher configuration.
+  No change to the prior numerical kernels, source checkpoints, reward,
+  termination, action mapping, simulator or PPO configuration. Restore
+  each typed policy/actor/critic/normalizer without any optimizer or
+  statistics update. Original flat no-object private LM2-A environment,
+  push OFF. Use exact original compiled inventory, R38/A10/A20 shared
+  runtime-input executable within each of 8 reset/command groups;
+  rotate policy order across groups. Materialize each group once and
+  retain actual qpos/qvel/actor/critic/RNG/phase witnesses, digest all
+  dynamic state leaves before each policy dispatch; no reset between
+  evaluations of a group. Pose reset fixes 1.375 Hz and qvel=0; nominal
+  leaves original randomized gait/reset, verify both profiles. Deterministic
+  inference, EpisodeWrapper only (1000 horizon, repeat 1), no AutoReset.
+  When a lane has a true terminal or invalid telemetry, stop physical
+  stepping for that lane (sequential JAX lax.map and scalar conditional,
+  not vmap over the terminal conditional). A terminal at control 500
+  still fails survival. Inactive rows zero-filled, never counted as
+  valid controls or successful episodes.
+- Exactly 24 batches and 144 episodes, up to 72000 charged controls;
+  32 pose plus 16 nominal conditions per policy, 500 controls/10s,
+  seeds 2602121..2602168. Charge full batch before dispatch, even for
+  early stop. Technical gates run over every active control; no further
+  dispatch on technical fault. Scientific failure does not stop matched
+  evaluation. Score after 50/100 pose/nominal settle controls respectively;
+  every surviving candidate episode must meet bilateral holder RMSE
+  <=.05m, world tilt P95 <=10deg, all paired vx/vy/yaw RMSE components
+  <=reference+max([.02,.02,.03],.1*reference). R38 reference must survive
+  with valid technical evidence; its holder metrics are reported but not
+  candidate establishment gates. Keep A10/A20 pass counts independent;
+  HOLD_REFERENCE, HOLD_POSE_COMPATIBILITY, or CANDIDATE_PASS_REVIEW
+  only after complete replay, no scientific acceptance or parent selection.
+  Report also relative-pelvis tilt, tracking, slip, height, signed force
+  limits and P95 torque reserve. Retain compressed per-control reset and
+  trace receipts, independent NumPy reduction/replay, typed restore,
+  worker/terminal receipts. 0 SGD, 0 training transitions.
+- One-use slot iarl_lm2-a_eval_once_<approved LM2 host SHA>, runnable
+  only from exact clean immediate child and original Lab evidence.
+  Owner manual GPU scheduling; no busy/process probe, same strict
+  aggregate sampled VRAM <11673MiB, 2GiB free reserve, 512MiB output,
+  16MiB log/file. Engineering watchdog 1800s to allow eight separate
+  command/reset compilations and scalar conditional physics (not
+  additional rollout authority; performance unmeasured on Lab).
+  No retry/reopen, worker-group-only stop. Plan host-only, run
+  exact approved full HEAD, status and bundle.
+- Host tests 97/97 PASS, no skips (exact upstream source/XML, actual
+  retained PPO/R2/earlier evidence and synthetic complete 24-batch trace
+  replay, early terminal, per-side/paired threshold, receipt tamper,
+  direct worker and consumed-slot rejection). No actual native compile,
+  GPU dispatch or evaluation in this source turn. No further training,
+  LM2-B/tray/payload/terrain/crouch/push/DR/hardware/LM3 or promotion.
