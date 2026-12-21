@@ -601,3 +601,55 @@ LM worktree, clean tracked source at exact approved commit, manually
 schedule GPU, run one preflight, return terminal and evidence bundle.
 If consumed/faulted, no retry; review evidence first. Rollback by
 reviewed Git revert on the LM branch only; never delete evidence.
+
+
+## 2026-12-21 ICT — LM2-A preflight R2: correct inactive R11 field (Owner GO)
+
+Evidence: Owner archive `iarl_lm2-a-preflight_native_DRefp6.tar.gz`,
+SHA256 2fc488c65d49aecf8d02d0b96d7b2cf182e772abfad39a2d5302b6ff9227eae3,
+source 2975af8c4f40b4f0000c88fd634d8ef336ff964b/tree
+109f8427feb166746408a9a06081d0455ea60a5c. Terminal SHA256
+c41d110e55288a05132d52dce7ca0307b8b14308f47dffc9d441cf461aafd67d,
+plan SHA256 8875b8ccf33f018d54c1bfe9d9d150f3b92d62bff973fccb752e68c5b1780c3d,
+worker.log SHA256 5ab4af583db4998d4eecceea50338496ef5ffe4324102beb5f3526939432410d.
+STOP_TECHNICAL, worker_rc=1, 25.747 s, peak sampled 1881 MiB.
+Typed actor/critic/normalizer exact, normalizer count 446693376,
+fresh Adam count zero. 8192/8192 valid initial lanes, pose 6098/8192,
+command counts [3032,3078,1031,1051]. No dispatch receipt, no rollout
+masks/result, zero controls/update/training. No evidence of GPU OOM,
+no policy failure or physical qualification. JAX tracing failed at
+lm2_a_binding.fields with KeyError 'r11_bad'. Previous source used
+a synthetic test fixture with both R11/R12 fields, an impossible
+constructor mode. SA owns this source integration mistake.
+
+Pinned m463_coverage_env.py (blob fdff40b997da0c470aa3e2b4e5dc3f5a27d3d55b)
+CoverageJoystick.__init__ defaults r11=False and r12=True excludes r11;
+PTRRedHeldCoverageJoystick selects r12=True,r12_red_timing=True,
+and reset only initializes selected telemetry. The V1 chain still
+uses r11_sample for real geometry, distinct from optional R11 reward
+branch. EDIT-FIRST: fix private binding.fields contact expression to
+check original iarl_pre_valid==1, iarl_post_valid==1, r12_bad==0.
+Assert constructor mode R11 off/R12 red on and actual required scalar
+keys at reset/step tracing; fail closed on missing keys, no default
+zeros, no enabling R11, no gate relaxation, no original source edits.
+Add test with actual pure pinned r12_init plus V1 fields_init and
+AST constructor defaults/call; test missing fields, invalid mode,
+R12 and V1 invalid flags, old receipt replay/tamper/dispatch.
+70/70 host tests PASS using exact upstream XML/Joystick/Brax and
+retained LM2/R1/preflight evidence; no native compile/physics here.
+
+Owner separately responded GO to corrected one-use preflight R2
+on 2026-12-21 ICT. Exact direct child of 2975af8 above, LM branch only.
+Preserve old slot; pin 11 failed-attempt documents, prove absent
+dispatch/results and recheck in supervisor and worker. New distinct
+slot `iarl_lm2-a_preflight-r2_once_<unchanged host SHA>`, launcher
+phase LM2-A-PREFLIGHT-R2, same seed 2602110, 8192 x 32 = 262144
+charged controls max, zero SGD/optimizer/training, same original
+collector, reward, curriculum, termination, AutoReset, action/obs,
+gains, physics, checkpoint, device/time/storage/log caps, manual
+GPU and no busy probe. Owner only runs exact new HEAD; if stopped,
+review, no further retry. No PPO training or promotion even on
+COMPLETE_PREFLIGHT; no LM2-B, tray/payload/slope/crouch/push/DR,
+hardware or LM3. Native runtime remains to be verified on Lab.
+Rollback through reviewed Git revert of LM source only; never
+delete or modify either evidence slot.

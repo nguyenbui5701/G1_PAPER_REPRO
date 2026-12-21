@@ -21,18 +21,33 @@ from . import interface as abi, lm2, lm2_native as prior, runtime as rt
 from . import lm2_a_contract as a, lm2_a_binding as binding, lm2_a_collector as collector
 from research.active_recovery import terrain_runtime as terrain
 
-PARENT="d687680203fe8c52c7f9c9e81b775d56be0b627d"
-PARENT_TREE="3d2edaa9ea2304d496e5b5230cd03d028e2ca82e"
+PARENT="2975af8c4f40b4f0000c88fd634d8ef336ff964b"
+PARENT_TREE="109f8427feb166746408a9a06081d0455ea60a5c"
 R1_SOURCE="ce8b96216d29a9a19ead51c35a4b905106d093cf"
 R1_TREE="954cf50fcec33c72f194c0b59c848e769d13f7a2"
-SLOT=terrain.STORAGE/("iarl_lm2-a_preflight_once_"+prior.HOST_SHA)
-SCHEMA="IARL_LM2_A_PREFLIGHT_ONCE_1"
+PREVIOUS_SLOT=terrain.STORAGE/("iarl_lm2-a_preflight_once_"+prior.HOST_SHA)
+SLOT=terrain.STORAGE/("iarl_lm2-a_preflight-r2_once_"+prior.HOST_SHA)
+SCHEMA="IARL_LM2_A_PREFLIGHT_R2_ONCE_1"
+PREVIOUS_PINS={
+    "terminal.json":(378,"c41d110e55288a05132d52dce7ca0307b8b14308f47dffc9d441cf461aafd67d"),
+    "plan.json":(41314,"8875b8ccf33f018d54c1bfe9d9d150f3b92d62bff973fccb752e68c5b1780c3d"),
+    "worker.log":(4761,"5ab4af583db4998d4eecceea50338496ef5ffe4324102beb5f3526939432410d"),
+    "reset.json":(84,"37249d00cba0c8792950638db11f7d8df26b2b175c3e49ae6655ef405c2d2b24"),
+    "typed_restore.json":(127,"9b434ec168b793f04ddf2c64ab318af2d977f3481b77a462a5e93d47a0c9aa7d"),
+    "compiled_inventory.json":(8200,"6b196fb331495dd41dfafc6ddd63a0d320fac050344c47f1bbe22a744aaccc31"),
+    "worker_claim.json":(95,"9cb7d55bddbe06726c6790f1d0c26e324e43fbeec4c0ef24c8ce85451311137a"),
+    "host_plan.json":(8316,prior.HOST_SHA),
+    "gpu.jsonl":(4448,"d37429e64033c60fc2fe0985c54f27fbcdb4d90de8cbdda2fa898d057b1308e0"),
+    "collector.py":(1382,"9282a26cf5e10c81e804372d4100f0c1e29b3c215fc288e3e7735cd6ab1ac56b"),
+    "ppo_HELD.py":(27616,"c2abac0a2e54abc2e87c69d99f76710933f8e55614967b033d151e09ca980e6c"),
+}
 N, T=8192,32
 CAP=N*T
 FILES={"research/loco_manipulation/"+p for p in
-       ("lm2_a_binding.py","lm2_a_collector.py","lm2_a_preflight.py",
+       ("lm2_a_binding.py","lm2_a_preflight.py",
         "test_lm2_a_integration.py","launch.sh","LM2_DESIGN.md")}
 OLD_BLOBS={**rt.LEGACY_PINS, **{"research/loco_manipulation/"+p:h for p,h in (
+    ("lm2_a_collector.py","97d2415c242c2fb256487d939fdbff989311d76f"),
     ("lm2_a_contract.py","bbeae982605055da642d97bda5fff9addfe53143"),
     ("test_lm2_a_contract.py","bffc15445bf030ae3729c14ba4e79e32fede52a1"),
     ("lm2_binding.py","878594c8b5d931e872c416451990fd911b4cdc65"),
@@ -112,9 +127,35 @@ def retained_r1(slot=None):
                 reference_survived=8,fixed_survived=0,valid_controls=4626)
 
 
+def retained_failed_preflight(slot=None):
+    """Authenticate the consumed zero-dispatch attempt, never reopen it."""
+    slot=PREVIOUS_SLOT if slot is None else Path(slot)
+    pins={k:dict(bytes=n,sha256=h) for k,(n,h) in PREVIOUS_PINS.items()}
+    raw={k:terrain.read_pinned(slot/k,v) for k,v in pins.items()}
+    p,t,r,w,restore=(json.loads(raw[k]) for k in
+                      ("plan.json","terminal.json","reset.json","worker_claim.json","typed_restore.json"))
+    need(p["source"]==dict(head=PARENT,tree=PARENT_TREE)
+         and p["schema"]=="IARL_LM2_A_PREFLIGHT_ONCE_1"
+         and t["status"]=="STOP_TECHNICAL" and t["worker_rc"]==1
+         and t["plan_sha256"]==w["plan_sha256"]==pins["plan.json"]["sha256"]
+         and t["charged_controls"]==t["optimizer_updates"]==t["training_transitions"]==0
+         and not t["ppo_authorized"] and not t["scientific_acceptance"]
+         and r==dict(lanes=N,valid=N,pose_lanes=6098,command_lanes=[3032,3078,1031,1051])
+         and restore["verified"] and restore["actor_critic_normalizer_exact"]
+         and restore["fresh_adam_count"]==restore["optimizer_updates"]==0
+         and b"KeyError: 'r11_bad'" in raw["worker.log"]
+         and b"LM2_A_PREFLIGHT_DISPATCH=" not in raw["worker.log"]
+         and all(not (slot/k).exists() and not (slot/k).is_symlink() for k in
+                 ("dispatch.json","preflight.json","worker_complete.json","rollout_masks.npz")),
+         "A_PREVIOUS_STOP")
+    return dict(source=p["source"],pins=pins,status=t["status"],charged_controls=0,
+                optimizer_updates=0,root_cause="inactive_r11_bad_key",reset=r)
+
+
 def admission(host_path,head):
     rt.assert_host()
     current=source_check(head)
+    failed=retained_failed_preflight()
     r1=retained_r1()
     retained=prior.retained_prior()
     host,raw,files=prior.read_lm2_host(host_path)
@@ -137,7 +178,7 @@ def admission(host_path,head):
     need(boot==r1plan["native_bootstrap"]==conf["native_bootstrap"],"A_BOOTSTRAP")
     plan=dict(old,source=current,schema=SCHEMA,preflight=contract(),runtime_authorized=True,
               training_authorized=False,optimizer_updates=0,training_transitions=0,
-              prior_r1=r1,prior_lm2=retained,host_plan_sha256=prior.HOST_SHA,
+              prior_r1=r1,prior_lm2=retained,prior_failed_preflight=failed,host_plan_sha256=prior.HOST_SHA,
               lm2_host_path=str(host_path),geometry=host["geometry"],geometry_delta=delta,
               native_bootstrap=boot,scientific_acceptance=False,parent_selected=None)
     rt.assert_host()
@@ -277,7 +318,8 @@ def worker(slot,token):
     host,hostraw,files=prior.read_lm2_host(Path(plan["lm2_host_path"]))
     need((slot/"host_plan.json").read_bytes()==hostraw and host["geometry"]==plan["geometry"]
          and all((slot/k).read_bytes()==v for k,v in files.items()) and retained_r1()==plan["prior_r1"]
-         and prior.retained_prior()==plan["prior_lm2"],"A_WORKER_EVIDENCE")
+         and prior.retained_prior()==plan["prior_lm2"]
+         and retained_failed_preflight()==plan["prior_failed_preflight"],"A_WORKER_EVIDENCE")
     env,boot=rt.bootstrap_host(plan)
     need(boot==plan["native_bootstrap"] and all(os.environ.get(k)==env[k] for k in
          ("PYTHONPATH","JAX_PLATFORMS","XLA_PYTHON_CLIENT_PREALLOCATE","JAX_ENABLE_X64","PYTHONNOUSERSITE"))

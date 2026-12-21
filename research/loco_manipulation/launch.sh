@@ -5,11 +5,11 @@ set -euo pipefail
 
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
-PHASE=LM2-A-PREFLIGHT
+PHASE=LM2-A-PREFLIGHT-R2
 RUN_STATE=GO                   # Owner-run one-use stochastic preflight only
 MODULE=research.loco_manipulation.lm2_a_preflight
 HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
-SLOT_PREFIX=iarl_lm2-a_preflight_once_
+SLOT_PREFIX=iarl_lm2-a_preflight-r2_once_
 RECEIPT_GLOB=iarl_lm2_host_*
 # --- Stable Lab settings ---
 BASE=/home/labrobot/nguyenbui/humanoid

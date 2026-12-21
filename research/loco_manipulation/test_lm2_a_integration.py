@@ -1,6 +1,7 @@
 """Host-only source, lifecycle, collector and admission regression for LM2-A."""
 from __future__ import annotations
 
+import ast
 import json
 import os
 from dataclasses import dataclass, replace
@@ -149,6 +150,46 @@ class LM2AIntegration(unittest.TestCase):
         self.assertFalse(b.signed_force_ok(np,np.full(29,-5.01),caps,lim))
         self.assertFalse(b.signed_force_ok(np,np.full(29,np.nan),caps,lim))
 
+    def test_pinned_r38_actual_reset_contact_schema(self):
+        # Evaluate only the original pure field initializer, never import
+        # the native environment. Check actual constructor mode/defaults.
+        raw=(rt.ROOT/"m463_coverage_env.py").read_bytes()
+        self.assertEqual(abi.blob(raw),"fdff40b997da0c470aa3e2b4e5dc3f5a27d3d55b")
+        mod=ast.parse(raw)
+        def constructor(cls):
+            obj=next(n for n in mod.body if isinstance(n,ast.ClassDef) and n.name==cls)
+            return next(n for n in obj.body if isinstance(n,ast.FunctionDef) and n.name=="__init__")
+        cov=constructor("CoverageJoystick")
+        defaults={k.arg:ast.literal_eval(v) for k,v in zip(cov.args.kwonlyargs,cov.args.kw_defaults)
+                  if v is not None}
+        self.assertIs(defaults["r11"],False)
+        red=constructor("PTRRedHeldCoverageJoystick")
+        call=next(n for n in ast.walk(red) if isinstance(n,ast.Call)
+                  and ast.unparse(n.func)=="CoverageJoystick.__init__")
+        kwargs={k.arg:k.value for k in call.keywords}
+        self.assertIs(ast.literal_eval(kwargs["r12"]),True)
+        self.assertIs(ast.literal_eval(kwargs["r12_red_timing"]),True)
+        self.assertNotIn("r11",kwargs)
+        names={"R12_INTS","R12_FLOATS","R12_CARRY"}
+        nodes=[n for n in mod.body if (isinstance(n,ast.Assign) and
+                    any(isinstance(t,ast.Name) and t.id in names for t in n.targets)) or
+                    (isinstance(n,ast.FunctionDef) and n.name=="r12_init")]
+        ns={}
+        exec(compile(ast.Module(body=nodes,type_ignores=[]),"<pinned pure r12_init>","exec"),ns)
+        from research.active_recovery.state import fields_init
+        info={**ns["r12_init"](np),**fields_init(np)}
+        self.assertIn("r12_bad",info)
+        self.assertNotIn("r11_bad",info)
+        b.require_contact_schema(info)
+        b.require_r38_contact_mode(SimpleNamespace(_r11=False,_r12=True,_r12_red_timing=True))
+        with self.assertRaisesRegex(RuntimeError,"A_R38_CONTACT_MODE"):
+            b.require_r38_contact_mode(SimpleNamespace(_r11=True,_r12=True,_r12_red_timing=True))
+        for k in b.CONTACT_FIELDS:
+            with self.assertRaisesRegex(RuntimeError,"A_R38_CONTACT_SCHEMA"):
+                b.require_contact_schema({x:v for x,v in info.items() if x!=k})
+        with self.assertRaisesRegex(RuntimeError,"A_R38_CONTACT_SCHEMA"):
+            b.require_contact_schema(dict(info,r11_bad=np.asarray(0,np.int32)))
+
     def test_actual_field_arithmetic_and_post_physics_gates(self):
         cap=np.tile([-5.,5.],(29,1)).astype(np.float32)
         e=SimpleNamespace(_lm2_pelvis=0,_lm2_wrist=np.array([1,2]),_lm2_pad_top=np.zeros(3),
@@ -161,7 +202,7 @@ class LM2AIntegration(unittest.TestCase):
         cmd=e._lm2_commands[0];obs={k:np.zeros(n,np.float32) for k,n in abi.OBS.items()}
         for x in obs.values():x[9:12]=cmd
         info=dict(push=np.zeros(2),m463_event=0,command=cmd,motor_targets=np.zeros(29),steps=0,step=1,
-                  iarl_pre_valid=1,iarl_post_valid=1,r11_bad=0,r12_bad=0,terrain_seeded_start=True)
+                  iarl_pre_valid=np.int32(1),iarl_post_valid=np.int32(1),r12_bad=np.int32(0),terrain_seeded_start=True)
         s=State(d,obs,np.float32(.1),np.float32(0),dict(terrain_valid=1,terrain_min_plane_dist=0.),info)
         def leaves(x):
             if isinstance(x,dict):return [v for y in x.values() for v in leaves(y)]
@@ -182,10 +223,16 @@ class LM2AIntegration(unittest.TestCase):
         out=b.fields(j,np,e,s,np.zeros(29),cmd,500,0)
         self.assertEqual(out.info["lm2_clock_ok"],1)
         self.assertEqual(out.info["lm2_command_ok"],1)
-        info["r12_bad"]=1
+        info["r12_bad"]=np.int32(1)
         out=b.fields(j,np,e,s,np.zeros(29),cmd,500,0)
         self.assertEqual(out.info["lm2_contact_ok"],0)
         self.assertEqual(out.info["lm2_valid"],0)
+        info["r12_bad"]=np.int32(0)
+        for key in ("iarl_pre_valid","iarl_post_valid"):
+            info[key]=np.int32(0)
+            out=b.fields(j,np,e,s,np.zeros(29),cmd,500,0)
+            self.assertEqual(out.info["lm2_contact_ok"],0)
+            info[key]=np.int32(1)
 
     def test_mask_reducer_and_tamper(self):
         m={k:np.ones((p.N,p.T),np.uint8) if k in p.GATES+("terrain_valid","discount")
@@ -237,5 +284,26 @@ class LM2AIntegration(unittest.TestCase):
         self.assertEqual(result["fixed_survived"],0)
         self.assertEqual(result["reference_survived"],8)
 
+
+
+    @unittest.skipUnless(os.environ.get("LM2_PREVIOUS_A_FIXTURE"),"retained preflight STOP optional")
+    def test_actual_previous_preflight_and_no_dispatch(self):
+        slot=Path(os.environ["LM2_PREVIOUS_A_FIXTURE"])
+        result=p.retained_failed_preflight(slot)
+        self.assertEqual(result["root_cause"],"inactive_r11_bad_key")
+        self.assertEqual(result["charged_controls"],0)
+        self.assertNotEqual(p.SLOT,p.PREVIOUS_SLOT)
+        with TemporaryDirectory() as temp:
+            dest=Path(temp)
+            for name in p.PREVIOUS_PINS:
+                (dest/name).write_bytes((slot/name).read_bytes())
+            self.assertEqual(p.retained_failed_preflight(dest),result)
+            (dest/"dispatch.json").write_text("{}")
+            with self.assertRaisesRegex(RuntimeError,"A_PREVIOUS_STOP"):
+                p.retained_failed_preflight(dest)
+            (dest/"dispatch.json").unlink()
+            (dest/"worker.log").write_bytes(b"tampered")
+            with self.assertRaises(RuntimeError):
+                p.retained_failed_preflight(dest)
 
 if __name__=="__main__":unittest.main()

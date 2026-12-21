@@ -108,9 +108,27 @@ def finite_tree(jax,xp,tree):
     return good
 
 
+CONTACT_FIELDS=("iarl_pre_valid","iarl_post_valid","r12_bad")
+
+
+def require_r38_contact_mode(e):
+    # PTRRedHeldCoverageJoystick enables R12 and leaves R11 disabled.
+    # CoverageJoystick's constructor explicitly forbids both at once.
+    lm2.need(e._r11 is False and e._r12 is True and e._r12_red_timing is True,
+             "A_R38_CONTACT_MODE")
+
+
+def require_contact_schema(info):
+    # Static dict keys/shapes: valid at reset and during JAX tracing.
+    # Never supply a synthetic zero for an absent required source field.
+    lm2.need(all(k in info and info[k].shape==() for k in CONTACT_FIELDS)
+             and "r11_bad" not in info,"A_R38_CONTACT_SCHEMA")
+
+
 def fields(jax,xp,e,s,action=None,command=None,source_step=None,source_clock=None):
     """Measure only the retained physical state before external AutoReset."""
     d=s.data;i=s.info
+    require_contact_schema(i)
     terms=actual_terms(xp,e,s)
     before=s.reward
     delta=a.shaping_delta(terms) if action is not None else xp.zeros_like(before)
@@ -138,7 +156,7 @@ def fields(jax,xp,e,s,action=None,command=None,source_step=None,source_clock=Non
         refresh=source_step+1>500
         command_ok &= refresh|xp.all(i["command"]==cmd)
         clock_ok=(i["steps"]==source_clock)&(i["step"]==xp.where(terminal|refresh,0,source_step+1))
-        contact_ok=(i["iarl_pre_valid"]==1)&(i["iarl_post_valid"]==1)&(i["r11_bad"]==0)&(i["r12_bad"]==0)
+        contact_ok=(i["iarl_pre_valid"]==1)&(i["iarl_post_valid"]==1)&(i["r12_bad"]==0)
     else:
         reset_ok=xp.where(i["terrain_seeded_start"],
                          xp.all(d.qpos[7:]==e._lm2_pose)&xp.all(d.qvel==0),True)
@@ -173,6 +191,7 @@ def build(root,cfg,geometry,*,reset_kind="mixed",fixed_command=None):
     pose=jp.asarray(geometry["pose_target"],jp.float32)
     lm2.need(pose.shape==(29,),"A_POSE")
     def setup(e):
+        require_r38_contact_mode(e)
         m=e.mj_model
         lm2.need((m.nq,m.nv,m.nu,m.nbody)==(36,35,29,31) and m.neq==m.nmocap==0,
                  "A_UNLOADED")
