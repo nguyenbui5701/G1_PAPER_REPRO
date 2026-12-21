@@ -1,4 +1,4 @@
-"""Held LM2-A one-use PPO supervisor; source GO is not runtime GO."""
+"""Owner-authorized one-use LM2-A PPO supervisor, exact Lab receipt only."""
 from __future__ import annotations
 import argparse
 import ctypes
@@ -21,14 +21,19 @@ from . import lm2_a_contract as a, lm2_a_preflight as pre, lm2_a_ppo as ppo
 from research.active_recovery import terrain_runtime as terrain
 
 need=lm2.need
-RUNTIME_GO=False  # Change ONLY in a separately reviewed Owner runtime authorization.
+# Owner GO after HOST_TRAIN_PLAN_COMPLETE; one Lab attempt, no retry.
+RUNTIME_GO=True
+HELD_SOURCE="6fbebf770704540a6a55e31cd0e104a7a9ab33d3"
+HELD_TREE="2ab5b25f59f238d0cbc33fe762d26fa18e46a708"
+HELD_PLAN_SHA="42aa571eb4c1be7bfe6c0bec88b892b02e81123577175cd35ff744b8186eb233"
 PARENT="49b05c5173ea842a245edbc1bdcf6e604bd5327c"
 PARENT_TREE="6a010523314842b6702be8ff6c3d560fdddedb48"
 SCHEMA="IARL_LM2_A_PPO_ONCE_1"
 SLOT=terrain.STORAGE/("iarl_lm2-a_ppo_once_"+prior.HOST_SHA)
 FILES={"research/loco_manipulation/"+n for n in
-       ("lm2_a_ppo.py","lm2_a_train.py","test_lm2_a_train.py","launch.sh","LM2_DESIGN.md")}
+       ("lm2_a_train.py","test_lm2_a_train.py","launch.sh","LM2_DESIGN.md")}
 OLD_BLOBS={**pre.OLD_BLOBS,**{"research/loco_manipulation/"+n:h for n,h in (
+    ("lm2_a_ppo.py","0f66c7a820e86d644e54a7c478dd02d044acd072"),
     ("lm2_a_binding.py","cfd1cefc08f0b9fa3052e69295195e3588cdcdf4"),
     ("lm2_a_preflight.py","ac0fb7bae7e152399e5aea732eaabc22f8ddf426"))}}
 R2_PINS={
@@ -54,11 +59,16 @@ BUDGET=a.budget()
 PHYSICAL=BUDGET["training_transitions"]+BUDGET["internal_eval_controls"]
 ATTEMPTS=BUDGET["optimizer_updates"]
 
-def contract():
-    return dict(schema=SCHEMA,ppo=a.ppo_kwargs(),budget=BUDGET,
+def contract(authorized=None):
+    # Reconstruct the original HELD receipt byte-for-byte before adding GO.
+    authorized=RUNTIME_GO if authorized is None else authorized
+    budget=dict(BUDGET,runtime_authorized=authorized,training_authorized=authorized,
+                native_controls_authorized=PHYSICAL if authorized else 0,
+                optimizer_updates_authorized=ATTEMPTS if authorized else 0)
+    return dict(schema=SCHEMA,ppo=a.ppo_kwargs(),budget=budget,
                 charged_controls_cap=PHYSICAL,optimizer_attempt_cap=ATTEMPTS,
                 matched_eval_authorized=False,train_seed=a.TRAIN_SEED,
-                runtime_authorized=RUNTIME_GO,training_authorized=RUNTIME_GO,
+                runtime_authorized=authorized,training_authorized=authorized,
                 gpu_scheduling="owner_manual_no_process_probe",
                 watchdog_seconds=terrain.DEADLINE,output_cap=terrain.OUTPUT_CAP,
                 log_cap=rt.LOG_CAP,gpu_cap_mib=rt.GPU_CAP,free_reserve=rt.FREE_RESERVE)
@@ -67,10 +77,12 @@ def source_check(head):
     root=rt.ROOT
     need(rt.git(root,"symbolic-ref","--short","HEAD")==rt.BRANCH
          and rt.git(root,"rev-parse","HEAD")==head
-         and rt.git(root,"rev-list","--parents","-n","1","HEAD").split()==[head,PARENT]
+         and rt.git(root,"rev-list","--parents","-n","1","HEAD").split()==[head,HELD_SOURCE]
+         and rt.git(root,"rev-parse",HELD_SOURCE+"^{tree}")==HELD_TREE
+         and rt.git(root,"rev-list","--parents","-n","1",HELD_SOURCE).split()==[HELD_SOURCE,PARENT]
          and rt.git(root,"rev-parse",PARENT+"^{tree}")==PARENT_TREE
          and not rt.git(root,"status","--porcelain","--untracked-files=no"),"PPO_SOURCE")
-    changed=set(rt.git(root,"diff","--name-only",PARENT,"HEAD").splitlines())
+    changed=set(rt.git(root,"diff","--name-only",HELD_SOURCE,"HEAD").splitlines())
     need(FILES<=changed<=FILES|lm2.GOVERNANCE,"PPO_SCOPE")
     for k,h in OLD_BLOBS.items():
         f=root/k
@@ -131,10 +143,21 @@ def admission(host_path,head):
     env,boot=rt.bootstrap_host(old)
     need(boot==r2_plan["native_bootstrap"],"PPO_BOOT")
     pin_ppo(boot)
-    plan=dict(r2_plan,source=current,schema=SCHEMA,training=contract(),prior_r2=r2,
-              lm2_host_path=str(host_path),runtime_authorized=RUNTIME_GO,training_authorized=RUNTIME_GO)
+    plan=authorize_plan(r2_plan,r2,host_path,current)
     rt.assert_host()
     return plan,raw,files,env
+
+def authorize_plan(r2_plan,r2,host_path,current):
+    # Rebuild the exact Lab host admission that Owner reviewed. Do not
+    # compare the new GO plan's hash to the historical HELD hash.
+    held=dict(r2_plan,source=dict(head=HELD_SOURCE,tree=HELD_TREE),schema=SCHEMA,
+              training=contract(False),prior_r2=r2,lm2_host_path=str(host_path),
+              runtime_authorized=False,training_authorized=False)
+    need(terrain.sha(terrain.canonical(held))==HELD_PLAN_SHA,"PPO_HELD_PLAN_SHA")
+    return dict(held,source=current,training=contract(),runtime_authorized=RUNTIME_GO,
+                training_authorized=RUNTIME_GO,
+                approved_host_plan_sha256=HELD_PLAN_SHA,
+                approved_host_source=held["source"])
 
 def schedule():
     def event(kind,rollout,pass_id=None,minibatch=None):
@@ -379,7 +402,8 @@ def main(argv=None):
     if args.plan:
         plan,_,_,_=admission(args.host_plan,args.expected_head)
         print(terrain.canonical(dict(status="HOST_TRAIN_PLAN_COMPLETE",source=plan["source"],
-             plan_sha256=terrain.sha(terrain.canonical(plan)),contract=contract(),native_controls=0,
+             plan_sha256=terrain.sha(terrain.canonical(plan)),approved_host_plan_sha256=HELD_PLAN_SHA,
+             contract=contract(),native_controls=0,
              optimizer_updates=0)).decode(),end="")
         return
     return supervise(args.host_plan,args.expected_head)

@@ -6,7 +6,7 @@ set -euo pipefail
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
 PHASE=LM2-A-PPO
-RUN_STATE=HOLD                 # Source GO only; separate runtime GO required
+RUN_STATE=GO                   # Owner GO, one exact Lab PPO attempt
 MODULE=research.loco_manipulation.lm2_a_train
 HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
 SLOT_PREFIX=iarl_lm2-a_ppo_once_
@@ -22,7 +22,7 @@ fail() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|plan <approved-full-HEAD>|run <approved-full-HEAD>]"
     printf 'Phase: %s  Run state: %s\n' "$PHASE" "$RUN_STATE"
-    printf '%s\n' 'Object-free PPO HOLD: 5242880 train + 6000 internal evaluation controls; 800 Adam attempts. Plan is host-only.'
+    printf '%s\n' 'Object-free PPO GO: 5242880 train + 6000 internal evaluation controls; 800 Adam attempts. Plan is host-only; matched evaluation HOLD.'
 }
 
 status() {

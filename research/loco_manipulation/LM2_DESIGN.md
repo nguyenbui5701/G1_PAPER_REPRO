@@ -783,3 +783,50 @@ unchanged. Separate reviewed authorization/lineage is required to open
   memory and wall-time remain unverified; R2 sampled 4970 MiB is not PPO
   capacity evidence. Owner must separately approve exact runtime and limits.
   Rollback via reviewed revert on LM only; never reopen any consumed slot.
+
+## 2026-12-21 ICT — Owner GO: exactly one LM2-A PPO runtime attempt
+
+Owner provided HOST_TRAIN_PLAN_COMPLETE from held source
+6fbebf770704540a6a55e31cd0e104a7a9ab33d3/tree
+2ab5b25f59f238d0cbc33fe762d26fa18e46a708, plan SHA256
+42aa571eb4c1be7bfe6c0bec88b892b02e81123577175cd35ff744b8186eb233,
+0 native controls and 0 optimizer updates, then explicitly replied GO to the
+single runtime proposal. Independently reconstructed this exact held plan from
+retained R2 plan and pinned/replayed R2 masks, the held contract, original host
+receipt path and held source/tree; canonical SHA256 matches Owner's receipt.
+This is host evidence, not proof of PPO capacity or successful learning.
+
+Minimal authorization delta only: lm2_a_train.py now requires clean exact
+direct child of held source, pins its R2 ancestor/tree and unchanged PPO kernel
+blob 0f66c7a820e86d644e54a7c478dd02d044acd072, limits changed paths to supervisor,
+launcher, test and governance, reconstructs and verifies the original HELD
+plan SHA before creating a new GO plan, and records original source/receipt
+in that new plan. Both enclosing and nested budget runtime flags are GO
+only for this attempt; explicit native cap 5248880 and Adam attempt cap 800.
+New plan SHA necessarily differs from prior held SHA. Revalidate all actual
+Lab checkpoint, dependency, geometry, bootstrap and retained evidence in
+parent and child; inconsistent receipt stops before GPU query or one-use slot
+claim. No change to the numerical/physics/reward/termination/collector source.
+
+Owner may run the exact new full HEAD once, only when Owner chooses GPU
+window. 20 x 8192 x 32 = 5242880 training transitions; initial, A10 and A20
+2x1000 internal evaluation, total 6000 internal + training = 5248880 physical
+control cap; 800 optimizer attempts maximum, fresh Adam zero, A10/A20 verified
+checkpoints. Initial eval verifies actual reset/clock evidence before SGD; every
+collection, norm, gradient and update gate remains. No extra preflight.
+Manual scheduling, no compute-process/busy query; strict sampled aggregate
+VRAM <11673 MiB, 10800s watchdog, 512MiB output, 16MiB log/file, 2GiB disk reserve.
+One-use iarl_lm2-a_ppo_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731.
+No reopen, retry, resume or automatic checkpoint promotion on any outcome.
+Independent matched eval 144x500=72000 controls HELD; no LM2-B, tray/payload,
+slope/crouch, push/DR, hardware, LM3 or scientific acceptance.
+
+Host regression 86/86 PASS, no skips, using actual pinned upstream XML,
+joystick, Brax source and all supplied relevant retained archives; exact Lab
+plan SHA replay and rejection of mutated host path/contract/evidence,
+wrong lineage/dirty/scope, failed admission before GPU/claim, consumed slot
+and unauthorized direct worker tests. Python compile and shell syntax PASS.
+No native import, GPU query/compile/dispatch, PPO/SGD/normalizer update or new
+Lab slot by SA. Actual PPO backward memory/time and native reset path still
+untested; fail closed. Owner invokes launcher run with exact new SHA; status
+and bundle after completion/technical stop for evidence review.

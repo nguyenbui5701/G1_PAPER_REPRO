@@ -109,3 +109,14 @@ prior source/physics/reward/contract/slots. Source GO does not open native,
 PPO/SGD, matched evaluation, promotion, retry, resume or any other scope.
 Launcher and supervisor HOLD; separate reviewed exact runtime authorization
 and lineage required. No GPU busy query; Owner schedules GPU.
+
+## 2026-12-21 ICT — LM2-A one-use Owner PPO runtime GO
+Owner supplied HOST_TRAIN_PLAN_COMPLETE SHA256
+42aa571eb4c1be7bfe6c0bec88b892b02e81123577175cd35ff744b8186eb233
+at held source 6fbebf770704540a6a55e31cd0e104a7a9ab33d3 and explicitly GO.
+Only experiment/iarl-v1-loco-manipulation exact direct authorization child;
+unchanged pinned source and exact Lab receipt reconstruction. Owner alone
+launches when desired; one-use PPO cap 5248880 physical controls (5242880
+train + 6000 internal eval), 800 Adam attempts; all gates and A10/A20.
+See LM2_DESIGN.md and latest modular governance. No busy query, no retry,
+resume, matched eval, promotion, tray/terrain/crouch/push/DR/hardware/LM3.
