@@ -12489,6 +12489,49 @@ HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_BYTES=12848
 HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_SHA='6eab609f564901aa1328f2187c5aad11b3205967b1ac612d1bf573c604ec42bb'
 HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_DIGEST='223fe51a199f1ffaf25c631e8edbd772bf16085a925406cf5c6d31666d1bf7b4'
 HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_HEAD='29285c7959c715f1f29b554e91761f2bc3a0f0cc'
+HUMANUP_M1_S1_HF5_EXTEND_U25_ARCHIVE='iarl_humanup_m1_s1_hf5_ppo_resume_DlHs336A.tar.gz'
+HUMANUP_M1_S1_HF5_EXTEND_U25_PLAN='462e38a59e2345838efd558680365b8a9495d7b72bfb230c1672fe29c49c3dd0'
+HUMANUP_M1_S1_HF5_EXTEND_U25_HEAD='27a6af4d3e92af0ec749bfe2fd936957b1d66884'
+HUMANUP_M1_S1_HF5_EXTEND_U25_COMPLETE_SHA='34a9096c51d233f60d42ac20358d5c983235fc5e26908d06928544959c7741d4'
+HUMANUP_M1_S1_HF5_EXTEND_U25_METRICS_SHA='94b5b8d3f450acaf2505946102403d19df36cb32c45e8bc1f537cec20ec1df5b'
+HUMANUP_M1_S1_HF5_EXTEND_U25_MANIFEST_SHA='2fe9297503bdae73de7dcf7b87892324857654f1c88d20e78c9633258b01c447'
+HUMANUP_M1_S1_HF5_EXTEND_U25_REPORT_SHA='00369886fcd81ab6b570385ac7db86b8cc5dd35a5606b71c5524bac881d861da'
+HUMANUP_M1_S1_HF5_EXTEND_U25_WITNESS_SHA='bd1fd90512d85d2cfde40f02b7f7a2d7d1bb49d354300ae9d7119133ce075aff'
+HUMANUP_M1_S1_HF5_EXTEND_U25_ROLL_RCP_SHA='0b93be89aad46af037b0924f34c5fb80709d1867f6b823f77248ffb252ac142d'
+HUMANUP_M1_S1_HF5_EXTEND_U25_ROLL_PTR_SHA='417273155ed743929b40fcc8c92cec0fc59bfbd663d291e65bdc425556fbc1b6'
+HUMANUP_M1_S1_HF5_EXTEND_U25_LRN_FILE='cp_rolling_u25_0800_6553600.npz'
+HUMANUP_M1_S1_HF5_EXTEND_U25_LRN_SHA='930a9a649a5d5d463710722a8323381bfb0fd9b1f295b9c68c74c623040158f9'
+HUMANUP_M1_S1_HF5_EXTEND_U25_COL_FILE='cp_rolling_u25_0800_6553600_collector.npz'
+HUMANUP_M1_S1_HF5_EXTEND_U25_COL_SHA='8f46f4080996d02ece891b6d706bd07553d221beadc225d933a43dad950ea4e1'
+HUMANUP_M1_S1_HF5_EXTEND_U25_PARAM_SHA='a6991dba4d9a1dfd315285356bccc9d5e75807ca2bf16695605069be4df88227'
+HUMANUP_M1_S1_HF5_EXTEND_U25_REJECTED_U26_COL_SHA='953186eab371d7ffae1dbd3b86802a098b125b7e2eadb2c53c06cb2ee4d5b8a3'
+HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS={
+    HUMANUP_M1_S1_HF5_EXTEND_U25_PLAN: dict(
+        archive=HUMANUP_M1_S1_HF5_EXTEND_U25_ARCHIVE,
+        source_head=HUMANUP_M1_S1_HF5_EXTEND_U25_HEAD,
+        parent_start_u=24,parent_block_end_u=32,
+        parent_archive_sha=HUMANUP_M1_S1_HF5_EXTEND_U24_SHA,
+        parent_plan_sha=HUMANUP_M1_S1_HF5_EXTEND_U24_PLAN,
+        u=25,rejected_u=26,
+        complete_sha=HUMANUP_M1_S1_HF5_EXTEND_U25_COMPLETE_SHA,
+        metrics_sha=HUMANUP_M1_S1_HF5_EXTEND_U25_METRICS_SHA,
+        manifest_sha=HUMANUP_M1_S1_HF5_EXTEND_U25_MANIFEST_SHA,
+        report_sha=HUMANUP_M1_S1_HF5_EXTEND_U25_REPORT_SHA,
+        witness_sha=HUMANUP_M1_S1_HF5_EXTEND_U25_WITNESS_SHA,
+        rolling_receipt_file='cp_rolling_u25_receipt.json',
+        rolling_receipt_sha=HUMANUP_M1_S1_HF5_EXTEND_U25_ROLL_RCP_SHA,
+        rolling_ptr_sha=HUMANUP_M1_S1_HF5_EXTEND_U25_ROLL_PTR_SHA,
+        learner_file=HUMANUP_M1_S1_HF5_EXTEND_U25_LRN_FILE,
+        learner_sha=HUMANUP_M1_S1_HF5_EXTEND_U25_LRN_SHA,
+        collector_file=HUMANUP_M1_S1_HF5_EXTEND_U25_COL_FILE,
+        collector_sha=HUMANUP_M1_S1_HF5_EXTEND_U25_COL_SHA,
+        param_sha=HUMANUP_M1_S1_HF5_EXTEND_U25_PARAM_SHA,
+        rejected_collector_sha=HUMANUP_M1_S1_HF5_EXTEND_U25_REJECTED_U26_COL_SHA,
+        u_phys_disp=6815744,u_phys_sub=136249327,
+        raw_phys_disp=7077888,raw_phys_sub=141490987,
+        rejected_rows=262144,rejected_substeps=5241660,
+    ),
+}
 
 
 def humanup_m1_hf5_allocator_env_check(env=None):
@@ -12679,12 +12722,17 @@ def humanup_m1_hf5_publish_rolling_pair(slot,*,u1,ctrl,trans,save_learner_fn,sav
 def humanup_m1_hf5_extension_schedule(parent_u,*,allow_reviewed_hold=False):
     """One reviewed block, never a training loop across separate runtime authorizations.
     Owner-reviewed U10 HOLD prefix continues strictly to U16 with original checkpoints (12, 16).
-    Owner-reviewed U24 OOM scheduled-CP prefix continues strictly to U32 with checkpoints (28, 32).
+    Owner-reviewed U24 OOM scheduled-CP prefix & reviewed rolling-prefix HOLDs (e.g. U25->U32)
+    continue strictly to the end of their 16-unroll block with remaining scheduled checkpoints.
     """
     if allow_reviewed_hold and parent_u==10:
         return 16,(12,16)
-    if allow_reviewed_hold and parent_u==24:
-        return 32,(28,32)
+    if allow_reviewed_hold and (parent_u==24 or parent_u in {int(c['u']) for c in HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS.values()}):
+        end=((int(parent_u)//16)+1)*16
+        need(end<=128 and end>int(parent_u),'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP')
+        mid=end-4 if int(parent_u)>=end-8 else end-8
+        cps=tuple(c for c in (mid,end) if c>int(parent_u))
+        return end,cps
     ends=HUMANUP_M1_S1_HF5_EXTEND_ENDS
     need(parent_u in ends[:-1],'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP')
     end=ends[ends.index(parent_u)+1]
@@ -12711,7 +12759,8 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
     Returns the same runtime state ABI as the historical U4 reader but with generic state keys.
     """
     path=Path(path)
-    need(path.is_file() and not path.is_symlink() and 0<path.stat().st_size<=256*1024**2,'M1_HF5_EXTEND_FILE')
+    need(path.is_file() and not path.is_symlink() and not path.name.endswith('.review.tar.gz')
+         and 0<path.stat().st_size<=256*1024**2,'M1_HF5_EXTEND_FILE')
     need(len(archive_sha)==64 and all(c in '0123456789abcdef' for c in archive_sha),'M1_HF5_EXTEND_ARCHIVE_SHA_FORMAT')
     raw=path.read_bytes()
     need(rt.sha(raw)==archive_sha,'M1_HF5_EXTEND_ARCHIVE_HASH')
@@ -12739,6 +12788,8 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
     head=plan['source'];u=int(plan['budget']['max_unrolls']);start=int(plan['budget']['start_unroll'])
     is_pinned_u10_hold=(archive_sha==HUMANUP_M1_S1_HF5_EXTEND_U10_SHA)
     is_pinned_u24_hold=(archive_sha==HUMANUP_M1_S1_HF5_EXTEND_U24_SHA)
+    roll_hold_cfg=HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS.get(digest)
+    is_reviewed_rolling_hold=(roll_hold_cfg is not None and not is_pinned_u10_hold and not is_pinned_u24_hold)
     if is_pinned_u10_hold:
         need(len(raw)==HUMANUP_M1_S1_HF5_EXTEND_U10_BYTES
              and digest==HUMANUP_M1_S1_HF5_EXTEND_U10_PLAN
@@ -12766,6 +12817,18 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
              'M1_HF5_EXTEND_U24_HOLD_PIN')
         exit_mode='extend-run';exp_exit_code='1'
         u=24
+    elif is_reviewed_rolling_hold:
+        need(head==roll_hold_cfg['source_head']
+             and start==int(roll_hold_cfg['parent_start_u'])
+             and u==int(roll_hold_cfg['parent_block_end_u'])
+             and plan['schema']==HUMANUP_M1_S1_HF5_EXTEND_SCHEMA
+             and plan['extension_cap_unroll']==128
+             and plan['parent_resume_ref']['archive']['sha256']==roll_hold_cfg['parent_archive_sha']
+             and plan['parent_resume_ref']['plan_sha256']==roll_hold_cfg['parent_plan_sha']
+             and plan['parent_resume_ref']['state']['unroll']==int(roll_hold_cfg['parent_start_u']),
+             'M1_HF5_EXTEND_ROLLING_HOLD_PIN')
+        exit_mode='extend-run';exp_exit_code='0'
+        u=int(roll_hold_cfg['u'])
     else:
         end,_=humanup_m1_hf5_extension_schedule(u)  # refuses U128 as a parent
         if u==8:
@@ -12779,7 +12842,10 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
                       and p_ref.get('archive',{}).get('sha256')==HUMANUP_M1_S1_HF5_EXTEND_U10_SHA)
             u24_orig=(start==24 and p_ref.get('resume_kind')=='REVIEWED_HOLD_SCHEDULED_CP_PREFIX'
                       and p_ref.get('archive',{}).get('sha256')==HUMANUP_M1_S1_HF5_EXTEND_U24_SHA)
-            prev_end,_=humanup_m1_hf5_extension_schedule(start,allow_reviewed_hold=(u10_orig or u24_orig))
+            r_orig=(p_ref.get('resume_kind')=='REVIEWED_HOLD_ROLLING_PREFIX'
+                    and p_ref.get('plan_sha256') in HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS
+                    and start==int(HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS[p_ref['plan_sha256']]['u']))
+            prev_end,_=humanup_m1_hf5_extension_schedule(start,allow_reviewed_hold=(u10_orig or u24_orig or r_orig))
             need(prev_end==u and plan['schema']==HUMANUP_M1_S1_HF5_EXTEND_SCHEMA
                  and plan['extension_cap_unroll']==128
                  and p_ref.get('state',{}).get('unroll')==start,'M1_HF5_EXTEND_PARENT_PLAN_CONTRACT')
@@ -12811,7 +12877,7 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
         expected=plan['launcher_sha256'] if rel.endswith('.sh') else plan['source_pins'][rel]['sha256']
         got=rt.sha(subprocess.check_output(['git','show',f'{head}:{rel}'],cwd=rt.ROOT,timeout=30))
         need(got==expected,'M1_HF5_EXTEND_HIST_SRC:'+rel)
-        if u!=8 and not is_pinned_u10_hold and not is_pinned_u24_hold:
+        if u!=8 and not is_pinned_u10_hold and not is_pinned_u24_hold and not is_reviewed_rolling_hold:
             need(got==rt.sha((rt.ROOT/rel).read_bytes()),'M1_HF5_EXTEND_SOURCE_CHANGED:'+rel)
         hist_src[rel]=got
     complete=json.loads(get('complete.json'));metrics=json.loads(get('training_metrics.json'))
@@ -12954,6 +13020,85 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
                 incomplete_u26_unroll=26,u26_collector_return_incomplete=True,
                 u26_partial_physics='UNKNOWN_INTERRUPTED_ON_GPU_OOM',u26_optimizer_updates=0,
                 note='Non-durable U25 & interrupted U26 excluded from resumed U24 lineage; immutable historical record'))
+    elif is_reviewed_rolling_hold:
+        cfg=roll_hold_cfg;rej_u=int(cfg['rejected_u'])
+        lrn_name=cfg['learner_file'];col_name=cfg['collector_file'];cp_name=cfg['rolling_receipt_file']
+        need(rt.sha(lg('review_manifest.json'))==cfg['manifest_sha']
+             and rt.sha(get('complete.json'))==cfg['complete_sha']
+             and rt.sha(get('training_metrics.json'))==cfg['metrics_sha']
+             and rt.sha(get('technical_fault_report.json'))==cfg['report_sha']
+             and rt.sha(get('fault_witness.npz'))==cfg['witness_sha']
+             and rt.sha(get(cp_name))==cfg['rolling_receipt_sha']
+             and rt.sha(get('rolling_latest_receipt.json'))==cfg['rolling_ptr_sha']
+             and rt.sha(get(lrn_name))==cfg['learner_sha']
+             and rt.sha(get(col_name))==cfg['collector_sha']
+             and rt.sha(get('collector_state_resume.npz'))==cfg['rejected_collector_sha'],
+             'M1_HF5_EXTEND_ROLLING_HOLD_MEMBER_PINS')
+        need(complete['status']==metrics['status']=='HOLD_PPO_TECHNICAL'
+             and complete['plan_sha256']==metrics['plan_sha256']==digest
+             and complete['phase']=='TRAIN_LOOP'
+             and not complete['collector_return_incomplete']
+             and not complete['u1_partial_commit']
+             and complete.get('partial_history_commit_unroll') is None
+             and complete['parent_discarded_u5_rows']==rows
+             and int(complete['last_durable_unroll'])==u
+             and complete['collector_resume']['collector_from_halted_unroll']
+             and complete['collector_resume']['do_not_pair_with_committed_learner_for_resume'],
+             'M1_HF5_EXTEND_ROLLING_HOLD_STATE')
+        raw_expected=dict(completed_unrolls=u,collected_unrolls=u+2,
+            run_completed_unrolls=u-start,run_collected_unrolls=(u-start)+1,
+            committed_ppo_trained_rows=trans,committed_ppo_updates=u*updates,
+            committed_history_updates=h_calls*updates,rma_counter=u+h_calls,
+            normalizer_updates=1+(u+1)*32,committed_history_trained_rows=h_calls*rows,
+            physical_dispatched_controls=int(cfg['raw_phys_disp']),
+            physical_actual_substeps=int(cfg['raw_phys_sub']))
+        for k,v in raw_expected.items():
+            need(complete.get(k)==v and metrics['accounting'].get(k)==v,'M1_HF5_EXTEND_ROLLING_RAW_ACCOUNT:'+k)
+        cp=json.loads(get(cp_name));rptr=json.loads(get('rolling_latest_receipt.json'))
+        need(rptr['schema']=='IARL_HUMANUP_M1_HF5_ROLLING_LATEST_1'
+             and rptr['checkpoint_kind']=='rolling' and rptr['checkpoint']==f'ROLLING_U{u}'
+             and int(rptr['unroll'])==u and rptr['file']==lrn_name and rptr['collector_file']==col_name
+             and rptr['receipt_file']==cp_name and rptr['receipt_sha256']==cfg['rolling_receipt_sha']
+             and rptr['param_sha256']==cfg['param_sha'],
+             'M1_HF5_EXTEND_ROLLING_PTR')
+        need(cp==complete['last_durable_pair']==metrics['last_durable_pair']
+             and cp['checkpoint']==f'ROLLING_U{u}' and cp['rolling_generation']
+             and cp['file']==lrn_name and cp['collector_file']==col_name
+             and cp['unroll']==u and cp['controls_per_lane']==ctrl and cp['transitions']==trans
+             and cp['ppo_updates']==u*updates and cp['history_updates']==h_calls*updates
+             and cp['rma_counter']==u+h_calls and cp['normalizer_updates']==1+ctrl
+             and cp['control_counter']==ctrl and cp['normalizer_count']==count
+             and cp['param_sha256']==cfg['param_sha']==complete['final_param_sha256']==metrics['final_param_sha256']
+             and cp['collector_receipt']['obs_oldest_old_history_saved']
+             and cp['collector_receipt']['sha256']!=cfg['rejected_collector_sha']
+             and cp['receipt']==pin(get(lrn_name))
+             and all(cp['collector_receipt'][k]==v for k,v in pin(get(col_name)).items()),
+             'M1_HF5_EXTEND_ROLLING_CP_RECEIPT')
+        all_hist=metrics['unrolls']
+        need([int(x['unroll']) for x in all_hist]==list(range(start+1,rej_u+1)),'M1_HF5_EXTEND_ROLLING_UNROLL_LIST')
+        hist=all_hist[:-1];rej_rec=all_hist[-1]
+        need(rej_rec['technical_fault'] and int(rej_rec['dispatched_controls'])==int(cfg['rejected_rows'])
+             and int(rej_rec['actual_substeps'])==int(cfg['rejected_substeps']),
+             'M1_HF5_EXTEND_ROLLING_REJECTED_REC')
+        parent_phys_disp=int(complete['physical_dispatched_controls'])-int(rej_rec['dispatched_controls'])
+        parent_phys_subs=int(complete['physical_actual_substeps'])-int(rej_rec['actual_substeps'])
+        need(parent_phys_disp==int(cfg['u_phys_disp']) and parent_phys_subs==int(cfg['u_phys_sub'])
+             and parent_phys_disp==int(cp['prefix_accounting']['physical_dispatched_controls'])
+             and parent_phys_subs==int(cp['prefix_accounting']['physical_actual_substeps']),
+             'M1_HF5_EXTEND_ROLLING_PREFIX_PHYS')
+        eval_report_sha=None
+        resume_kind='REVIEWED_HOLD_ROLLING_PREFIX'
+        extra_ev=dict(
+            resume_kind=resume_kind,
+            rolling_latest_receipt_sha256=cfg['rolling_ptr_sha'],
+            rejected_unroll_provenance=dict(
+                unroll=rej_u,rejected_rows=int(cfg['rejected_rows']),
+                rejected_physics_substeps=int(cfg['rejected_substeps']),
+                optimizer_updates=0,
+                technical_fault_report_sha256=cfg['report_sha'],
+                fault_witness_sha256=cfg['witness_sha'],
+                rejected_collector_sha256=cfg['rejected_collector_sha'],
+                note=f'Halted U{rej_u} rows/substeps/collector excluded from resumed U{u} rolling lineage; immutable provenance'))
     else:
         need(slot+'/eval_report.json' in files and slot+'/eval_trajectories.npz' in files,'M1_HF5_EXTEND_COMPLETE')
         eval_report=json.loads(get('eval_report.json'))
@@ -13411,7 +13556,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     sched_cps=(HUMANUP_M1_S1_HF5_PPO_RESUME_CHECKPOINTS if is_resume else HUMANUP_M1_S1_HF5_PPO_CHECKPOINTS)
     if is_extend:
         max_u,sched_cps=humanup_m1_hf5_extension_schedule(
-            start_u,allow_reviewed_hold=(u4_ref_ev.get('resume_kind') in ('REVIEWED_HOLD_COMMITTED_PREFIX','REVIEWED_HOLD_SCHEDULED_CP_PREFIX')))
+            start_u,allow_reviewed_hold=(u4_ref_ev.get('resume_kind') in ('REVIEWED_HOLD_COMMITTED_PREFIX','REVIEWED_HOLD_SCHEDULED_CP_PREFIX','REVIEWED_HOLD_ROLLING_PREFIX')))
     run_unrolls=max_u-start_u
     parent_param=(u4_ref_ev['param_sha256' if is_extend else 'u4_param_sha256'] if is_resume else HUMANUP_M1_S1_HF5_INIT_PARAM_SHA)
     run_history_calls=humanup_m1_hf5_history_calls(start_u,max_u)
@@ -13452,12 +13597,14 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 residual_cap=float(rt.HUMANUP_M1_HF5_FLOOR_RESIDUAL_CAP),
                 scale_coef=float(rt.HUMANUP_M1_HF5_FLOOR_RESIDUAL_SCALE_COEF),
                 formula='tau_i = min(5e-4, max(1e-4, 4e-6 * (sum_j |J_ij*qacc_j| + |aref_i|)))',
-                max_depth_m=float(rt.HUMANUP_M1_HF5_FLOOR_RESIDUAL_MAX_DEPTH_M),
+                max_depth_m=float(rt.HUMANUP_M1_HF5_FLOOR_PROVISIONAL_MAX_DEPTH_M),
+                analytic_gap_envelope_checked=True,
+                exact_negative_all_rows_within_tau_required=True,
                 directions=['separating_ge0','approaching_lt0'],
                 exact_lf0_proof_unchanged=True,
                 telemetry_required=True,
                 witness_slots_per_direction=4,
-                note='Bounded engineering tolerance separate from exact LF0 certification; NOT IEEE roundoff or HumanUP source fidelity proof'),
+                note='Scoped floor residual verification within existing 8mm physical envelope; gross/unmapped/self gates unchanged; all exact rows must satisfy >= -tau'),
             prior_consumed_u9_hold=dict(
                 archive=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_ARCHIVE,
                 bytes=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_BYTES,
@@ -13529,6 +13676,17 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 phase='INIT',error='RuntimeError',detail='M470_H4M12_SSRPC_BOOT_ENV',
                 new_physics_controls=0,new_optimizer_updates=0,
                 note='Consumed INIT boot-env conflict archive; NEVER used as parent'),
+            prior_consumed_u26_floor_depth_hold=dict(
+                archive=HUMANUP_M1_S1_HF5_EXTEND_U25_ARCHIVE,
+                plan_sha256=HUMANUP_M1_S1_HF5_EXTEND_U25_PLAN,
+                source_head=HUMANUP_M1_S1_HF5_EXTEND_U25_HEAD,
+                historical_status='HOLD_PPO_TECHNICAL',
+                committed_rolling_prefix_unroll=25,rejected_unroll=26,
+                technical_rows=1,rejected_rows=262144,rejected_physics_substeps=5241660,
+                rejected_u26_optimizer_updates=0,
+                fault_witness_sha256=HUMANUP_M1_S1_HF5_EXTEND_U25_WITNESS_SHA,
+                rejected_collector_sha256=HUMANUP_M1_S1_HF5_EXTEND_U25_REJECTED_U26_COL_SHA,
+                note='U25 rolling pair authenticated from full DlHs336A archive; rejected U26 rows/substeps/collector excluded from resumed lineage'),
             bootstrap_projection_contract=plan_boot_rec,
             allocator_contract=dict(
                 jax_version_pin='0.4.35',
@@ -13673,6 +13831,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     need(digest!=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U11_B_DIGEST,'M1_S1_HF5_PPO_STALE_U11_B_HOLD_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_EXTEND_U24_PLAN,'M1_S1_HF5_PPO_STALE_U26_OOM_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_DIGEST,'M1_S1_HF5_PPO_STALE_BOOT_ENV_HOLD_DIGEST')
+    need(digest!=HUMANUP_M1_S1_HF5_EXTEND_U25_PLAN,'M1_S1_HF5_PPO_STALE_U26_FLOOR_DEPTH_DIGEST')
     if is_extend:
         alloc_ok,alloc_errs=humanup_m1_hf5_allocator_env_check()
         need(alloc_ok,'M1_HF5_EXTEND_ALLOCATOR_ENV:'+','.join(alloc_errs))

@@ -7463,9 +7463,10 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
                 b.humanup_m1_stage1_hf5_ppo(['r3','r2','.','r5','p1','p2','fin',b.HUMANUP_M1_S1_HF5_FINAL_REF_DIGEST],mode='run')
 
-            # Extension dry plans preserve the global iteration schedule, including U10/U24 reviewed HOLD & U21..U121.
+            # Extension dry plans preserve the global iteration schedule, including U10/U24/U25 reviewed HOLD & U21..U121.
             sched_cases=[(10,16,[12,16],'REVIEWED_HOLD_COMMITTED_PREFIX'),
-                         (24,32,[28,32],'REVIEWED_HOLD_SCHEDULED_CP_PREFIX')]+[
+                         (24,32,[28,32],'REVIEWED_HOLD_SCHEDULED_CP_PREFIX'),
+                         (25,32,[28,32],'REVIEWED_HOLD_ROLLING_PREFIX')]+[
                 (s,e,[(s+e)//2,e],'COMPLETE_SCHEDULE_ENDPOINT')
                 for s,e in zip((8,16,32,48,64,80,96,112),(16,32,48,64,80,96,112,128))]
             for start,end,exp_cps,rkind in sched_cases:
@@ -7524,6 +7525,12 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                             b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_S1_HF5_EXTEND_U24_PLAN],mode='extend-run')
                         with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
                             b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_DIGEST],mode='extend-run')
+                        with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
+                            b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_S1_HF5_EXTEND_U25_PLAN],mode='extend-run')
+                    self.assertAlmostEqual(fra['max_depth_m'],0.008,places=9)
+                    self.assertTrue(fra['analytic_gap_envelope_checked'])
+                    self.assertTrue(fra['exact_negative_all_rows_within_tau_required'])
+                    self.assertEqual(ep['prior_consumed_u26_floor_depth_hold']['plan_sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_U25_PLAN)
                     self.assertEqual(ep['prior_consumed_u24_boot_env_hold']['sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_SHA)
                     self.assertEqual(ep['prior_consumed_u24_boot_env_hold']['plan_sha256'],b.HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_DIGEST)
                     self.assertEqual(ep['bootstrap_projection_contract']['verified_via'],'HOST_SUBPROCESS_HISTORICAL_ENV_PROJECTION')
@@ -7561,12 +7568,12 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
             rma_c=end+b.humanup_m1_hf5_history_calls(0,end);norm_u=1+32*end
             norm_c=b.humanup_m1_hf5_norm_count(8192,32*end)
             self.assertEqual((tr_n,ppo_u,hist_u,rma_c,norm_u,norm_c),exp_table[end],f'endpoint U{end}')
-        # Reviewed U10/U24 HOLD schedules: fail-closed by default, explicitly allowed ONLY with allow_reviewed_hold=True
-        for hu,exp_sc in ((10,(16,(12,16))),(24,(32,(28,32)))):
+        # Reviewed U10/U24/U25 HOLD schedules: fail-closed by default, explicitly allowed ONLY with allow_reviewed_hold=True
+        for hu,exp_sc in ((10,(16,(12,16))),(24,(32,(28,32))),(25,(32,(28,32)))):
             with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP'):
                 b.humanup_m1_hf5_extension_schedule(hu)
             self.assertEqual(b.humanup_m1_hf5_extension_schedule(hu,allow_reviewed_hold=True),exp_sc)
-        for bad in (0,4,9,11,12,23,25,127,128,144):
+        for bad in (0,4,9,11,12,23,26,127,128,144):
             with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP'):
                 b.humanup_m1_hf5_extension_schedule(bad,allow_reviewed_hold=True)
         self.assertEqual(b.humanup_m1_hf5_history_calls(0,128),7)
@@ -7574,6 +7581,7 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
         self.assertEqual(b.humanup_m1_hf5_history_calls(10,16),0)
         self.assertEqual(b.humanup_m1_hf5_history_calls(16,32),1)
         self.assertEqual(b.humanup_m1_hf5_history_calls(24,32),0)
+        self.assertEqual(b.humanup_m1_hf5_history_calls(25,32),0)
         self.assertEqual([u+1 for u in range(128) if u%20==0],[1,21,41,61,81,101,121])
         count=np.float32(1)
         for controls in range(4097):
@@ -10180,7 +10188,8 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
         # Negative: unknown pair, wrong margin, sign mismatch, loaded, overlap, float64
         self.assertFalse(bool(_mk_p(fl=False,ms=False,os_=False)['eligible'][0]))
         self.assertFalse(bool(_mk_p(ms=True,dist=-0.006,marg=0.0)['eligible'][0]))
-        self.assertFalse(bool(_mk_p(fl=True,dist=-0.002,marg=0.0)['eligible'][0]))
+        self.assertTrue(bool(_mk_p(fl=True,dist=-0.002,marg=0.0)['eligible'][0]))
+        self.assertFalse(bool(_mk_p(fl=True,dist=-0.009,marg=0.0)['eligible'][0]))
         self.assertFalse(bool(_mk_p(ms=True,dist=-0.006,marg=0.001,rvn=0.1,rmvn=-0.1)['eligible'][0]))
         self.assertFalse(bool(_mk_p(ms=True,dist=-0.006,marg=0.001,loaded=True,f_val=1.0)['eligible'][0]))
         self.assertFalse(bool(_mk_p(ms=True,dist=-0.006,marg=0.001,overlap=True)['eligible'][0]))
@@ -10757,6 +10766,228 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                 self.assertIsNone(prev)
                 _assert_ptr_valid(32,'scheduled')
                 self.assertFalse(any(p.name.startswith('cp_rolling_u30_') for p in sp.iterdir()))
+
+    def test_hf5_u25_floor_depth_8mm_exact_tau_and_rolling_resume_dlhs336a(self):
+        import io,json,tarfile
+        from unittest import mock
+        # (1) Archived DlHs336A witness row149 exact dyadic arithmetic (when review archive present locally)
+        rev_cands=[os.environ.get('IARL_HUMANUP_M1_HF5_DLHS336A_REVIEW_ARCHIVE',''),
+                   str(b.rt.ROOT/'upload/iarl_humanup_m1_s1_hf5_ppo_resume_DlHs336A.review.tar.gz'),
+                   str(Path.home()/'Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_DlHs336A.review.tar.gz')]
+        rev_p=next((Path(p) for p in rev_cands if p and Path(p).is_file()),None)
+        if rev_p is not None:
+            with tarfile.open(rev_p,'r:gz') as tf:
+                tfr_raw=next(tf.extractfile(m).read() for m in tf.getmembers() if m.name.endswith('technical_fault_report.json'))
+                wit_raw=next(tf.extractfile(m).read() for m in tf.getmembers() if m.name.endswith('fault_witness.npz'))
+            tfr=json.loads(tfr_raw)
+            cw=tfr['detailed_witnesses'][0]['contact_witness']
+            z=np.load(io.BytesIO(wit_raw),allow_pickle=False)
+            ex_row149=b.rt.hf5_exact_row_residual_fp32(
+                z['w00__c_row_J'],z['w00__c_qacc'],np.float32(cw['row_aref']))
+            self.assertAlmostEqual(float(ex_row149),-1.3190832454768042e-5,places=12)
+            self.assertGreaterEqual(float(ex_row149),-float(np.float32(cw['row_tau'])))
+            self.assertEqual((cw['geom0'],cw['geom1'],cw['row_idx']),(0,87,149))
+            # Review archive MUST be rejected fail-closed as a resume parent!
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_FILE'):
+                b.humanup_m1_hf5_extend_resume_ref(
+                    rev_p,b.rt.sha(rev_p.read_bytes()),
+                    b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,
+                    b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+            # Even if renamed without .review., missing NPZ fails M1_HF5_EXTEND_FULL_MANIFEST!
+            with tempfile.TemporaryDirectory() as tmp:
+                cp_r=Path(tmp)/'fake_full_DlHs336A.tar.gz';cp_r.write_bytes(rev_p.read_bytes())
+                with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_FULL_MANIFEST'):
+                    b.humanup_m1_hf5_extend_resume_ref(
+                        cp_r,b.rt.sha(cp_r.read_bytes()),
+                        b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,
+                        b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+
+        # (2) Device provisional floor depth envelope (8mm) + analytic gap check + exact-negative tau enforcement
+        nv=29
+        def _mk_proof_and_ops(r32_val,J0,q0,a0):
+            efc_J=np.zeros((4,nv),np.float32);efc_J[0,0]=J0[0];efc_J[0,1]=J0[1]
+            qacc=np.zeros(nv,np.float32);qacc[0]=q0[0];qacc[1]=q0[1]
+            efc_a=np.array([a0,-1.,-1.,-1.],np.float32)
+            efc_f=np.zeros(4,np.float32);efc_t=np.full(4,6,np.int32)
+            row_ops=b.rt._humanup_m1_contact_row_operands(
+                np,np.array([3],np.int32),np.array([0],np.int32),efc_f,efc_t,efc_J,efc_a,qacc,cone=0)
+            proof=dict(invalid=np.array([True]),active=np.array([True]),row_ok=np.array([True]),
+                overlap=np.array([False]),loaded=np.array([False]),
+                total_normal=np.array([0.],np.float32),
+                res_min=np.array([r32_val],np.float32),row_mean_vn=np.array([-0.036],np.float32))
+            return proof,row_ops,efc_J,qacc,efc_a,efc_f,efc_t
+
+        # Exact negative inside tau (-1.3e-5 vs tau=1e-4) at dist=-1.888mm & analytic=-1.888mm -> ELIGIBLE!
+        pr1,ro1,J1,q1,a1,f1,t1=_mk_proof_and_ops(-1.3e-5,(1.,0.),(0.,0.),1.3e-5)
+        for d_m,ag_m,exp_ok in ((-0.001888,-0.001888,True),(-0.0079,-0.0079,True),
+                                (-0.001888,-0.0081,False),(-0.0081,-0.001888,False)):
+            res=b.rt.humanup_m1_hf5_provisional_residual_candidates(
+                np,pr1,np.array([True]),np.array([False]),np.array([False]),
+                np.array([d_m],np.float32),np.array([0.],np.float32),np.array([-0.036],np.float32),
+                np.bool_(True),np.bool_(False),floor_max_depth_m=0.008,
+                floor_analytic_gap=np.array([ag_m],np.float32),row_ops=ro1,nv=nv)
+            self.assertEqual(bool(res['eligible'][0]),exp_ok,f'dist={d_m} agap={ag_m}')
+
+        # (3) Host exact-negative tau validation: r32 within tau (-4.99e-4 >= -5e-4) BUT exact dyadic < -5e-4 -> REJECTED!
+        # Construct large cancellation where float32 J@q - a is -4.99e-4 but exact dyadic is < -5e-4!
+        # J=[1,1], q=[20000.0, -20000.0 + float32(-0.00055)], a=0.0:
+        # In FP32, 20000.0 + (-20000.00055 -> rounds to -20000.0) gives cancellation! Let's choose exact operands cleanly:
+        J_ex=np.zeros((4,nv),np.float32);J_ex[0,0]=np.float32(1.0);J_ex[0,1]=np.float32(1.0)
+        q_ex=np.zeros(nv,np.float32);q_ex[0]=np.float32(65536.0);q_ex[1]=np.float32(-65536.0)
+        # Stored r32 = -4.9e-4 (within tau=5e-4), exact = J@q - a = -5.5e-4 (< -5e-4)!
+        # Note s = 131072 -> tau = min(5e-4, max(1e-4, 4e-6*131072)) = 5e-4; stored_err tol = s/250000 = 0.524 > 6e-5!
+        a_ex=np.array([5.5e-4,-1.,-1.,-1.],np.float32)
+        r_ex=np.array([-4.9e-4,1.,1.,1.],np.float32)
+        tau_ex=np.array([5e-4,1e-4,1e-4,1e-4],np.float32)
+        f_z=np.zeros(4,np.float32);t_6=np.full(4,6,np.int32);idx_4=np.arange(4,dtype=np.int32)
+        ok_ov,rsn_ov,ex_ov=b.rt.hf5_verify_exact_unloaded_rows(
+            J_ex,q_ex,a_ex,f_z,t_6,idx_4,r_ex,tau_ex,dim=3,address=0,cone=0)
+        self.assertFalse(ok_ov);self.assertEqual(rsn_ov,'exact_negative_exceeds_tau')
+        self.assertLess(float(ex_ov[0]),-5e-4)
+
+        # Host ledger revalidation:
+        kp=dict(floor_pairs=((0,87),),mapped_self_pairs=((24,44),),other_self_pairs=())
+        def _mk_pb(cat_i,g0,g1,dist_v,J_m,q_v,a_v,r_v,t_v,marg_v=0.0):
+            return dict(total_count=1,captured=1,local_overflow=False,step_overflow=False,global_overflow=False,
+                valid=np.array([True]),global_ctrl=np.array([831],np.int32),local_ctrl=np.array([31],np.int32),
+                lane_id=np.array([7277],np.int32),m1_index=np.array([0],np.int32),substep=np.array([15],np.int32),
+                c_idx=np.array([25],np.int32),cat=np.array([cat_i],np.int32),geom0=np.array([g0],np.int32),
+                geom1=np.array([g1],np.int32),efc_addr=np.array([0],np.int32),efc_dim=np.array([3],np.int32),
+                dist=np.array([dist_v],np.float32),margin=np.array([marg_v],np.float32),
+                rel_vn=np.array([-0.036],np.float32),row_mean_vn=np.array([-0.036],np.float32),
+                normal=np.array([0.],np.float32),row_mask=np.ones((1,4),bool),
+                row_J=J_m[None],qacc=q_v[None],row_aref=a_v[None],row_force=f_z[None],
+                row_type=t_6[None],row_idx=idx_4[None],row_r=r_v[None],row_tau=t_v[None])
+        # (3a) Floor exact-negative exceeding tau -> REJECTED!
+        rv_bad=b.rt.humanup_m1_hf5_revalidate_provisional_ledger(
+            _mk_pb(1,0,87,-0.001888,J_ex,q_ex,a_ex,r_ex,tau_ex),known_pairs=kp)
+        self.assertFalse(rv_bad['ok']);self.assertEqual(rv_bad['unresolved_count'],1)
+        self.assertIn('exact_negative_exceeds_tau',rv_bad['reasons'][0])
+        # (3b) Floor exact-negative within tau at 1.888mm -> FLOOR_PRIOR_ENGINEERING with depth band & direction stats!
+        a_ok=np.array([1.3e-5,-1.,-1.,-1.],np.float32);r_ok=np.array([-1.3e-5,1.,1.,1.],np.float32)
+        t_ok=np.array([1e-4,1e-4,1e-4,1e-4],np.float32);J_ok=np.zeros((4,nv),np.float32);q_ok=np.zeros(nv,np.float32)
+        rv_ok=b.rt.humanup_m1_hf5_revalidate_provisional_ledger(
+            _mk_pb(1,0,87,-0.001888,J_ok,q_ok,a_ok,r_ok,t_ok),known_pairs=kp)
+        self.assertTrue(rv_ok['ok']);self.assertEqual(rv_ok['floor_prior_engineering_count'],1)
+        self.assertEqual(rv_ok['floor_engineering_depth_band_counts'],dict(le_1mm=0,gt_1mm_le_3mm=1,gt_3mm_le_8mm=0))
+        self.assertEqual(rv_ok['floor_engineering_by_direction'],dict(separating=0,approaching=1))
+        self.assertAlmostEqual(rv_ok['floor_max_observed_depth_m'],0.001888,places=6)
+        # (3c) Floor > 8mm -> REJECTED!
+        rv_deep=b.rt.humanup_m1_hf5_revalidate_provisional_ledger(
+            _mk_pb(1,0,87,-0.0081,J_ok,q_ok,a_ok,r_ok,t_ok),known_pairs=kp)
+        self.assertFalse(rv_deep['ok']);self.assertIn('floor_margin_or_depth_out_of_scope',rv_deep['reasons'][0])
+        # (3d) Self-contact with exact_negative -> REJECTED (never relaxed!)
+        rv_ms=b.rt.humanup_m1_hf5_revalidate_provisional_ledger(
+            _mk_pb(2,24,44,-0.001888,J_ok,q_ok,a_ok,r_ok,t_ok,marg_v=0.001),known_pairs=kp)
+        self.assertFalse(rv_ms['ok']);self.assertEqual(rv_ms['unresolved_count'],1)
+
+        # (4) Full DlHs336A U25 rolling-prefix authentication & U26 exclusion (using real review metadata + synthetic NPZ)
+        if rev_p is not None:
+            with tempfile.TemporaryDirectory() as tmp:
+                members={};dirs_l=[]
+                with tarfile.open(rev_p,'r:gz') as tf:
+                    for m in tf:
+                        if m.isdir():dirs_l.append(m.name)
+                        else:members[m.name]=tf.extractfile(m).read()
+                slot_nm=[k.split('/')[0] for k in members if k.endswith('/plan.json')][0]
+                logs_nm=next(d for d in dirs_l if d!=slot_nm)
+                # Build minimal valid U25 learner & collector NPZ matching exact U25 counters
+                jax=HumanUPM1Stage1HF5Test._fake_jax()
+                p0=b.rt.humanup_m1_rma_init(jax,np,np.array([0,1],np.uint32))
+                ppo_o=b.rt.humanup_m1_adam_init(jax,np,p0,b.rt.HUMANUP_M1_PPO_GROUPS,b.rt.HUMANUP_M1_PPO_LR);ppo_o['step']=np.int32(500)
+                hist_o=b.rt.humanup_m1_adam_init(jax,np,p0,b.rt.HUMANUP_M1_HIST_GROUPS,b.rt.HUMANUP_M1_PPO_LR);hist_o['step']=np.int32(40)
+                lrn_d={}
+                b.humanup_m1_flatten_pytree('params',p0,lrn_d)
+                b.humanup_m1_flatten_pytree('ppo_opt',ppo_o,lrn_d)
+                b.humanup_m1_flatten_pytree('hist_opt',hist_o,lrn_d)
+                nc25=np.float32(b.humanup_m1_hf5_norm_count(8192,800))
+                lrn_d.update(norm_mean=np.zeros(868,np.float32),norm_var=np.ones(868,np.float32),
+                    norm_count=nc25,reg_scale=np.float32(1.),term_heights=np.zeros(8192,np.float32),
+                    control_counter=np.int32(800),rma_counter=np.int32(27),
+                    rng_key=np.array([1,2],np.uint32),opt_key=np.array([3,4],np.uint32),
+                    unroll=np.int32(25),ppo_updates=np.int32(500),hist_updates=np.int32(40),norm_updates=np.int32(801))
+                psha_syn=b.rt.sha(b''.join(lrn_d[k].tobytes() for k in sorted(lrn_d) if k.startswith('params__')))
+                col_d=dict(control_counter=np.int32(800),reg_scale=np.float32(1.),norm_count=nc25,
+                    norm_mean=np.zeros(868,np.float32),norm_var=np.ones(868,np.float32),
+                    term_heights=np.zeros(8192,np.float32),rng_key=np.array([1,2],np.uint32),opt_key=np.array([3,4],np.uint32),
+                    qpos=np.zeros((8192,30),np.float32),qvel=np.zeros((8192,29),np.float32),ctrl=np.zeros((8192,23),np.float32),
+                    m1_history=np.zeros((8192,10,74),np.float32),m1_tick=np.zeros((8192,),np.int32),
+                    episode_ticks=np.zeros((8192,),np.int32),episode_steps=np.zeros((8192,),np.float32),
+                    m1_index=np.where(np.arange(8192)<1638,4,0).astype(np.int32),
+                    obs_oldest_old_history=np.zeros((8192,74),np.float32))
+                for ck in (b.HUMANUP_M1_S1_HF5_U4_COL_EXPECTED_KEYS|{'obs_oldest_old_history'}):
+                    if ck not in col_d:col_d[ck]=np.zeros((1,),np.float32)
+                def _npz_bytes(d,comp=False):
+                    bio=io.BytesIO()
+                    (np.savez_compressed if comp else np.savez)(bio,**d)
+                    return bio.getvalue()
+                lrn_raw=_npz_bytes(lrn_d,False);col_raw=_npz_bytes(col_d,True);rej_raw=b'REJECTED_U26_COLLECTOR'
+                lrn_sha=b.rt.sha(lrn_raw);col_sha=b.rt.sha(col_raw);rej_sha=b.rt.sha(rej_raw)
+                # Update synthetic receipts & manifest consistently
+                c_obj=json.loads(members[slot_nm+'/complete.json'])
+                tm_obj=json.loads(members[slot_nm+'/training_metrics.json'])
+                rcp_obj=json.loads(members[slot_nm+'/cp_rolling_u25_receipt.json'])
+                ptr_obj=json.loads(members[slot_nm+'/rolling_latest_receipt.json'])
+                rcp_obj['param_sha256']=psha_syn
+                rcp_obj['receipt']=dict(bytes=len(lrn_raw),sha256=lrn_sha)
+                rcp_obj['collector_receipt']=dict(bytes=len(col_raw),sha256=col_sha,
+                    obs_oldest_old_history_saved=True,resume_fidelity='PARTIAL_COLLECTOR_STATE_NO_MJX_SOLVER_WARMSTART')
+                rcp_raw=b.rt.canonical(rcp_obj);rcp_sha=b.rt.sha(rcp_raw)
+                ptr_obj['param_sha256']=psha_syn;ptr_obj['receipt_sha256']=rcp_sha
+                ptr_raw=b.rt.canonical(ptr_obj);ptr_sha=b.rt.sha(ptr_raw)
+                c_obj['final_param_sha256']=psha_syn;c_obj['last_durable_pair']=rcp_obj
+                tm_obj['final_param_sha256']=psha_syn;tm_obj['last_durable_pair']=rcp_obj
+                c_raw=b.rt.canonical(c_obj);tm_raw=b.rt.canonical(tm_obj)
+                members[slot_nm+'/complete.json']=c_raw;members[slot_nm+'/training_metrics.json']=tm_raw
+                members[slot_nm+'/cp_rolling_u25_receipt.json']=rcp_raw;members[slot_nm+'/rolling_latest_receipt.json']=ptr_raw
+                members[slot_nm+'/'+b.HUMANUP_M1_S1_HF5_EXTEND_U25_LRN_FILE]=lrn_raw
+                members[slot_nm+'/'+b.HUMANUP_M1_S1_HF5_EXTEND_U25_COL_FILE]=col_raw
+                members[slot_nm+'/collector_state_resume.npz']=rej_raw
+                # Remove hold_committed_pair_receipt.json if not in manifest or rebuild manifest from all members
+                m_entries=[dict(path=k,bytes=len(v),sha256=b.rt.sha(v),included_in_review_archive=True,exclusion_reason=None)
+                           for k,v in sorted(members.items()) if k!=logs_nm+'/review_manifest.json']
+                man_raw=b.rt.canonical(dict(schema='IARL_HUMANUP_M1_STAGE1_HF5_REVIEW_MANIFEST_1',members=m_entries))
+                members[logs_nm+'/review_manifest.json']=man_raw
+                syn_p=Path(tmp)/'iarl_humanup_m1_s1_hf5_ppo_resume_DlHs336A.tar.gz'
+                with tarfile.open(syn_p,'w:gz') as tf:
+                    for dn in dirs_l:
+                        ti=tarfile.TarInfo(dn);ti.type=tarfile.DIRTYPE;tf.addfile(ti)
+                    for nm_k,dat in members.items():
+                        ti=tarfile.TarInfo(nm_k);ti.size=len(dat);tf.addfile(ti,io.BytesIO(dat))
+                syn_sha=b.rt.sha(syn_p.read_bytes())
+                syn_cfg=dict(b.HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS[b.HUMANUP_M1_S1_HF5_EXTEND_U25_PLAN],
+                    complete_sha=b.rt.sha(c_raw),metrics_sha=b.rt.sha(tm_raw),manifest_sha=b.rt.sha(man_raw),
+                    rolling_receipt_sha=rcp_sha,rolling_ptr_sha=ptr_sha,learner_sha=lrn_sha,
+                    collector_sha=col_sha,param_sha=psha_syn,rejected_collector_sha=rej_sha)
+                with mock.patch.dict(b.HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS,{b.HUMANUP_M1_S1_HF5_EXTEND_U25_PLAN:syn_cfg}):
+                    ev,lrn_out,col_out,hist_out=b.humanup_m1_hf5_extend_resume_ref(
+                        syn_p,syn_sha,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+                        b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,
+                        b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'],load_arrays=True)
+                self.assertEqual(ev['resume_kind'],'REVIEWED_HOLD_ROLLING_PREFIX')
+                self.assertEqual(ev['param_sha256'],psha_syn)
+                self.assertEqual(ev['collector']['sha256'],col_sha)
+                self.assertNotEqual(ev['collector']['sha256'],rej_sha)
+                st25=ev['state']
+                self.assertEqual((st25['unroll'],st25['control_counter'],st25['committed_ppo_rows'],
+                                  st25['ppo_updates'],st25['history_updates'],st25['rma_counter'],
+                                  st25['normalizer_updates'],st25['normalizer_count'],st25['standing_lanes']),
+                                 (25,800,6553600,500,40,27,801,6561793.0,1638))
+                pa25=ev['parent_accounting']
+                self.assertEqual((pa25['parent_completed_unrolls'],pa25['parent_collected_unrolls'],
+                                  pa25['parent_physical_dispatched_controls'],pa25['parent_physical_actual_substeps']),
+                                 (25,26,6815744,136249327))
+                rp26=ev['rejected_unroll_provenance']
+                self.assertEqual((rp26['unroll'],rp26['rejected_rows'],rp26['rejected_physics_substeps'],rp26['optimizer_updates']),
+                                 (26,262144,5241660,0))
+                self.assertEqual([r['unroll'] for r in hist_out],[1,25])
+                # Unpinned arbitrary rolling HOLD (empty registry) MUST be rejected fail-closed!
+                with mock.patch.dict(b.HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS,{},clear=True):
+                    with self.assertRaises(RuntimeError):
+                        b.humanup_m1_hf5_extend_resume_ref(
+                            syn_p,syn_sha,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+                            b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,
+                            b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
 
 
 if __name__=='__main__':unittest.main()

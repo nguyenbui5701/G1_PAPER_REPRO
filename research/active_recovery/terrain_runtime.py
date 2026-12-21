@@ -4609,6 +4609,7 @@ HUMANUP_M1_HF5_FLOOR_RESIDUAL_FLOOR=1e-4
 HUMANUP_M1_HF5_FLOOR_RESIDUAL_CAP=5e-4
 HUMANUP_M1_HF5_FLOOR_RESIDUAL_SCALE_COEF=4e-6
 HUMANUP_M1_HF5_FLOOR_RESIDUAL_MAX_DEPTH_M=1e-3
+HUMANUP_M1_HF5_FLOOR_PROVISIONAL_MAX_DEPTH_M=0.008
 HUMANUP_M1_HF5_FLOOR_RESIDUAL_TOL=HUMANUP_M1_HF5_FLOOR_RESIDUAL_CAP
 HUMANUP_M1_HF5_PROV_LOCAL_CAP=2
 HUMANUP_M1_HF5_PROV_STEP_CAP=8
@@ -4697,23 +4698,27 @@ def hf5_verify_exact_unloaded_rows(J,qacc,aref,force,row_type,row_idx,r32,tau32,
     flo=np.float32(1e-4);cap=np.float32(5e-4)
     if np.any(t<flo) or np.any(t>cap) or not np.any(r<0) or np.any(r<-t):
         return False,'not_bounded_negative',[]
-    exact=[]
+    exact=[];tau_exacts=[]
     for i in range(n):
         e=hf5_exact_row_residual_fp32(J[i],q,a[i])
         s=sum((abs(Fraction(float(x))*Fraction(float(y))) for x,y in zip(J[i],q)),Fraction(0))+abs(Fraction(float(a[i])))
-        expected=float(min(Fraction(float(cap)),max(Fraction(float(flo)),Fraction(float(np.float32(4e-6)))*s)))
+        tau_ex=min(Fraction(float(cap)),max(Fraction(float(flo)),Fraction(float(np.float32(4e-6)))*s))
+        expected=float(tau_ex)
         if abs(float(t[i])-expected)>max(1e-10,expected*1e-5):
             return False,'tau_inconsistent',[]
         if abs(Fraction(float(r[i]))-e)>Fraction(1,250000)*s+Fraction(1,10**12):
             return False,'stored_residual_inconsistent',[]
-        exact.append(e)
+        exact.append(e);tau_exacts.append(tau_ex)
     if any(e<0 for e in exact):
+        if any(e<-te for e,te in zip(exact,tau_exacts)):
+            return False,'exact_negative_exceeds_tau',exact
         return False,'exact_negative',exact
     return True,'all_exact_nonnegative',exact
 
 
 def humanup_m1_hf5_provisional_residual_candidates(xp,proof,fl_known_mask,ms_mask,other_self_mask,
         dist,margin,rel_vn,valid,unknown_active,*,expected_ms_im=0.001,
+        floor_max_depth_m=HUMANUP_M1_HF5_FLOOR_PROVISIONAL_MAX_DEPTH_M,floor_analytic_gap=None,
         dim=None,address=None,efc_force=None,efc_type=None,efc_J=None,efc_aref=None,qacc=None,cone=0,
         row_ops=None,nv=29):
     """Device-side provisional eligibility for same-state exact dyadic host revalidation across
@@ -4753,8 +4758,12 @@ def humanup_m1_hf5_provisional_residual_candidates(xp,proof,fl_known_mask,ms_mas
     dir_sep=xp.isfinite(rel_vn)&xp.isfinite(rv)&(rel_vn>=0.)&(rv>=0.)
     dir_app=xp.isfinite(rel_vn)&xp.isfinite(rv)&(rel_vn<0.)&(rv<0.)
     ms_im_f=xp.asarray(float(expected_ms_im),dtype=xp.float32)
-    # Category-specific margin & depth rules (old floor shallow rule preserved; no new depth relaxation!)
-    fl_m_ok=fl_known_mask&(margin==0.)&xp.isfinite(dist)&(dist>=-HUMANUP_M1_HF5_FLOOR_RESIDUAL_MAX_DEPTH_M)&(dist<0.)
+    # Category-specific margin & depth rules: known floor within physical envelope (8mm) on BOTH
+    # solver contact dist and actual analytic gap (when provided); self-contact unchanged.
+    fl_dlim=xp.asarray(float(floor_max_depth_m),dtype=xp.float32)
+    fl_m_ok=fl_known_mask&(margin==0.)&xp.isfinite(dist)&(dist>=-fl_dlim)&(dist<0.)
+    if floor_analytic_gap is not None:
+        fl_m_ok=fl_m_ok&xp.isfinite(floor_analytic_gap)&(floor_analytic_gap>=-fl_dlim)
     ms_m_ok=ms_mask&(~fl_known_mask)&xp.isfinite(margin)&(xp.abs(margin-ms_im_f)<=xp.asarray(1e-6,xp.float32))&xp.isfinite(dist)&(dist<margin)
     os_m_ok=other_self_mask&(~fl_known_mask)&(~ms_mask)&(margin==0.)&xp.isfinite(dist)&(dist<0.)
     geom_m_ok=fl_m_ok|ms_m_ok|os_m_ok
@@ -4784,7 +4793,8 @@ def humanup_m1_hf5_provisional_residual_candidates(xp,proof,fl_known_mask,ms_mas
 
 
 def humanup_m1_hf5_revalidate_provisional_ledger(prov_buf,*,known_pairs,expected_ms_im=0.001,cone=0,
-        allow_prior_floor_engineering=True,geom_names=None,max_events=HUMANUP_M1_HF5_PROV_GLOBAL_CAP):
+        allow_prior_floor_engineering=True,floor_max_depth_m=HUMANUP_M1_HF5_FLOOR_PROVISIONAL_MAX_DEPTH_M,
+        geom_names=None,max_events=HUMANUP_M1_HF5_PROV_GLOBAL_CAP):
     """Host-side exact dyadic revalidation of ALL provisional events BEFORE any optimizer update or eval accept.
     Fail-closed on ANY overflow, count mismatch, duplicate event key, unknown pair, structural/metadata error,
     or exact-negative residual (except already-approved shallow floor engineering rule, classified distinctly)."""
@@ -4796,7 +4806,10 @@ def humanup_m1_hf5_revalidate_provisional_ledger(prov_buf,*,known_pairs,expected
             unresolved_count=0,overflow_any=True,local_overflow=False,step_overflow=False,global_overflow=False,
             by_category=dict(floor=0,mapped_self=0,other_self=0),
             by_direction=dict(separating=0,approaching=0),
-            by_stratum=dict(fallen=0,standing=0),affected_controls=0,events=[])
+            by_stratum=dict(fallen=0,standing=0),affected_controls=0,
+            floor_max_depth_m=float(floor_max_depth_m),floor_max_observed_depth_m=0.0,
+            floor_engineering_depth_band_counts=dict(le_1mm=0,gt_1mm_le_3mm=0,gt_3mm_le_8mm=0),
+            floor_engineering_by_direction=dict(separating=0,approaching=0),events=[])
     pb={k:np.asarray(v) for k,v in prov_buf.items()}
     total_cnt=int(pb['total_count'])
     cap_cnt=int(pb['captured'])
@@ -4812,7 +4825,10 @@ def humanup_m1_hf5_revalidate_provisional_ledger(prov_buf,*,known_pairs,expected
             unresolved_count=0,overflow_any=False,local_overflow=False,step_overflow=False,global_overflow=False,
             by_category=dict(floor=0,mapped_self=0,other_self=0),
             by_direction=dict(separating=0,approaching=0),
-            by_stratum=dict(fallen=0,standing=0),affected_controls=0,events=[])
+            by_stratum=dict(fallen=0,standing=0),affected_controls=0,
+            floor_max_depth_m=float(floor_max_depth_m),floor_max_observed_depth_m=0.0,
+            floor_engineering_depth_band_counts=dict(le_1mm=0,gt_1mm_le_3mm=0,gt_3mm_le_8mm=0),
+            floor_engineering_by_direction=dict(separating=0,approaching=0),events=[])
     reasons=[]
     if ovf_any:
         reasons.append(f'provisional_buffer_overflow(local={loc_ovf},step={stp_ovf},global={glb_ovf})')
@@ -4833,6 +4849,9 @@ def humanup_m1_hf5_revalidate_provisional_ledger(prov_buf,*,known_pairs,expected
     by_cat=dict(floor=0,mapped_self=0,other_self=0)
     by_dir=dict(separating=0,approaching=0)
     by_str=dict(fallen=0,standing=0)
+    fl_eng_bands=dict(le_1mm=0,gt_1mm_le_3mm=0,gt_3mm_le_8mm=0)
+    fl_eng_dir=dict(separating=0,approaching=0)
+    fl_max_depth_obs=0.0
     n_exact=0;n_fl_prior=0;n_unres=0
     ev_records=[]
     for si in valid_slots:
@@ -4866,7 +4885,7 @@ def humanup_m1_hf5_revalidate_provisional_ledger(prov_buf,*,known_pairs,expected
             meta_err='nonfinite_or_nonfp32_metadata'
         elif float(nrm_v)!=0.0:
             meta_err='nonzero_total_normal'
-        elif cat_i==1 and not (float(marg_v)==0.0 and -HUMANUP_M1_HF5_FLOOR_RESIDUAL_MAX_DEPTH_M<=float(dist_v)<0.0):
+        elif cat_i==1 and not (float(marg_v)==0.0 and -float(floor_max_depth_m)<=float(dist_v)<0.0):
             meta_err='floor_margin_or_depth_out_of_scope'
         elif cat_i==2 and not (abs(float(marg_v)-float(expected_ms_im))<=1e-6 and float(dist_v)<float(marg_v)):
             meta_err='mapped_self_margin_or_dist_invalid'
@@ -4915,9 +4934,16 @@ def humanup_m1_hf5_revalidate_provisional_ledger(prov_buf,*,known_pairs,expected
             cls_s='EXACT_REVALIDATED';n_exact+=1
         elif rsn_r=='exact_negative' and cat_i==1 and allow_prior_floor_engineering:
             cls_s='FLOOR_PRIOR_ENGINEERING';n_fl_prior+=1
+            dm=-float(dist_v)
+            if dm<=0.001:fl_eng_bands['le_1mm']+=1
+            elif dm<=0.003:fl_eng_bands['gt_1mm_le_3mm']+=1
+            else:fl_eng_bands['gt_3mm_le_8mm']+=1
+            if dir_s in fl_eng_dir:fl_eng_dir[dir_s]+=1
         else:
             cls_s='UNRESOLVED_REJECTED';n_unres+=1
             reasons.append(f'slot{si}:{cname}:{rsn_r}')
+        if cat_i==1:
+            fl_max_depth_obs=max(fl_max_depth_obs,-float(dist_v))
         ev_records.append(dict(
             slot=si,classification=cls_s,reason=rsn_r,
             global_ctrl=gc,local_ctrl=lc,lane_id=lid,stratum=stratum,substep=sub,contact_idx=cid,
@@ -4936,7 +4962,12 @@ def humanup_m1_hf5_revalidate_provisional_ledger(prov_buf,*,known_pairs,expected
         unresolved_count=n_unres,overflow_any=ovf_any,
         local_overflow=loc_ovf,step_overflow=stp_ovf,global_overflow=glb_ovf,
         by_category=by_cat,by_direction=by_dir,by_stratum=by_str,
-        affected_controls=len(ctrl_keys),events=ev_records,
+        affected_controls=len(ctrl_keys),
+        floor_max_depth_m=float(floor_max_depth_m),
+        floor_max_observed_depth_m=float(fl_max_depth_obs),
+        floor_engineering_depth_band_counts=fl_eng_bands,
+        floor_engineering_by_direction=fl_eng_dir,
+        events=ev_records,
         note='Certifies exact dyadic arithmetic on stored FP32 operands only; NOT solver truth or hardware safety')
 
 
@@ -5258,9 +5289,12 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                 else:
                     os_mask=jp.zeros_like(fl_mask,dtype=bool)
                 if hf5_floor_residual_allowance and row_ops is not None:
+                    fl_g_match=(other[:,None]==ground[None,:])
+                    fl_agap=jp.where(fl_known_mask,jp.sum(jp.where(fl_g_match,gap[None,:],jp.asarray(0.,gap.dtype)),axis=1),jp.asarray(0.,gap.dtype))
                     prov_res=humanup_m1_hf5_provisional_residual_candidates(
                         jp,lf0_proof,fl_known_mask,ms_mask,os_mask,c.dist,c.includemargin,rel_vn,
-                        z['valid'],z['unknown_active'],expected_ms_im=_expected_ms_im,row_ops=row_ops,nv=nv_dim)
+                        z['valid'],z['unknown_active'],expected_ms_im=_expected_ms_im,
+                        floor_max_depth_m=hf5_g_gross,floor_analytic_gap=fl_agap,row_ops=row_ops,nv=nv_dim)
                     prov_cand=prov_res['eligible'];prov_cat=prov_res['cat']
                     fl_res=prov_res
                     fl_tol=prov_res['elig_fl'];fl_sep=prov_res['fl_sep'];fl_app=prov_res['fl_app']
