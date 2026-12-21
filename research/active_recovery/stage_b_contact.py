@@ -12506,6 +12506,37 @@ HUMANUP_M1_S1_HF5_EXTEND_U25_COL_SHA='8f46f4080996d02ece891b6d706bd07553d221bead
 HUMANUP_M1_S1_HF5_EXTEND_U25_PARAM_SHA='a6991dba4d9a1dfd315285356bccc9d5e75807ca2bf16695605069be4df88227'
 HUMANUP_M1_S1_HF5_EXTEND_U25_REJECTED_U26_COL_SHA='953186eab371d7ffae1dbd3b86802a098b125b7e2eadb2c53c06cb2ee4d5b8a3'
 HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS={
+    '1a33cfd7f57c1af1475d817f8798201880d49dfc3c4d22ecf61fb67aec3cc798': dict(
+        archive='iarl_humanup_m1_s1_hf5_ppo_resume_RxmmKgqb.tar.gz',
+        source_head='49feaa550544c272e470238bab22968b31dd58d8',
+        parent_start_u=32,
+        parent_block_end_u=48,
+        parent_archive_sha='a320ebf06d6feae0d03492667822c1202ad8d3e48fb82d92fda0199f7d9fedbf',
+        parent_plan_sha='f5831c66664ccc1c27d876dac64aaabe00f240ad85375a5e43b6eb7abe0dc7cd',
+        u=47,
+        rejected_u=48,
+        archive_sha='696b95ed7e5129f3ed406a1b407ee3a6d8783bde912e98a7c0daf7ac5e8c229f',
+        complete_sha='f218997dea08db8e1962449198ebd786333470cbe16777680a2be88e5b66e744',
+        metrics_sha='fab4aeb51d41e412c5cbe3d1395a87ea8b9df4cca7c9e0e9f212e6572c18ef6d',
+        manifest_sha='c1d4478eb823ad759dfa6c831028dff2d9ad126ef98b11d8bda03654ccbcf35e',
+        report_sha='3f26bb818401ce89297a973e7742371e567eae3f96cd1a4ef74589c839891913',
+        witness_sha='1ed36ebb23e4d9e8a81dd599d3470e2a37f06410a3574cb7939a0b74d800ad85',
+        rolling_receipt_file='cp_rolling_u47_receipt.json',
+        rolling_receipt_sha='88c49ca72d8432911c349551d37b4e2b3c9dad5cdedc487c7085071aec963bcd',
+        rolling_ptr_sha='d72a318799338df295a71e2074f1b25a51a5f4a6774af3d295a1c2107a8483e8',
+        learner_file='cp_rolling_u47_1504_12320768.npz',
+        learner_sha='a4e8f29a494c12464374f7c49df2f8fb0cf869344b7064e40e4b54e764ab3b42',
+        collector_file='cp_rolling_u47_1504_12320768_collector.npz',
+        collector_sha='060a55b7221710339d7dbd841791babea714e09a5cda8c9f3a2bd212b587e78b',
+        param_sha='ab2e95181c1f8bed0df8b33758996d984c2cf32fe05b6068d71c1ca94b5569f4',
+        rejected_collector_sha='2d70325661d6cc691bedef98aa082f690332b4ce1595b3ad0628630f369ee93c',
+        u_phys_disp=12582912,
+        u_phys_sub=251580116,
+        raw_phys_disp=12845056,
+        raw_phys_sub=256822813,
+        rejected_rows=262144,
+        rejected_substeps=5242697,
+    ),
     HUMANUP_M1_S1_HF5_EXTEND_U25_PLAN: dict(
         archive=HUMANUP_M1_S1_HF5_EXTEND_U25_ARCHIVE,
         source_head=HUMANUP_M1_S1_HF5_EXTEND_U25_HEAD,
@@ -12833,6 +12864,7 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
         exit_mode='extend-run';exp_exit_code='1'
         u=24
     elif is_reviewed_rolling_hold:
+        need(archive_sha==roll_hold_cfg.get('archive_sha',archive_sha),'M1_HF5_EXTEND_REVIEWED_ARCHIVE_SHA')
         need(head==roll_hold_cfg['source_head']
              and start==int(roll_hold_cfg['parent_start_u'])
              and u==int(roll_hold_cfg['parent_block_end_u'])
@@ -13659,6 +13691,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             start_u,allow_reviewed_hold=(u4_ref_ev.get('resume_kind') in ('REVIEWED_HOLD_COMMITTED_PREFIX','REVIEWED_HOLD_SCHEDULED_CP_PREFIX','REVIEWED_HOLD_ROLLING_PREFIX')))
     source_target_enabled=bool(is_extend and start_u>=32)
     joint_continuation_enabled=source_target_enabled
+    low_head_penalty_enabled=bool(is_extend and start_u==47)
     mapping_transition=bool(source_target_enabled and start_u==32)
     need(not mapping_transition or u4_ref_ev.get('reviewed_source_target_transition') is True,
          'M1_HF5_SOURCE_TARGET_REVIEWED_PARENT_REQUIRED')
@@ -13700,10 +13733,20 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             emergency_rad=float(rt.HUMANUP_M1_HF5_JOINT_EMERGENCY_RAD),
             emergency_multiplier=float(rt.HUMANUP_M1_HF5_JOINT_EMERGENCY_MULT),
             emergency_is_target_engineering_not_source=True,solver_parameters_unchanged=True,
-            joint_ranges_caps_action_mapping_reward_unchanged=True,
+            joint_ranges_caps_action_mapping_reward_unchanged=not low_head_penalty_enabled,
             non_joint_gates_unchanged=True,full20_penalty_parity_required=True,
             candidate_only_frozen_eval=True,requires_frozen_mapping_check=mapping_transition))
             if joint_continuation_enabled else {}),
+        **(dict(stationary_contact_revalidation=dict(
+            enabled=True,scope='HF5_extend_known_pairs_only',velocity_epsilon_mps=float(rt.HUMANUP_M1_HF5_STATIONARY_VN_MPS),
+            requires_sign_mismatch=True,device_all_rows_nonnegative=True,host_all_exact_rows_nonnegative=True,
+            no_floor_negative_exception_for_stationary=True,unknown_or_overlapping_rows_rejected=True)) if is_extend else {}),
+        **(dict(low_head_penalty_treatment=dict(enabled=True,start_unroll=48,
+            source_fidelity=False,scope='U48_only_candidate',terms=list(rt.HUMANUP_M1_HF5_LOW_HEAD_PENALTY_TERMS),
+            factor_low=.5,head_low_m=.25,head_full_m=.60,formula='0.5+0.5*clip((head_z-0.25)/0.35,0,1)',
+            source_raw_terms_retained=True,termination_and_joint_penalty_unchanged=True,
+            hypothesis='reduce suppression of low-head exploration; no claim of recovery from one update block'))
+            if low_head_penalty_enabled else {}),
         prior_m1_r5=r5_ev,prior_s1_hf5_p1_ref=p1_ref_ev,
         prior_s1_hf5_p2_ref=p2_ref_ev,prior_s1_hf5_final_ref=final_ref_ev,
         **(dict(parent_resume_ref=u4_ref_ev) if is_extend else (dict(parent_u4_resume_ref=u4_ref_ev) if is_resume else {})),
@@ -13958,6 +14001,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     need(digest!=HUMANUP_M1_S1_HF5_EXTEND_U24_PLAN,'M1_S1_HF5_PPO_STALE_U26_OOM_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_BOOT_ENV_DIGEST,'M1_S1_HF5_PPO_STALE_BOOT_ENV_HOLD_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_EXTEND_U25_PLAN,'M1_S1_HF5_PPO_STALE_U26_FLOOR_DEPTH_DIGEST')
+    need(digest!='1a33cfd7f57c1af1475d817f8798201880d49dfc3c4d22ecf61fb67aec3cc798','M1_S1_HF5_PPO_STALE_U48_HOLD_DIGEST')
     if is_extend:
         alloc_ok,alloc_errs=humanup_m1_hf5_allocator_env_check()
         need(alloc_ok,'M1_HF5_EXTEND_ALLOCATOR_ENV:'+','.join(alloc_errs))
@@ -14228,7 +14272,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             hf5_self_gross_m=rt.HUMANUP_M1_S1_HF5_SELF_GROSS_M,
             hf5_self_shadow_only=True,
             hf5_floor_residual_allowance=is_extend,
-            hf5_source_target=source_target_enabled,hf5_joint_continuation=joint_continuation_enabled)
+            hf5_source_target=source_target_enabled,hf5_joint_continuation=joint_continuation_enabled,
+            hf5_low_head_penalty=low_head_penalty_enabled)
         task_prod=episode(vmap(env_prod),episode_length=rt.HUMANUP_M1_TIMEOUT,action_repeat=1)
         with warnings.catch_warnings(record=True) as cw:
             warnings.simplefilter('always')

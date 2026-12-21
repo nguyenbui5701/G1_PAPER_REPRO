@@ -10293,6 +10293,15 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
         self.assertFalse(bool(_mk_p(ms=True,dist=-0.006,marg=0.001,overlap=True)['eligible'][0]))
         self.assertFalse(bool(_mk_p(ms=True,dist=-0.006,marg=0.001,dt=np.float64)['eligible'][0]))
 
+        # U48 observed near-zero mismatch; known, unloaded, valid, positive rows only.
+        st=dict(os_=True,dist=-0.0006626918911933899,rvn=-4.6566128730773926e-9,rmvn=4.842877388000488e-8,r0=23.953838348388672)
+        self.assertTrue(bool(_mk_p(**st)['eligible'][0]))
+        self.assertFalse(bool(_mk_p(**{**st,'rvn':-1e-4})['eligible'][0]))
+        self.assertFalse(bool(_mk_p(**{**st,'r0':-1e-5})['eligible'][0]))
+        self.assertFalse(bool(_mk_p(**{**st,'os_':False})['eligible'][0]))
+        self.assertFalse(bool(_mk_p(**{**st,'overlap':True})['eligible'][0]))
+        self.assertFalse(bool(_mk_p(**{**st,'loaded':True,'f_val':1.})['eligible'][0]))
+
         # (2) Host ledger revalidation: fast-path zero, exact-nonnegative pass, prior-floor-only exact-negative,
         #     mapped_self/other_self exact-negative REJECT, overflow REJECT, count mismatch REJECT, dup key REJECT!
         kp_syn=dict(floor_pairs=((0,1),),mapped_self_pairs=((5,6),),other_self_pairs=((7,8),),expected_ms_im=0.001)
@@ -10355,6 +10364,17 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
             b_neg=_mk_buf(1);_fill_slot(b_neg,0,cat=bad_cat,g0=g0_,g1=g1_,dist=d_,marg=m_,exact_pos=False)
             r_neg=b.rt.humanup_m1_hf5_revalidate_provisional_ledger(b_neg,known_pairs=kp_syn)
             self.assertFalse(r_neg['ok']);self.assertEqual(r_neg['unresolved_count'],1)
+        # Stationary: no negative row tolerance, including for floor.
+        for cat,g0,g1,marg in ((1,0,1,0.),(2,5,6,.001),(3,7,8,0.)):
+            stbuf=_mk_buf(1)
+            _fill_slot(stbuf,0,cat=cat,g0=g0,g1=g1,dist=-.00066269,marg=marg,rvn=-4.656613e-9,rmvn=4.842877e-8)
+            stbuf['row_J'][0]=0.;stbuf['qacc'][0]=0.
+            stbuf['row_aref'][0]=-1.;stbuf['row_r'][0]=1.;stbuf['row_tau'][0]=np.float32(1e-4)
+            rr=b.rt.humanup_m1_hf5_revalidate_provisional_ledger(stbuf,known_pairs=kp_syn)
+            self.assertTrue(rr['ok'],rr['reasons'])
+            self.assertEqual(rr['events'][0]['classification'],'EXACT_REVALIDATED_STATIONARY')
+            stbuf['row_aref'][0,0]=np.float32(1e-5);stbuf['row_r'][0,0]=np.float32(-1e-5)
+            self.assertFalse(b.rt.humanup_m1_hf5_revalidate_provisional_ledger(stbuf,known_pairs=kp_syn)['ok'])
         # Overflow, count mismatch, duplicate event key ALL fail closed!
         self.assertFalse(b.rt.humanup_m1_hf5_revalidate_provisional_ledger(_mk_buf(0,loc_ovf=True),known_pairs=kp_syn)['ok'])
         self.assertFalse(b.rt.humanup_m1_hf5_revalidate_provisional_ledger(_mk_buf(0,stp_ovf=True),known_pairs=kp_syn)['ok'])
@@ -11087,5 +11107,14 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                             b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,
                             b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
 
+
+    def test_hf5_u48_low_head_reward_scope_and_sum(self):
+        w={k:np.float32(-2.) for k in b.rt.HUMANUP_M1_HF5_LOW_HEAD_PENALTY_TERMS}
+        w.update(termination=np.float32(-10),dof_pos_limits=np.float32(-.1),base_height_exp=np.float32(.1))
+        for h,scale in ((.10,.5),(.25,.5),(.425,.75),(.60,1.),(1.3,1.)):
+            total,out=b.rt.humanup_m1_hf5_low_head_reward(np,w,np.float32(h))
+            self.assertAlmostEqual(float(total),sum(float(v) for v in out.values()),places=5)
+            for k,v in w.items():
+                self.assertAlmostEqual(float(out[k]),float(v)*(scale if k in b.rt.HUMANUP_M1_HF5_LOW_HEAD_PENALTY_TERMS else 1.),places=5)
 
 if __name__=='__main__':unittest.main()

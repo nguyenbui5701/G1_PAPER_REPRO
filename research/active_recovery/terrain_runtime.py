@@ -4671,7 +4671,7 @@ def hf5_exact_row_residual_fp32(J_row,qacc,aref):
     return sum((Fraction(float(x))*Fraction(float(y)) for x,y in zip(J,q)),Fraction(0))-Fraction(float(a))
 
 
-def hf5_verify_exact_unloaded_rows(J,qacc,aref,force,row_type,row_idx,r32,tau32,*,dim,address,cone=0):
+def hf5_verify_exact_unloaded_rows(J,qacc,aref,force,row_type,row_idx,r32,tau32,*,dim,address,cone=0,stationary=False):
     """All actual contact rows, never only the row with minimum residual.
     Device parity/geometry/sign/coverage checked separately at integration boundary.
     No hidden rounding of non-float32 inputs; returns fail-closed reason.
@@ -4696,7 +4696,12 @@ def hf5_verify_exact_unloaded_rows(J,qacc,aref,force,row_type,row_idx,r32,tau32,
     if np.any(f!=0):
         return False,'nonzero_force',[]
     flo=np.float32(1e-4);cap=np.float32(5e-4)
-    if np.any(t<flo) or np.any(t>cap) or not np.any(r<0) or np.any(r<-t):
+    if np.any(t<flo) or np.any(t>cap) or np.any(r<-t):
+        return False,'not_bounded_negative',[]
+    if stationary:
+        if np.any(r<0):
+            return False,'stationary_device_negative',[]
+    elif not np.any(r<0):
         return False,'not_bounded_negative',[]
     exact=[];tau_exacts=[]
     for i in range(n):
@@ -4715,6 +4720,9 @@ def hf5_verify_exact_unloaded_rows(J,qacc,aref,force,row_type,row_idx,r32,tau32,
         return False,'exact_negative',exact
     return True,'all_exact_nonnegative',exact
 
+
+# HF5 only: near-zero sign mismatch is a separate provisional class, not an LF0 waiver.
+HUMANUP_M1_HF5_STATIONARY_VN_MPS=1e-6
 
 def humanup_m1_hf5_provisional_residual_candidates(xp,proof,fl_known_mask,ms_mask,other_self_mask,
         dist,margin,rel_vn,valid,unknown_active,*,expected_ms_im=0.001,
@@ -4771,11 +4779,18 @@ def humanup_m1_hf5_provisional_residual_candidates(xp,proof,fl_known_mask,ms_mas
     base_ok=(geom_m_ok&proof['invalid']&proof['active']&valid&(~unknown_active)
         &proof['row_ok']&(~proof['overlap'])&(~proof['loaded'])
         &(proof['total_normal']==0.)
-        &addr_ok&row_ops_fin&all_zero_mult&any_neg_r&all_within_tau)
-    elig_sep=base_ok&dir_sep
-    elig_app=base_ok&dir_app
-    eligible=elig_sep|elig_app
-    elig_fl=eligible&(cat==1);elig_ms=eligible&(cat==2);elig_os=eligible&(cat==3)
+        &addr_ok&row_ops_fin&all_zero_mult)
+    elig_sep=base_ok&any_neg_r&all_within_tau&dir_sep
+    elig_app=base_ok&any_neg_r&all_within_tau&dir_app
+    eps=xp.asarray(HUMANUP_M1_HF5_STATIONARY_VN_MPS,xp.float32)
+    stationary=(~dir_sep)&(~dir_app)&xp.isfinite(rel_vn)&xp.isfinite(rv)&(xp.abs(rel_vn)<=eps)&(xp.abs(rv)<=eps)
+    # No small-negative tolerance for this new category; all rows must be
+    # device nonnegative AND host exact nonnegative before any SGD/eval accept.
+    elig_stationary=base_ok&stationary&(~any_neg_r)&(rr_p>=0.)
+    eligible=elig_sep|elig_app|elig_stationary
+    # Keep existing residual-negative diagnostic counters separate from stationary ledger events.
+    negative_eligible=elig_sep|elig_app
+    elig_fl=negative_eligible&(cat==1);elig_ms=negative_eligible&(cat==2);elig_os=negative_eligible&(cat==3)
     fl_sep=elig_fl&dir_sep;fl_app=elig_fl&dir_app
     neg_sub=xp.where(m_row&(r_sub<0.),-r_sub,xp.asarray(0.,xp.float32))
     tau_neg_sub=xp.where(m_row&(r_sub<0.),tau_sub,xp.asarray(0.,xp.float32))
@@ -4897,6 +4912,8 @@ def humanup_m1_hf5_revalidate_provisional_ledger(prov_buf,*,known_pairs,expected
                 dir_s='separating';by_dir['separating']+=1
             elif rvn_f<0.0 and rmvn_f<0.0:
                 dir_s='approaching';by_dir['approaching']+=1
+            elif max(abs(rvn_f),abs(rmvn_f))<=float(np.float32(HUMANUP_M1_HF5_STATIONARY_VN_MPS)):
+                dir_s='stationary';by_dir['stationary']=by_dir.get('stationary',0)+1
             else:
                 dir_s='sign_mismatch';meta_err='velocity_sign_mismatch'
         if meta_err is not None:
@@ -4925,14 +4942,14 @@ def humanup_m1_hf5_revalidate_provisional_ledger(prov_buf,*,known_pairs,expected
             pb['row_J'][si,:n_rows_exp],pb['qacc'][si],pb['row_aref'][si,:n_rows_exp],
             pb['row_force'][si,:n_rows_exp],pb['row_type'][si,:n_rows_exp],
             pb['row_idx'][si,:n_rows_exp],pb['row_r'][si,:n_rows_exp],pb['row_tau'][si,:n_rows_exp],
-            dim=dim_i,address=addr,cone=cone)
+            dim=dim_i,address=addr,cone=cone,stationary=(dir_s=='stationary'))
         ex_rows=[dict(row_idx=int(pb['row_idx'][si,ri]),r32=float(pb['row_r'][si,ri]),
                       tau32=float(pb['row_tau'][si,ri]),exact_num=int(ex.numerator),
                       exact_den=int(ex.denominator),exact_float=float(ex))
                  for ri,ex in enumerate(ex_list)]
         if ok_r:
-            cls_s='EXACT_REVALIDATED';n_exact+=1
-        elif rsn_r=='exact_negative' and cat_i==1 and allow_prior_floor_engineering:
+            cls_s=('EXACT_REVALIDATED_STATIONARY' if dir_s=='stationary' else 'EXACT_REVALIDATED');n_exact+=1
+        elif rsn_r=='exact_negative' and cat_i==1 and allow_prior_floor_engineering and dir_s!='stationary':
             cls_s='FLOOR_PRIOR_ENGINEERING';n_fl_prior+=1
             dm=-float(dist_v)
             if dm<=0.001:fl_eng_bands['le_1mm']+=1
@@ -5096,7 +5113,14 @@ def humanup_m1_hf5_floor_residual_allowance(xp,proof,floor_mask,dist,margin,rel_
 HUMANUP_M1_HF5_JOINT_EMERGENCY_RAD=.10
 HUMANUP_M1_HF5_JOINT_EMERGENCY_MULT=5.
 
-def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,hf5_joint_continuation=False):
+# Owner-approved U48 exploratory adaptation, not HumanUP source semantics.
+HUMANUP_M1_HF5_LOW_HEAD_PENALTY_TERMS=('soft_symmetry_body','soft_symmetry_waist','ang_vel')
+def humanup_m1_hf5_low_head_reward(xp,weighted,head_z):
+    scale=xp.asarray(.5,head_z.dtype)+xp.asarray(.5,head_z.dtype)*xp.clip((head_z-.25)/.35,0.,1.)
+    w={k:(v*scale if k in HUMANUP_M1_HF5_LOW_HEAD_PENALTY_TERMS else v) for k,v in weighted.items()}
+    return sum(w.values()),w
+
+def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,hf5_joint_continuation=False,hf5_low_head_penalty=False):
     """MJX-native 23 motor, 50Hz task. No hidden pushes, reset or reference.
     Caller wraps with the pinned EpisodeWrapper(VmapWrapper) at 500 controls.
     State is a Playground State; finished lanes are not re-integrated.
@@ -6289,6 +6313,8 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                 feet_gravity=w['feet_gravity'],feet_velocity=w['feet_velocity'],feet_force=w['foot_force'],
                                 last_feet_force=prior['m1_last_force'],regularization=prior['m1_regularization'],
                                 fatal=term['source_fault'])
+                            if hf5_low_head_penalty:
+                                r_tot,r_wgt=humanup_m1_hf5_low_head_reward(jp,r_wgt,w['head'][1])
                             return (jp.asarray(r_tot,r_dtype),
                                     {k:jp.asarray(r_raw[k],r_dtype) for k in tr.HUMANUP_M1_WEIGHTS},
                                     {k:jp.asarray(r_wgt[k],r_dtype) for k in tr.HUMANUP_M1_WEIGHTS})
