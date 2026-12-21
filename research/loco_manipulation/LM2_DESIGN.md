@@ -353,3 +353,158 @@ prior receipts, revised budget/order/gates, synthetic trace/lifecycle/tamper,
 pinned source projections and slot/GPU mocks). Python compile and bash -n PASS.
 Native CUDA/MJX compile/actual reset/physics execution untested in SA; no
 new scientific claim. Next review actual terminal and trace archive.
+
+
+## 2026-12-21 ICT — LM2-A Owner GO, held contract implementation (workspace offline)
+
+Owner approved the source-first, flat-ground whole-body unloaded pose
+adaptation proposal. Admission remains HOLD: the selected source workspace
+failed to start (409 environment_offline); Python/NumPy/JAX tests, exact
+pinned source projections, native collector and Lab receipt revalidation
+could not execute in this turn. GitHub connector inspected actual branch
+HEAD ce8b96216d29a9a19ead51c35a4b905106d093cf, the existing lm2_binding,
+lm2_native, terrain_recovery, runtime and test_lm2 source, and governance.
+Only an isolated numerical contract and its host tests are added
+(lm2_a_contract.py, test_lm2_a_contract.py); neither is connected to a
+runner or launcher. Source changes are HELD pending host regression.
+Do NOT use the old LM2-R1 launcher for LM2-A. Zero native controls, optimizer
+updates and training transitions authorized or executed by this commit.
+No source/ABI changes to previously consumed runs; no scientific acceptance.
+
+### Rationale / retained evidence
+
+Prior independently replayed LM2-R1 archive iarl_lm2-r1_native_baqqiA.tar.gz
+SHA256 be4200e44d5970095c070ad553fe95eced6691594df5fccfa9b5945c6931e18f.
+Plan d1e14353e42bf994ff455b46a0670304f83776c57f6c88f56499583bb2f53d49,
+evaluation 0cb9517c9db52ad71f75e2469a49182dc97bf5079767400340dfb4575e7a8612.
+HOLD_POSE_COMPATIBILITY, all 4 dispatch traces replayed, 8000 charged max;
+8/8 full R38 survived 500, 0/8 fixed-arm survived, 626 valid fixed-arm
+controls, 4626 total valid; 68.51 s and 864 MiB peak, no numeric fault
+or optimizer. Fixed arms fell at 72–83 controls; all eight pelvis below
+floor before native terminal. First-50 forward/original tracking RMSE
+deteriorated with arm replacement; actual wrist pitch errors and low
+observed applied torques do not prove insufficient authority. R38
+conditional parent, no LM1 scientific promotion. A fixed-arm oracle is
+not training. Source SteadyTray Stage 2 releases upper-body restriction
+and fine-tunes whole-body locomotion for tray holding (paper Appendix B/E,
+Table IV; pinned commit b0db061a548e2e44730970d5c37c0ef6bbe9ae36,
+tasks/envs/steady_tray_env_cfg.py and tasks/mdp/rewards.py); quaternion
+orientation reward exp(-lambda * angle), not squared. Do not copy
+SteadyTray IsaacLab gains/history/rewards/checkpoints. R38 29 actions,
+103/216 actor/critic, 0.5 action scale, 0.002/0.02 s, original caps/gains,
+original robot-only 36/35 q/v. No tray, no load, no terrain, crouch, push,
+DR, hardware or learned residual. All 29 outputs trainable; no arm IK
+overwrite or action restriction in rollout.
+
+### Exact proposed LM2-A numerical contract
+
+- Candidate-only source raw pose and stand_still terms use the first
+  15 leg/waist coordinates, not 29; retain source -0.1 and -1 scales,
+  original command norm < .01 stand gate. Source default targets and
+  other reward terms/scales, V1/R11/R12 logic unchanged. After native
+  delivered reward, add dt*(.6*r_pos + .4*r_rot - .05*c_tau) exactly once.
+  r_pos = mean over both holders exp(-||p_local-p_target||^2/.15^2);
+  p_local = (wrist_world+R_wrist*PAD_TOP-pelvis_world) @ R_pelvis,
+  target from authenticated host geometry ik[i].target_pelvis_m.
+  r_rot = mean exp(-2*theta), theta is full SO(3) geodesic angle of
+  wrist rotation to yaw-only pelvis heading in world frame. c_tau =
+  mean((actual qfrc_actuator[6:35]/max(abs(joint_force_range)))^2).
+  Report separate both-holder errors/angles, relative and world tilt,
+  shaping terms and actual signed force bounds. No fake tray/contact/force.
+  All nonfinite, solver/contact, torque/cap/clock/push/target faults are
+  technical STOP before SGD, never converted into fall reward.
+- Physical true terminal before source reward: D_R38 OR pelvis z < .40 m
+  OR actual torso body up-dot < cos(.7 rad). Original -100 terminal
+  scale paid once through original native reward. No additional fall
+  penalty, fake support or post hoc done change. 1000-control time
+  limit truncation only if not a real terminal. Stock pinned Brax
+  discount=1-done; GAE masks truncation. Confirm actual collector
+  masks, not just the isolated host helper.
+- Curriculum: per reset 75% exact IK joint seed (zero velocities,
+  original randomized xy/yaw), 25% untouched original R38 reset
+  (joint U(.5,1.5) multiplier, root qvel U(-.5,.5)). Preserve all
+  original RNG draws, use independent fold-in draw for cohort mixing;
+  original 1.25–1.5 Hz gait draw in training. Four command categories
+  with probabilities [.375,.375,.125,.125]: stand, +x .2 m/s,
+  +y .15 m/s, +yaw .25 rad/s. Sample at reset and original refresh
+  step>500. Record actual cumulative exposure, not exact quota.
+  Pose-seeded deterministic eval gait frequency 1.375 Hz.
+- R38 typed policy SHA256 360cba6a3db68c785f453091aa6d0d0a901a8d8cd27b1b71639874dbc3bde2f4,
+  fullstate SHA256 2991ca3ec18dfab1f03470917ffe08950321096745651b2cbcebabb463048067,
+  normalizer count 446693376, 9,961,472 parent transitions. Transfer
+  actor/critic/normalizer, **fresh Adam** for changed MDP, no parent
+  fullstate optimizer resume. Original actor [512,256,64], critic
+  [256,256,256,256], pinned Brax 0.12.1 train.py SHA256
+  e20613d42bf0868a13003e0312998816cc8d3593bb5ccaf9f1d070fd09c44bd7.
+  8192 env, 32 unroll, 1024 batch sequences, 8 minibatches, 5 epochs,
+  gamma .98, lambda .95, normalize_advantage and normalize obs true,
+  LR 1e-4, reward_scaling .1, entropy 0, max_grad_norm 1, PPO clip .2,
+  action_repeat 1. 20 rollouts = 5,242,880 controls and 800 Adam
+  updates; A10/A20 checkpoints at 2,621,440/5,242,880, 400/800 updates,
+  normalizer counts 449314816/451936256. Internal eval 3 x 2 x 1000 =
+  6000 controls (initial + twice). Budget prospective, not authorized.
+- Separate single preflight of the **same** stochastic collector,
+  8192 x 32 = 262144 charged physical controls, zero optimizer updates
+  and training transitions, no saved trained policy. Production-shape
+  compile and one rollout, finite full batch, physical/clock/target
+  masks, reset/info and boundary evidence. No native preflight route
+  in this commit. Future collector must reset complete episode-specific
+  state and info/cache, preserving advanced RNG; pinned Playground
+  AutoReset only restores data/obs, so cannot reuse it unmodified.
+  Keep terminal reason/tech flags visible for the terminal transition
+  before restoring reset state. Training autoreset is not evidence
+  of recovery; deterministic eval has no autoreset or teleport.
+- Independent matched eval: 4 commands x (8 pose + 4 nominal) = 48
+  shared conditions, R38/A10/A20, 144 episodes x 500 = 72000 charged
+  controls. Fixed seed labels 2602121 + condition index; 2602110
+  preflight, 2602111 training: new explicit implementation choices.
+  Common materialized initial qpos/qvel/obs/RNG, fixed commands,
+  same original action map and physics. Full survival, zero faults,
+  both holder position RMSE <= .05 m and tilt world P95 <= 10 deg;
+  report pelvis-relative tilt too. Pose measure after 50 controls,
+  nominal after 100; all controls included for physics/survival.
+  Per paired component tracking RMSE <= reference + max([.02,.02,.03],
+  .10*reference). No inference from mean reward or internal eval
+  alone. Any failed reference/pose/retention gate => HOLD, no promotion.
+  Candidate completion requires Owner review. Total prospective
+  A budget 262144 + 5242880 + 6000 + 72000 = 5,583,024 charged controls.
+- LM2-B physical empty tray 0.3 kg held; no runtime, checkpoint
+  transfer or scene modification now. Requires qualified A and separate
+  Owner numerical/runtime authorization. No additional R1 repetition.
+
+### Integration and validation pending
+
+EDIT-FIRST: existing lm2_binding.native_projection currently hard-codes
+pose reset and gait 1.375; project a separate candidate builder or
+candidate profile with exact anchor counts, nominal source reset intact.
+Existing terrain_recovery.build_native_environment projects original
+Joystick reset/step, _get_termination, CoverageJoystick._get_reward and
+V1/legacy chain; make only private candidate overrides, actual physics
+uses complete data. Bind lower_waist_raw_costs to original _get_reward
+raw keys, true_terminal to native _get_termination before reward,
+holder_terms/shaping_delta to delivered V1 state before reset. No
+change to existing lm2.py, lm2_binding.py, lm2_native.py, terrain or
+launcher in this partial commit. Build and verify candidate-only full
+episode-state autoreset and PPO stochastic collector using pinned
+Brax acting/gae/source. Reuse terrain_runtime.generated_ppo_source,
+typed_restore_held/bootstrap and fullstate hooks where source-pinned;
+admission must independently check retained R1 receipts and all traces,
+host receipt, typed R38 tensors and compiled model inventory. Gate
+technical failure before any optimizer and preserve exact one-use
+supervisor, manual GPU scheduling/no busy check, aggregate VRAM
+strictly <11673 MiB, 600 s preflight watchdog and bounded storage/log.
+Launcher must be updated only after integrated host tests pass;
+PPO runtime remains separately held even after native preflight.
+
+Prepended/isolated numerical kernels and 8 unittest methods were
+reviewed statically; integer budget and checkpoint counts independently
+checked with JavaScript arithmetic, **0 Python tests executed**.
+Host-only command after clean source checkout:
+python -B -m unittest research.loco_manipulation.test_lm2_a_contract
+then existing test_lm2 and broader source regression with exact pinned
+fixtures. No execution command for native/preflight until binding and
+admission reviewed. The eight tests cover budget, command bins, resets,
+raw costs, SO(3)/yaw invariance/torque, terminal/truncation and matched
+schedule/tracking. Roll back with reviewed Git revert on LM branch only.
+No governance rule-version change; no modification of old root marker,
+baseline, legacy sources, evidence slot or other ref.
