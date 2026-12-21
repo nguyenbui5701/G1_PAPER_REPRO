@@ -12421,6 +12421,12 @@ HUMANUP_M1_S1_HF5_EXTEND_U8_PLAN='486081a52f4b4de51145383ff2569157fe659b56e42a80
 HUMANUP_M1_S1_HF5_EXTEND_U8_HEAD='258c1e029abb987c73ff2ff8d45ae808496780eb'
 HUMANUP_M1_S1_HF5_EXTEND_ENDS=(8,16,32,48,64,80,96,112,128)
 HUMANUP_M1_S1_HF5_EXTEND_SCHEMA='IARL_HUMANUP_M1_STAGE1_HF5_PPO_EXTEND_1'
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_ARCHIVE='iarl_humanup_m1_s1_hf5_ppo_resume_PcqciTM0.tar.gz'
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_BYTES=32113612
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_SHA='0cc620366be96d231d90e1cf2652409f13fbd0a7935f7de01e2e78ac9fd9d781'
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_DIGEST='871633cb35ba755124f1a8c4de4b3e70130475131213b897b96fee1b262bf190'
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_HEAD='c4deb0d74bdb1f66ef6c316651e201839bf25af8'
+HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_WITNESS_SHA='9d8502af80572ec7adc6bf9250f657c78c5cda72cca1e4dda88b9cccbe96550d'
 
 
 def humanup_m1_hf5_extension_schedule(parent_u):
@@ -12537,7 +12543,9 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
     need(complete['status']==metrics['status']=='RUN_COMPLETE_REVIEW_SCIENCE'
          and complete['plan_sha256']==metrics['plan_sha256']==digest
          and complete['phase']=='FINAL_EVAL' and not complete['collector_return_incomplete']
-         and not complete['u1_partial_commit'] and complete['parent_discarded_u5_rows']==rows,
+         and not complete['u1_partial_commit']
+         and complete.get('partial_history_commit_unroll') is None
+         and complete['parent_discarded_u5_rows']==rows,
          'M1_HF5_EXTEND_COMPLETE')
     lrn_name=f'cp_u{u}_{ctrl:04d}_{trans}.npz';col_name='collector_state_resume.npz'
     cp_name=f'cp_u{u}_receipt.json';cp=json.loads(get(cp_name))
@@ -12677,7 +12685,7 @@ def humanup_m1_hf5_pack_eval_traces(eval_report,raw_traces,*,bank,digest,model_s
     return arrays,index
 
 
-def humanup_m1_stage1_hf5_ppo_monitor(unroll_summaries,*,criteria=None):
+def humanup_m1_stage1_hf5_ppo_monitor(unroll_summaries,*,criteria=None,require_floor_res_tol=False):
     """Prospective per-unroll safety & physical-integrity monitor for P1 Stage I PPO on admitted HF5.
     Does NOT touch legacy HF5 check scorers; NEVER masks severe unresolved events via resolving lanes;
     NEVER claims scalar gap proves geometry side-crossing (always emits geometry_crossing_status).
@@ -12747,6 +12755,25 @@ def humanup_m1_stage1_hf5_ppo_monitor(unroll_summaries,*,criteria=None):
             got_e=float(st['rew_emergency_total'])
             if abs(got_e-exp_e)>(1e-3+1e-5*abs(exp_e)):
                 tech_reasons.append(f'emergency_reward_total_mismatch({sname}:{got_e:.4f}!={exp_e:.4f})')
+        frt_keys=('floor_res_tol_contacts','floor_res_tol_controls','floor_res_tol_neg_max')
+        frt_present=[k in st for k in frt_keys]
+        if require_floor_res_tol or any(frt_present):
+            if not all(frt_present):
+                tech_reasons.append(f'floor_res_tol_missing_fields({sname})')
+            else:
+                frt_c_r=st['floor_res_tol_contacts'];frt_ctrl_r=st['floor_res_tol_controls'];frt_mx_r=st['floor_res_tol_neg_max']
+                if (frt_c_r is None or frt_ctrl_r is None or frt_mx_r is None
+                        or isinstance(frt_c_r,bool) or isinstance(frt_ctrl_r,bool) or isinstance(frt_mx_r,bool)):
+                    tech_reasons.append(f'floor_res_tol_invalid_type({sname})')
+                else:
+                    frt_c=int(frt_c_r);frt_ctrl=int(frt_ctrl_r);frt_mx=float(frt_mx_r)
+                    frt_cap=float(np.float32(rt.HUMANUP_M1_HF5_FLOOR_RESIDUAL_TOL))
+                    if not (0<=frt_ctrl<=disp and frt_ctrl<=frt_c):
+                        tech_reasons.append(f'floor_res_tol_count_bounds({sname}:ctrl={frt_ctrl},c={frt_c},disp={disp})')
+                    if not (math.isfinite(frt_mx) and 0.<=frt_mx<=frt_cap):
+                        tech_reasons.append(f'floor_res_tol_max_bounds({sname}:max={frt_mx},cap={frt_cap})')
+                    if not ((frt_c==0)==(frt_ctrl==0)==(frt_mx==0.)):
+                        tech_reasons.append(f'floor_res_tol_zero_consistency({sname}:c={frt_c},ctrl={frt_ctrl},max={frt_mx})')
     full20_emg_summary={
         sname:int(st.get('full20_emergency',max(0,int(st.get('full20',0))-int(st.get('ordinary_reward_calls',0))-int(st.get('full20_tech',0)))))
         for sname,st in (('fallen',f_s),('standing',s_s))}
@@ -12765,6 +12792,8 @@ def humanup_m1_stage1_hf5_ppo_monitor(unroll_summaries,*,criteria=None):
             witnesses=sem.get('time_aligned_witnesses',[]),criteria=crit)
 
     flags=[]
+    if sum(int(st.get('floor_res_tol_contacts',0) or 0) for st in (f_s,s_s))>0:
+        flags.append('BOUNDED_FLOOR_RESIDUAL_ALLOWANCE_USED')
     if int(sem['lanes_sev25_any'])>0:flags.append('SEV25_OVERLAP_PRESENT')
     if int(sem['lanes_sev25_unresolved_term_or_end'])>0:flags.append('SEV25_UNRESOLVED_PRESENT')
     if int(sem['lanes_near_rsum_unresolved_term_or_end'])>0:flags.append('NEAR_RSUM_UNRESOLVED_PRESENT')
@@ -12948,6 +12977,27 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             historical_status='HOLD_PPO_TECHNICAL',optimizer_updates=0,
             cause='false_positive_monitor_equated_ordinary_with_full20_and_emergency_with_partial_on_52_legitimate_substep20_gross_rows',
             note='Immutable consumed provenance ONLY; never reused or resumed'),
+        **(dict(
+            floor_residual_allowance=dict(
+                enabled=True,
+                scope='HF5_EXTEND_ONLY_SHALLOW_FLOOR_ZERO_LOAD_SEPARATING_FP32',
+                max_negative_residual=float(rt.HUMANUP_M1_HF5_FLOOR_RESIDUAL_TOL),
+                max_depth_m=float(rt.HUMANUP_M1_HF5_FLOOR_RESIDUAL_MAX_DEPTH_M),
+                min_separating_mps=float(rt.HUMANUP_M1_HF5_FLOOR_RESIDUAL_MIN_SEP_MPS),
+                exact_lf0_proof_unchanged=True,
+                telemetry_required=True),
+            prior_consumed_u9_hold=dict(
+                archive=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_ARCHIVE,
+                bytes=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_BYTES,
+                sha256=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_SHA,
+                plan_sha256=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_DIGEST,
+                source_head=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_HEAD,
+                fault_witness_sha256=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_WITNESS_SHA,
+                historical_status='HOLD_PPO_TECHNICAL',
+                unroll=9,technical_rows=2,rejected_rows=262144,rejected_physics_substeps=5240402,
+                optimizer_updates=0,
+                note='Immutable rejected attempt outside resume lineage; rejected collector never paired or resumed'))
+           if is_extend else {}),
         evidence=evidence,expected_native=r5_plan['native'],
         source_contract_sha256=rt.sha(source_raw),
         selected_profile='hf5_self_margin',
@@ -13069,6 +13119,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     need(digest!=HUMANUP_M1_S1_HF5_FINAL_REF_DIGEST,'M1_S1_HF5_PPO_STALE_CHECK_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_U4_RESUME_DIGEST,'M1_S1_HF5_PPO_STALE_PARENT_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_PPO_PRIOR_HOLD_DIGEST,'M1_S1_HF5_PPO_STALE_HOLD_DIGEST')
+    need(digest!=HUMANUP_M1_S1_HF5_EXTEND_PRIOR_U9_HOLD_DIGEST,'M1_S1_HF5_PPO_STALE_U9_HOLD_DIGEST')
     slot_pfx=('iarl_humanup_m1_s1_hf5_ppo_resume_' if is_resume else 'iarl_humanup_m1_s1_hf5_ppo_run_')
     slot=rt.STORAGE/(slot_pfx+digest)
     need(not slot.exists() and not slot.is_symlink(),'M1_S1_HF5_PPO_DIGEST_CONSUMED')
@@ -13094,7 +13145,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     attempted_ppo=0;accepted_ppo=0;committed_ppo=0
     attempted_hist=0;accepted_hist=0;committed_hist=0
     rma_counter_int=p_rma;norm_updates_int=p_norm_u
-    collected_unrolls=0;completed_unrolls=0;u1_partial_commit=False
+    collected_unrolls=0;completed_unrolls=0;u1_partial_commit=False;partial_history_commit_unroll=None
     collector_return_incomplete=False
     physical_dispatched=0;physical_substeps=0
     technical_valid_rows=0;attempted_learner_rows=0
@@ -13143,6 +13194,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             collected_unrolls=int(p_col_u+collected_unrolls),
             completed_unrolls=int(p_comp_u+completed_unrolls),
             u1_partial_commit=bool(u1_partial_commit),
+            partial_history_commit_unroll=partial_history_commit_unroll,
             collector_return_incomplete=bool(collector_return_incomplete),
             physical_dispatched_controls=int(p_phys_disp+physical_dispatched),
             physical_actual_substeps=int(p_phys_subs+physical_substeps),
@@ -13298,7 +13350,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             stage1_hf_map=True,stage1_hf5=True,
             hf5_ground_gross_m=rt.HUMANUP_M1_S1_HF5_GROUND_GROSS_M,
             hf5_self_gross_m=rt.HUMANUP_M1_S1_HF5_SELF_GROSS_M,
-            hf5_self_shadow_only=True)
+            hf5_self_shadow_only=True,
+            hf5_floor_residual_allowance=is_extend)
         task_prod=episode(vmap(env_prod),episode_length=rt.HUMANUP_M1_TIMEOUT,action_repeat=1)
         with warnings.catch_warnings(record=True) as cw:
             warnings.simplefilter('always')
@@ -13543,7 +13596,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             u_sum['batch_integrity_ok']=True
 
             # Prospective monitor BEFORE expensive U1 pure-grad or SGD! (Carry valid parent U1..U4 history on resume)
-            mon=humanup_m1_stage1_hf5_ppo_monitor(parent_u1_u4_hist+unroll_logs+[u_sum])
+            mon=humanup_m1_stage1_hf5_ppo_monitor(parent_u1_u4_hist+unroll_logs+[u_sum],require_floor_res_tol=is_extend)
             u_sum['monitor']=mon
             if mon['status']!='CONTINUE':
                 unroll_logs.append(u_sum);status=mon['status'];stop_reason=mon['reason'];break
@@ -13633,8 +13686,9 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                         jax,params,hist_opt,rma_counter,params_h,hist_opt_h,rma_c_h,hm,
                         mode='history',expected_updates=exp_upd,fixed_lr=float(rt.HUMANUP_M1_PPO_LR))
                     if not h_ok:
-                        # PPO already committed cleanly! Retain actual PPO commit & mark partial U1 honestly.
-                        u1_partial_commit=True
+                        # PPO already committed cleanly! Retain actual PPO commit & mark partial history unroll honestly.
+                        partial_history_commit_unroll=u+1
+                        u1_partial_commit=(u==0)
                         last_committed_unroll_after_cp=u+1
                         t_upd=float(time.monotonic()-tu1);record_warnings(f'u{u+1}_update',cw)
                         u_sum.update(history_actor=bool(use_hist),update_wall_s=t_upd,finite=False,
@@ -13758,19 +13812,21 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         resume_receipt=_save_resume_state(cstate,opt_key,'collector_state_resume.npz')
         resume_receipt['collector_from_halted_unroll']=True
         resume_receipt['do_not_pair_with_committed_learner_for_resume']=True
-        if (committed_ppo+committed_hist)>0 and (f'U{start_u+completed_unrolls}' not in checkpoints or u1_partial_commit):
-            u_comm=start_u+completed_unrolls
+        if (committed_ppo+committed_hist)>0 and (f'U{start_u+completed_unrolls}' not in checkpoints or partial_history_commit_unroll is not None):
+            use_prev_col=(last_committed_col_host is not None and partial_history_commit_unroll is None)
+            u_comm=(int(partial_history_commit_unroll) if partial_history_commit_unroll is not None else start_u+completed_unrolls)
             hold_learner_receipt=_save_learner_state(
                 params,ppo_opt,hist_opt,
                 (dict(norm_mean=last_committed_col_host['norm_mean'],norm_var=last_committed_col_host['norm_var'],
                       norm_count=last_committed_col_host['norm_count'],reg_scale=last_committed_col_host['reg_scale'],
                       term_heights=last_committed_col_host['term_heights'],control_counter=last_committed_col_host['control_counter'],
-                      rng_key=last_committed_col_host['rng_key']) if last_committed_col_host is not None else cstate),
-                (last_committed_col_host['opt_key'] if last_committed_col_host is not None else opt_key),
+                      rng_key=last_committed_col_host['rng_key']) if use_prev_col else cstate),
+                (last_committed_col_host['opt_key'] if use_prev_col else opt_key),
                 u_comm,'hold_committed_learner.npz',
-                norm_updates_override=(last_committed_norm_updates if last_committed_col_host is not None else None))
+                norm_updates_override=(last_committed_norm_updates if use_prev_col else None))
             hold_learner_receipt['partial_commit_after_last_scheduled_cp']=True
-            if last_committed_col_host is not None and not u1_partial_commit:
+            hold_learner_receipt['partial_history_commit_unroll']=partial_history_commit_unroll
+            if use_prev_col:
                 hold_col_rec=_save_resume_state(cstate,opt_key,'hold_committed_collector.npz',host_arrays=last_committed_col_host)
                 hold_pair_receipt=dict(
                     checkpoint=f'HOLD_COMMITTED_U{u_comm}',file='hold_committed_learner.npz',
