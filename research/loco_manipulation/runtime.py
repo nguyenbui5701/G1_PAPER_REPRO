@@ -52,6 +52,24 @@ DIAG_RUN_SOURCE = "5890bbcd9725c01b3bea96fe3fc62e5324fd4234"
 DIAG_HORIZON = 16
 DIAG_MODES = ("A1", "A2", "B1", "B2")
 DIAG_CAP = len(COMMANDS)*REPEATS*len(DIAG_MODES)*DIAG_HORIZON
+CONFIRM_SLOT = terrain.STORAGE / ("iarl_lm1_confirm_once_" + HOST_SHA)
+CONFIRM_PARENT = "62730fa23997b587d5b2da47ad824461f459f13d"
+CONFIRM_PARENT_TREE = "31f0e173da6cf316fb5881b54cec1f47319bc998"
+CONFIRM_MODES = ("A1", "A2", "B1")
+# Across four commands each mode occupies each execution position once or twice.
+CONFIRM_ORDER = (("A1","A2","B1"), ("A2","B1","A1"), ("B1","A1","A2"), ("A2","A1","B1"))
+CONFIRM_CAP = len(COMMANDS)*REPEATS*len(CONFIRM_MODES)*HORIZON
+CONFIRM_BOOTSTRAP_SAMPLES, CONFIRM_BOOTSTRAP_SEED = 4096, 2602102
+LM1_DIAG_PINS = {
+    "host_plan.json": (30174, HOST_SHA),
+    "plan.json": (38505, "9d4b99b5ea73977772829fdf1c2a615575874edec5b57e5ceec097680cbc806b"),
+    "terminal.json": (375, "89ea23b052bc6c9c1163edc22eacb3fec59ee475536ea88d12afa5332ad18524"),
+    "worker_complete.json": (186, "d3d81318db9aeef1e7396137eb4c9db2e25a5fd2f295eee4575c00787f67b546"),
+    "evaluation.json": (327844, "aee41b6fdc93a82722fbd50a0364a9026d4625394085d764c7c5606dfc729811"),
+    "typed_restore.json": (98, "70e37c606ca746456db5ba181840fb0017d503741e9a28f8c40251363de40902"),
+    "compiled_inventory.json": (8539, "972e46bb6e4c570790e48cf820172ebaf9bdedef3f337099207165f596ef982d"),
+    "executables.json": (344, "5a46f7d2817b74558cf47b30423aa63a89ac3068755d25173129b7452e919af9"),
+}
 LM1_NATIVE_PINS = {
     "host_plan.json": (30174, HOST_SHA),
     "plan.json": (33170, "72f6aee0ba6b6edc065477298daf75eb4a4a2a37ecde782b81eb9ff74ddcfa8a"),
@@ -552,10 +570,127 @@ def validate_diag_completion(slot, result):
         len(list(slot.glob("batch_*_result.json"))) == 16, "DIAG_FINAL_BUDGET")
 
 
-def worker(slot, token, *, diagnostic=False):
+def confirm_contract():
+    return dict(schema="IARL_LM1_CONFIRM_ONCE_1", policy_modes=list(CONFIRM_MODES),
+        modes=list(CONFIRM_MODES), commands=[list(x) for x in COMMANDS], seed=SEED, repeats=REPEATS,
+        horizon=HORIZON, execution_order=[list(x) for x in CONFIRM_ORDER], batches=12,
+        eval_episodes=96, dispatched_controls_cap=CONFIRM_CAP, optimizer_updates=0,
+        training_transitions=0, nominal_model=True, pushes_disabled=True, auto_reset=False,
+        parent_selected=None, scientific_acceptance=False,
+        inference=dict(method="stratified_matched_triplet_percentile_bootstrap",
+            resamples=CONFIRM_BOOTSTRAP_SAMPLES, seed=CONFIRM_BOOTSTRAP_SEED,
+            signed_component_equivalence_ci=[.05,.95], signed_component_margin_units=1.,
+            excess_group_abs_distance_upper_quantile=.95, excess_margin_units=1.,
+            all_components_all_groups_required=True, complete_horizon_required=True,
+            no_automatic_promotion=True))
+
+
+def confirm_source(expected_head):
+    source = source_check(ROOT)
+    abi.require(source["head"] == expected_head and
+        git(ROOT,"rev-parse","HEAD^") == CONFIRM_PARENT and
+        git(ROOT,"rev-parse",CONFIRM_PARENT+"^{tree}") == CONFIRM_PARENT_TREE and
+        git(ROOT,"rev-parse",CONFIRM_PARENT+"^") == DIAG_PARENT,"CONFIRM_SOURCE_LINEAGE")
+    delta = set(git(ROOT,"diff","--name-only",CONFIRM_PARENT,"HEAD").splitlines())
+    required = NATIVE_FILES | {"research/loco_manipulation/launch.sh"}
+    abi.require(required <= delta <= ALLOWED_DIFF - {"research/loco_manipulation/interface.py"},
+                "CONFIRM_SOURCE_DIFF")
+    for path in required | {"research/loco_manipulation/interface.py"}:
+        p = ROOT/path
+        abi.require(p.is_file() and not p.is_symlink() and
+            abi.blob(p.read_bytes()) == git(ROOT,"rev-parse","HEAD:"+path),"CONFIRM_SOURCE_BLOB")
+    return source
+
+
+def retained_diag():
+    pins={k:dict(bytes=n,sha256=d) for k,(n,d) in LM1_DIAG_PINS.items()}
+    raw={k:terrain.read_pinned(DIAG_SLOT/k,v) for k,v in pins.items()}
+    plan, terminal, result, complete, ir=(json.loads(raw[k]) for k in
+        ("plan.json","terminal.json","evaluation.json","worker_complete.json","executables.json"))
+    abi.require(plan["source"] == dict(head=CONFIRM_PARENT,tree=CONFIRM_PARENT_TREE) and
+        terminal["status"] == result["status"] == complete["status"] == "COMPLETE_DIAGNOSTIC" and
+        terminal["charged_controls"] == DIAG_CAP and terminal["worker_rc"] == 0 and
+        terminal["plan_sha256"] == pins["plan.json"]["sha256"] and
+        complete["evaluation"] == pins["evaluation.json"] and
+        all(r["survived_horizon"] and r["boundary_exact"] and not r["invalid"] for r in result["rows"]) and
+        all(r["first_different_control"] == 1 for r in result["comparisons"]) and
+        ir["common_lowered_sha256"] == ir["separate_lowered_sha256"],"CONFIRM_RETAINED_DIAG")
+    validate_diag_completion(DIAG_SLOT,result)
+    return dict(receipts=pins, prior_source=plan["source"],
+                shared_reset_witnesses=result["shared_reset_witnesses"],
+                native_bootstrap=plan["native_bootstrap"])
+
+
+def confirmation_plan(host_path, expected_head):
+    old,raw=host_receipt(host_path)
+    source=confirm_source(expected_head)
+    evidence,diag=retained_lm1(),retained_diag()
+    current=make_plan(ROOT,Path(old["playground_path"]),Path(old["checkpoints"]["m37_root"]))
+    abi.require(current["source"] == source,"CONFIRM_SOURCE_RACE")
+    current["source"]=old["source"]
+    abi.require(terrain.canonical(current) == raw,"HOST_PLAN_DRIFT")
+    env,boot=bootstrap_host(old)
+    abi.require(boot == evidence["native_bootstrap"] == diag["native_bootstrap"],"CONFIRM_BOOTSTRAP_DRIFT")
+    plan=dict(old)
+    plan.update(confirm_contract())
+    plan.update(source=source,host_plan_sha256=HOST_SHA,runtime_authorized=True,
+        native_bootstrap=boot,zero_sgd=True,gpu_scheduling="owner_manual_no_process_probe",
+        retained_lm1=evidence,retained_diag=diag)
+    return plan,raw,env
+
+
+def validate_confirm_completion(slot,result):
+    """Replay every compact trace and the predeclared statistic, without native imports."""
+    from . import evaluation as ev
+    abi.require(result["status"]=="COMPLETE_CONFIRMATION" and result["typed_restore_verified"] is True and
+        result["optimizer_updates"]==result["training_transitions"]==0 and
+        result["scientific_acceptance"] is False and result["parent_selected"] is None and
+        result["full_horizon_equivalence_tested"] == result["confirmation"]["hard_gates_pass"],"CONFIRM_FINAL_STATUS")
+    ir=json.loads((slot/"executables.json").read_bytes())
+    abi.require(ir["same_compiled_object"] is True and ir["modes"] == list(CONFIRM_MODES) and
+        len(ir["lowered_sha256"]) == 64,"CONFIRM_EXECUTABLE")
+    rows=[]
+    for ci,cmd in enumerate(COMMANDS):
+        witness=None
+        first=None
+        for mi,mode in enumerate(CONFIRM_ORDER[ci]):
+            nam="batch_%02d"%(ci*len(CONFIRM_MODES)+mi)
+            dispatch=json.loads((slot/(nam+"_dispatch.json")).read_bytes())
+            batch=json.loads((slot/(nam+"_result.json")).read_bytes())
+            path=slot/(nam+"_trace.npz")
+            abi.require(dispatch["policy"]==mode and dispatch["command"]==list(cmd) and
+                dispatch["episodes"]==REPEATS and dispatch["charged_controls"]==REPEATS*HORIZON and
+                batch["trace"]==terrain.receipt(path) and batch["shared_reset_exact"] is True,
+                "CONFIRM_BATCH_RECEIPT")
+            with np.load(path,allow_pickle=False) as data:
+                shared={k:data[k] for k in ev.RESET_FIELDS}
+                w=dict(command=list(cmd),digests={k:terrain.sha(v.tobytes()) for k,v in shared.items()})
+                abi.require(w==dispatch["shared_reset"] and
+                    w=={k:result["shared_reset_witnesses"][ci][k] for k in ("command","digests")} and
+                    (witness is None or w==witness),"CONFIRM_RESET_REPLAY")
+                witness=w
+                ticks={k:data[k] for k in data.files if k not in shared and k not in ("lane_invalid","lane_survived")}
+                out=dict(ticks=ticks,invalid=data["lane_invalid"],survived=data["lane_survived"])
+            rr=ev.confirmation_rows(out,mode,cmd)
+            abi.require(rr==batch["rows"] and all(not r["invalid"] and r["boundary_exact"] for r in rr),
+                        "CONFIRM_ROW_REPLAY")
+            f={k:ticks[k][0] for k in ("raw_action","effective_action","requested_targets")}
+            if first is None: first=f
+            else:
+                for k in first: abi.exact_array(first[k],f[k],"CONFIRM_FIRST_ACTION_REPLAY")
+            rows.extend(rr)
+    abi.require(rows==result["rows"] and len(rows)==96 and
+        len({(r["policy"],tuple(r["command"]),r["seed_index"]) for r in rows})==96 and
+        sum(r["dispatched_controls"] for r in rows)==CONFIRM_CAP and
+        len(list(slot.glob("batch_*_dispatch.json")))==len(list(slot.glob("batch_*_result.json")))==12 and
+        ev.confirmation_comparison(rows)==result["confirmation"],"CONFIRM_FINAL_REPLAY")
+
+
+def worker(slot, token, *, diagnostic=False, confirmation=False):
     global NATIVE_AUTHORIZED
     assert_host()
-    abi.require(slot == (DIAG_SLOT if diagnostic else SLOT) and slot.resolve() == slot, "WORKER_SLOT")
+    abi.require(not (diagnostic and confirmation),"RUNTIME_MODE")
+    abi.require(slot == (CONFIRM_SLOT if confirmation else DIAG_SLOT if diagnostic else SLOT) and slot.resolve() == slot, "WORKER_SLOT")
     claim = json.loads((slot/"claim.json").read_bytes())
     raw = (slot/"plan.json").read_bytes()
     plan = json.loads(raw)
@@ -564,10 +699,14 @@ def worker(slot, token, *, diagnostic=False):
                 claim["plan_sha256"] == terrain.sha(raw) and
                 plan["host_plan_sha256"] == HOST_SHA and plan["runtime_authorized"] is True and
                 terrain.sha((slot/"host_plan.json").read_bytes()) == HOST_SHA and
-                plan["source"] == (diag_source if diagnostic else source_native)(plan["source"]["head"]), "WORKER_CLAIM")
+                plan["source"] == (confirm_source if confirmation else diag_source if diagnostic else source_native)(plan["source"]["head"]), "WORKER_CLAIM")
     if diagnostic:
         abi.require(all(plan[k] == v for k,v in diag_contract().items()) and
                     retained_lm1() == plan["retained_lm1"], "DIAG_WORKER_CONTRACT")
+    if confirmation:
+        abi.require(all(plan[k]==v for k,v in confirm_contract().items()) and
+            retained_lm1()==plan["retained_lm1"] and retained_diag()==plan["retained_diag"],
+            "CONFIRM_WORKER_CONTRACT")
     env, boot = bootstrap_host(plan)
     abi.require(boot == plan["native_bootstrap"] and
                 all(os.environ.get(k) == env[k] for k in ("PYTHONPATH", "JAX_PLATFORMS",
@@ -610,13 +749,13 @@ def worker(slot, token, *, diagnostic=False):
     def emit(name, data):
         terrain.record(slot/(name+".json"), data)
         print("LM1_STAGE="+name, flush=True)
-    if diagnostic:
+    if diagnostic or confirmation:
         def emit_trace(name, arrays):
             import io
             buf = io.BytesIO()
             np.savez_compressed(buf, **arrays)
             return terrain.write(slot/(name+".npz"), buf.getvalue())
-        result = evaluation.evaluate_diag(api, plan, ROOT, emit=emit, emit_trace=emit_trace)
+        result = (evaluation.evaluate_confirm if confirmation else evaluation.evaluate_diag)(api, plan, ROOT, emit=emit, emit_trace=emit_trace)
     else:
         result = evaluation.evaluate_held(api, plan, ROOT, emit=emit)
     emit("evaluation", result)
@@ -624,11 +763,12 @@ def worker(slot, token, *, diagnostic=False):
          status=result["status"], optimizer_updates=0, training_transitions=0))
 
 
-def supervise(host_path, expected_head, *, diagnostic=False):
+def supervise(host_path, expected_head, *, diagnostic=False, confirmation=False):
     assert_host()
-    slot = DIAG_SLOT if diagnostic else SLOT
+    abi.require(not (diagnostic and confirmation),"RUNTIME_MODE")
+    slot = CONFIRM_SLOT if confirmation else DIAG_SLOT if diagnostic else SLOT
     horizon = DIAG_HORIZON if diagnostic else HORIZON
-    plan, oldraw, env = (diagnostic_plan if diagnostic else native_plan)(host_path, expected_head)
+    plan, oldraw, env = (confirmation_plan if confirmation else diagnostic_plan if diagnostic else native_plan)(host_path, expected_head)
     abi.require(terrain.STORAGE.resolve() == terrain.STORAGE and terrain.STORAGE.is_dir() and
                 shutil.disk_usage(terrain.STORAGE).free >= FREE_RESERVE, "DISK_RESERVE")
     abi.require(not slot.exists() and not slot.is_symlink(), "SLOT_CONSUMED")
@@ -666,7 +806,7 @@ def supervise(host_path, expected_head, *, diagnostic=False):
         with (slot/"worker.log").open("xb") as log, (slot/"gpu.jsonl").open("xb") as gpu_log:
             resources(gpu_log)
             process = subprocess.Popen([sys.executable, "-B", "-m", "research.loco_manipulation.runtime",
-                ("--diag-worker" if diagnostic else "--worker"), str(slot), "--token", token], cwd=ROOT, env=env, stdout=log,
+                ("--confirm-worker" if confirmation else "--diag-worker" if diagnostic else "--worker"), str(slot), "--token", token], cwd=ROOT, env=env, stdout=log,
                 stderr=subprocess.STDOUT, start_new_session=True)
             while process.poll() is None:
                 resources(gpu_log)
@@ -676,7 +816,12 @@ def supervise(host_path, expected_head, *, diagnostic=False):
         abi.require(rc == 0 and (slot/"worker_complete.json").is_file(), "WORKER_FAILED")
         complete = json.loads((slot/"worker_complete.json").read_bytes())
         result = json.loads((slot/"evaluation.json").read_bytes())
-        if diagnostic:
+        if confirmation:
+            abi.require(complete["evaluation"]==terrain.receipt(slot/"evaluation.json") and
+                complete["status"]=="COMPLETE_CONFIRMATION" and
+                complete["optimizer_updates"]==complete["training_transitions"]==0,"CONFIRM_FINAL_RECEIPT")
+            validate_confirm_completion(slot,result)
+        elif diagnostic:
             abi.require(complete["evaluation"] == terrain.receipt(slot/"evaluation.json") and
                         complete["status"] == "COMPLETE_DIAGNOSTIC" and
                         complete["optimizer_updates"] == complete["training_transitions"] == 0,
@@ -705,7 +850,7 @@ def supervise(host_path, expected_head, *, diagnostic=False):
             rc = process.poll()
     signal.signal(signal.SIGTERM, previous_term)
     dispatches = len(list(slot.glob("batch_*_dispatch.json")))
-    terminal = dict(status=("COMPLETE_DIAGNOSTIC" if diagnostic else "COMPLETE_EVALUATION") if error is None else "STOP_TECHNICAL",
+    terminal = dict(status=("COMPLETE_CONFIRMATION" if confirmation else "COMPLETE_DIAGNOSTIC" if diagnostic else "COMPLETE_EVALUATION") if error is None else "STOP_TECHNICAL",
         error=error, worker_rc=rc, peak_sampled_gpu_mib=peak, elapsed_seconds=time.monotonic()-t,
         charged_controls=dispatches*REPEATS*horizon, dispatched_batches=dispatches,
         completed_batches=len(list(slot.glob("batch_*_result.json"))),
@@ -724,6 +869,8 @@ def main(argv=None):
     group.add_argument("--plan", action="store_true")
     group.add_argument("--run-native", action="store_true")
     group.add_argument("--run-diag", action="store_true")
+    group.add_argument("--run-confirm", action="store_true")
+    group.add_argument("--confirm-worker", type=Path, help=argparse.SUPPRESS)
     group.add_argument("--diag-worker", type=Path, help=argparse.SUPPRESS)
     group.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--host-plan", type=Path)
@@ -734,12 +881,12 @@ def main(argv=None):
     parser.add_argument("--receipt", type=Path, help="optional NEW JSON path, outside source/history")
     args = parser.parse_args(argv)
     assert_host()
-    if args.run_native or args.run_diag:
+    if args.run_native or args.run_diag or args.run_confirm:
         abi.require(args.host_plan is not None and args.expected_head is not None, "NATIVE_ARGS")
-        return supervise(args.host_plan, args.expected_head, diagnostic=args.run_diag)
-    if args.worker or args.diag_worker:
+        return supervise(args.host_plan, args.expected_head, diagnostic=args.run_diag, confirmation=args.run_confirm)
+    if args.worker or args.diag_worker or args.confirm_worker:
         abi.require(args.token is not None, "WORKER_TOKEN")
-        return worker(args.diag_worker or args.worker, args.token, diagnostic=bool(args.diag_worker))
+        return worker(args.confirm_worker or args.diag_worker or args.worker, args.token, diagnostic=bool(args.diag_worker), confirmation=bool(args.confirm_worker))
     if args.contract:
         result = contract()
     else:

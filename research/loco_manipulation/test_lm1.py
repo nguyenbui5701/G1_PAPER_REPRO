@@ -216,6 +216,128 @@ class LM1Host(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"DIAG_BATCH_RECEIPT"):
                 rt.validate_diag_completion(slot,result)
 
+    def test_confirmation_contract_and_order(self):
+        c=rt.confirm_contract()
+        self.assertEqual(c["eval_episodes"],96)
+        self.assertEqual(c["dispatched_controls_cap"],48000)
+        self.assertEqual(c["horizon"],500)
+        self.assertEqual(c["optimizer_updates"],0)
+        self.assertEqual(len({rt.SLOT,rt.DIAG_SLOT,rt.CONFIRM_SLOT}),3)
+        for order in rt.CONFIRM_ORDER:self.assertEqual(set(order),set(rt.CONFIRM_MODES))
+        for mode in rt.CONFIRM_MODES:
+            counts=[sum(order[j]==mode for order in rt.CONFIRM_ORDER) for j in range(3)]
+            self.assertTrue(all(1<=v<=2 for v in counts))
+        with self.assertRaisesRegex(RuntimeError,"NATIVE_HOLD"):
+            ev.evaluate_confirm({}, {}, None)
+
+    def test_confirmation_triplet_inference(self):
+        rows=[]
+        for cmd in rt.COMMANDS:
+            for mode,value in (("A1",1.),("A2",1.03),("B1",1.015)):
+                for i in range(rt.REPEATS):
+                    r=dict(policy=mode,command=list(cmd),seed_index=i,finite=True,invalid=False,
+                        boundary_exact=True,survived=True,active_controls=rt.HORIZON,
+                        attempted_controls=rt.HORIZON,fault_counts={k:0 for k in ev.CONFIRM_FLAGS},
+                        upper_body={})
+                    for k,_ in ev.CONFIRM_METRICS:
+                        if k.startswith("upper_body."):r["upper_body"][k.split(".")[1]]=value
+                        else:r[k]=[value]* (3 if k=="tracking_rmse" else 29 if "force" in k else 2)
+                    rows.append(r)
+        result=ev.confirmation_comparison(rows)
+        self.assertEqual(result["legacy_equivalence"]["A1_A2"]["pass_count"],0)
+        self.assertEqual(result["evidence_gate"],"REPEATABILITY_AWARE_PASS_REVIEW_REQUIRED")
+        self.assertFalse(result["scientific_acceptance"])
+        # Systematic bias over old margin cannot be hidden by baseline scatter.
+        for r in rows:
+            if r["policy"]=="B1":r["tracking_rmse"]=[1.2]*3
+        result=ev.confirmation_comparison(rows)
+        self.assertEqual(result["evidence_gate"],"HOLD_REPEATABILITY_AWARE_EQUIVALENCE")
+        self.assertFalse(result["metrics"]["tracking_rmse"]["signed_pass"])
+        rows[0]["survived"]=False
+        self.assertEqual(ev.confirmation_comparison(rows)["evidence_gate"],"HOLD_INCOMPLETE_HORIZON_OR_TECHNICAL")
+
+    @staticmethod
+    def confirmation_fixture():
+        vectors={k:29 for k in ("requested_targets","actuator_force","joint_applied_force",
+             "joint_directional_utilization","joint_margin","applied_excess","raw_action","effective_action")}
+        vectors.update({k:2 for k in ("torso_gyro_xy","palm_world_speed","palm_torso_speed",
+             "palm_world_angular_speed","palm_torso_angular_speed","world_displacement_delta")})
+        ticks={k:np.zeros((rt.HORIZON,rt.REPEATS)+((vectors[k],) if k in vectors else ()),np.float32)
+            for k in ev.CONFIRM_TRACE_FIELDS}
+        for k in (*ev.CONFIRM_FLAGS,"attempted","valid"):ticks[k]=np.ones((rt.HORIZON,rt.REPEATS),bool)
+        ticks["fault"]=np.zeros((rt.HORIZON,rt.REPEATS),bool)
+        return dict(ticks=ticks,invalid=np.zeros(rt.REPEATS,bool),survived=np.ones(rt.REPEATS,bool))
+
+    def test_confirmation_trace_boundary_and_terminal(self):
+        a=self.confirmation_fixture()
+        a["ticks"]["effective_action"][0,0,0]=-0.
+        rr=ev.confirmation_rows(a,"B1",rt.COMMANDS[0])
+        self.assertFalse(rr[0]["boundary_exact"])
+        self.assertTrue(rr[1]["boundary_exact"])
+        a["ticks"]["effective_action"][0,0,0]=0.
+        a["ticks"]["post_done"][3,0]=1.
+        a["ticks"]["attempted"][4:,0]=a["ticks"]["valid"][4:,0]=False
+        a["survived"][0]=False
+        self.assertEqual(ev.confirmation_rows(a,"A1",rt.COMMANDS[0])[0]["active_controls"],4)
+        a["ticks"]["attempted"][5,0]=True
+        with self.assertRaisesRegex(RuntimeError,"CONFIRM_TRACE_REPLAY"):
+            ev.confirmation_rows(a,"A1",rt.COMMANDS[0])
+
+    def test_confirmation_replay_and_tamper(self):
+        import io
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as temp:
+            slot=Path(temp)
+            rt.terrain.record(slot/"executables.json",dict(same_compiled_object=True,
+                modes=list(rt.CONFIRM_MODES),lowered_sha256="a"*64))
+            rows,resets=[],[]
+            for ci,cmd in enumerate(rt.COMMANDS):
+                shared={k:np.zeros((rt.REPEATS,2),np.float32) for k in ev.RESET_FIELDS}
+                witness=dict(command=list(cmd),digests={k:rt.terrain.sha(v.tobytes()) for k,v in shared.items()})
+                resets.append(witness)
+                for mi,mode in enumerate(rt.CONFIRM_ORDER[ci]):
+                    name="batch_%02d"%(ci*len(rt.CONFIRM_MODES)+mi)
+                    a=self.confirmation_fixture()
+                    rr=ev.confirmation_rows(a,mode,cmd)
+                    buf=io.BytesIO()
+                    np.savez_compressed(buf,**a["ticks"],**shared,lane_invalid=a["invalid"],lane_survived=a["survived"])
+                    rec=rt.terrain.write(slot/(name+"_trace.npz"),buf.getvalue())
+                    rt.terrain.record(slot/(name+"_dispatch.json"),dict(policy=mode,command=list(cmd),
+                        episodes=rt.REPEATS,charged_controls=rt.REPEATS*rt.HORIZON,shared_reset=witness))
+                    rt.terrain.record(slot/(name+"_result.json"),dict(rows=rr,trace=rec,shared_reset_exact=True))
+                    rows.extend(rr)
+            r=dict(status="COMPLETE_CONFIRMATION",typed_restore_verified=True,optimizer_updates=0,
+                training_transitions=0,scientific_acceptance=False,parent_selected=None,
+                full_horizon_equivalence_tested=True,rows=rows,shared_reset_witnesses=resets,
+                confirmation=ev.confirmation_comparison(rows))
+            rt.validate_confirm_completion(slot,r)
+            with (slot/"batch_00_trace.npz").open("ab") as f:f.write(b"x")
+            with self.assertRaisesRegex(RuntimeError,"CONFIRM_BATCH_RECEIPT"):
+                rt.validate_confirm_completion(slot,r)
+
+    def test_confirmation_slot_and_worker(self):
+        from tempfile import TemporaryDirectory
+        import json
+        with TemporaryDirectory() as temp:
+            root=Path(temp); old=root/"old"; diag=root/"diag"; new=root/"confirm"
+            old.mkdir();diag.mkdir()
+            (old/"terminal.json").write_text("old");(diag/"terminal.json").write_text("diag")
+            with patch.object(rt,"confirmation_plan",return_value=({},b"",{})), \
+                 patch.object(rt.terrain,"STORAGE",root),patch.object(rt,"SLOT",old), \
+                 patch.object(rt,"DIAG_SLOT",diag),patch.object(rt,"CONFIRM_SLOT",new), \
+                 patch.object(rt.shutil,"disk_usage",return_value=type("Disk",(),{"free":rt.FREE_RESERVE})()), \
+                 patch.object(rt,"gpu_sample",return_value=dict(uuid="GPU-fixture",used_mib=2048)), \
+                 patch.object(rt.subprocess,"Popen",side_effect=RuntimeError("MOCK_CONFIRM")) as spawn:
+                with self.assertRaisesRegex(RuntimeError,"MOCK_CONFIRM"):
+                    rt.supervise(None,None,confirmation=True)
+                self.assertIn("--confirm-worker",spawn.call_args.args[0])
+                self.assertEqual(json.loads((new/"terminal.json").read_bytes())["charged_controls"],0)
+                self.assertEqual((old/"terminal.json").read_text(),"old")
+                self.assertEqual((diag/"terminal.json").read_text(),"diag")
+                with self.assertRaisesRegex(RuntimeError,"SLOT_CONSUMED"):
+                    rt.supervise(None,None,confirmation=True)
+                spawn.assert_called_once()
+
     def test_identity_signed_zero(self):
         x = np.linspace(-1, 1, 29, dtype=np.float32)
         x[2] = -0.

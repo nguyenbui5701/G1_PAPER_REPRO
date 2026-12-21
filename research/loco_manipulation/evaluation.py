@@ -63,7 +63,7 @@ def _telemetry(jp, env, inventory, before, after):
 
 
 def scan(jax, jp, env, inference, params, init, inventory, *, zero,
-         horizon=rt.HORIZON, diagnostic=False, dynamic_zero=False, normalize=None):
+         horizon=rt.HORIZON, diagnostic=False, dynamic_zero=False, normalize=None, confirmation=False):
     """Same reset leaves for all modes; active terminal tick included once.
 
     All bounded control dispatches are charged; dead lanes' computational dummy
@@ -127,6 +127,10 @@ def scan(jax, jp, env, inference, params, init, inventory, *, zero,
             for v in witnesses.values():
                 numeric_ok &= jp.all(jp.reshape(jp.isfinite(v), (n,-1)), axis=-1)
             vals.update(witnesses)
+        if confirmation:
+            # Compact confirmation traces retain raw/effective actions for exact CPU replay.
+            vals.update(raw_action=raw,effective_action=action,post_done=next_state.done)
+            numeric_ok &= jp.all(jp.isfinite(raw),axis=-1)
         vals["numeric_ok"] = numeric_ok
         vals["command_ok"] = command_ok
         vals["push_ok"] = push_ok
@@ -495,3 +499,174 @@ def evaluate_diag(api, plan, root, *, emit=None, emit_trace=None):
         shared_reset_witnesses=resets,inventory=inv,typed_restore_verified=True,
         optimizer_updates=0,training_transitions=0,scientific_acceptance=False,parent_selected=None,
         full_horizon_equivalence_tested=False)
+
+
+# LM1 confirmation: unchanged full-horizon metrics, with baseline repeatability.
+RESET_FIELDS=("initial_qpos","initial_qvel","initial_obs","initial_privileged_obs")
+CONFIRM_FLAGS=("numeric_ok","applied_ok","command_ok","push_ok","clock_ok","target_ok")
+CONFIRM_METRICS=(
+    ("tracking_rmse",(.001,.001,.001)),
+    ("palm_world_speed_p95",.002),("palm_torso_speed_p95",.002),
+    ("palm_world_angular_speed_p95",.005),("palm_torso_angular_speed_p95",.005),
+    ("joint_applied_force_abs_p95",.01),("actuator_force_abs_p95",.01),
+    ("upper_body.torso_gyro_xy_rms",.005),
+    ("upper_body.torso_world_accel_z_rms",.01),("upper_body.torso_world_accel_z_p95",.01),
+)
+CONFIRM_TRACE_FIELDS=set(CONFIRM_FLAGS)|{
+    "tracking_x2","tracking_y2","tracking_yaw2","slip","height","ctrl_excess","min_plane_dist",
+    "requested_targets","joint_excess","torso_gyro_xy","torso_world_accel_z","palm_world_speed",
+    "palm_torso_speed","palm_world_angular_speed","palm_torso_angular_speed","actuator_force",
+    "joint_applied_force","joint_directional_utilization","joint_margin","applied_excess",
+    "world_displacement_delta","raw_action","effective_action","post_done","valid","attempted","fault"}
+
+
+def confirmation_rows(out,mode,cmd):
+    t=out["ticks"]
+    abi.require(set(t)==CONFIRM_TRACE_FIELDS and
+        all(v.shape[:2]==(rt.HORIZON,rt.REPEATS) for v in t.values()) and
+        t["raw_action"].shape==t["effective_action"].shape==t["requested_targets"].shape==
+            (rt.HORIZON,rt.REPEATS,29) and
+        t["raw_action"].dtype==t["effective_action"].dtype==np.float32,
+        "CONFIRM_TRACE_SCHEMA")
+    attempted,valid,fault=(t[k] for k in ("attempted","valid","fault"))
+    abi.require(all(t[k].shape==(rt.HORIZON,rt.REPEATS) and t[k].dtype==bool
+        for k in (*CONFIRM_FLAGS,"attempted","valid","fault")) and
+        t["post_done"].shape==attempted.shape,"CONFIRM_TRACE_FLAGS")
+    good=np.logical_and.reduce([t[k] for k in CONFIRM_FLAGS])
+    abi.require(attempted[0].all() and np.array_equal(valid,attempted&good) and
+        np.array_equal(fault,attempted&~good) and
+        np.array_equal(attempted[1:],valid[:-1]&(t["post_done"][:-1]==0)) and
+        np.array_equal(out["invalid"],fault.any(axis=0)) and
+        np.array_equal(out["survived"],valid[-1]&(t["post_done"][-1]==0)&~fault.any(axis=0)),
+        "CONFIRM_TRACE_REPLAY")
+    same=bitwise_ticks(t["raw_action"],t["effective_action"])
+    rr=episode_rows(out,mode,cmd)
+    for i,r in enumerate(rr): r["boundary_exact"]=bool(same[:,i][attempted[:,i]].all())
+    return rr
+
+
+def confirmation_comparison(rows):
+    """Preserve old pair gates; prospective triplet-level equivalence, not promotion.
+
+    For each metric component, scale by max(old absolute epsilon, 1% of the
+    paired baseline mean). Use signed B1-minus-baseline-mean and excess of the
+    mean absolute B1-to-each-A distance over A1-to-A2 distance. Distance is the
+    worst component within a metric group. Resample whole matched triplets
+    within each of four command strata, never controls or individual modes.
+    """
+    by={(r["policy"],tuple(r["command"]),r["seed_index"]):r for r in rows}
+    abi.require(len(rows)==len(by)==96 and set(by)=={
+        (m,c,i) for m in rt.CONFIRM_MODES for c in rt.COMMANDS for i in range(rt.REPEATS)},
+        "CONFIRM_COMPARISON_COVERAGE")
+    old={}
+    for a,b in (("A1","A2"),("A1","B1"),("A2","B1")):
+        r=[dict(x,policy="R38" if x["policy"]==a else "R38_ZERO")
+            for x in rows if x["policy"] in (a,b)]
+        z=zero_comparison(r)
+        old[a+"_"+b]=dict(pass_count=sum(y["equivalent"] for y in z["checks"]),
+            denominator=32,all_equivalent=z["all_predeclared_metrics_equivalent"],checks=z["checks"])
+    survival={m:sum(r["survived"] and r["active_controls"]==rt.HORIZON
+        for r in rows if r["policy"]==m) for m in rt.CONFIRM_MODES}
+    hard=all(r["finite"] and not r["invalid"] and r["boundary_exact"] and
+        r["survived"] and r["active_controls"]==rt.HORIZON and r["attempted_controls"]==rt.HORIZON
+        and not any(r["fault_counts"].values()) for r in rows)
+    result=dict(legacy_equivalence=old,survival=survival,hard_gates_pass=hard,
+        inference=rt.confirm_contract()["inference"],metrics={},
+        evidence_gate="HOLD_INCOMPLETE_HORIZON_OR_TECHNICAL",scientific_acceptance=False)
+    if not hard:return result
+    n=len(rt.COMMANDS)*rt.REPEATS
+    rng=np.random.default_rng(rt.CONFIRM_BOOTSTRAP_SEED)
+    index=(rng.integers(0,rt.REPEATS,(rt.CONFIRM_BOOTSTRAP_SAMPLES,len(rt.COMMANDS),rt.REPEATS))+
+        np.arange(len(rt.COMMANDS))[None,:,None]*rt.REPEATS).reshape(rt.CONFIRM_BOOTSTRAP_SAMPLES,n)
+    def get(r,k):
+        for part in k.split("."):r=r[part]
+        return np.atleast_1d(np.asarray(r,np.float64))
+    for k,eps in CONFIRM_METRICS:
+        a,b,c=(np.stack([get(by[(m,cmd,i)],k) for cmd in rt.COMMANDS for i in range(rt.REPEATS)])
+            for m in rt.CONFIRM_MODES)
+        abi.require(np.isfinite([a,b,c]).all(),"CONFIRM_METRIC_FINITE")
+        center=(a+b)*.5
+        scale=np.maximum(eps,.01*np.abs(center))
+        signed=(c-center)/scale
+        baseline=np.max(np.abs(a-b)/scale,axis=1)
+        adapter=(np.max(np.abs(c-a)/scale,axis=1)+np.max(np.abs(c-b)/scale,axis=1))*.5
+        excess=adapter-baseline
+        lo,hi=np.quantile(signed[index].mean(axis=1),[.05,.95],axis=0)
+        upper=float(np.quantile(excess[index].mean(axis=1),.95))
+        signed_pass=bool(np.all(lo>=-1.) and np.all(hi<=1.))
+        excess_pass=upper<=1.
+        result["metrics"][k]=dict(absolute_epsilon=np.asarray(eps).tolist(),
+            signed_mean_margin_units=signed.mean(axis=0).tolist(),
+            signed_ci90_lower=lo.tolist(),signed_ci90_upper=hi.tolist(),signed_pass=signed_pass,
+            baseline_abs_distance_mean=float(baseline.mean()),
+            adapter_abs_distance_mean=float(adapter.mean()),excess_mean=float(excess.mean()),
+            excess_upper95=upper,excess_pass=excess_pass,
+            by_command=[dict(command=list(cmd),baseline_mean=float(baseline[j*rt.REPEATS:(j+1)*rt.REPEATS].mean()),
+                adapter_mean=float(adapter[j*rt.REPEATS:(j+1)*rt.REPEATS].mean()),
+                excess_mean=float(excess[j*rt.REPEATS:(j+1)*rt.REPEATS].mean())) for j,cmd in enumerate(rt.COMMANDS)])
+    result["evidence_gate"]=("REPEATABILITY_AWARE_PASS_REVIEW_REQUIRED" if
+        all(v["signed_pass"] and v["excess_pass"] for v in result["metrics"].values())
+        else "HOLD_REPEATABILITY_AWARE_EQUIVALENCE")
+    return result
+
+
+def evaluate_confirm(api,plan,root,*,emit=None,emit_trace=None):
+    abi.require(rt.NATIVE_AUTHORIZED and plan.get("runtime_authorized") is True,"NATIVE_HOLD")
+    abi.require(all(plan[k]==v for k,v in rt.confirm_contract().items()) and
+        callable(emit) and callable(emit_trace),"CONFIRM_CONTRACT")
+    from research.active_recovery import terrain_runtime as terrain
+    from m434_manual_command_viewer import patch_obs_and_info,validate_initial_observation
+    api,env,inv=_prepare_eval(api,plan,root,emit)
+    abi.require(terrain.sha(terrain.canonical(inv))==
+        plan["retained_diag"]["receipts"]["compiled_inventory.json"]["sha256"],"CONFIRM_COMPILED_DRIFT")
+    jax,jp=api["jax"],api["jp"]
+    params=api["policies"]["R38"]
+    reset=jax.jit(jax.vmap(env.reset))
+    runner=jax.jit(lambda p,s,z:scan(jax,jp,env,api["inference"],p,s,inv,
+        zero=z,horizon=rt.HORIZON,dynamic_zero=True,confirmation=True))
+    executable=None
+    rows,resets=[],[]
+    for ci,cmd in enumerate(rt.COMMANDS):
+        keys=jax.random.split(jax.random.fold_in(jax.random.PRNGKey(rt.SEED),ci),rt.REPEATS)
+        init=reset(keys)
+        abi.require(np.all(np.asarray(init.info["steps"])==0) and
+            np.all(np.asarray(init.info["truncation"])==0),"RESET_CLOCK")
+        validate_initial_observation(jax.tree_util.tree_map(lambda x:x[0],init),jp)
+        command=jp.asarray(cmd,jp.float32)
+        init=jax.vmap(lambda s:patch_obs_and_info(s,command,jp))(init)
+        abi.check_observation(jax.device_get(init.obs),np.broadcast_to(np.asarray(command),(rt.REPEATS,3)))
+        abi.require(np.all(np.asarray(init.metrics["terrain_valid"])==1) and
+            np.min(np.asarray(init.metrics["terrain_min_plane_dist"]))>=-.08,"LM_RESET")
+        shared={k:np.asarray(v) for k,v in dict(initial_qpos=init.data.qpos,initial_qvel=init.data.qvel,
+            initial_obs=init.obs["state"],initial_privileged_obs=init.obs["privileged_state"]).items()}
+        witness=dict(command=list(cmd),digests={k:terrain.sha(v.tobytes()) for k,v in shared.items()})
+        prior=plan["retained_diag"]["shared_reset_witnesses"][ci]
+        resets.append(dict(**witness,historical_diag_reset_exact=witness==
+            {k:prior[k] for k in ("command","digests")}))
+        if executable is None:
+            lower=runner.lower(params,init,jp.asarray(False))
+            executable=lower.compile()
+            emit("executables",dict(modes=list(rt.CONFIRM_MODES),same_compiled_object=True,
+                lowered_sha256=terrain.sha(lower.as_text().encode()),identity_cond_may_be_elided=True))
+        first=None
+        for mi,mode in enumerate(rt.CONFIRM_ORDER[ci]):
+            name="batch_%02d"%(ci*len(rt.CONFIRM_MODES)+mi)
+            emit(name+"_dispatch",dict(policy=mode,command=list(cmd),episodes=rt.REPEATS,
+                charged_controls=rt.REPEATS*rt.HORIZON,shared_reset=witness))
+            out=jax.device_get(executable(params,init,jp.asarray(mode=="B1")))
+            for k,v in shared.items():abi.exact_array(v,out[k],"CONFIRM_SHARED_"+k)
+            batch=confirmation_rows(out,mode,cmd)
+            receipt=emit_trace(name+"_trace",dict(out["ticks"],**shared,
+                lane_invalid=out["invalid"],lane_survived=out["survived"]))
+            emit(name+"_result",dict(rows=batch,trace=receipt,shared_reset_exact=True))
+            rows.extend(batch)
+            abi.require(all(not r["invalid"] and r["boundary_exact"] for r in batch),"CONFIRM_INVALID_OR_BOUNDARY")
+            f={k:out["ticks"][k][0] for k in ("raw_action","effective_action","requested_targets")}
+            if first is None:first=f
+            else:
+                for k in first:abi.exact_array(first[k],f[k],"CONFIRM_FIRST_ACTION")
+    comparison=confirmation_comparison(rows)
+    return dict(status="COMPLETE_CONFIRMATION",typed_restore_verified=True,inventory=inv,
+        optimizer_updates=0,training_transitions=0,scientific_acceptance=False,parent_selected=None,
+        full_horizon_equivalence_tested=comparison["hard_gates_pass"],rows=rows,shared_reset_witnesses=resets,
+        confirmation=comparison)
