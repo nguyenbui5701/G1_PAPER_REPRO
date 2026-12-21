@@ -5,11 +5,11 @@ set -euo pipefail
 
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
-PHASE=LM2-R1
-RUN_STATE=GO                   # Owner-approved one-use unloaded LM2-R1 diagnostic
-MODULE=research.loco_manipulation.lm2_native
+PHASE=LM2-A-PREFLIGHT
+RUN_STATE=GO                   # Owner-run one-use stochastic preflight only
+MODULE=research.loco_manipulation.lm2_a_preflight
 HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
-SLOT_PREFIX=iarl_lm2-r1_native_once_
+SLOT_PREFIX=iarl_lm2-a_preflight_once_
 RECEIPT_GLOB=iarl_lm2_host_*
 # --- Stable Lab settings ---
 BASE=/home/labrobot/nguyenbui/humanoid
@@ -22,7 +22,7 @@ fail() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|run <approved-full-HEAD>]"
     printf 'Phase: %s  Run state: %s\n' "$PHASE" "$RUN_STATE"
-    printf '%s\n' 'Unloaded diagnostic: 16 episodes / up to 8000 controls, zero SGD; status/bundle are read-only toward the slot.'
+    printf '%s\n' 'Object-free preflight: 8192 x 32 = 262144 controls, zero SGD; PPO HOLD. Status/bundle are read-only toward the slot.'
 }
 
 status() {
@@ -39,9 +39,14 @@ status() {
 bundle() {
     [[ -d "$SLOT" && ! -L "$SLOT" && -f "$SLOT/terminal.json" ]] ||
         fail 'No completed terminal receipt to archive; slot is never reopened.'
-    local archive
+    local archive p
+    local -a outer=()
+    shopt -s nullglob
+    for p in "$STORAGE"/iarl_${PHASE,,}_outer_"${HOST_SHA}"_*.log*; do
+        if [[ -f "$p" && ! -L "$p" ]]; then outer+=("$(basename -- "$p")"); fi
+    done
     archive="$(mktemp "$STORAGE/iarl_${PHASE,,}_native_XXXXXX.tar.gz")"
-    if ! tar -czf "$archive" -C "$STORAGE" "$(basename -- "$SLOT")"; then
+    if ! tar -czf "$archive" -C "$STORAGE" "$(basename -- "$SLOT")" "${outer[@]}"; then
         rm -f -- "$archive"  # only the newly created failed archive
         fail 'Evidence archive failed.'
     fi
@@ -71,18 +76,37 @@ find_receipt() {
 run() {
     [[ "$RUN_STATE" == GO ]] || fail 'Native HOLD.'
     check_head "$@"
-    [[ ! -e "$SLOT" && ! -L "$SLOT" ]] || fail 'LM2-R1 one-use slot consumed.'
+    [[ ! -e "$SLOT" && ! -L "$SLOT" ]] || fail 'LM2-A preflight one-use slot consumed.'
     local receipt
     receipt="$(find_receipt)"
     env -u PYTHONPATH -u PYTHONHOME -u LD_LIBRARY_PATH \
         PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
-        "$PY" -B -m "$MODULE" --run-native --host-plan "$receipt" --expected-head "$1"
+        "$PY" -B -m "$MODULE" --run-preflight --host-plan "$receipt" --expected-head "$1"
+}
+
+# Unique outer capture; no reused/truncated logs. A failed admission may
+# leave a log, but never reopens a claimed simulation slot.
+captured_run() {
+    local outer digest bytes
+    local -a codes
+    outer="$(mktemp "$STORAGE/iarl_${PHASE,,}_outer_${HOST_SHA}_XXXXXX.log")"
+    printf 'LM_OUTER_LOG=%s\n' "$outer"
+    set +e
+    (set -euo pipefail; run "$@") 2>&1 | (ulimit -f 16384; tee -a -- "$outer")
+    codes=("${PIPESTATUS[@]}")
+    set -e
+    digest="$(sha256sum -- "$outer")"
+    bytes="$(wc -c < "$outer")"
+    (set -o noclobber; printf '{"producer_rc":%d,"tee_rc":%d,"bytes":%d,"sha256":"%s"}\n' \
+         "${codes[0]}" "${codes[1]}" "$bytes" "${digest%% *}" > "$outer.receipt.json")
+    printf 'LM_OUTER_RECEIPT=%s\n' "$outer.receipt.json"
+    [[ "${codes[0]}" = 0 && "${codes[1]}" = 0 ]] || fail "Producer or outer capture failed."
 }
 
 case "${1:-status}" in
     status) [[ $# -le 1 ]] || fail 'Unexpected arguments.'; status ;;
     bundle) [[ $# = 1 ]] || fail 'Unexpected arguments.'; bundle ;;
-    run) shift; run "$@" ;;
+    run) shift; captured_run "$@" ;;
     -h|--help|help) usage ;;
     *) usage >&2; exit 2 ;;
 esac

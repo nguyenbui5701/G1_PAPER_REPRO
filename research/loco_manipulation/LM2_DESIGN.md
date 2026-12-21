@@ -508,3 +508,96 @@ raw costs, SO(3)/yaw invariance/torque, terminal/truncation and matched
 schedule/tracking. Roll back with reviewed Git revert on LM branch only.
 No governance rule-version change; no modification of old root marker,
 baseline, legacy sources, evidence slot or other ref.
+
+
+## 2026-12-21 ICT — LM2-A native collector integration; Owner-run preflight only
+
+This entry supersedes the partial-source HOLD for **one** zero-SGD
+preflight only; it does not open PPO training. Exact direct child of
+d687680203fe8c52c7f9c9e81b775d56be0b627d (tree
+3d2edaa9ea2304d496e5b5230cd03d028e2ca82e) on LM branch. The frozen
+numerical contract above is unchanged. SteadyTray Stage 2 motivates
+whole-body warm-start adaptation, not fixed-arm action replacement;
+actual R1 evidence remains 8/8 reference vs 0/8 fixed-arm survival,
+4626 valid out of 8000 charged controls, HOLD_POSE_COMPATIBILITY.
+No R1 retry.
+
+### Implemented
+
+- Private `lm2_a_binding.py`: exact-count projections of the pinned
+  flat original terrain/V1 constructor and joystick. Original robot,
+  29 action/103+216 observations, 0.5 action scale, 2 ms simulation /
+  20 ms control, gains, force bounds, original gait draw and R11/R12
+  chain retained. No virtual physical tray or load, no forced arm
+  actions, no crouch or slope, no coverage/native pushes, no DR. Only
+  the two original raw pose and stand-still costs restricted to first
+  15 leg/waist joints; new additive dt-scaled holder reward evaluates
+  actual wrist transforms and applied joint torque before autoreset.
+  Original reward chain uses extended true-terminal predicate before
+  native reward. Four-command mixed reset uses original nominal RNG
+  stream, separate fold-in 2602112 for 75% pose reset, 25% untouched
+  source reset; command refresh remains original, including one-row
+  observation lag at refresh.
+- Private full-episode autoreset caches initial data, observation,
+  info/carry and metrics, restores complete per-lane episode state at
+  boundary but keeps advanced RNG. Terminal metrics/extras and elapsed
+  clock survive the collector transition and are cleared before the
+  next actual physics step. No extra physics, no reset-as-recovery
+  inference. True terminal has priority over coincident timeout.
+  Deterministic matched qualification is still held.
+- `lm2_a_collector.py`: exact stochastic nested scan extracted from
+  pinned Brax 0.12.1 PPO train.py; original acting/losses pinned.
+  R38 typed actor/critic/normalizer parity, zero-count fresh clipped
+  Adam initialization, no optimizer.update or normalizer update.
+  Generate future PPO source with M470 hooks, same collector and
+  transition validity gate; unconditional RuntimeError at train()
+  entry. No callable training route, no A10/A20 checkpoint created.
+- `lm2_a_preflight.py`: retained R1 receipts (14 pins) and all four
+  trace sets independently replayed; old LM2 and LM1 confirmation,
+  host receipt, regenerated geometry/XML, exact dependencies, typed
+  R38 and compiled original-model inventory checked again on Lab.
+  One GPU/device, one-use slot
+  `/data/nguyenbui/iarl/iarl_lm2-a_preflight_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731`.
+  Production collector shape 8192 x 32, separate seed 2602110,
+  charged 262144 controls before dispatch, 0 SGD / optimizer updates /
+  training transitions. No training checkpoint. Actual finite
+  transition leaves, signed joint/actuator force bounds, command,
+  targets, push/external force, contact integrity, penetration, clock,
+  reset validity, terrain and terminal/truncation/discount masks;
+  retain per-field fault counts, lane-major first faulty [lane,tick],
+  reset/command exposure and physical metric min/mean/max. Independent
+  replay of compact masks and SHA receipts, reward identity gate.
+  COMPLETE_PREFLIGHT is technical only, not scientific acceptance;
+  STOP_TECHNICAL on any fault. Preflight is not a survival/retention
+  experiment. Its 32-control horizon cannot exercise the 1000-control
+  timeout naturally; host synthetic tests exercise true-terminal and
+  timeout boundary. Native boundary evidence requires actual terminal
+  rows; zero true terminals means no live boundary witness.
+- Retain manual GPU scheduling: no busy/process query, strict
+  sampled aggregate VRAM <11673 MiB, 600 s watchdog including compile
+  and dispatch, bounded 64 MiB slot/16 MiB log, disk guards, only
+  own worker group can be stopped, no reopen or retry. Launcher
+  `status`, `run <approved-full-HEAD>`, `bundle` reusable, now logs
+  outer combined stdout/stderr with producer/tee exit status and
+  SHA/bytes receipt outside the one-use slot. Bundle retains evidence
+  plus outer logs; never overwrites existing slot.
+
+### Verification and remaining hold
+
+Local host regression 68/68 PASS (including 10 integration methods,
+8 numerical contract methods, original LM1/LM2 tests, exact actual
+pinned upstream XML/Joystick/Brax sources and actual retained
+LM2/R1 evidence). Shell syntax and source compilation valid. No local
+GPU/native physics compile or dispatch, no new training/qualification
+data. Production-shape GPU memory/time feasibility, actual solver
+validity and device compilation must be measured by Owner preflight.
+The generated HELD PPO source is a structural projection, not a
+qualified continuation training implementation; warm-start wiring,
+training/held-out eval integration and GPU evidence review remain
+required before separate Owner GO. No LM2-B or terrain/crouch/
+hardware/LM3. R38 remains conditional design parent; no parent
+selection or scientific acceptance. On Lab use the existing dedicated
+LM worktree, clean tracked source at exact approved commit, manually
+schedule GPU, run one preflight, return terminal and evidence bundle.
+If consumed/faulted, no retry; review evidence first. Rollback by
+reviewed Git revert on the LM branch only; never delete evidence.
