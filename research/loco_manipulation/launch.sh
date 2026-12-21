@@ -5,12 +5,12 @@ set -euo pipefail
 
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
-PHASE=LM2-HOST
-RUN_STATE=HOLD                 # LM2 source/host only; separate native GO required
-MODULE=research.loco_manipulation.lm2
-HOST_SHA=91dad0f6e52d4f870de2865a67c6b0a586cc0707fcac873bcf35f2baf1803a98
-SLOT_PREFIX=iarl_lm2_native_pending_
-RECEIPT_GLOB=iarl_lm1_host_*
+PHASE=LM2
+RUN_STATE=GO                   # Owner-approved one-use LM2 pilot only
+MODULE=research.loco_manipulation.lm2_native
+HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
+SLOT_PREFIX=iarl_lm2_native_once_
+RECEIPT_GLOB=iarl_lm2_host_*
 # --- Stable Lab settings ---
 BASE=/home/labrobot/nguyenbui/humanoid
 STORAGE=/data/nguyenbui/iarl
@@ -20,9 +20,9 @@ SLOT="$STORAGE/$SLOT_PREFIX$HOST_SHA"
 
 fail() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 usage() {
-    printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|plan <approved-full-HEAD>|run <approved-full-HEAD>]"
+    printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|run <approved-full-HEAD>]"
     printf 'Phase: %s  Run state: %s\n' "$PHASE" "$RUN_STATE"
-    printf '%s\n' 'plan is host-only (no CUDA or SGD). Native run is HOLD; status/bundle are read-only toward the slot.'
+    printf '%s\n' 'Native pilot: up to 25000 controls, zero SGD; status/bundle are read-only toward the slot.'
 }
 
 status() {
@@ -65,25 +65,23 @@ find_receipt() {
         digest="$(sha256sum -- "$p")"
         if [[ "${digest%% *}" = "$HOST_SHA" ]]; then matches+=("$p"); fi
     done
-    [[ ${#matches[@]} = 1 ]] || fail 'Cannot uniquely identify approved LM1 host receipt.'
+    [[ ${#matches[@]} = 1 ]] || fail 'Cannot uniquely identify approved LM2 host receipt.'
     printf '%s\n' "${matches[0]}"
 }
-plan() {
+run() {
+    [[ "$RUN_STATE" == GO ]] || fail 'Native HOLD.'
     check_head "$@"
+    [[ ! -e "$SLOT" && ! -L "$SLOT" ]] || fail 'LM2 one-use slot consumed.'
     local receipt
     receipt="$(find_receipt)"
     env -u PYTHONPATH -u PYTHONHOME -u LD_LIBRARY_PATH \
         PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
-        "$PY" -B -m "$MODULE" --host-plan "$receipt" --expected-head "$1"
-}
-run() {
-    fail 'LM2 native HOLD: source/host only; separate Owner GO and reviewed native integration required.'
+        "$PY" -B -m "$MODULE" --run-native --host-plan "$receipt" --expected-head "$1"
 }
 
 case "${1:-status}" in
     status) [[ $# -le 1 ]] || fail 'Unexpected arguments.'; status ;;
     bundle) [[ $# = 1 ]] || fail 'Unexpected arguments.'; bundle ;;
-    plan) shift; plan "$@" ;;
     run) shift; run "$@" ;;
     -h|--help|help) usage ;;
     *) usage >&2; exit 2 ;;
