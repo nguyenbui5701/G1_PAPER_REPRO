@@ -11386,6 +11386,17 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
             active_raw[actor].update({k:terms[k] for k in
                 b.rt.HUMANUP_M1_HF5_WHOLE_BODY_TERMS+b.rt.HUMANUP_M1_HF5_TRANSFER_TERMS})
         self.assertTrue(b.humanup_m1_hf5_transfer_review(report,active_raw,327.0766,active_reward=True)['ok'])
+        cm=np.full_like(root,.45)
+        coord_raw={actor:dict(z,com_z=cm) for actor in report}
+        cn,ct,_=b.rt.humanup_m1_hf5_support_transfer_reward(
+            np,reward,weighted,root,head,up,z['foot_load'],z['other_load'],
+            f(327.0766),z['joint_reg_scale'],ordinary,protect_bilateral=True,com_z=cm)
+        for actor in coord_raw:
+            coord_raw[actor]['reward']=cn
+            coord_raw[actor].update({k:ct[k] for k in b.rt.HUMANUP_M1_HF5_WHOLE_BODY_TERMS+
+                b.rt.HUMANUP_M1_HF5_TRANSFER_TERMS+b.rt.HUMANUP_M1_HF5_COORD_HEIGHT_TERMS})
+        self.assertTrue(b.humanup_m1_hf5_transfer_review(report,coord_raw,327.0766,
+            active_reward=True,coord_height=True)['ok'])
         active_raw['history']['reward']=new.copy()
         active_raw['history']['reward'][2,1]+=.01
         self.assertFalse(b.humanup_m1_hf5_transfer_review(report,active_raw,327.0766,active_reward=True)['ok'])
@@ -11449,11 +11460,11 @@ class HumanUPM1HF5U176RootCauseTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_ARCHIVE_HASH'):
             b.humanup_m1_hf5_extend_resume_ref(path,'0'*64,*args[2:],allow_u176_frozen=True)
 
-    def test_ppo_hold_before_any_evidence_loading(self):
+    def test_consumed_frozen_check_before_any_evidence_loading(self):
         from unittest.mock import patch
         with patch.object(b,'humanup_m1_ppo_p1_prior',side_effect=AssertionError('unexpected input access')):
-            with self.assertRaisesRegex(RuntimeError,'M1_HF5_U176_PPO_HOLD'):
-                b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U176_SHA,'0'*64],mode='extend-run')
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_U176_DIAGNOSTIC_CONSUMED'):
+                b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U176_SHA,'0'*64],mode='extend-check')
 
     def test_support_hull_degenerate_and_signed(self):
         pts=np.array([[0.,0.],[1.,0.],[1.,1.],[0.,1.]])
@@ -11474,3 +11485,47 @@ class HumanUPM1HF5U176RootCauseTest(unittest.TestCase):
         self.assertIn('([8,15] if uh else [12,15])',src)
         self.assertIn('seed+(1 if uh else 0)',src)
         self.assertIn('n_lanes=2 if hf5_root_cause',src)
+
+    def test_u192_coordinated_height_and_row_guard(self):
+        f=np.float32
+        r=np.array([.25,.25,.25,.728,.25,.25],f)
+        h=np.array([.03,.4,.4,1.3,.4,.4],f)
+        com=np.array([.15,.15,.40,.70,.40,.40],f)
+        up=np.array([-.8,.55,.55,.9,.55,.55],f)
+        ordinary=np.array([1,1,1,1,0,0],bool)
+        src=np.array([0,0,0,0,1,0],bool)
+        gross=np.array([0,0,0,0,0,1],bool)
+        bw=np.full(6,327.0766,f);feet=np.full((6,2),.4,f)*bw[:,None]
+        other=.2*bw
+        w={k:np.zeros(6,f) for k in b.tr.HUMANUP_M1_WEIGHTS}
+        w['base_height_exp']=.1*np.expm1(r);w['head_height_exp']=.1*np.expm1(h)
+        w['stand_on_feet'][:]=.05
+        w['termination'][4]=-10.
+        for v in w.values():v[5]=0.
+        prev,pw=b.rt.humanup_m1_hf5_whole_body_reward(np,sum(w.values()),w,r,h,up,~ordinary)
+        args=(np,prev,pw,r,h,up,feet,other,bw,np.ones(6,f),ordinary)
+        old,old_terms,_=b.rt.humanup_m1_hf5_support_transfer_reward(*args,protect_bilateral=True)
+        new,terms,_=b.rt.humanup_m1_hf5_support_transfer_reward(*args,protect_bilateral=True,com_z=com)
+        k=b.rt.HUMANUP_M1_HF5_COORD_HEIGHT_TERMS[0]
+        self.assertLessEqual(new[0],old[0]+2e-6)
+        self.assertGreater(new[2],new[1])
+        self.assertAlmostEqual(float(terms[k][3]),0.,6)
+        np.testing.assert_array_equal(new[~ordinary],old[~ordinary])
+        np.testing.assert_array_equal(terms[k][~ordinary],0.)
+        np.testing.assert_allclose(new[ordinary],sum(terms.values())[ordinary],atol=2e-6,rtol=0)
+        for name in b.rt.HUMANUP_M1_HF5_TRANSFER_TERMS:
+            np.testing.assert_array_equal(terms[name],old_terms[name])
+        new[5]=-10.
+        kw=dict(substeps=np.array([20,20,20,20,20,10]),tech_b=np.zeros(6,bool),
+            gross_b=gross,phys_b=gross,src_b=src,fatal_b=src|gross,done_b=src|gross,
+            timeout_b=np.zeros(6,bool),ord_b=~gross,emg_b=gross,gross_self_b=np.zeros(6,bool),
+            reward=new,raw_rew_dict={n:np.zeros(6,f) for n in w},wgt_rew_dict=terms,
+            transfer_witness=dict(root_height=r,head=np.stack([r,h],axis=-1),up=up,
+                foot_load=feet,other_load=other,bw=bw,com_z=com),transfer_regularization=np.ones(6,f))
+        ok,_=b.rt.humanup_m1_hf5_row_conservation_check(np,**kw)
+        self.assertTrue(ok.all())
+        kw['wgt_rew_dict']={**terms,k:terms[k].copy()};kw['wgt_rew_dict'][k][1]+=.01
+        kw['reward']=new.copy();kw['reward'][1]+=.01
+        ok,v=b.rt.humanup_m1_hf5_row_conservation_check(np,**kw)
+        self.assertFalse(ok[1]);self.assertTrue(v['reward_value_conservation_bad'][1])
+        self.assertEqual(b.humanup_m1_hf5_history_calls(176,192),1)
