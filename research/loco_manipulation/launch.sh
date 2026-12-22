@@ -6,7 +6,7 @@ set -euo pipefail
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
 PHASE=LM2-A-V3-PREFLIGHT
-RUN_STATE=HOLD                 # V3 source only; exact host receipt and separate runtime GO
+RUN_STATE=GO                   # exact owner-reviewed V3 gradient preflight only
 MODULE=research.loco_manipulation.lm2_a_v3
 HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
 SLOT_PREFIX=iarl_lm2-a_v3_preflight_once_
@@ -22,7 +22,7 @@ fail() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|plan <approved-full-HEAD>|run <approved-full-HEAD>]"
     printf 'Phase: %s  Run state: %s\n' "$PHASE" "$RUN_STATE"
-    printf '%s\n' 'V3 preflight: 262144 controls, 1 gradient minibatch, 0 SGD. Host plan only; native and PPO HOLD.'
+    printf '%s\n' 'V3 preflight: 262144 controls, 1 gradient minibatch, 0 SGD. One reviewed native preflight; PPO HOLD.'
 }
 
 status() {

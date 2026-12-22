@@ -19,7 +19,7 @@ from research.active_recovery import terrain_runtime as terrain
 
 class V3Tests(unittest.TestCase):
     def test_held_contract_and_pilot_budget(self):
-        c=v.contract(); p=c["pilot_prospective"]
+        c=v.contract(False); p=c["pilot_prospective"]
         self.assertEqual(c["preflight_controls"],262144)
         self.assertEqual(c["gradient_minibatches"],1)
         self.assertEqual(c["diagnostic_gradient_evaluations"],4)
@@ -36,6 +36,10 @@ class V3Tests(unittest.TestCase):
         self.assertFalse(p["training_authorized"]);self.assertFalse(p["matched_eval_authorized"])
         self.assertEqual(c["reward"],v.a.reward_revision_contract())
         self.assertNotEqual(v.SLOT,old.SLOT)
+        self.assertEqual(terrain.sha(terrain.canonical(c)),v.HELD_CONTRACT_SHA)
+        live=v.contract(True)
+        self.assertEqual(live,dict(c,runtime_authorized=True,native_controls_authorized=262144))
+        self.assertFalse(live["pilot_prospective"]["training_authorized"])
 
     def test_reference_reachability_no_clipping(self):
         base=np.zeros(29,np.float32);target=base.copy()
@@ -93,7 +97,7 @@ class V3Tests(unittest.TestCase):
         with self.assertRaises(RuntimeError):o.next_lr(5e-5,float("nan"))
 
     def test_hold_before_any_native_admission(self):
-        with patch.object(v,"admission") as admit,patch.object(v.rt,"gpu_sample") as gpu,patch.object(v.subprocess,"Popen") as spawn:
+        with patch.object(v,"RUNTIME_GO",False),patch.object(v,"admission") as admit,patch.object(v.rt,"gpu_sample") as gpu,patch.object(v.subprocess,"Popen") as spawn:
             with self.assertRaisesRegex(RuntimeError,"V3_RUNTIME_HOLD"):v.supervise(None,None)
             with self.assertRaisesRegex(RuntimeError,"V3_RUNTIME_HOLD"):v.worker(Path("/tmp"),"no")
             admit.assert_not_called();gpu.assert_not_called();spawn.assert_not_called()
@@ -104,13 +108,55 @@ class V3Tests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"V3_AUTH"):v.supervise(None,None)
             gpu.assert_not_called()
 
+    def test_owner_plan_rejects_tamper_and_never_grants_training(self):
+        target=[-0.6664671897888184,-0.4749926030635834,-0.17716504633426666,-0.5302574038505554,0.06801001727581024,-0.5526828169822693,0.27322134375572205,-0.6664573550224304,0.4749423861503601,0.1771291196346283,-0.5302752256393433,-0.06796132773160934,-0.5526805520057678,-0.2731662094593048]
+        held=dict(source=dict(head=v.HELD_SOURCE,tree=v.HELD_TREE),schema=v.SCHEMA,
+            preflight=v.contract(False),arm_target_action=target,runtime_authorized=False,
+            training_authorized=False,matched_eval_authorized=False,optimizer_updates=0,
+            training_transitions=0,projection={"fixture":"only"})
+        current=dict(head="current",tree="current-tree")
+        with self.assertRaisesRegex(RuntimeError,"V3_HELD_PLAN_SHA"):v.authorize_plan(held,current)
+        with patch.object(v,"HELD_PLAN_SHA",terrain.sha(terrain.canonical(held))):
+            live=v.authorize_plan(held,current)
+            self.assertEqual(live["preflight"],v.contract(True))
+            self.assertFalse(live["training_authorized"])
+            self.assertFalse(live["matched_eval_authorized"])
+            self.assertEqual(live["optimizer_updates"],0)
+            for mutated in (dict(held,arm_target_action=[0.]*14),
+                            dict(held,preflight=v.contract(True)),dict(held,training_authorized=True)):
+                with self.assertRaisesRegex(RuntimeError,"V3_HELD_CONTRACT"):v.authorize_plan(mutated,current)
+            with self.assertRaisesRegex(RuntimeError,"V3_HELD_PLAN_SHA"):
+                v.authorize_plan(dict(held,projection={"tampered":True}),current)
+
+    def test_consumed_slot_not_reopened(self):
+        with TemporaryDirectory() as d:
+            root=Path(d);slot=root/"consumed";slot.mkdir()
+            terminal=slot/"terminal.json";terminal.write_text("original")
+            live=dict(runtime_authorized=True,training_authorized=False,preflight=v.contract(True))
+            with patch.object(v,"SLOT",slot),patch.object(terrain,"STORAGE",root),patch.object(v,"admission",return_value=(live,b"",{},{})),patch.object(v.shutil,"disk_usage",return_value=SimpleNamespace(free=v.rt.FREE_RESERVE)),patch.object(v.rt,"gpu_sample") as gpu,patch.object(v.subprocess,"Popen") as spawn:
+                with self.assertRaisesRegex(RuntimeError,"V3_SLOT_CONSUMED"):v.supervise(None,"valid")
+                gpu.assert_not_called();spawn.assert_not_called()
+                self.assertEqual(terminal.read_text(),"original")
+
+    def test_worker_requires_supervisor_claim(self):
+        with TemporaryDirectory() as d:
+            slot=Path(d)
+            raw=terrain.canonical(dict(training_authorized=False,runtime_authorized=True,preflight=v.contract(True)))
+            (slot/"plan.json").write_bytes(raw)
+            terrain.record(slot/"claim.json",dict(supervisor_pid=-1,token="wrong",plan_sha256=terrain.sha(raw)))
+            with patch.object(v,"SLOT",slot),patch.object(v.rt,"assert_host"),patch.object(v,"admission") as admit,patch.object(v.rt,"gpu_sample") as gpu:
+                with self.assertRaisesRegex(RuntimeError,"V3_CLAIM"):v.worker(slot,"wrong")
+                admit.assert_not_called();gpu.assert_not_called()
+
     def test_source_scope(self):
         h="new-v3-head"
         g={("symbolic-ref","--short","HEAD"):v.rt.BRANCH,("rev-parse","HEAD"):h,
-           ("rev-list","--parents","-n","1","HEAD"):h+" "+v.PARENT,
+           ("rev-list","--parents","-n","1","HEAD"):h+" "+v.HELD_SOURCE,
+           ("rev-parse",v.HELD_SOURCE+"^{tree}"):v.HELD_TREE,
+           ("rev-list","--parents","-n","1",v.HELD_SOURCE):v.HELD_SOURCE+" "+v.PARENT,
            ("rev-parse",v.PARENT+"^{tree}"):v.PARENT_TREE,
            ("status","--porcelain","--untracked-files=no"):"",
-           ("diff","--name-only",v.PARENT,"HEAD"):"\n".join(v.FILES|{"unrelated.py"})}
+           ("diff","--name-only",v.HELD_SOURCE,"HEAD"):"\n".join(v.FILES|{"unrelated.py"})}
         with patch.object(v.rt,"git",side_effect=lambda root,*args:g[args]):
             with self.assertRaisesRegex(RuntimeError,"V3_SCOPE"):v.source_check(h)
         g[("status","--porcelain","--untracked-files=no")]=" M dirty.py"
@@ -231,11 +277,21 @@ class V3Tests(unittest.TestCase):
         retained=old.retained_evaluation(evalslot)
         current=dict(head="new-held",tree="new-tree")
         with patch.object(v,"source_check",return_value=current),patch.object(v,"retained_v2",return_value=(evidence,plan)),patch.object(v.ev,"SLOT",evalslot),patch.object(old,"retained_evaluation",return_value=retained),patch.object(v.ev,"admission_material",return_value=(hist,b"host",{},{})),patch.object(v.train,"retained_r2",return_value=plan["prior_r2"]),patch.object(old,"host_projection",return_value=old_plan["projection"]),patch.object(v,"distribution_pins",return_value={"synthetic":"host pin"}):
-            actual,raw,_,_=v.admission(None,current["head"])
+            held,raw,_,_=v.held_plan(None)
+            self.assertEqual(held["source"],dict(head=v.HELD_SOURCE,tree=v.HELD_TREE))
+            self.assertFalse(held["runtime_authorized"])
+            self.assertEqual(terrain.sha(terrain.canonical(held["arm_target_action"])),v.HELD_TARGET_SHA)
+            with self.assertRaisesRegex(RuntimeError,"V3_HELD_PLAN_SHA"):
+                v.admission(None,current["head"])
+            digest=terrain.sha(terrain.canonical(held))
+            with patch.object(v,"HELD_PLAN_SHA",digest):
+                actual,raw,_,_=v.admission(None,current["head"])
+            self.assertEqual(actual["approved_host_plan_sha256"],digest)
+            self.assertEqual(actual["approved_host_source"],held["source"])
             self.assertEqual(raw,b"host")
             self.assertEqual(actual["prior_v2"],evidence)
             self.assertEqual(actual["source"],current)
-            self.assertFalse(actual["runtime_authorized"])
+            self.assertTrue(actual["runtime_authorized"])
             self.assertFalse(actual["training_authorized"])
             self.assertEqual(actual["optimizer_updates"],0)
             self.assertEqual(len(actual["arm_target_action"]),14)

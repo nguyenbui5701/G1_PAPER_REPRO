@@ -1,7 +1,7 @@
-"""LM2-A V3 held gradient preflight, no optimizer updates or training.
+"""LM2-A V3 owner-approved one-use gradient preflight, no SGD/training.
 
-One exact native preflight can be authorized only by a later source change
-after the owner receives and approves the Lab host-plan receipt.
+Reconstruct the exact host-plan receipt before any GPU sample or slot claim.
+Do not authorize the prospective training pilot.
 """
 from __future__ import annotations
 
@@ -31,15 +31,22 @@ from . import lm2_a_train as train, lm2_a_v2 as v2, lm2_a_v3_objective as obj
 from research.active_recovery import terrain_runtime as terrain
 
 need=lm2.need
-RUNTIME_GO=False
+RUNTIME_GO=True
 PARENT="1a6d626c603488d8d65a01154ec825b738b48aea"
 PARENT_TREE="73e209df0298351650783263980e6a25b639b50e"
+HELD_SOURCE="1e9dd0a249e9d6c8aec5ebe7be6d0a1ba6ce5f6c"
+HELD_TREE="e79dff2bae65523b74097570c0e4983cf76d3c21"
+HELD_PLAN_SHA="4bf9dfa65ddcbbe5627416bce6ae22bdcceab0f020c4ed47e7b9146b5900c76d"
+HELD_CONTRACT_SHA="352d20fee8fb654815f28ec25ff28dfa23039172626475f472db082a257c0e35"
+HELD_TARGET_SHA="577900d6d2a1a5826e4c8a112c862ca4ea15e6c16f7881a2189ef94556101890"
 SCHEMA="IARL_LM2_A_V3_GRADIENT_PREFLIGHT_ONCE_1"
 SLOT=terrain.STORAGE/("iarl_lm2-a_v3_preflight_once_"+prior.HOST_SHA)
 WATCHDOG=1800
 CAP=ppo.CAP
 FILES={"research/loco_manipulation/"+n for n in
-       ("lm2_a_v3.py","lm2_a_v3_objective.py","test_lm2_a_v3.py","launch.sh","LM2_DESIGN.md")}
+       ("lm2_a_v3.py","test_lm2_a_v3.py","launch.sh","LM2_DESIGN.md")}
+IMMUTABLE=v2.IMMUTABLE|{"research/loco_manipulation/"+n for n in
+                      ("lm2_a_v2.py","lm2_a_v3_objective.py")}
 V2_MANIFEST="98463f2c01fcaff32f5fdd724e34dce6f59d53ef60d8d5ef63e6e0c0d4f5ccab"
 V2_PLAN_SHA="8f8ef537b90cbb74daafa17de195dfbcb61f27f619ff4932ef380d785cdab72d"
 V2_TERMINAL_SHA="4f8c8d778c6128a62fc2191304f8b0fa5683ff5b6f50f71e176492c3e306f895"
@@ -53,11 +60,12 @@ MATERIAL_KEYS=("branch","checkpoints","ctrl_dt","physics_dt","geometry","geometr
                "prior_failed_preflight","prior_lm2","prior_r1","prior_training")
 
 
-def contract():
+def contract(authorized=None):
+    authorized=RUNTIME_GO if authorized is None else authorized
     return dict(schema=SCHEMA,preflight_controls=CAP,gradient_minibatches=1,
                 diagnostic_gradient_evaluations=4,optimizer_updates=0,
-                native_controls_authorized=0,optimizer_updates_authorized=0,
-                runtime_authorized=False,training_authorized=False,matched_eval_authorized=False,
+                native_controls_authorized=CAP if authorized else 0,optimizer_updates_authorized=0,
+                runtime_authorized=authorized,training_authorized=False,matched_eval_authorized=False,
                 training_transitions=0,preflight_seed=obj.SEED,seeded_pose_probability=a.POSE_RESET_PROBABILITY,
                 reset_bank="authentic mixed reset observations only; no state teleport or action overwrite",
                 arm_weight=obj.ARM_WEIGHT,retention_weight=obj.RETENTION_WEIGHT,
@@ -72,17 +80,19 @@ def source_check(head):
     root=rt.ROOT
     need(rt.git(root,"symbolic-ref","--short","HEAD")==rt.BRANCH
          and rt.git(root,"rev-parse","HEAD")==head
-         and rt.git(root,"rev-list","--parents","-n","1","HEAD").split()==[head,PARENT]
+         and rt.git(root,"rev-list","--parents","-n","1","HEAD").split()==[head,HELD_SOURCE]
+         and rt.git(root,"rev-parse",HELD_SOURCE+"^{tree}")==HELD_TREE
+         and rt.git(root,"rev-list","--parents","-n","1",HELD_SOURCE).split()==[HELD_SOURCE,PARENT]
          and rt.git(root,"rev-parse",PARENT+"^{tree}")==PARENT_TREE
          and not rt.git(root,"status","--porcelain","--untracked-files=no"),"V3_SOURCE")
-    changed=set(rt.git(root,"diff","--name-only",PARENT,"HEAD").splitlines())
+    changed=set(rt.git(root,"diff","--name-only",HELD_SOURCE,"HEAD").splitlines())
     need(FILES<=changed<=FILES|lm2.GOVERNANCE,"V3_SCOPE")
-    for k in FILES|v2.IMMUTABLE|{"research/loco_manipulation/lm2_a_v2.py"}:
+    for k in FILES|IMMUTABLE:
         f=root/k
         need(f.is_file() and not f.is_symlink() and abi.blob(f.read_bytes())==
              rt.git(root,"rev-parse","HEAD:"+k),"V3_BLOB_"+k)
         if k not in FILES:
-            need(rt.git(root,"rev-parse","HEAD:"+k)==rt.git(root,"rev-parse",PARENT+":"+k),
+            need(rt.git(root,"rev-parse","HEAD:"+k)==rt.git(root,"rev-parse",HELD_SOURCE+":"+k),
                  "V3_IMMUTABLE_"+k)
     return dict(head=head,tree=rt.git(root,"rev-parse","HEAD^{tree}"))
 
@@ -144,9 +154,8 @@ def distribution_pins(boot,checkpoints):
     return out
 
 
-def admission(host_path,head):
+def held_plan(host_path):
     rt.assert_host()
-    current=source_check(head)
     v2_evidence,old=retained_v2()
     retained=v2.retained_evaluation()
     historical,raw,files,env=ev.admission_material(host_path,v2.EVAL_SOURCE)
@@ -158,8 +167,9 @@ def admission(host_path,head):
     need(geometry["joint_order"]==list(abi.JOINTS),"V3_JOINT_ORDER")
     target=obj.target_action(geometry)
     plan={k:historical[k] for k in MATERIAL_KEYS}
-    plan.update(source=current,schema=SCHEMA,prior_evaluation=retained,prior_r2=old["prior_r2"],
-                prior_v2=v2_evidence,preflight=contract(),arm_target_action=target.tolist(),
+    plan.update(source=dict(head=HELD_SOURCE,tree=HELD_TREE),schema=SCHEMA,
+                prior_evaluation=retained,prior_r2=old["prior_r2"],
+                prior_v2=v2_evidence,preflight=contract(False),arm_target_action=target.tolist(),
                 projection=old["projection"],
                 distribution_sources=distribution_pins(historical["native_bootstrap"],historical["checkpoints"]),
                 runtime_authorized=False,training_authorized=False,matched_eval_authorized=False,
@@ -167,6 +177,30 @@ def admission(host_path,head):
                 parent_selected=None,pushes_disabled=True)
     rt.assert_host()
     return plan,raw,files,env
+
+
+def authorize_plan(held,current):
+    # Retain the exact reviewed *held* source and plan even though the new
+    # source is the one-time authorization commit. No training grant.
+    need(held["source"]==dict(head=HELD_SOURCE,tree=HELD_TREE)
+         and held["schema"]==SCHEMA
+         and terrain.canonical(held["preflight"])==terrain.canonical(contract(False))
+         and terrain.sha(terrain.canonical(held["preflight"]))==HELD_CONTRACT_SHA
+         and terrain.sha(terrain.canonical(held["arm_target_action"]))==HELD_TARGET_SHA
+         and held["runtime_authorized"] is False and held["training_authorized"] is False
+         and held["matched_eval_authorized"] is False
+         and held["optimizer_updates"]==held["training_transitions"]==0,
+         "V3_HELD_CONTRACT")
+    need(terrain.sha(terrain.canonical(held))==HELD_PLAN_SHA,"V3_HELD_PLAN_SHA")
+    return dict(held,source=current,preflight=contract(),runtime_authorized=RUNTIME_GO,
+                approved_host_source=held["source"],approved_host_plan_sha256=HELD_PLAN_SHA)
+
+
+def admission(host_path,head):
+    rt.assert_host()
+    current=source_check(head)
+    held,raw,files,env=held_plan(host_path)
+    return authorize_plan(held,current),raw,files,env
 
 
 def probe_ok(metrics,finite):
@@ -465,7 +499,8 @@ def main(argv=None):
     if args.plan:
         plan,_,_,_=admission(args.host_plan,args.expected_head)
         print(terrain.canonical(dict(status="HOST_V3_PREFLIGHT_PLAN_COMPLETE",source=plan["source"],
-              plan_sha256=terrain.sha(terrain.canonical(plan)),contract=contract(),
+              plan_sha256=terrain.sha(terrain.canonical(plan)),
+              approved_host_plan_sha256=plan["approved_host_plan_sha256"],contract=contract(),
               arm_target_action=plan["arm_target_action"],native_controls=0,optimizer_updates=0)).decode(),end="")
         return
     return supervise(args.host_plan,args.expected_head)
