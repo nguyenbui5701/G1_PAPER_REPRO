@@ -6,7 +6,7 @@ set -euo pipefail
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
 PHASE=LM2-A-V3-PILOT
-RUN_STATE=GO                   # owner conditional GO; verified native preflight
+RUN_STATE=HOLD                 # consumed V3 pilot; new PPO requires separate Owner GO
 MODULE=research.loco_manipulation.lm2_a_v3_pilot
 HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
 SLOT_PREFIX=iarl_lm2-a_v3_pilot_once_
