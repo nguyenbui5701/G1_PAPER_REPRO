@@ -1,4 +1,4 @@
-"""LM2-A reward-only pilot, HELD until a separately reviewed numerical GO.
+"""LM2-A reward-only pilot, one owner-approved run after exact held-plan replay.
 
 Reuse the prior pinned R38/Brax supervisor, worker and optimizer.  This
 separate route owns its own immutable budget, receipts and one-use namespace.
@@ -21,10 +21,13 @@ from . import lm2_a_eval as ev, lm2_a_ppo as ppo, lm2_a_train as train
 from research.active_recovery import terrain_runtime as terrain
 
 need = lm2.need
-RUNTIME_GO = False
+RUNTIME_GO = True
 WORKER_MODULE = "research.loco_manipulation.lm2_a_v2"
 PARENT = "77cf347683e3eb6b81584799724f18f12591d305"
 PARENT_TREE = "17f95057bbc7e73b81d5b0458cfc22fbdf5d7eb1"
+HELD_SOURCE = "4ce10bbc9fe9b8bdde9de2c66c98310c6a04c85c"
+HELD_TREE = "bfa8edf56892d402789d695c5ca00c6d1278490d"
+HELD_PLAN_SHA = "0c418a25a2d1ca4851f81e3031a28b94a6975a0541ac4aa4705d0523162ec5b3"
 SCHEMA = "IARL_LM2_A_REWARD_V2_PILOT_ONCE_1"
 SLOT = terrain.STORAGE / ("iarl_lm2-a_v2_pilot_once_" + prior.HOST_SHA)
 WATCHDOG = 1800
@@ -39,8 +42,10 @@ EVAL_PLAN_SHA = "16afaf3e6972b67710b1cf5ebcb0c51cd3b1953a56d772a5f6df03592979ad9
 EVAL_REPORT_SHA = "ab199078daf8cdfe18082c59383961e6dd2eea64ae2b0f3e24e73a6f83df7cdd"
 EVAL_TERMINAL_SHA = "7d2431daa830f61f9bed68ec857a1cca3df6a6ef983c094bd4972abbee234ca5"
 FILES = {"research/loco_manipulation/"+n for n in
-         ("lm2_a_v2.py","test_lm2_a_v2.py","lm2_a_ppo.py","lm2_a_train.py",
-          "lm2_a_eval.py","launch.sh","LM2_DESIGN.md")}
+         ("lm2_a_v2.py","test_lm2_a_v2.py","launch.sh","LM2_DESIGN.md")}
+IMMUTABLE = {"research/loco_manipulation/"+n for n in
+             ("lm2_a_ppo.py","lm2_a_train.py","lm2_a_eval.py","lm2_a_contract.py",
+              "lm2_a_binding.py","lm2_a_collector.py")}
 
 # Split arrays so each archive fits the existing 16 MiB per-file RLIMIT,
 # even without useful compression.  Raw physical scores + delivered reward
@@ -51,19 +56,26 @@ RAW_KEYS = ("lm2_native_reward","lm2_delta","reward","lm2_position","lm2_orienta
 PART_KEYS = tuple("lm2_v2_reward_"+k for k in a.REWARD_V2_TERM_NAMES)
 
 
-def contract():
+def contract(authorized=None):
+    # The original HELD contract remains reproducible without changing any
+    # numeric coefficient or PPO configuration.
+    authorized=RUNTIME_GO if authorized is None else authorized
     config = dict(a.ppo_kwargs(),num_timesteps=ppo.CAP*4,num_evals=2)
     budget = dict(training_rollouts=4,rollout_controls=ppo.CAP,training_transitions=ppo.CAP*4,
                   optimizer_updates=ATTEMPTS,internal_eval_controls=4000,
-                  total_controls=PHYSICAL,native_controls_authorized=0,optimizer_updates_authorized=0,
+                  total_controls=PHYSICAL,native_controls_authorized=PHYSICAL if authorized else 0,
+                  optimizer_updates_authorized=ATTEMPTS if authorized else 0,
                   checkpoint_transitions=[ppo.CAP*4],checkpoint_optimizer_updates=[ATTEMPTS],
                   checkpoint_normalizer_counts=[a.R38_NORMALIZER_COUNT+ppo.CAP*4],
-                  runtime_authorized=False,training_authorized=False)
-    return dict(schema=SCHEMA,reward=a.reward_revision_contract(),ppo=config,budget=budget,
+                  runtime_authorized=authorized,training_authorized=authorized)
+    reward=dict(a.reward_revision_contract(),runtime_authorized=authorized,training_authorized=authorized,
+                native_controls_authorized=budget["native_controls_authorized"],
+                optimizer_updates_authorized=budget["optimizer_updates_authorized"])
+    return dict(schema=SCHEMA,reward=reward,ppo=config,budget=budget,
                 charged_controls_cap=PHYSICAL,optimizer_attempt_cap=ATTEMPTS,
                 checkpoint_labels=["V2_4"],parent_policy_sha256=a.R38_POLICY_SHA256,
                 train_seed=a.TRAIN_SEED,matched_eval_authorized=False,matched_eval_controls=0,
-                runtime_authorized=False,training_authorized=False,
+                runtime_authorized=authorized,training_authorized=authorized,
                 gpu_scheduling="owner_manual_no_process_probe",watchdog_seconds=WATCHDOG,
                 output_cap=terrain.OUTPUT_CAP,log_cap=rt.LOG_CAP,gpu_cap_mib=rt.GPU_CAP,
                 free_reserve=rt.FREE_RESERVE)
@@ -73,14 +85,18 @@ def source_check(head):
     root=rt.ROOT
     need(rt.git(root,"symbolic-ref","--short","HEAD")==rt.BRANCH
          and rt.git(root,"rev-parse","HEAD")==head
-         and rt.git(root,"rev-list","--parents","-n","1","HEAD").split()==[head,PARENT]
+         and rt.git(root,"rev-list","--parents","-n","1","HEAD").split()==[head,HELD_SOURCE]
+         and rt.git(root,"rev-parse",HELD_SOURCE+"^{tree}")==HELD_TREE
+         and rt.git(root,"rev-list","--parents","-n","1",HELD_SOURCE).split()==[HELD_SOURCE,PARENT]
          and rt.git(root,"rev-parse",PARENT+"^{tree}")==PARENT_TREE
          and not rt.git(root,"status","--porcelain","--untracked-files=no"),"V2_SOURCE")
-    changed=set(rt.git(root,"diff","--name-only",PARENT,"HEAD").splitlines())
+    changed=set(rt.git(root,"diff","--name-only",HELD_SOURCE,"HEAD").splitlines())
     need(FILES<=changed<=FILES|lm2.GOVERNANCE,"V2_SCOPE")
-    # Include immutable reward contract/binding/collector in local byte check.
-    for k in FILES|{"research/loco_manipulation/"+n for n in
-                    ("lm2_a_contract.py","lm2_a_binding.py","lm2_a_collector.py")}:
+    # The owner reviewed these exact reward/PPO/collector/supervisor bytes.
+    for k in FILES|IMMUTABLE:
+        if k in IMMUTABLE:
+            need(rt.git(root,"rev-parse","HEAD:"+k)==
+                 rt.git(root,"rev-parse",HELD_SOURCE+":"+k),"V2_IMMUTABLE_"+k)
         f=root/k
         need(f.is_file() and not f.is_symlink() and abi.blob(f.read_bytes())==
              rt.git(root,"rev-parse","HEAD:"+k),"V2_BLOB_"+k)
@@ -146,13 +162,30 @@ def admission(host_path,head):
                    "lm2_host_path","playground","playground_path","nominal_model",
                    "prior_failed_preflight","prior_lm2","prior_r1","prior_training")
     plan={k:historical[k] for k in material_keys}
-    plan.update(source=current,schema=SCHEMA,prior_evaluation=retained,prior_r2=train.retained_r2(),
-                training=contract(),projection=host_projection(historical["native_bootstrap"]),
+    plan.update(source=dict(head=HELD_SOURCE,tree=HELD_TREE),schema=SCHEMA,
+                prior_evaluation=retained,prior_r2=train.retained_r2(),
+                training=contract(False),projection=host_projection(historical["native_bootstrap"]),
                 runtime_authorized=False,training_authorized=False,matched_eval_authorized=False,
                 optimizer_updates=0,training_transitions=0,scientific_acceptance=False,
                 parent_selected=None,pushes_disabled=True)
     rt.assert_host()
-    return plan,raw,files,env
+    return authorize_plan(plan,current),raw,files,env
+
+
+def authorize_plan(held,current):
+    # Rebuild all historical inputs and the projection on Lab, not just the
+    # user-visible contract. Receipt mismatch blocks before any GPU/claim.
+    need(held["source"]==dict(head=HELD_SOURCE,tree=HELD_TREE)
+         and held["schema"]==SCHEMA
+         and terrain.canonical(held["training"])==terrain.canonical(contract(False))
+         and held["runtime_authorized"] is False and held["training_authorized"] is False
+         and held["matched_eval_authorized"] is False
+         and held["optimizer_updates"]==held["training_transitions"]==0,
+         "V2_HELD_PLAN_CONTRACT")
+    need(terrain.sha(terrain.canonical(held))==HELD_PLAN_SHA,"V2_HELD_PLAN_SHA")
+    return dict(held,source=current,training=contract(),runtime_authorized=RUNTIME_GO,
+                training_authorized=RUNTIME_GO,approved_host_plan_sha256=HELD_PLAN_SHA,
+                approved_host_source=held["source"])
 
 
 def schedule():
@@ -304,7 +337,8 @@ TRAIN_OPTIONS=dict(checkpoint_rollouts=CHECKPOINTS,label_prefix=LABEL_PREFIX,
 
 
 def supervise(host_path,head):
-    # Source preparation only. No path to GPU, claim creation or worker spawn.
+    # Explicit numerical GO; inherited supervisor still requires exact
+    # admission and an unused claim before native execution.
     need(RUNTIME_GO and contract()["runtime_authorized"] and contract()["training_authorized"],"V2_RUNTIME_HOLD")
     return train.supervise(host_path,head,route=sys.modules[__name__])
 
@@ -331,8 +365,9 @@ def main(argv=None):
     if args.plan:
         plan,_,_,_=admission(args.host_plan,args.expected_head)
         print(terrain.canonical(dict(status="HOST_V2_PILOT_PLAN_COMPLETE",source=plan["source"],
-              plan_sha256=terrain.sha(terrain.canonical(plan)),contract=contract(),native_controls=0,
-              optimizer_updates=0)).decode(),end="")
+              plan_sha256=terrain.sha(terrain.canonical(plan)),
+              approved_host_plan_sha256=plan["approved_host_plan_sha256"],
+              contract=contract(),native_controls=0,optimizer_updates=0)).decode(),end="")
         return
     return supervise(args.host_plan,args.expected_head)
 

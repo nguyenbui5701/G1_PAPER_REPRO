@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import numpy as np
@@ -32,7 +33,7 @@ def fixture(n,h):
 
 class RewardV2Pilot(unittest.TestCase):
     def test_exact_budget_and_legacy_schedule(self):
-        c=v.contract();rows=v.schedule()
+        c=v.contract(False);rows=v.schedule()
         self.assertEqual(len(rows),166)
         self.assertEqual(sum(r["physical_controls"] for r in rows),1052576)
         self.assertEqual(sum(r["optimizer_attempts"] for r in rows),160)
@@ -43,12 +44,28 @@ class RewardV2Pilot(unittest.TestCase):
         self.assertEqual(c["budget"]["native_controls_authorized"],0)
         self.assertEqual(c["budget"]["optimizer_updates_authorized"],0)
         self.assertFalse(c["runtime_authorized"]);self.assertFalse(c["matched_eval_authorized"])
+        # Digest independently computed from the exact original HELD source.
+        self.assertEqual(terrain.sha(terrain.canonical(c)),
+                         "94b172b9df9c168608de02b649e4195c7d10c03183ebf152d2d49c317a1e55d8")
+        live=v.contract()
+        self.assertTrue(live["runtime_authorized"])
+        self.assertTrue(live["training_authorized"])
+        self.assertFalse(live["matched_eval_authorized"])
+        for k in ("budget","reward"):
+            self.assertTrue(live[k]["runtime_authorized"])
+            self.assertTrue(live[k]["training_authorized"])
+            self.assertEqual(live[k]["native_controls_authorized"],1052576)
+            self.assertEqual(live[k]["optimizer_updates_authorized"],160)
+            live[k].update(runtime_authorized=False,training_authorized=False,
+                           native_controls_authorized=0,optimizer_updates_authorized=0)
+        live.update(runtime_authorized=False,training_authorized=False)
+        self.assertEqual(terrain.canonical(live),terrain.canonical(c))
         self.assertEqual(len(t.schedule()),823)
         self.assertNotEqual(v.SLOT,t.SLOT)
         self.assertNotEqual(v.SLOT,v.ev.SLOT)
 
     def test_hold_before_any_admission_gpu_or_claim(self):
-        with patch.object(v,"admission") as admit,patch.object(v.rt,"gpu_sample") as gpu,patch.object(t.subprocess,"Popen") as spawn:
+        with patch.object(v,"RUNTIME_GO",False),patch.object(v,"admission") as admit,patch.object(v.rt,"gpu_sample") as gpu,patch.object(t.subprocess,"Popen") as spawn:
             with self.assertRaisesRegex(RuntimeError,"V2_RUNTIME_HOLD"):v.supervise(None,None)
             with self.assertRaisesRegex(RuntimeError,"V2_RUNTIME_HOLD"):v.worker(Path("/tmp"),"no")
             admit.assert_not_called();gpu.assert_not_called();spawn.assert_not_called()
@@ -153,17 +170,73 @@ class RewardV2Pilot(unittest.TestCase):
             with self.assertRaises(RuntimeError):v._read_archive(slot,1,"raw",r,v.RAW_KEYS,(1,1))
 
     def test_source_branch_scope_fail_closed(self):
-        h="new-held-head"
+        h="new-go-head"
         g={("symbolic-ref","--short","HEAD"):v.rt.BRANCH,("rev-parse","HEAD"):h,
-           ("rev-list","--parents","-n","1","HEAD"):h+" "+v.PARENT,
+           ("rev-list","--parents","-n","1","HEAD"):h+" "+v.HELD_SOURCE,
+           ("rev-parse",v.HELD_SOURCE+"^{tree}"):v.HELD_TREE,
+           ("rev-list","--parents","-n","1",v.HELD_SOURCE):v.HELD_SOURCE+" "+v.PARENT,
            ("rev-parse",v.PARENT+"^{tree}"):v.PARENT_TREE,
            ("status","--porcelain","--untracked-files=no"):"",
-           ("diff","--name-only",v.PARENT,"HEAD"):"\n".join(v.FILES|{"unrelated.py"})}
+           ("diff","--name-only",v.HELD_SOURCE,"HEAD"):"\n".join(v.FILES|{"unrelated.py"})}
         with patch.object(v.rt,"git",side_effect=lambda root,*args:g[args]):
             with self.assertRaisesRegex(RuntimeError,"V2_SCOPE"):v.source_check(h)
         g[("status","--porcelain","--untracked-files=no")]=" M dirty.py"
         with patch.object(v.rt,"git",side_effect=lambda root,*args:g[args]):
             with self.assertRaisesRegex(RuntimeError,"V2_SOURCE"):v.source_check(h)
+
+    def test_exact_held_receipt_required_before_gpu_or_slot(self):
+        held=dict(source=dict(head=v.HELD_SOURCE,tree=v.HELD_TREE),schema=v.SCHEMA,
+                  training=v.contract(False),runtime_authorized=False,training_authorized=False,
+                  matched_eval_authorized=False,optimizer_updates=0,training_transitions=0,
+                  projection=dict(collector="synthetic"),scientific_acceptance=False,parent_selected=None)
+        current=dict(head="go",tree="go-tree")
+        # Synthetic receipt is deliberately not the actual approved Lab SHA.
+        self.assertEqual(v.HELD_PLAN_SHA,
+                         "0c418a25a2d1ca4851f81e3031a28b94a6975a0541ac4aa4705d0523162ec5b3")
+        with TemporaryDirectory() as d:
+            slot=Path(d)/"slot"
+            with patch.object(v,"SLOT",slot),patch.object(v,"admission",side_effect=lambda *args:v.authorize_plan(held,current)),patch.object(v.rt,"gpu_sample") as gpu,patch.object(t.subprocess,"Popen") as spawn:
+                with self.assertRaisesRegex(RuntimeError,"V2_HELD_PLAN_SHA"):
+                    v.supervise(None,"go")
+                gpu.assert_not_called();spawn.assert_not_called()
+                self.assertFalse(slot.exists())
+        sha=terrain.sha(terrain.canonical(held))
+        with patch.object(v,"HELD_PLAN_SHA",sha):
+            live=v.authorize_plan(held,current)
+            self.assertEqual(live["approved_host_plan_sha256"],sha)
+            self.assertEqual(live["approved_host_source"],held["source"])
+            self.assertEqual(live["source"],current)
+            self.assertTrue(live["training_authorized"])
+            self.assertFalse(live["matched_eval_authorized"])
+            self.assertFalse(live["scientific_acceptance"])
+            self.assertIsNone(live["parent_selected"])
+            self.assertFalse(held["training_authorized"])
+            self.assertEqual(live["training"],v.contract())
+            with self.assertRaisesRegex(RuntimeError,"V2_HELD_PLAN_SHA"):
+                v.authorize_plan(dict(held,projection=dict(collector="changed")),current)
+            with self.assertRaisesRegex(RuntimeError,"V2_HELD_PLAN_CONTRACT"):
+                v.authorize_plan(dict(held,optimizer_updates=1),current)
+
+    def test_live_route_consumed_slot_is_not_reopened(self):
+        with TemporaryDirectory() as d:
+            root=Path(d);slot=root/"consumed";slot.mkdir()
+            terminal=slot/"terminal.json";terminal.write_text("original")
+            with patch.object(v,"SLOT",slot),patch.object(t.terrain,"STORAGE",root),patch.object(v,"admission",return_value=({},b"",{},{})),patch.object(t.shutil,"disk_usage",return_value=SimpleNamespace(free=t.rt.FREE_RESERVE)),patch.object(v.rt,"gpu_sample") as gpu,patch.object(t.subprocess,"Popen") as spawn:
+                with self.assertRaisesRegex(RuntimeError,"PPO_SLOT_CONSUMED"):
+                    v.supervise(None,"valid")
+                gpu.assert_not_called();spawn.assert_not_called()
+                self.assertEqual(terminal.read_text(),"original")
+
+    def test_live_worker_requires_supervisor_claim(self):
+        with TemporaryDirectory() as d:
+            slot=Path(d)
+            raw=terrain.canonical(dict(training_authorized=True,runtime_authorized=True))
+            (slot/"plan.json").write_bytes(raw)
+            terrain.record(slot/"claim.json",dict(supervisor_pid=-1,token="wrong",plan_sha256=terrain.sha(raw)))
+            with patch.object(v,"SLOT",slot),patch.object(v.rt,"assert_host"),patch.object(v,"admission") as admit,patch.object(v.rt,"gpu_sample") as gpu:
+                with self.assertRaisesRegex(RuntimeError,"PPO_CLAIM"):
+                    v.worker(slot,"wrong")
+                admit.assert_not_called();gpu.assert_not_called()
 
     def test_host_projection_pins_and_digest(self):
         with TemporaryDirectory() as d:
