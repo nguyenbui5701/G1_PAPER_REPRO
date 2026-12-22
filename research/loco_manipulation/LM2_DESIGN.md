@@ -1313,3 +1313,70 @@ acceptance.
 
 ## 2026-12-22 ICT — Owner numerical GO: one LM2-A V2 reward pilot only
 Owner explicitly replied GO after providing HOST_V2_PILOT_PLAN_COMPLETE, native_controls=0, optimizer_updates=0. Exact approved held head 4ce10bbc9fe9b8bdde9de2c66c98310c6a04c85c/tree bfa8edf56892d402789d695c5ca00c6d1278490d, full plan SHA256 0c418a25a2d1ca4851f81e3031a28b94a6975a0541ac4aa4705d0523162ec5b3; contract independently verified byte-identical to HELD source (canonical SHA256 94b172b9df9c168608de02b649e4195c7d10c03183ebf152d2d49c317a1e55d8). Lab must reconstruct the full approved HELD plan from authenticated existing evidence, current exact pinned dependencies and projected Brax source before new live plan, GPU sample, slot claim or worker; full receipt not independently reproduced on this CPU workspace. Require clean direct child of the exact held head/tree and pinned historical parent; only route, launcher, tests and documentation may change; immutable reward/binding/collector/PPO/eval/train bytes checked. Live authorization only for this one V2 pilot, fresh typed R38 parent, 4x8192x32=1048576 training transitions plus 4000 internal stochastic eval controls, total cap 1052576, 160 attempted Adam updates, 166 events, V2_4 sole checkpoint after all 4 rollouts (normalizer count 447741952/Adam160); matched eval 0, no additional runs, no resume/retry/reopen. Exact approved numerical reward and PPO, mechanics/limits/termination/curriculum unchanged; flat, no payload/push/DR/crouch, no LM2-B/LM3/terrain/hardware or automatic scientific acceptance/parent selection. Owner manual GPU scheduling without process/busy probe; retain sampled aggregate device VRAM strictly below 11673 MiB, 1800s watchdog, 512MiB slot/16MiB file-log caps and 2GiB free reserve. One-use iarl_lm2-a_v2_pilot_once_<original LM2 host SHA> namespace; no modifications to any old slot/ref/marker. Owner runs the exact new head via reusable launch.sh (plan non-native; run claims once; status/bundle read only). Review complete or partial ledger, raw reward/penalty audit, bilateral held-pose first-loss/acquisition/streak/cohorts, KL/clip fraction/gradient norms, internal eval and checkpoint counters before any further decision. Internal eval is descriptive, not matched confirmation. CPU tests 113/119 PASS (6 upstream fixture skips), all 15 V2 tests PASS including exact held contract, mocked receipt tamper before GPU, consumed and direct-worker guards, retained actual 94-file prior evaluation and 166-event synthetic replay. No new GPU/native/SGD or verified scientific gain in source turn. No remote push claim (GitHub TLS certificate failure, connector unavailable); verified FF incremental bundle for owner handoff, no TLS bypass/force push.
+
+
+## 2026-12-22 ICT — LM2-A V2 pilot evidence: COMPLETE_TRAINING / HOLD_POSE_LEARNING
+Owner supplied iarl_lm2-a-v2-pilot_native_R2G0cv.tar.gz (78,899,118 B, SHA256 65ea6e1aa17d48928f74ff3ddc7280d8d111dbbc45e0c8ad5d4463e7dece2ecc) and directed further PPO only if satisfactory. Replay exact 370-file slot manifest SHA256 98463f2c01fcaff32f5fdd724e34dce6f59d53ef60d8d5ef63e6e0c0d4f5ccab, source 6dace597a152f7d46c37e62b262c9c8395da88a5/tree a7c58f683f4ea5f15fad9c5fd005ca7a687c85df, live plan 8f8ef537b90cbb74daafa17de195dfbcb61f27f619ff4932ef380d785cdab72d, terminal 4f8c8d778c6128a62fc2191304f8b0fa5683ff5b6f50f71e176492c3e306f895, training 5eb1f898a9ae8426daf97ba64f330b65182412952b391584ac183a7582e88b64. Independently reconstructed exact approved HELD plan from retained live plan (0c418a25a2d1ca4851f81e3031a28b94a6975a0541ac4aa4705d0523162ec5b3) and live authorization bytes; claim/worker/outer receipt/projection/ledger/checkpoint and full review replay verified. 166/166 events, 1048576 training+4000 internal eval controls, 160 verified Adam updates, worker rc=0, 258.199s, 254 GPU samples peak 5016 MiB, 79,684,623 B slot, four overflow-cast warnings with no recorded numeric gate fault. V2_4 normalizer 447741952, policy SHA256 cd4ef3ed76705c8d91fe027497b6763e04f842ae389a3c96ddf9e861394d5ec9, fullstate 0c52733c36d29188b863eb0ae023562addbb42442ddae48bae29c94346b93197; no resume or promotion.
+Scientific HOLD: of 6145 pose-initialized lanes in the first 8192x32 rollout, 6145 pass instantaneous bilateral 5cm/10deg on c1, 210 on c2, zero on c3 onward; no nominal acquisition; 6355/262144 raw c1/c2 gate rows and zero in each subsequent 262144-control rollout (all 786432 later training controls fail). Training true-terminal event counts 2/16/13/12, not unique fallen lanes. Eval0 one nominal/one pose, eval4 two pose, all survive 1000 controls; before/after pose starts both max consecutive hold=1 (20ms), no re-acquisition; final two c2 max errors .053948/.050435m, tilt 11.9218/9.7651deg. Eval means L/R position errors .223233/.241662 -> .221072/.235965m, mean tilt 48.0966/50.3906 -> 46.7914/48.5307deg, descriptive unmatched stochastic evaluation, not matched RMSE/P95 acceptance or locomotion retention evidence. R38 parent immutable; V2_4 unqualified. No further PPO (conditional Owner GO not satisfied), no matched eval, no retry/reopen, no LM2-B/terrain/crouch/payload/hardware/LM3. Launcher HOLD, retain status/bundle for existing slot; no numerical source changes or new runtime authority. Detailed V2 analysis and prospective V3 options in LM2_DESIGN.md.
+
+
+### V2 pilot — reward/optimizer diagnosis and next design (prospective only)
+
+- Across rollout 1/2/3/4, mean native delivered rewards .03109484 /
+  .03403775 / .03501686 / .03508927, V2 deltas .02101463 / .01986397 /
+  .02009687 / .02014082. Initial pose rows inflate rollout 1, so not matched.
+  Last rollout means: position .00439067, orientation .00376217, arm
+  posture .01327764, target-rate -.00060062, velocity -.00066661, torque
+  -.00002243. Positive shaping .02143048, arm posture ~61.96% of that,
+  net delta ~36.47% of total delivered reward. Posture score ~.6639 despite
+  ~22/23cm position error and ~47/48deg tilt: broad mean joint kernel can
+  award partial posture despite the failed Cartesian target. This is an
+  observed objective/behavior mismatch, not causal proof or gradient share.
+  Target-rate + velocity penalties are ~.00126723 per control; normalized
+  torque is only ~.00002243. No evidence justifying raising torque/joint
+  limits or removing penalty indiscriminately. No direct arm force-reserve
+  magnitude or tracking RMSE in V2 raw logs.
+- All 160 preclip grad norms exceed 1.0 (min 2.9984, median 9.2288,
+  max 28.8809); actual optimizer global clip=1.0. Approximate sample KL
+  mean .0216282, median .0174342, max .1256168, 155/160 >.01; per-rollout
+  means .037364/.016581/.017022/.015546; clip fraction mean .270552,
+  max .645905, per-rollout means .372353/.238017/.244534/.227303.
+  The SteadyTray adapter config path tasks/agents/rsl_rl_ppo_cfg.py uses
+  adaptive LR with desired_kl .01, .99 gamma, .01 entropy, 24 steps,
+  5 epochs x4 minibatches and frozen base plus trainable temporal
+  adapters; our whole R38 actor/critic update, fixed 1e-4, 32x8192,
+  5x8 and empirical normalizer inherited. Sample KL is not analytic
+  distribution KL, .01 comparison is descriptive; clipping alone is
+  not evidence of a numerical failure. No per-joint policy gradient,
+  per-group KL or matched R38/V2 deterministic trace in this archive.
+- Source tasks/mdp/rewards.py joint_deviation_exp is exp(-lambda *
+  sum(abs(q-q_default))); tray config uses lambda=.3 weight=.5 and left
+  and right relative orientation rewards .5 each plus physical tray
+  contact/velocity rewards absent in LM2-A. V2 uses mean of two
+  seven-joint exp(-mean((q-q_IK)/.35)^2) scores and broad+precise holder
+  kernel. The exponential form alone is not the key distinction:
+  explicit action-distribution regularization (paper Appendix E,
+  Stage 1) and adapter-based frozen locomotion backbone are missing
+  in our whole-body reward-only design. IK start state does not
+  change learned policy targets; historical R1 hard arm override
+  0/8 survival rules out blindly forcing the same targets.
+- Next proposal for explicit Owner review: CPU source audit and unit
+  tests of post-squash arm policy mean regression toward reachable
+  a_IK=(q_IK-q_default)/.5 on legitimate pose-seeded states, and
+  lower+waist mean/distribution retention to frozen R38 on identical
+  observations; no actual action overwrite. Tune side-specific
+  dense posture/Cartesian reward so one joint/hand error cannot be
+  concealed by averaging; audit per-side position/rotation,
+  target vs actual IK, actuator reserve, independent lower/arm
+  objective gradient norms and KL. Curriculum on reset/command
+  exposure must preserve true episodic semantics and exclude start
+  pose success from learned acquisition. Candidate bounded V3 pilot
+  from R38, no V2 resume: consider fixed 3e-5 to 5e-5 initial LR and
+  predeclared adaptive/KL control after verifying Brax analogue,
+  fewer PPO passes if needed, preserve grad limit and mechanics.
+  Exact coefficients, schedule, budget, retention gate and separate
+  held admission require review; no SGD authorized. Need nontrivial
+  consecutive bilateral hold beyond seed and eventual acquisition,
+  plus matched survival/tracking gate unchanged before scaling.
+  No arbitrary threshold relaxation, no unrestricted increases to
+  reward/PPO budget, no extra stage on roadmap at this point.

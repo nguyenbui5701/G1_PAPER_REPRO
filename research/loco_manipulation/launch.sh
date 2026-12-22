@@ -6,7 +6,7 @@ set -euo pipefail
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
 PHASE=LM2-A-V2-PILOT
-RUN_STATE=GO                   # Owner GO: exact V2 held receipt, one-use pilot only
+RUN_STATE=HOLD                 # V2 completed; scientific hold, no further training
 MODULE=research.loco_manipulation.lm2_a_v2
 HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
 SLOT_PREFIX=iarl_lm2-a_v2_pilot_once_
@@ -22,7 +22,7 @@ fail() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|plan <approved-full-HEAD>|run <approved-full-HEAD>]"
     printf 'Phase: %s  Run state: %s\n' "$PHASE" "$RUN_STATE"
-    printf '%s\n' 'V2 pilot: 1048576 train + 4000 internal eval controls, 160 optimizer attempts. Plan is host-only; one owner-scheduled run authorized after exact held receipt replay.'
+    printf '%s\n' 'V2 pilot: 1048576 train + 4000 internal eval controls, 160 optimizer attempts. Completed V2 pilot; scientific HOLD. Status/bundle only for retained evidence.'
 }
 
 status() {
