@@ -11431,3 +11431,46 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
                 b.humanup_m1_hf5_extend_resume_ref(*args,allow_u160_frozen=True)
 
 if __name__=='__main__':unittest.main()
+
+class HumanUPM1HF5U176RootCauseTest(unittest.TestCase):
+    def test_exact_archive_frozen_only(self):
+        path=os.environ.get('IARL_HUMANUP_M1_HF5_U176_ARCHIVE','')
+        if not path or not Path(path).is_file():self.skipTest('Exact U176 full archive unavailable')
+        args=(path,b.HUMANUP_M1_HF5_U176_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        ev,lrn,col,hist=b.humanup_m1_hf5_extend_resume_ref(*args,load_arrays=True,allow_u176_frozen=True)
+        self.assertTrue(ev['reviewed_u176_frozen'])
+        self.assertEqual((len(lrn),len(col)),(104,79))
+        self.assertEqual(ev['state']['committed_ppo_rows'],46137344)
+        self.assertEqual(ev['state']['control_counter'],5632)
+        self.assertEqual(ev['param_sha256'],b.HUMANUP_M1_HF5_U176_PARAM)
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_U176_FROZEN_ONLY'):
+            b.humanup_m1_hf5_extend_resume_ref(*args)
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_ARCHIVE_HASH'):
+            b.humanup_m1_hf5_extend_resume_ref(path,'0'*64,*args[2:],allow_u176_frozen=True)
+
+    def test_ppo_hold_before_any_evidence_loading(self):
+        from unittest.mock import patch
+        with patch.object(b,'humanup_m1_ppo_p1_prior',side_effect=AssertionError('unexpected input access')):
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_U176_PPO_HOLD'):
+                b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U176_SHA,'0'*64],mode='extend-run')
+
+    def test_support_hull_degenerate_and_signed(self):
+        pts=np.array([[0.,0.],[1.,0.],[1.,1.],[0.,1.]])
+        r=b.humanup_m1_u176_support_geometry(pts,np.ones(4),[.5,.5])
+        self.assertTrue(r['hull_valid']);self.assertAlmostEqual(r['margin_m'],.5)
+        self.assertEqual(r['cop_xy_m'],[.5,.5])
+        r=b.humanup_m1_u176_support_geometry(pts,np.ones(4),[2.,2.])
+        self.assertAlmostEqual(r['margin_m'],-np.sqrt(2.))
+        r=b.humanup_m1_u176_support_geometry(pts[:2],np.ones(2),[.5,.2])
+        self.assertFalse(r['hull_valid']);self.assertIsNone(r['margin_m'])
+        self.assertIsNotNone(r['cop_xy_m'])
+
+    def test_rng_layout_source_contract(self):
+        # Static check only; exact JAX/shape parity on Lab must be reviewed.
+        import inspect
+        src=inspect.getsource(b.rt.humanup_m1_evaluate_policy)
+        self.assertIn('jax.random.normal(sk,(full_n_lanes,s_mean.shape[-1]),dtype=jp.float32)[lane_ids]',src)
+        self.assertIn('([8,15] if uh else [12,15])',src)
+        self.assertIn('seed+(1 if uh else 0)',src)
+        self.assertIn('n_lanes=2 if hf5_root_cause',src)

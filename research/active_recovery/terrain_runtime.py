@@ -5193,7 +5193,7 @@ def humanup_m1_hf5_support_transfer_reward(xp,total,weighted,root_z,head_z,up,
         transfer_score=xp.where(ordinary,support_score,c(0.)))
 
 
-def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,hf5_joint_continuation=False,hf5_low_head_penalty=False,hf5_whole_body_reward=False,hf5_support_transfer=False):
+def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,hf5_joint_continuation=False,hf5_low_head_penalty=False,hf5_whole_body_reward=False,hf5_support_transfer=False,hf5_root_cause=False):
     """MJX-native 23 motor, 50Hz task. No hidden pushes, reset or reference.
     Caller wraps with the pinned EpisodeWrapper(VmapWrapper) at 500 controls.
     State is a Playground State; finished lanes are not re-integrated.
@@ -5224,6 +5224,8 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
     """
     from mujoco_playground._src import mjx_env
     from ml_collections import config_dict
+    need(not hf5_root_cause or (diagnostic and hf5_support_transfer and hf5_self_shadow_only),
+         'M1_U176_DIAGNOSTIC_SCOPE')
     clock=receipt['physics_clock']
     sim_dt_f=float(clock['sim_dt']);decim_i=int(clock['decimation']);ctrl_dt_f=float(clock['control_dt'])
     clock_default=(model.opt.timestep==sim_dt_f==tr.HUMANUP_M1_PHYSICS_DT and
@@ -5872,6 +5874,35 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
         # pre_step_applied_tau records the pre-integration PD torque applied into mjx.step.
         c=d.contact
         mw=measure(d)
+        if hf5_root_cause:
+            # Compact full-substep telemetry. Keep all floor contacts up to an explicit
+            # fail-closed cap (15 capsule-floor pairs, up to 2 points per capsule).
+            geom=jp.asarray(c.geom)
+            z=contact_decode(jp,d.efc_force,geom,jp.asarray(c.dim),jp.asarray(c.efc_address),
+                c.dist,c.includemargin,c.frame.reshape(-1,3,3),c.friction,geom_bodies,model.nbody)
+            floor_mask=jp.any(geom==floor,axis=1)&jp.all(geom>=0,axis=1)
+            idx=jp.nonzero(floor_mask,size=32,fill_value=-1)[0]
+            take=jp.maximum(idx,0)
+            mask=idx>=0
+            force_sign=jp.where(geom[:,0]==floor,1.,-1.)
+            world_force=z['contact_world']*force_sign[:,None]
+            other_geom=jp.where(geom[:,0]==floor,geom[:,1],geom[:,0])
+            mass=jp.asarray(model.body_mass,jp.float32)
+            lin=d.cvel[:,3:]+jp.cross(d.cvel[:,:3],d.xipos-d.subtree_com[root_ids])
+            com_velocity=jp.sum(mass[:,None]*lin,axis=0)/jp.sum(mass)
+            return dict(valid_step=valid,physical_stop=bad,time=d.time,qpos=d.qpos,qvel=d.qvel,
+                pre_step_applied_tau=(d.ctrl if pre_tau is None else pre_tau),
+                predicted_unclipped_tau=predicted,qfrc_actuator=d.qfrc_actuator,
+                qfrc_constraint=d.qfrc_constraint,qfrc_bias=d.qfrc_bias,qfrc_passive=d.qfrc_passive,
+                robot_com=d.subtree_com[root_ids[pelvis]],com_velocity=com_velocity,
+                contact_present=mask,contact_valid=mask&z['valid'][take],
+                contact_unknown=mask&z['unknown_active'][take],
+                contact_other_geom=jp.where(mask,other_geom[take],-1),
+                contact_pos=jp.where(mask[:,None],c.pos[take],0.),
+                contact_world_force=jp.where(mask[:,None],world_force[take],0.),
+                contact_normal=jp.where(mask,z['normal'][take],0.),
+                contact_overflow=jp.sum(floor_mask.astype(jp.int32))>32,
+                jlim_gen_force_23=mw['jlim_gen_force_23'],tech_bits=mw['tech_bits'])
         if stage1_hf_map:
             has_efc=hasattr(d,'efc_J') and hasattr(d,'efc_aref') and hasattr(d,'efc_type')
             efc_jqacc=(d.efc_J@d.qacc) if has_efc else jp.zeros_like(d.efc_force)
@@ -7794,7 +7825,7 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
         fallen_std_scale=None,standing_std_scale=None,p3_arm=None,limits=None,prior_head=None,
         capture_traces=False,direct_gaussian=False,stage1_hf5=False,hf5_self_shadow_only=False,
         known_pairs=None,expected_ms_im=0.001,cone=0,geom_names=None,allow_prior_floor_engineering=True,
-        hf5_joint_continuation=False,hf5_transfer_probe=False):
+        hf5_joint_continuation=False,hf5_transfer_probe=False,hf5_root_cause=False):
     """Independent post-pilot evaluation: deterministic mean + stochastic K=16 on both
     fallen and standing resets, for BOTH privileged and history actors.
     Zero optimizer, zero hold-action, zero reset assistance, no AutoReset.
@@ -7826,17 +7857,21 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
         lo_b,hi_b,lo_in,hi_in,_=humanup_m1_p3_bounds(jp,limits)
     else:
         lo_b=hi_b=lo_in=hi_in=None
-    n_lanes=2*(1+num_stochastic)
+    full_n_lanes=2*(1+num_stochastic)
+    if hf5_root_cause and not (full_n_lanes==34 and horizon==500 and seed==2602022
+                              and hf5_transfer_probe and hf5_joint_continuation and direct_gaussian):
+        raise ValueError('M1_U176_EVAL_LAYOUT')
+    n_lanes=2 if hf5_root_cause else full_n_lanes
     # Lane layout: [0]: fallen det, [1..K]: fallen stoch, [K+1]: stand det, [K+2..2K+1]: stand stoch
-    is_stand=jp.arange(n_lanes)>=1+num_stochastic
-    is_det=(jp.arange(n_lanes)==0)|(jp.arange(n_lanes)==1+num_stochastic)
-    def build_init():
+    def build_init(is_stand):
         return jax.tree_util.tree_map(
             lambda f,s:jp.where(is_stand.reshape((n_lanes,)+(1,)*f.ndim),
                 jp.broadcast_to(s[None],(n_lanes,)+s.shape),
                 jp.broadcast_to(f[None],(n_lanes,)+f.shape)),fallen_tpl,standing_tpl)
-    def run_actor(use_history,key):
-        init_s=build_init()
+    def run_actor(use_history,key,lane_ids):
+        is_stand=lane_ids>=1+num_stochastic
+        is_det=(lane_ids==0)|(lane_ids==1+num_stochastic)
+        init_s=build_init(is_stand)
         step_indices=jp.arange(1,horizon+1,dtype=jp.int32)
         has_prov=bool(hf5_self_shadow_only and 'm1_prov_slots' in init_s.info)
         if has_prov:
@@ -7862,11 +7897,12 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
             if prior_head is not None:
                 s_mean,old_out,_,_,_=humanup_m1_rma_apply_prior(jax,jp,params,obs_n,use_history,prior_head)
             else:
-                s_mean,_,_,_=humanup_m1_rma_apply_flag(jax,jp,params,obs_n,use_history)
+                s_mean,critic_value,_,_=humanup_m1_rma_apply_flag(jax,jp,params,obs_n,use_history)
                 old_out=None
             k,sk=jax.random.split(k)
             eps=jp.where(is_det[:,None],jp.asarray(0.,jp.float32),
-                         jax.random.normal(sk,s_mean.shape,dtype=jp.float32))
+                         jax.random.normal(sk,(full_n_lanes,s_mean.shape[-1]),dtype=jp.float32)[lane_ids]
+                         if hf5_root_cause else jax.random.normal(sk,s_mean.shape,dtype=jp.float32))
             if direct_gaussian:
                 std=jp.broadcast_to(params['std'],s_mean.shape)
                 z_sample=s_mean+std*eps
@@ -8033,6 +8069,10 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
                     executed_target=ns.info.get('m1_target',jp.zeros((n_lanes,23),jp.float32)),
                     torque=ns.info.get('m1_last_torque',jp.zeros((n_lanes,23),jp.float32)),
                     foot_load=w['foot_load'],other_load=w['other_load'])
+            if hf5_root_cause:
+                out.update(pre_qpos=s.data.qpos,pre_qvel=s.data.qvel,pre_time=s.data.time,
+                    policy_mean=s_mean,policy_eps=eps,critic_value=critic_value,
+                    **{'substep_'+name:value for name,value in ns.info['m1_diagnostic'].items()})
             if has_prov and 'm1_prov_slots' in ns.info:
                 _ps_e=ns.info['m1_prov_slots']
                 _act_e=(~was_done)
@@ -8060,7 +8100,7 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
                     _pb_e['valid']=_pute(_pb_e['valid'],jp.asarray(True))
                     _pb_e['global_ctrl']=_pute(_pb_e['global_ctrl'],(step_idx-1).astype(jp.int32))
                     _pb_e['local_ctrl']=_pute(_pb_e['local_ctrl'],(step_idx-1).astype(jp.int32))
-                    _pb_e['lane_id']=_pute(_pb_e['lane_id'],_li)
+                    _pb_e['lane_id']=_pute(_pb_e['lane_id'],lane_ids[_li])
                     _pb_e['m1_index']=_pute(_pb_e['m1_index'],_pre_idx_e[_li])
                     for _kp_i in ('substep','c_idx','cat','geom0','geom1','efc_addr','efc_dim','row_idx','row_type'):
                         _pb_e[_kp_i]=_pute(_pb_e[_kp_i],_ps_e[_kp_i][_li,_si].astype(jp.int32))
@@ -8090,10 +8130,43 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
         return cur
     results={};raw_traces={}
     for name,uh in (('privileged',False),('history',True)):
-        tr_raw,prov_raw=run_jit(jp.asarray(uh),jax.random.PRNGKey(seed+(1 if uh else 0)))
+        lane_ids=([8,15] if uh else [12,15]) if hf5_root_cause else list(range(n_lanes))
+        tr_raw,prov_raw=run_jit(jp.asarray(uh),jax.random.PRNGKey(seed+(1 if uh else 0)),jp.asarray(lane_ids,jp.int32))
         tr_d=jax.tree_util.tree_map(np.asarray,tr_raw)
         prov_d=(jax.tree_util.tree_map(np.asarray,prov_raw) if isinstance(prov_raw,dict) else None)
         if capture_traces:raw_traces[name]=tr_d
+        if hf5_root_cause:
+            eval_reval=humanup_m1_hf5_revalidate_provisional_ledger(
+                prov_d,known_pairs=known_pairs,expected_ms_im=expected_ms_im,cone=cone,
+                allow_prior_floor_engineering=allow_prior_floor_engineering,geom_names=geom_names)
+            episodes=[]
+            for j,lane in enumerate(lane_ids):
+                active=tr_d['active'][:,j]
+                surv=int(active.sum())
+                submask=tr_d['substep_valid_step'][:,j]&active[:,None]
+                finite=all(np.isfinite(a[:,j][active]).all() for a in tr_d.values()
+                           if isinstance(a,np.ndarray) and a.dtype.kind=='f')
+                subcount=int(submask.sum())
+                expected_subcount=int(tr_d['substeps'][:,j][active].sum())
+                ok=(surv>0 and bool(np.all(tr_d['valid'][:,j][active])) and finite
+                    and subcount==expected_subcount and subcount<=10000
+                    and not bool(np.any(tr_d['substep_contact_overflow'][:,j]&submask))
+                    and not bool(np.any(tr_d['substep_contact_unknown'][:,j]&submask[:,:,None])))
+                episodes.append(dict(lane=lane,stratum='fallen',deterministic=False,
+                    survival_controls=surv,actual_substeps=subcount,technical_ok=bool(ok),
+                    fatal=bool(tr_d['fatal'][max(0,surv-1),j]),
+                    max_root_z=float(np.max(tr_d['root_z'][:,j][active])) if surv else None,
+                    max_head_z=float(np.max(tr_d['head_z'][:,j][active])) if surv else None))
+            results[name]=dict(episodes=episodes,decision_gates=dict(
+                any_technical_fault=not eval_reval['ok'] or not all(e['technical_ok'] for e in episodes),
+                exact_revalidation=eval_reval,eval_seed=seed+int(uh),
+                total_eval_controls=sum(e['survival_controls'] for e in episodes),
+                total_eval_substeps=sum(e['actual_substeps'] for e in episodes)))
+            # Preserve original ledger operands for independent exact revalidation.
+            for key,val in prov_d.items():
+                # Ledger arrays have different leading dimensions; pack flat at caller.
+                tr_d['provisional_ledger_'+key]=val
+            continue
         episodes=[]
         for lane in range(n_lanes):
             act=tr_d['active'][:,lane]

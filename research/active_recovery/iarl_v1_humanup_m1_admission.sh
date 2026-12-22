@@ -7,7 +7,7 @@
 #                          new transitions, 80 new PPO Adam, 0 new hist, RMA 5->9, paired U6/U8 CPs, lossless obs
 #                          boundary save, pre-reset Cat A witness capture, 68-episode direct-Gaussian eval; cap 7200s).
 #   --extend-plan        : zero-native continuation plan, reviewed endpoints through U176, max 16 unrolls/block; U129+ exact reviewed U128 reward transition.
-#   --extend-check SHA256: U32 source-target check, exact U144 repair (U160 frozen probe consumed), no SGD.
+#   --extend-check SHA256: historical mapping checks; exact U176 parent selects four-lane diagnostic, no SGD.
 #   --extend-run SHA256  : exact fresh block digest; U33 requires frozen check receipt, never auto-extends.
 #   --run-plan           : STRICTLY ZERO-NATIVE / ZERO-GPU / ZERO-OPTIMIZER dry plan & fresh U1..U8 PPO digest.
 #   --run SHA256         : Authorized fresh U8-max continuous PPO (8,192 envs x 32 ctrls x 8 = 2,097,152 transitions;
@@ -80,7 +80,7 @@ finish(){
  local paths=("${work##*/}")
  if [[ $capture == 1 && -d "$slot" && ! -L "$slot" ]]; then paths+=("${slot##*/}"); fi
  local make_review=0
- if [[ ($mode == run || $mode == resume-run || $mode == extend-run) && $capture == 1 && -d "$slot" && ! -L "$slot" && -x "$python" ]]; then
+ if [[ ($mode == run || $mode == resume-run || $mode == extend-run || ($mode == extend-check && $extend_sha == d260a75a781f2ac08b62bf5f3acd4d85cefadeeeb1ef7a3b7f6edb17cf67e6a0)) && $capture == 1 && -d "$slot" && ! -L "$slot" && -x "$python" ]]; then
    make_review=1
    "$python" -c '
 import fnmatch, hashlib, json, os, sys
@@ -106,8 +106,8 @@ for root_name in (work_name, slot_name):
 manifest = dict(
     schema="IARL_HUMANUP_M1_STAGE1_HF5_REVIEW_MANIFEST_1",
     full_archive_path=full_arc,
-    review_archive_path=rev_arc,
-    review_archive_usage_warning="NOT_FOR_RESUME_MISSING_FULL_CHECKPOINT_PAIR",
+    review_archive_path=(None if "mapping_check" in work_name else rev_arc),
+    review_archive_usage_warning=("FROZEN_DIAGNOSTIC_NOT_FOR_RESUME" if "mapping_check" in work_name else "NOT_FOR_RESUME_MISSING_FULL_CHECKPOINT_PAIR"),
     excluded_patterns=list(excl_pats),
     included_count=sum(1 for e in entries if e["included_in_review_archive"]),
     excluded_count=sum(1 for e in entries if not e["included_in_review_archive"]),
@@ -115,9 +115,10 @@ manifest = dict(
     excluded_bytes_uncompressed=sum(e["bytes"] for e in entries if not e["included_in_review_archive"]),
     members=entries)
 (Path(storage) / work_name / "review_manifest.json").write_text(
-    json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    json.dumps(manifest, sort_keys=True, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 ' "$storage" "${work##*/}" "${slot##*/}" "$work.tar.gz" "$work.review.tar.gz" || { echo REVIEW_MANIFEST_FAILED >&2; exit 1; }
  fi
+ if [[ $mode == extend-check && $extend_sha == d260a75a781f2ac08b62bf5f3acd4d85cefadeeeb1ef7a3b7f6edb17cf67e6a0 ]]; then make_review=0; fi
  tar --exclude="${work##*/}/tmp" -C "$storage" -czf "$work.tar.gz" -- "${paths[@]}" &&
  gzip -t "$work.tar.gz" && sha256sum "$work.tar.gz" || { echo ARCHIVE_PACK_FAILED >&2; exit 1; }
  printf 'HUMANUP_M1_RESULT_ARCHIVE=%s.tar.gz\n' "$work"
@@ -151,15 +152,15 @@ research/active_recovery/iarl_v1_humanup_m1_admission.sh
 research/active_recovery/stage_b_contact.py
 research/active_recovery/terrain_runtime.py
 research/active_recovery/test_stage_b_contact.py' ]] || fail UNREVIEWED_DIFF
-[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 41f6e8b248f6f5c7616cdf1d49e79fe5889709fc ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
-[[ $(git hash-object docs/research_rules/CHANGELOG.md) == 44f7911c56e79e035559f06db975e221c556c8f6 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
-[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 27ffad6de512742e32c868dd7c09ebd999f6ab9e ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
-[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == fcf9266729c27501804e5b7e83f38a359a467c89 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
-[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == dec5e692108eeeb89bc0d9c9aee9ed7bb92a1cc5 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
-[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 1c6e9d1c638c1f140a21a7be793189a15af4bfb6 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
+[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 037e2b0ef466705d0e74776546e61e968ad8b582 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
+[[ $(git hash-object docs/research_rules/CHANGELOG.md) == a58fd5cabc01159022288324d88035dec27b7f29 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
+[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 1a5130cdf214ede520aa25c7de1caf267b586994 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
+[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 5cb1154c1a24b462e7aaea6ee86b3d1c68340b24 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
+[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == 0535de51ddd82740a5c5e7a66f61893941e3a542 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
+[[ $(git hash-object research/active_recovery/stage_b_contact.py) == b63c2f3c9380b929c2ed0fd16f3fb9c8b7943812 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
 [[ $(git hash-object research/active_recovery/terrain_recovery.py) == 64092e0e2dfd7cfb594907dae0b4254fe1821f97 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_recovery.py
-[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 5de85cd3cab1d812dcded69c5e8f7eb95d412e3c ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
-[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == b69bc8767659b72781573ab8adb859f2bb4aa366 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
+[[ $(git hash-object research/active_recovery/terrain_runtime.py) == d7c6e7a6daa80e296a8aa55cd6f523df80e90c96 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
+[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 3baba18dc907a9a3ffcb6f078216690e104400e2 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
 [[ $(git hash-object "$launcher") == $(git rev-parse HEAD:research/active_recovery/iarl_v1_humanup_m1_admission.sh) ]] || fail LAUNCHER_BLOB_MISMATCH
 git rev-parse HEAD > "$work/source_head.txt"
 [[ -f "$r2" && ! -L "$r2" ]] || fail "R2 archive missing: $r2"
@@ -176,6 +177,7 @@ fi
 if [[ $mode == extend-plan || $mode == extend-check || $mode == extend-run ]]; then
   [[ -f "$extend_arc" && ! -L "$extend_arc" ]] || fail "Full reviewed parent archive missing: $extend_arc"
   [[ $extend_sha =~ ^[0-9a-f]{64}$ ]] || fail EXTEND_PARENT_SHA_FORMAT
+  if [[ $mode == extend-run && $extend_sha == d260a75a781f2ac08b62bf5f3acd4d85cefadeeeb1ef7a3b7f6edb17cf67e6a0 ]]; then fail U176_PPO_HOLD; fi
   if [[ $mode == extend-check && $extend_sha == 76c12d81cbf8b866fd132d1b48dbed8748826c120137f386f88bad2df608a57b ]]; then fail U160_TRANSFER_ALREADY_REVIEWED; fi
 fi
 [[ -d "$upstream" ]] || fail "HumanUP checkout missing: $upstream (set IARL_HUMANUP_CHECKOUT)"
@@ -290,7 +292,7 @@ if [[ $rc == 0 ]]; then
     emitted_status=$(grep -E '^IARL_HUMANUP_M1_STATUS=' "$work/runtime.log" | tail -n 1 | cut -d'=' -f2-)
     complete_status=$("$python" -c 'import json,sys; c=json.load(open(sys.argv[1])); assert c["optimizer_updates"]==0 and not c["training_authorized"]; print(c["status"])' "$slot/complete.json") || fail COMPLETE_STATUS_PARSE_FAILED
     [[ "$emitted_status" == "$complete_status" ]] || fail COMPLETE_STATUS_MISMATCH
-    [[ "$complete_status" == GO_REVIEW_HF5_JOINT_LIMIT_PPO || "$complete_status" == HOLD_HF5_JOINT_LIMIT_TECHNICAL || "$complete_status" == HOLD_HF5_JOINT_LIMIT_REVIEW || "$complete_status" == GO_REVIEW_HF5_U144_EVAL_REPAIR || "$complete_status" == HOLD_HF5_U144_EVAL_REPAIR_TECHNICAL || "$complete_status" == GO_REVIEW_HF5_U160_TRANSFER_SIGNAL || "$complete_status" == HOLD_HF5_U160_TRANSFER_TECHNICAL || "$complete_status" == HOLD_HF5_U160_TRANSFER_EXPOSURE ]] || fail MAPPING_CHECK_STATUS_INVALID
+    [[ "$complete_status" == GO_REVIEW_HF5_JOINT_LIMIT_PPO || "$complete_status" == HOLD_HF5_JOINT_LIMIT_TECHNICAL || "$complete_status" == HOLD_HF5_JOINT_LIMIT_REVIEW || "$complete_status" == GO_REVIEW_HF5_U144_EVAL_REPAIR || "$complete_status" == HOLD_HF5_U144_EVAL_REPAIR_TECHNICAL || "$complete_status" == GO_REVIEW_HF5_U160_TRANSFER_SIGNAL || "$complete_status" == HOLD_HF5_U160_TRANSFER_TECHNICAL || "$complete_status" == HOLD_HF5_U160_TRANSFER_EXPOSURE || "$complete_status" == COMPLETE_HF5_U176_ROOT_CAUSE_REVIEW || "$complete_status" == HOLD_HF5_U176_ROOT_CAUSE_TECHNICAL ]] || fail MAPPING_CHECK_STATUS_INVALID
  else
    grep -q '^IARL_HUMANUP_M1_NATIVE_IMPORT_OK ' "$work/runtime.log" || fail GPU_IMPORT_RECEIPT_MISSING
    grep -Eq '^IARL_HUMANUP_M1_MODEL_RECEIPT_OK [0-9a-f]{64}$' "$work/runtime.log" || fail MODEL_RECEIPT_PREFLIGHT_MISSING
