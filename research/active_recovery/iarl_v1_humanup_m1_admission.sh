@@ -6,8 +6,8 @@
 #   --resume-run SHA256  : Authorized U5..U8 continuation from authenticated U4 pair (global u=4..7; up to 1,048,576
 #                          new transitions, 80 new PPO Adam, 0 new hist, RMA 5->9, paired U6/U8 CPs, lossless obs
 #                          boundary save, pre-reset Cat A witness capture, 68-episode direct-Gaussian eval; cap 7200s).
-#   --extend-plan        : zero-native continuation plan, reviewed endpoints through U160, max 16 unrolls/block; U129+ exact reviewed U128 reward transition.
-#   --extend-check SHA256: U32 source-target check, exact U144 repair or U160 frozen transfer probe, no SGD.
+#   --extend-plan        : zero-native continuation plan, reviewed endpoints through U176, max 16 unrolls/block; U129+ exact reviewed U128 reward transition.
+#   --extend-check SHA256: U32 source-target check, exact U144 repair (U160 frozen probe consumed), no SGD.
 #   --extend-run SHA256  : exact fresh block digest; U33 requires frozen check receipt, never auto-extends.
 #   --run-plan           : STRICTLY ZERO-NATIVE / ZERO-GPU / ZERO-OPTIMIZER dry plan & fresh U1..U8 PPO digest.
 #   --run SHA256         : Authorized fresh U8-max continuous PPO (8,192 envs x 32 ctrls x 8 = 2,097,152 transitions;
@@ -151,15 +151,15 @@ research/active_recovery/iarl_v1_humanup_m1_admission.sh
 research/active_recovery/stage_b_contact.py
 research/active_recovery/terrain_runtime.py
 research/active_recovery/test_stage_b_contact.py' ]] || fail UNREVIEWED_DIFF
-[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 039be4bc397790a12d3c16685b1a6ad75348aa43 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
-[[ $(git hash-object docs/research_rules/CHANGELOG.md) == 1d5c0abd8fc70e242a07495a4dfaa7de09351acc ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
-[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 7fac79731cf04535b324e20bc8dbd850c48d1fdb ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
-[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == c05f5a03188fc26e76840063cea24abc73684ee0 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
-[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == b3dc2371c8158f6b30661e519db333da84bd5745 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
-[[ $(git hash-object research/active_recovery/stage_b_contact.py) == d968b2e8771cd9877aa7af128ab92e7c5d7b89a8 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
+[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 41f6e8b248f6f5c7616cdf1d49e79fe5889709fc ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
+[[ $(git hash-object docs/research_rules/CHANGELOG.md) == 44f7911c56e79e035559f06db975e221c556c8f6 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
+[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 27ffad6de512742e32c868dd7c09ebd999f6ab9e ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
+[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == fcf9266729c27501804e5b7e83f38a359a467c89 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
+[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == dec5e692108eeeb89bc0d9c9aee9ed7bb92a1cc5 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
+[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 1c6e9d1c638c1f140a21a7be793189a15af4bfb6 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
 [[ $(git hash-object research/active_recovery/terrain_recovery.py) == 64092e0e2dfd7cfb594907dae0b4254fe1821f97 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_recovery.py
-[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 480ae6ceb4e91167ddb3e91bef424dc88ccedb5b ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
-[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 4ca1151554e90f5e5fcecb813888e1cc54f694a7 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
+[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 5de85cd3cab1d812dcded69c5e8f7eb95d412e3c ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
+[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == b69bc8767659b72781573ab8adb859f2bb4aa366 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
 [[ $(git hash-object "$launcher") == $(git rev-parse HEAD:research/active_recovery/iarl_v1_humanup_m1_admission.sh) ]] || fail LAUNCHER_BLOB_MISMATCH
 git rev-parse HEAD > "$work/source_head.txt"
 [[ -f "$r2" && ! -L "$r2" ]] || fail "R2 archive missing: $r2"
@@ -176,7 +176,7 @@ fi
 if [[ $mode == extend-plan || $mode == extend-check || $mode == extend-run ]]; then
   [[ -f "$extend_arc" && ! -L "$extend_arc" ]] || fail "Full reviewed parent archive missing: $extend_arc"
   [[ $extend_sha =~ ^[0-9a-f]{64}$ ]] || fail EXTEND_PARENT_SHA_FORMAT
-  if [[ $mode == extend-run && $extend_sha == 76c12d81cbf8b866fd132d1b48dbed8748826c120137f386f88bad2df608a57b ]]; then fail U160_TRANSFER_PROBE_NO_PPO; fi
+  if [[ $mode == extend-check && $extend_sha == 76c12d81cbf8b866fd132d1b48dbed8748826c120137f386f88bad2df608a57b ]]; then fail U160_TRANSFER_ALREADY_REVIEWED; fi
 fi
 [[ -d "$upstream" ]] || fail "HumanUP checkout missing: $upstream (set IARL_HUMANUP_CHECKOUT)"
 python="$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/bin/python"
@@ -309,10 +309,17 @@ import hashlib,json,sys
 from pathlib import Path
 p=Path(sys.argv[1]); plan=json.loads((p/"plan.json").read_bytes()); c=json.loads((p/"complete.json").read_bytes())
 budget=plan["budget"]; end=budget["max_unrolls"]; cap=plan["extension_cap_unroll"]
-assert cap in (128,160) and end<=cap and c["extension_cap_unroll"]==cap
+assert cap in (128,160,176) and end<=cap and c["extension_cap_unroll"]==cap
 if cap==160:
     assert end in (144,160) and budget["start_unroll"]==end-16
     assert plan["whole_body_reward_treatment"]["scope"]=="U129_through_U160"
+if cap==176:
+    assert end==176 and budget["start_unroll"]==160 and budget["durable_checkpoints_unrolls"]==[168,176]
+    assert plan["u160_transfer_treatment"]["actual_reward"] and plan["u160_transfer_treatment"]["no_frozen_replay"]
+    v=json.loads((p/"u161_transfer_pre_sgd_validation.json").read_bytes())
+    assert v["ok"] and v["same_training_rollout"] and v["optimizer_updates"]==0 and v["rows"]==262144
+    assert not any(v["row_conservation_violations"].values())
+    assert json.loads((p/"eval_report.json").read_bytes())["transfer_review"]["ok"]
 assert c["completed_unrolls"]==end and c["committed_ppo_trained_rows"]==budget["max_transitions"]
 assert c["committed_ppo_updates"]==budget["max_ppo_updates"] and c["committed_history_updates"]==budget["max_history_updates"]
 assert c["rma_counter"]==budget["max_rma_counter"] and c["normalizer_updates"]==budget["expected_normalizer_update_steps"]

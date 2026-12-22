@@ -11296,6 +11296,55 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
         for k in b.rt.HUMANUP_M1_HF5_TRANSFER_TERMS:
             np.testing.assert_array_equal(terms[k][~ordinary],0.)
 
+    def test_hf5_u176_protected_transfer_and_row_parity(self):
+        f=np.float32
+        r=np.array([.25,.25,.25,.25,.25,.25],f)
+        h=np.array([.03,.25,.25,.25,.25,.25],f)
+        up=np.array([-.8,.1,.1,.1,.1,.1],f)
+        bw=np.full(6,327.0766,f)
+        feet=np.array([[.3,.3],[.3,.3],[.6,0.],[0.,0.],[.3,.3],[.3,.3]],f)*bw[:,None]
+        other=np.array([.4,.4,.4,1.,.4,.4],f)*bw
+        ord_mask=np.array([1,1,1,1,0,0],bool)
+        source_fatal=np.array([0,0,0,0,1,0],bool)
+        gross=np.array([0,0,0,0,0,1],bool)
+        w={k:np.zeros(6,f) for k in b.tr.HUMANUP_M1_WEIGHTS}
+        w['stand_on_feet'][:]=[.05,.05,0.,0.,.05,0.]
+        w['head_height_exp'][:]=[.1,.1,.1,.1,.1,0.]
+        w['body_up_exp'][:]=[.005,.005,.005,.005,.005,0.]
+        w['termination'][4]=-10.
+        old,old_w=b.rt.humanup_m1_hf5_whole_body_reward(np,sum(w.values()),w,r,h,up,~ord_mask)
+        legacy,_,old_diag=b.rt.humanup_m1_hf5_support_transfer_reward(
+            np,old,old_w,r,h,up,feet,other,bw,np.ones(6,f),ord_mask)
+        new,terms,diag=b.rt.humanup_m1_hf5_support_transfer_reward(
+            np,old,old_w,r,h,up,feet,other,bw,np.ones(6,f),ord_mask,protect_bilateral=True)
+        self.assertAlmostEqual(float(diag['support_credit'][1]),.05,6)
+        self.assertGreater(float(new[1]),float(legacy[1]))
+        np.testing.assert_array_equal(new[[0,2,3,4,5]],legacy[[0,2,3,4,5]])
+        self.assertEqual(float(diag['support_credit'][0]),0.)
+        self.assertGreater(float(diag['support_credit'][2]),0.)
+        for k in w:np.testing.assert_array_equal(w[k],terms[k])
+        np.testing.assert_allclose(new[ord_mask],sum(terms.values())[ord_mask],atol=2e-6,rtol=0)
+        # Actual emergency delivery bypasses ordinary terms. Check correct
+        # real-row contract, then corrupt a delta and total consistently:
+        # independent formula parity must fail even if the sum still matches.
+        new[5]=-10.
+        kw=dict(substeps=np.array([20,20,20,20,20,10]),tech_b=np.zeros(6,bool),
+                gross_b=gross,phys_b=gross,src_b=source_fatal,fatal_b=source_fatal|gross,
+                done_b=source_fatal|gross,timeout_b=np.zeros(6,bool),
+                ord_b=~gross,emg_b=gross,gross_self_b=np.zeros(6,bool),reward=new,
+                raw_rew_dict={k:np.zeros(6,f) for k in w},wgt_rew_dict=terms,
+                transfer_witness=dict(root_height=r,head=np.stack([r,h],axis=-1),
+                    up=up,foot_load=feet,other_load=other,bw=bw),
+                transfer_regularization=np.ones(6,f))
+        ok,_=b.rt.humanup_m1_hf5_row_conservation_check(np,**kw)
+        self.assertTrue(ok.all())
+        k=b.rt.HUMANUP_M1_HF5_TRANSFER_TERMS[0]
+        kw['wgt_rew_dict']={**terms,k:terms[k].copy()};kw['wgt_rew_dict'][k][1]+=.01
+        kw['reward']=new.copy();kw['reward'][1]+=.01
+        ok,v=b.rt.humanup_m1_hf5_row_conservation_check(np,**kw)
+        self.assertFalse(ok[1]);self.assertTrue(v['reward_value_conservation_bad'][1])
+        self.assertEqual(b.humanup_m1_hf5_history_calls(160,176),1)
+
     def test_hf5_u160_transfer_review_temporal_accounting(self):
         f=np.float32;shape=(6,34)
         root=np.full(shape,.25,f);head=np.full(shape,.35,f);up=np.full(shape,.45,f)
@@ -11326,6 +11375,20 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
             self.assertEqual(lane['longest_transfer'],3)
             self.assertEqual(lane['inverted_controls'],2)
             self.assertEqual(float(raw[actor]['candidate_reward'][-1,0]),float(reward[-1,0]))
+        # Active evaluator must reconstruct U160 counterfactual from source
+        # terms, while checking the actual new reward and all four deltas.
+        active_raw={actor:dict(z) for actor in report}
+        new,terms,_=b.rt.humanup_m1_hf5_support_transfer_reward(
+            np,reward,weighted,root,head,up,z['foot_load'],z['other_load'],
+            f(327.0766),z['joint_reg_scale'],ordinary,protect_bilateral=True)
+        for actor in active_raw:
+            active_raw[actor]['reward']=new
+            active_raw[actor].update({k:terms[k] for k in
+                b.rt.HUMANUP_M1_HF5_WHOLE_BODY_TERMS+b.rt.HUMANUP_M1_HF5_TRANSFER_TERMS})
+        self.assertTrue(b.humanup_m1_hf5_transfer_review(report,active_raw,327.0766,active_reward=True)['ok'])
+        active_raw['history']['reward']=new.copy()
+        active_raw['history']['reward'][2,1]+=.01
+        self.assertFalse(b.humanup_m1_hf5_transfer_review(report,active_raw,327.0766,active_reward=True)['ok'])
         # Positive gain masked out for inverted controls; a corrupted delivered
         # reward must be detected by original weighted-sum parity.
         raw['privileged']['reward']=reward.copy()

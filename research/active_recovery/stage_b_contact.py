@@ -12880,7 +12880,7 @@ def humanup_m1_hf5_low_head_treatment(start_u,*,is_extend):
         hypothesis='reduce suppression of low-head exploration; recovery remains subject to scientific evaluation')
 
 
-# Exact complete U160 endpoint, admitted ONLY for frozen transfer investigation.
+# Exact complete U160 endpoint: historical reader remains restricted; U176 runner additionally requires reviewed frozen evidence.
 HUMANUP_M1_S1_HF5_U160_TRANSFER_SHA='76c12d81cbf8b866fd132d1b48dbed8748826c120137f386f88bad2df608a57b'
 HUMANUP_M1_S1_HF5_U160_TRANSFER_BYTES=85328301
 HUMANUP_M1_S1_HF5_U160_TRANSFER_PLAN='4945f6964164c6b9557246d54e403c56317cf9f11c8b427ab8136074bf89a681'
@@ -13551,10 +13551,12 @@ def humanup_m1_hf5_pack_eval_traces(eval_report,raw_traces,*,bank,digest,model_s
                      'candidate_transfer_score')
         extra_keys+=tuple('transfer_wgt_'+k for k in tr.HUMANUP_M1_WEIGHTS)
         extra_keys+=tuple('transfer_raw_'+k for k in tr.HUMANUP_M1_WEIGHTS)
-        extra_keys+=tuple('candidate_wgt_'+k for k in rt.HUMANUP_M1_HF5_TRANSFER_TERMS+rt.HUMANUP_M1_HF5_WHOLE_BODY_TERMS)
+        extra_keys+=tuple('candidate_wgt_'+k for k in rt.HUMANUP_M1_HF5_TRANSFER_TERMS+rt.HUMANUP_M1_HF5_WHOLE_BODY_TERMS)+rt.HUMANUP_M1_HF5_TRANSFER_TERMS+('counterfactual_u160_reward',)
         # Compact dense scalar witness for ALL 68 episodes; full qpos/qvel
         # and per-joint traces remain only for the selected diagnostic lanes.
         for actor in ('privileged','history'):
+            if 'counterfactual_u160_reward' in raw_traces[actor]:
+                arrays[f'{actor}_all__counterfactual_u160_reward']=np.asarray(raw_traces[actor]['counterfactual_u160_reward'])
             for name in ('active','valid','fatal','timeout','substeps','root_z','head_z','up','foot_load',
                          'other_load','bilat','upright_bilat','reward','candidate_reward','candidate_support_credit',
                          'candidate_orientation_credit','candidate_foot_share','candidate_foot_load_bw',
@@ -13581,7 +13583,59 @@ def humanup_m1_hf5_pack_eval_traces(eval_report,raw_traces,*,bank,digest,model_s
     return arrays,index
 
 
-def humanup_m1_hf5_transfer_review(eval_report,raw_traces,bw):
+def humanup_m1_hf5_u160_transfer_admission(parent):
+    """Consume the reviewed frozen evidence; no repeated physics or optimizer.
+    Exact archive bytes, source ancestry and parent checkpoint are mandatory.
+    """
+    name='iarl_humanup_m1_s1_hf5_mapping_check_JVZf0DZH.tar.gz'
+    override=os.environ.get('IARL_HUMANUP_M1_HF5_U160_TRANSFER_CHECK_ARCHIVE')
+    p=Path(override) if override else rt.STORAGE/name
+    if not override and not p.is_file():p=Path.home()/'Downloads'/name
+    need(p.is_file() and not p.is_symlink(),'M1_HF5_U160_TRANSFER_EVIDENCE_MISSING')
+    raw=p.read_bytes()
+    sha='cc8160719def2dea0e96df17de866adda3a05ed1cf0ba7a4688a75a2a81bbc27'
+    need(len(raw)==5979823 and rt.sha(raw)==sha,'M1_HF5_U160_TRANSFER_EVIDENCE_SHA')
+    import tarfile
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        files={}
+        for m in tf.getmembers():
+            q=Path(m.name)
+            need(not q.is_absolute() and '..' not in q.parts and (m.isdir() or m.isfile()),
+                 'M1_HF5_U160_TRANSFER_EVIDENCE_MEMBER')
+            if m.isfile():
+                need(m.name not in files,'M1_HF5_U160_TRANSFER_EVIDENCE_DUPLICATE')
+                files[m.name]=tf.extractfile(m).read()
+    def get(name):
+        matches=[v for k,v in files.items() if Path(k).name==name]
+        need(len(matches)==1,'M1_HF5_U160_TRANSFER_EVIDENCE_'+name)
+        return matches[0]
+    pins={'complete.json':'e3c4e6cf73eb9847919989582d09c3b7b10d7d993365ff44c6cf0d8b527aaae9',
+          'eval_report.json':'a5a7bc9ba271b0d1bbf8b55fb319a897d6a996f741a687438d38e6dd4937c339',
+          'eval_trajectories.npz':'21b79c599edf03b35cca432e5ee03b715ac5e2232506c8665440e11eb62cf08f',
+          'plan.json':'ac2a404eb1909333b97f040f612256794780f4fce95293f7761485c96df07eff'}
+    need(all(rt.sha(get(k))==v for k,v in pins.items()),'M1_HF5_U160_TRANSFER_EVIDENCE_PINS')
+    frozen_head='968a793028cd4e3c3e6ffead41142904ec6a888c'
+    need(subprocess.run(['git','merge-base','--is-ancestor',frozen_head,rt.git('rev-parse','HEAD')],
+                        cwd=rt.ROOT).returncode==0,'M1_HF5_U160_TRANSFER_CHECK_ANCESTRY')
+    c=json.loads(get('complete.json'));e=json.loads(get('eval_report.json'));plan=json.loads(get('plan.json'))
+    need(c['status']=='GO_REVIEW_HF5_U160_TRANSFER_SIGNAL'
+         and c['phase']=='U160_FROZEN_TRANSFER_PROBE' and c['source']==frozen_head
+         and c['optimizer_updates']==0 and c['normalizer_unchanged'] is True
+         and c['training_authorized'] is False and c['param_sha256']==parent['param_sha256']
+         and plan['parent_resume_ref']['archive']==parent['archive']
+         and plan['parent_resume_ref']['plan_sha256']==parent['plan_sha256']
+         and get('source_head.txt').decode().strip()==frozen_head
+         and get('status.txt').decode().splitlines()==['EXIT_CODE=0','MODE=extend-check','DIGEST='+pins['plan.json']]
+         and all(len(e[a]['episodes'])==34 and not e[a]['decision_gates']['any_technical_fault']
+                 and e[a]['decision_gates']['exact_revalidation']['ok'] for a in ('privileged','history'))
+         and e['transfer_review']['ok'] and e['transfer_review']['signal_exposure']
+         and e['joint_review']['reward_parity_ok'],'M1_HF5_U160_TRANSFER_EVIDENCE_GATE')
+    return dict(archive_sha256=sha,archive_bytes=len(raw),source=frozen_head,pins=pins,
+                parent_param_sha256=parent['param_sha256'],frozen_optimizer_updates=0,
+                no_frozen_replay=True,fallen_support_credit_controls=e['transfer_review']['fallen_support_credit_controls'])
+
+
+def humanup_m1_hf5_transfer_review(eval_report,raw_traces,bw,*,active_reward=False):
     """Counterfactual FP32 reward replay on all 68 frozen lanes. No optimizer.
     A positive result validates signal discrimination, NOT policy improvement.
     """
@@ -13592,10 +13646,16 @@ def humanup_m1_hf5_transfer_review(eval_report,raw_traces,bw):
         ordinary=active&valid&~np.asarray(z['fatal'],bool)&(z['substeps']==20)&np.asarray(z['joint_ord_delivered'],bool)
         weighted={k:np.asarray(z['transfer_wgt_'+k],np.float32) for k in tr.HUMANUP_M1_WEIGHTS}
         weighted.update({k:np.asarray(z[k],np.float32) for k in rt.HUMANUP_M1_HF5_WHOLE_BODY_TERMS})
-        old=np.asarray(z['reward'],np.float32)
+        actual=np.asarray(z['reward'],np.float32)
+        old=actual
+        if active_reward:
+            source_w={k:weighted[k] for k in tr.HUMANUP_M1_WEIGHTS}
+            old_calc,weighted=rt.humanup_m1_hf5_whole_body_reward(
+                np,sum(source_w.values()),source_w,z['root_z'],z['head_z'],z['up'],~ordinary)
+            old=np.where(ordinary,old_calc,actual)
         new,terms,witness=rt.humanup_m1_hf5_support_transfer_reward(
             np,old,weighted,z['root_z'],z['head_z'],z['up'],z['foot_load'],z['other_load'],
-            bw,z['joint_reg_scale'],ordinary)
+            bw,z['joint_reg_scale'],ordinary,protect_bilateral=active_reward)
         old_err=float(np.max(np.abs(sum(weighted.values())[ordinary]-old[ordinary]),initial=0.))
         new_err=float(np.max(np.abs(sum(terms.values())[ordinary]-new[ordinary]),initial=0.))
         inverted=ordinary&(z['root_z']>=.15)&(z['head_z']<=.05)&(z['up']<=-.65)
@@ -13603,6 +13663,13 @@ def humanup_m1_hf5_transfer_review(eval_report,raw_traces,bw):
         good=bool(np.isfinite(new[active]).all() and np.isfinite(old_err) and np.isfinite(new_err)
                   and old_err<=2e-5 and new_err<=2e-5 and inv_gain<=2e-6
                   and np.array_equal(new[active&~ordinary],old[active&~ordinary]))
+        delivered_error=0.
+        if active_reward:
+            delivered_error=float(np.max(np.abs(new[active]-actual[active]),initial=0.))
+            delta_err=max(float(np.max(np.abs(terms[k][ordinary]-z[k][ordinary]),initial=0.))
+                for k in rt.HUMANUP_M1_HF5_WHOLE_BODY_TERMS+rt.HUMANUP_M1_HF5_TRANSFER_TERMS)
+            good=good and delivered_error<=2e-5 and delta_err<=2e-5
+            z['counterfactual_u160_reward']=old
         ok &= good
         z['candidate_reward']=new
         for name,value in witness.items():z['candidate_'+name]=value
@@ -13622,6 +13689,7 @@ def humanup_m1_hf5_transfer_review(eval_report,raw_traces,bw):
                             candidate_mean=float(new[:,lanes][mask].mean()) if n else None,
                             delta_mean=float((new-old)[:,lanes][mask].mean()) if n else None)
             strata[stratum]=dict(ordinary=stats(m),higher_lift=stats(lift),coordinated_support=stats(support),
+                coordinated_bilateral_support=stats(support&(np.min(z['foot_load'][:,lanes],axis=-1)>=.10*bw)),
                 credited_support_controls=int(credited.sum()))
         def first(mask):
             rows=np.flatnonzero(mask)
@@ -13643,16 +13711,16 @@ def humanup_m1_hf5_transfer_review(eval_report,raw_traces,bw):
                 first_lift_control=first(lift),first_coordinated_control=first(coordinated),
                 first_transfer_control=first(transfer),first_upright_control=first(upright),
                 longest_lift=longest(lift),longest_coordinated=longest(coordinated),
-                longest_transfer=longest(transfer),longest_upright=longest(upright),
+                longest_transfer=longest(transfer),longest_transfer_bilateral=longest(transfer&(np.min(z['foot_load'][:,li],axis=-1)>=.10*bw)),longest_upright=longest(upright),
                 inverted_controls=int(inverted[:,li].sum()),
                 max_support_credit=float(np.max(witness['support_credit'][:,li][m],initial=0.)),
                 max_orientation_credit=float(np.max(witness['orientation_credit'][:,li][m],initial=0.)),
                 max_root_speed=float(np.max(z['root_speed'][:,li][active[:,li]],initial=0.))))
-        report[actor]=dict(parity_ok=good,old_max_sum_error=old_err,new_max_sum_error=new_err,
+        report[actor]=dict(parity_ok=good,delivered_max_error=delivered_error,old_max_sum_error=old_err,new_max_sum_error=new_err,
             inverted_controls=int(inverted.sum()),inverted_max_positive_delta=inv_gain,strata=strata,lanes=lanes)
     return dict(ok=bool(ok),fallen_support_credit_controls=fallen_exposure,
                 signal_exposure=fallen_exposure>0,actor_strata=report,training_authorized=False,
-                note='counterfactual on unchanged frozen actions; no learning claim')
+                active_reward=active_reward,note=('actual delivered reward parity; U160 reward is same-state counterfactual' if active_reward else 'counterfactual on unchanged frozen actions; no learning claim'))
 
 
 def humanup_m1_stage1_hf5_ppo_monitor(unroll_summaries,*,criteria=None,require_floor_res_tol=False):
@@ -13924,7 +13992,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         if is_plan:
             u4_ref_ev=humanup_m1_hf5_extend_resume_ref(*args_ref,allow_u160_frozen=True)
         else:
-            u4_ref_ev,u4_lrn_arr,u4_col_arr,parent_u1_u4_hist=humanup_m1_hf5_extend_resume_ref(*args_ref,load_arrays=True,allow_u160_frozen=is_mapping_check)
+            u4_ref_ev,u4_lrn_arr,u4_col_arr,parent_u1_u4_hist=humanup_m1_hf5_extend_resume_ref(*args_ref,load_arrays=True,allow_u160_frozen=True)
     elif is_resume:
         if is_plan:
             u4_ref_ev=humanup_m1_s1_hf5_u4_resume_ref(
@@ -13950,20 +14018,26 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     r_len=rt.HUMANUP_M1_PPO_ROLLOUT;max_u=HUMANUP_M1_S1_HF5_PPO_UNROLLS
     start_u=(int(u4_ref_ev['state' if is_extend else 'u4_state']['unroll']) if is_resume else 0)
     sched_cps=(HUMANUP_M1_S1_HF5_PPO_RESUME_CHECKPOINTS if is_resume else HUMANUP_M1_S1_HF5_PPO_CHECKPOINTS)
-    transfer_probe=bool(is_extend and start_u==160 and u4_ref_ev.get('reviewed_u160_frozen_transfer') is True)
-    if transfer_probe:
-        need(mode in ('extend-plan','extend-check'),'M1_HF5_U160_TRANSFER_NO_PPO')
-        max_u,sched_cps=160,()
+    transfer_probe=False  # historical frozen probe consumed; do not repeat.
+    transfer_active=bool(is_extend and start_u==160 and u4_ref_ev.get('reviewed_u160_frozen_transfer') is True)
+    transfer_admission=None
+    if transfer_active:
+        need(mode in ('extend-plan','extend-run'),'M1_HF5_U160_TRANSFER_ALREADY_REVIEWED')
+        transfer_admission=humanup_m1_hf5_u160_transfer_admission(u4_ref_ev)
+        max_u,sched_cps=176,(168,176)
     elif is_extend:
         max_u,sched_cps=humanup_m1_hf5_extension_schedule(
             start_u,allow_reviewed_hold=(u4_ref_ev.get('resume_kind') in ('REVIEWED_HOLD_COMMITTED_PREFIX','REVIEWED_HOLD_SCHEDULED_CP_PREFIX','REVIEWED_HOLD_ROLLING_PREFIX')))
     source_target_enabled=bool(is_extend and start_u>=32)
     joint_continuation_enabled=source_target_enabled
-    low_head_penalty_treatment=humanup_m1_hf5_low_head_treatment(144 if transfer_probe else start_u,is_extend=is_extend)
+    low_head_penalty_treatment=humanup_m1_hf5_low_head_treatment(144 if (transfer_probe or transfer_active) else start_u,is_extend=is_extend)
     low_head_penalty_enabled=bool(low_head_penalty_treatment)
-    whole_body_reward_treatment=humanup_m1_hf5_whole_body_treatment(144 if transfer_probe else start_u,is_extend=is_extend)
+    whole_body_reward_treatment=humanup_m1_hf5_whole_body_treatment(144 if (transfer_probe or transfer_active) else start_u,is_extend=is_extend)
     whole_body_reward_enabled=bool(whole_body_reward_treatment)
-    extension_cap=160 if whole_body_reward_enabled else 128
+    if transfer_active:
+        low_head_penalty_treatment={**low_head_penalty_treatment,'scope':'U48_through_U176','end_unroll':176}
+        whole_body_reward_treatment={**whole_body_reward_treatment,'scope':'U129_through_U176','end_unroll':176}
+    extension_cap=176 if transfer_active else 160 if whole_body_reward_enabled else 128
     need(not (is_extend and start_u==128) or u4_ref_ev.get('reviewed_whole_body_u128_transition') is True,
          'M1_HF5_WHOLE_BODY_REVIEWED_U128_PARENT_REQUIRED')
     need(not (is_extend and start_u==48) or u4_ref_ev.get('reviewed_low_head_u48_transition') is True,
@@ -14029,6 +14103,11 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
              head_ramp_m=[.13,.35],pelvis_ramp_m=[.08,.15],up_ramp=[-.65,.90],
              late_balance_root_m=[.45,.65],late_balance_up=[.65,.90],orientation_fade_head_m=[.60,1.10],
              foot_load_cap_bw=.80,late_each_foot_bw=.10)) if transfer_probe else {}),
+        **(dict(u160_transfer_treatment=dict(enabled=True,scope='U161_through_U176',
+             actual_reward=True,admission=transfer_admission,terms=list(rt.HUMANUP_M1_HF5_TRANSFER_TERMS),
+             protects_source_bilateral_credit=True,root_ramp_m=[.08,.15],head_ramp_m=[.13,.25],
+             up_ramp=[-.30,0.],each_foot_bw=.10,total_foot_bw=.50,foot_share=.50,
+             first_rollout_reward_parity_pre_sgd=True,no_frozen_replay=True)) if transfer_active else {}),
         prior_m1_r5=r5_ev,prior_s1_hf5_p1_ref=p1_ref_ev,
         prior_s1_hf5_p2_ref=p2_ref_ev,prior_s1_hf5_final_ref=final_ref_ev,
         **(dict(parent_resume_ref=u4_ref_ev) if is_extend else (dict(parent_u4_resume_ref=u4_ref_ev) if is_resume else {})),
@@ -14578,7 +14657,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             hf5_self_shadow_only=True,
             hf5_floor_residual_allowance=is_extend,
             hf5_source_target=source_target_enabled,hf5_joint_continuation=joint_continuation_enabled,
-            hf5_low_head_penalty=low_head_penalty_enabled,hf5_whole_body_reward=whole_body_reward_enabled)
+            hf5_low_head_penalty=low_head_penalty_enabled,hf5_whole_body_reward=whole_body_reward_enabled,
+            hf5_support_transfer=transfer_active)
         task_prod=episode(vmap(env_prod),episode_length=rt.HUMANUP_M1_TIMEOUT,action_repeat=1)
         with warnings.catch_warnings(record=True) as cw:
             warnings.simplefilter('always')
@@ -14931,6 +15011,22 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             u_sum['monitor']=mon
             if mon['status']!='CONTINUE':
                 unroll_logs.append(u_sum);status=mon['status'];stop_reason=mon['reason'];break
+            if transfer_active and u==160:
+                rv=u_sum['row_conservation_violations']
+                # Count only delivered rows; no additional rollout or gradient.
+                parity_ok=(not any(rv.values()) and committed_ppo==0 and committed_hist==0
+                    and p_ppo_u==3200 and p_hist_u==160
+                    and int(u_sum['dispatched_controls'])==n_envs*r_len
+                    and all(all(k in u_sum[a]['transfer_reward_delta_mean']
+                            for k in rt.HUMANUP_M1_HF5_TRANSFER_TERMS) for a in ('fallen','standing')))
+                receipt=dict(ok=bool(parity_ok),unroll=161,rows=int(n_envs*r_len),
+                    optimizer_updates=0,parent_ppo_updates=int(p_ppo_u),parent_history_updates=int(p_hist_u),
+                    same_training_rollout=True,delta_atol=2e-5,row_conservation_violations=rv)
+                rt.record(slot/'u161_transfer_pre_sgd_validation.json',receipt)
+                u_sum['u161_transfer_pre_sgd_validation']=receipt
+                print(f'IARL_M1_HF5_U161_REWARD_PARITY ok={int(parity_ok)} rows={n_envs*r_len} optimizer_updates=0',flush=True)
+                if not parity_ok:
+                    unroll_logs.append(u_sum);status='HOLD_PPO_TECHNICAL';stop_reason='u161_transfer_reward_parity';break
             technical_valid_rows+=int(n_envs*r_len)
 
             # U1 pre-SGD validation on THE EXACT SAME collected rollout (fresh runs ONLY; NOT repeated on U4 resume!)
@@ -15116,12 +15212,16 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                     known_pairs=known_pairs_run,
                     expected_ms_im=(known_pairs_run['expected_ms_im'] if known_pairs_run is not None else 0.001),
                     cone=int(getattr(m_run.opt,'cone',0)),geom_names=geom_names_list,
-                    allow_prior_floor_engineering=True,hf5_joint_continuation=joint_continuation_enabled)
+                    allow_prior_floor_engineering=True,hf5_joint_continuation=joint_continuation_enabled,
+                    hf5_transfer_probe=transfer_active)
             t_ev=float(time.monotonic()-t_ev0)
             record_warnings('final_eval',cw)
+            if transfer_active:
+                eval_report['transfer_review']=humanup_m1_hf5_transfer_review(
+                    eval_report,raw_eval_traces,act_b_run['bodyweight_n'],active_reward=True)
             eval_arrays,eval_trace_index=humanup_m1_hf5_pack_eval_traces(
                 eval_report,raw_eval_traces,bank=active_bank,digest=digest,
-                model_sha=model_run_sha,param_sha=param_digest(params))
+                model_sha=model_run_sha,param_sha=param_digest(params),transfer_probe=transfer_active)
             if joint_continuation_enabled:
                 eval_report['joint_review']=humanup_m1_hf5_joint_eval_review(
                     eval_report,raw_eval_traces,act_b_run,joint_abort_vec)
@@ -15133,7 +15233,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             eval_report['eval_trajectories_receipt']=eval_traces_receipt
             rt.record(slot/'eval_report.json',eval_report)
             eval_any_tech=bool(eval_report['privileged']['decision_gates']['any_technical_fault']
-                               or eval_report['history']['decision_gates']['any_technical_fault'])
+                               or eval_report['history']['decision_gates']['any_technical_fault']
+                               or (transfer_active and not eval_report['transfer_review']['ok']))
             if eval_any_tech:
                 status='HOLD_EVAL_TECHNICAL'
                 stop_reason=f'final_eval_technical_fault_training_u{max_u}_retained'

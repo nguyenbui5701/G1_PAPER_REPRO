@@ -5141,16 +5141,17 @@ def humanup_m1_hf5_whole_body_reward(xp,total,weighted,root_z,head_z,up,source_f
     adjusted=xp.where((d0==c(0.))&(d1==c(0.)),total,total+d0+d1)
     return adjusted,{**weighted,HUMANUP_M1_HF5_WHOLE_BODY_TERMS[0]:d0,HUMANUP_M1_HF5_WHOLE_BODY_TERMS[1]:d1}
 
-# U160 frozen support-transfer counterfactual; not activated in the training reward.
+# U160 frozen support-transfer counterfactual; U161-U176 opts into protected credit.
 # Source stand_on_feet is a binary 2N/net-force/foot-height witness, not a
 # transfer-of-weight witness. Keep the 24 source terms and express the
 # candidate as a signed replacement delta and bounded orientation credit.
 HUMANUP_M1_HF5_TRANSFER_TERMS=('hf5_transfer_support_delta','hf5_transfer_orientation_delta')
 
 def humanup_m1_hf5_support_transfer_reward(xp,total,weighted,root_z,head_z,up,
-        foot_load,other_load,bw,regularization,ordinary):
+        foot_load,other_load,bw,regularization,ordinary,*,protect_bilateral=False):
     """FP32, batched or scalar; input is existing U160 delivered reward/terms.
-    Counterfactual only until reviewed. Invalid/fatal/emergency rows unchanged.
+    Legacy frozen replay is the default; production U161 uses protect_bilateral=True.
+    Invalid/fatal/emergency rows unchanged.
     Recompute previous inversion withholding AFTER replacing support credit
     (avoids double subtraction of support already withheld by U129).
     """
@@ -5161,7 +5162,7 @@ def humanup_m1_hf5_support_transfer_reward(xp,total,weighted,root_z,head_z,up,
     r=clip01((root_z-c(.08))/c(.07))
     u=clip01((up+c(.65))/c(1.55))
     g=h*r*u
-    load=xp.maximum(foot_load,c(0.))/c(bw)
+    load=xp.maximum(foot_load,c(0.))/c(bw)[...,None]
     fl=xp.sum(load,axis=-1)
     other=xp.maximum(other_load,c(0.))/c(bw)
     share=clip01(fl/(fl+other+c(1e-6)))
@@ -5172,7 +5173,11 @@ def humanup_m1_hf5_support_transfer_reward(xp,total,weighted,root_z,head_z,up,
     support_score=g*clip01(fl/c(.80))*share*(c(1.)-c(.5)*late*(c(1.)-balance))
     support_credit=c(.05)*regularization*support_score
     orient_credit=c(.05)*g*(c(1.)-clip01((head_z-c(.60))/c(.50)))
-    base_w={k:v for k,v in weighted.items() if k not in HUMANUP_M1_HF5_WHOLE_BODY_TERMS}
+    base_w={k:v for k,v in weighted.items() if k not in HUMANUP_M1_HF5_WHOLE_BODY_TERMS+HUMANUP_M1_HF5_TRANSFER_TERMS}
+    if protect_bilateral:
+        protection=(r*clip01((head_z-c(.13))/c(.12))*clip01((up+c(.30))/c(.30))
+                    *balance*clip01(fl/c(.50))*clip01(share/c(.50)))
+        support_credit=xp.maximum(support_credit,base_w['stand_on_feet']*protection)
     support_delta=xp.where(ordinary,support_credit-base_w['stand_on_feet'],c(0.))
     orient_delta=xp.where(ordinary,orient_credit,c(0.))
     base_total=sum(base_w.values())+support_delta+orient_delta
@@ -5188,7 +5193,7 @@ def humanup_m1_hf5_support_transfer_reward(xp,total,weighted,root_z,head_z,up,
         transfer_score=xp.where(ordinary,support_score,c(0.)))
 
 
-def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,hf5_joint_continuation=False,hf5_low_head_penalty=False,hf5_whole_body_reward=False):
+def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,hf5_joint_continuation=False,hf5_low_head_penalty=False,hf5_whole_body_reward=False,hf5_support_transfer=False):
     """MJX-native 23 motor, 50Hz task. No hidden pushes, reset or reference.
     Caller wraps with the pinned EpisodeWrapper(VmapWrapper) at 500 controls.
     State is a Playground State; finished lanes are not re-integrated.
@@ -5260,6 +5265,11 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
     if hf5_joint_continuation:
         need(hf5_source_target and stage1_hf5 and hf5_self_shadow_only and hf5_floor_residual_allowance
              and decim_i==20,'M1_HF5_JOINT_CONTINUATION_SCOPE')
+    if hf5_support_transfer:
+        need(stage1_hf5 and hf5_joint_continuation and hf5_whole_body_reward and hf5_low_head_penalty
+             and body_group_ids is not None,'M1_HF5_SUPPORT_TRANSFER_SCOPE')
+    extra_reward_terms=((HUMANUP_M1_HF5_WHOLE_BODY_TERMS if hf5_whole_body_reward else ())
+                        +(HUMANUP_M1_HF5_TRANSFER_TERMS if hf5_support_transfer else ()))
     # Keep j_abort for all existing per-joint shadow diagnostics/accounting.
     # Only the extreme simulation-integrity envelope is an enforced joint stop.
     # No joint range, actuator, solver or reward changes.
@@ -5954,7 +5964,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                 m1_physical_fault=w['fault'],m1_source_fault=jp.asarray(False),m1_timeout=jp.asarray(False),
                 m1_witness=_pub_w(w),m1_last_torque=jp.zeros(23,jp.float32),m1_target=default,m1_source_target=default,m1_target_clamp=action,
                 m1_raw_reward={k:zero for k in tr.HUMANUP_M1_WEIGHTS},
-                m1_weighted_reward={k:zero for k in tuple(tr.HUMANUP_M1_WEIGHTS)+(HUMANUP_M1_HF5_WHOLE_BODY_TERMS if hf5_whole_body_reward else ())})
+                m1_weighted_reward={k:zero for k in tuple(tr.HUMANUP_M1_WEIGHTS)+extra_reward_terms})
             if stage1_env_mapping:
                 z23=jp.zeros(23,jp.float32);f0=jp.asarray(False);i0=jp.asarray(0,jp.int32)
                 info.update(
@@ -6386,12 +6396,17 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                             if hf5_whole_body_reward:
                                 r_tot,r_wgt=humanup_m1_hf5_whole_body_reward(jp,r_tot,r_wgt,d.qpos[2],
                                     w['head'][1],-w['gravity'][2],term['source_fault'])
+                            if hf5_support_transfer:
+                                r_tot,r_wgt,_=humanup_m1_hf5_support_transfer_reward(
+                                    jp,r_tot,r_wgt,d.qpos[2],w['head'][1],-w['gravity'][2],
+                                    w['foot_load'],w['other_load'],w['bw'],prior['m1_regularization'],
+                                    ~term['source_fault'],protect_bilateral=True)
                             return (jp.asarray(r_tot,r_dtype),
                                     {k:jp.asarray(r_raw[k],r_dtype) for k in tr.HUMANUP_M1_WEIGHTS},
                                     {k:jp.asarray(v,r_dtype) for k,v in r_wgt.items()})
                         def _zero_ord_reward(_):
                             z_terms={k:z0 for k in tr.HUMANUP_M1_WEIGHTS}
-                            z_wgt={**z_terms,**({k:z0 for k in HUMANUP_M1_HF5_WHOLE_BODY_TERMS} if hf5_whole_body_reward else {})}
+                            z_wgt={**z_terms,**{k:z0 for k in extra_reward_terms}}
                             return z0,z_terms,z_wgt
                         ord_rew,ord_raw,ord_wgt=jax.lax.cond(is_full0,_eval_ord_reward,_zero_ord_reward,operand=None)
                         obs,hist=observation(d,action,prior['m1_history'],tick,w)
@@ -6885,7 +6900,7 @@ def humanup_m1_reconstruct_obs_from_saved_history(saved_new_history,ticks,m1_ind
 
 def humanup_m1_hf5_row_conservation_check(jp,*,substeps,tech_b,gross_b,phys_b,src_b,fatal_b,
         done_b,timeout_b,ord_b,emg_b,gross_self_b,reward,raw_rew_dict=None,wgt_rew_dict=None,
-        hf5_self_shadow_only=True,active_mask=None):
+        hf5_self_shadow_only=True,active_mask=None,transfer_witness=None,transfer_regularization=None):
     """Shared per-row HF5 PPO control/reward conservation guard (collector & evaluator).
     Enforces exact native HF5 step semantics (terrain_runtime.py L5427-5470):
       - substeps in [1, 20]; Cat A tech_b fails closed.
@@ -6921,6 +6936,21 @@ def humanup_m1_hf5_row_conservation_check(jp,*,substeps,tech_b,gross_b,phys_b,sr
         if HUMANUP_M1_HF5_WHOLE_BODY_TERMS[0] in wgt_rew_dict:
             d0,d1=(wgt_rew_dict[k] for k in HUMANUP_M1_HF5_WHOLE_BODY_TERMS)
             rew_val_bad=rew_val_bad|(~jp.isfinite(d0))|(~jp.isfinite(d1))|(d0>0.)|(d1<0.)|((src_b|(~ord_b))&((d0!=0.)|(d1!=0.)))
+        if HUMANUP_M1_HF5_TRANSFER_TERMS[0] in wgt_rew_dict:
+            if transfer_witness is None or transfer_regularization is None:
+                raise ValueError('M1_HF5_SUPPORT_TRANSFER_WITNESS_REQUIRED')
+            tw=transfer_witness
+            ordinary=ord_b&~src_b&~gross_b&~tech_b
+            base={k:wgt_rew_dict[k] for k in tr.HUMANUP_M1_WEIGHTS}
+            old,old_w=humanup_m1_hf5_whole_body_reward(
+                jp,sum(base.values()),base,tw['root_height'],tw['head'][...,1],tw['up'],~ordinary)
+            _,expected,_=humanup_m1_hf5_support_transfer_reward(
+                jp,old,old_w,tw['root_height'],tw['head'][...,1],tw['up'],
+                tw['foot_load'],tw['other_load'],tw['bw'],transfer_regularization,ordinary,
+                protect_bilateral=True)
+            for name in HUMANUP_M1_HF5_WHOLE_BODY_TERMS+HUMANUP_M1_HF5_TRANSFER_TERMS:
+                v=wgt_rew_dict[name]
+                rew_val_bad=rew_val_bad|~jp.isfinite(v)|(jp.abs(v-expected[name])>2e-5)
     else:
         rew_val_bad=emg_rew_bad
     viol=dict(
@@ -7088,6 +7118,7 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                         reward=delivered.reward,
                         raw_rew_dict=delivered.info['m1_raw_reward'],
                         wgt_rew_dict=delivered.info['m1_weighted_reward'],
+                        transfer_witness=w,transfer_regularization=delivered.info.get('m1_regularization'),
                         hf5_self_shadow_only=bool(hf5_self_shadow_only))
                     technical=technical|(~jp.all(row_ok_hf5))
                     # Per-lane collector tech bits (captured BEFORE AutoReset!)
@@ -7383,6 +7414,15 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                         tau_sat_joint_hits=(jp.sum(jp.where(m2,(jp.abs(delivered.info['m1_last_torque'])>=.99*cap_vec).astype(jp.float32),0.),axis=0)
                             if has_cap_vec else jp.zeros((23,),jp.float32)),
                         raw_clip_joint_hits=jp.sum(jp.where(m2,(jp.abs(a_env)>=10.).astype(jp.float32),0.),axis=0))
+                    if HUMANUP_M1_HF5_TRANSFER_TERMS[0] in delivered.info['m1_weighted_reward']:
+                        lift=m&ord_b&~fatal_b&(w['root_height']>=.15)&(w['head'][...,1]>=.25)&(w['up']>=0.)
+                        fl=jp.maximum(w['foot_load'],0.)/w['bw'][...,None]
+                        total_fl=jp.sum(fl,axis=-1)
+                        share=total_fl/(total_fl+jp.maximum(w['other_load'],0.)/w['bw']+1e-6)
+                        transfer=lift&(total_fl>=.5)&(share>=.5)
+                        out.update(transfer_coordinated_count=jp.sum(lift.astype(jp.int32)),
+                                   transfer_support_count=jp.sum(transfer.astype(jp.int32)),
+                                   transfer_bilateral_count=jp.sum((transfer&(jp.min(fl,axis=-1)>=.10)).astype(jp.int32)))
                     if hf5_self_shadow_only:
                         ms_i=delivered.info['m1_hf5_ms'];jn_i=delivered.info['m1_hf5_jnt']
                         out.update(
@@ -7880,6 +7920,7 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
                         reward=ns.reward,
                         raw_rew_dict=ns.info.get('m1_raw_reward'),
                         wgt_rew_dict=ns.info.get('m1_weighted_reward'),
+                        transfer_witness=w,transfer_regularization=ns.info.get('m1_regularization'),
                         hf5_self_shadow_only=True,active_mask=(~was_done))
                     clk_ok_e=(timeout_b==((step_idx==horizon)&(~fatal_b)))
                     if 'm1_tick' in ns.info:clk_ok_e=clk_ok_e&(ns.info['m1_tick']==step_idx)
@@ -7972,6 +8013,9 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
                 for reward_name in HUMANUP_M1_HF5_WHOLE_BODY_TERMS:
                     if reward_name in ns.info.get('m1_weighted_reward',{}):
                         out[reward_name]=jp.where(was_done,jp.asarray(0.,jp.float32),ns.info['m1_weighted_reward'][reward_name])
+                for transfer_name in HUMANUP_M1_HF5_TRANSFER_TERMS:
+                    if transfer_name in ns.info.get('m1_weighted_reward',{}):
+                        out[transfer_name]=jp.where(was_done,jp.asarray(0.,jp.float32),ns.info['m1_weighted_reward'][transfer_name])
                 if hf5_transfer_probe:
                     # Evaluation only (34 lanes per actor), no 8192-lane collector
                     # telemetry. Never overwrite scan PRNG carry with a string.
@@ -12015,9 +12059,14 @@ def humanup_m1_stage1_hf5_summarize_unroll(telem,u_track,env_state_end,raw_adv,a
             work_abs_total_j=float(np.sum(st['work_abs_sum'])),
             rew_nonterm_mean=float(np.sum(st['rew_nonterm_sum'])/max(disp-done_c,1)),
             rew_emergency_total=float(np.sum(st['rew_emergency_sum'])),
-            weighted_reward_24_mean={k:float(np.sum(v))/max(ord_c,1) for k,v in st['weighted_reward_terms'].items() if k not in HUMANUP_M1_HF5_WHOLE_BODY_TERMS},
+            weighted_reward_24_mean={k:float(np.sum(v))/max(ord_c,1) for k,v in st['weighted_reward_terms'].items() if k in tr.HUMANUP_M1_WEIGHTS},
             **(dict(whole_body_reward_delta_mean={k:float(np.sum(st['weighted_reward_terms'][k]))/max(ord_c,1)
                     for k in HUMANUP_M1_HF5_WHOLE_BODY_TERMS}) if HUMANUP_M1_HF5_WHOLE_BODY_TERMS[0] in st['weighted_reward_terms'] else {}),
+            **(dict(transfer_reward_delta_mean={k:float(np.sum(st['weighted_reward_terms'][k]))/max(ord_c,1)
+                    for k in HUMANUP_M1_HF5_TRANSFER_TERMS},
+                    support_transfer={k:int(np.sum(st[k])) for k in
+                        ('transfer_coordinated_count','transfer_support_count','transfer_bilateral_count')})
+                if HUMANUP_M1_HF5_TRANSFER_TERMS[0] in st['weighted_reward_terms'] else {}),
             raw_reward_24_mean={k:float(np.sum(v))/max(ord_c,1) for k,v in st['raw_reward_terms'].items()},
             adv_raw_mean=(float(np.mean(adv_s)) if adv_s.size>0 else 0.),
             adv_raw_pos_frac=(float(np.mean(adv_s>0.)) if adv_s.size>0 else 0.),
