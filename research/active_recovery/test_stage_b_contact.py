@@ -11554,3 +11554,28 @@ class HumanUPM1HF5U176RootCauseTest(unittest.TestCase):
         with patch.object(b,'humanup_m1_ppo_p1_prior',side_effect=AssertionError('unexpected input access')):
             with self.assertRaisesRegex(RuntimeError,'M1_HF5_U176_DIAGNOSTIC_CONSUMED'):
                 b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U192_SHA,'0'*64],mode='extend-check')
+
+    def test_u208_exact_reviewed_parent_only(self):
+        path=os.environ.get('IARL_HUMANUP_M1_HF5_U208_ARCHIVE','')
+        if not path or not Path(path).is_file():self.skipTest('Exact U208 full archive unavailable')
+        args=(path,b.HUMANUP_M1_HF5_U208_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_U208_EXACT_REVIEWED_PARENT_REQUIRED'):
+            b.humanup_m1_hf5_extend_resume_ref(*args)
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_ARCHIVE_HASH'):
+            b.humanup_m1_hf5_extend_resume_ref(path,'0'*64,*args[2:],allow_u208_reviewed=True)
+        ev,lrn,col,hist=b.humanup_m1_hf5_extend_resume_ref(*args,load_arrays=True,allow_u208_reviewed=True)
+        self.assertTrue(ev['reviewed_u208_coord_continuation'])
+        self.assertEqual((len(lrn),len(col)),(104,79))
+        self.assertEqual(ev['state']['committed_ppo_rows'],54525952)
+        self.assertEqual(ev['state']['control_counter'],6656)
+        self.assertEqual(ev['param_sha256'],b.HUMANUP_M1_HF5_U208_PARAM)
+        self.assertEqual([x['unroll'] for x in hist],[1,207,208])
+        self.assertEqual(b.humanup_m1_hf5_history_calls(208,224),1)
+        self.assertEqual(b.humanup_m1_hf5_history_calls(0,224),12)
+
+    def test_u208_reject_frozen_replay_before_evidence(self):
+        from unittest.mock import patch
+        with patch.object(b,'humanup_m1_ppo_p1_prior',side_effect=AssertionError('unexpected input access')):
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_U176_DIAGNOSTIC_CONSUMED'):
+                b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U208_SHA,'0'*64],mode='extend-check')
