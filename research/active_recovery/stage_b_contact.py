@@ -12915,6 +12915,27 @@ HUMANUP_M1_HF5_U224_HEAD='10bf8f984ea71521113d202c0ac8d855d99976e4'
 HUMANUP_M1_HF5_U224_PLAN='ced13ab3f5ffd6909bad1662c9c66ca4eaeace0365450ba452e71c2d49cc2321'
 HUMANUP_M1_HF5_U224_PARAM='2769ceea9a09cba83990b0d7278cc976abb0b84ce5db2331b6935ab8bdecc432'
 HUMANUP_M1_HF5_U224_MANIFEST='5b24e2eee7323c2c1b265e28f6f15adf654644626afc01cae6367b7e98f68647'
+# U240-A is consumed scientific evidence, NOT a continuation parent.
+HUMANUP_M1_HF5_U240_A_SHA='ad4ed28a7a54fdccbd2b1378482b97b98e18dc6da1aa98772a26454f097a731d'
+HUMANUP_M1_HF5_U240_A_PLAN='79425884a90036bcb77eea9eee11e7f03b820611a0b98647a32428cffe7f382c'
+HUMANUP_M1_HF5_U240_A_HEAD='fbbce4c9274c363c5d188b6217a23f130431accb'
+HUMANUP_M1_HF5_U240_B_RUNTIME_SHA='efc9271163efe4618cb2493283a1b1debf5dea94932df1cf03418bc601100a81'
+HUMANUP_M1_HF5_U224_RUNTIME_SHA='2c059b17b8bec24772dd8e43d3a35fbd95e30d530df1bf65084c3adea42f9efe'
+
+def humanup_m1_hf5_u240_b_treatment():
+    return dict(enabled=True,experiment='U240-B',scope='U225_through_U240',
+        reference_archive_sha256=HUMANUP_M1_HF5_U240_A_SHA,
+        reference_plan_sha256=HUMANUP_M1_HF5_U240_A_PLAN,
+        reference_source=HUMANUP_M1_HF5_U240_A_HEAD,
+        resume_from_exact_u224=True,source_replication=False,
+        learner_change='adaptive_lr_input_only_max_valid_stratum_mean_kl',
+        strata='pre_control_reset_stratum_fallen_mask_from_existing_batch',
+        stratum_aggregation='valid_sample_count_weighted_across_microbatches',
+        kl_target=.008,lr_min=1e-5,lr_max=1e-2,lr_multiplier=1.5,
+        decrease_above_target_multiple=2.,increase_below_target_multiple=.5,
+        no_hard_kl_cap=True,no_early_stop_or_retry=True,
+        loss_gradient_reward_physics_unchanged=True,no_frozen_replay=True)
+
 
 def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expected_parent_f_sha,expected_source_sha,*,load_arrays=False,allow_u160_frozen=False,allow_u176_frozen=False,allow_u192_reviewed=False,allow_u208_reviewed=False,allow_u224_reviewed=False):
     """Verify full, owner-pinned complete parent archive, clean boundary pair and source lineage.
@@ -13168,6 +13189,12 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
         expected=plan['launcher_sha256'] if rel.endswith('.sh') else plan['source_pins'][rel]['sha256']
         got=rt.sha(subprocess.check_output(['git','show',f'{head}:{rel}'],cwd=rt.ROOT,timeout=30))
         need(got==expected,'M1_HF5_EXTEND_HIST_SRC:'+rel)
+        if is_u224_reviewed and rel=='research/active_recovery/terrain_runtime.py':
+            need(got==HUMANUP_M1_HF5_U224_RUNTIME_SHA
+                 and rt.sha((rt.ROOT/rel).read_bytes())==HUMANUP_M1_HF5_U240_B_RUNTIME_SHA,
+                 'M1_HF5_U240_B_EXACT_OPTIMIZER_RUNTIME_PIN')
+            hist_src[rel]=got
+            continue
         if u!=8 and not is_pinned_u10_hold and not is_pinned_u24_hold and not is_reviewed_rolling_hold and not source_target_transition:
             # Only runner/launcher may differ at the exact, fully pinned U48 transition.
             if not ((low_head_u48_transition and rel in (
@@ -14165,6 +14192,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
 
     # Exact reviewed U176 parent; the frozen diagnostic is consumed.
     coord_u224=bool(is_extend and args[8]==HUMANUP_M1_HF5_U224_SHA)
+    need(not (is_extend and args[8]==HUMANUP_M1_HF5_U240_A_SHA),'M1_HF5_U240_A_REVIEW_ONLY')
     coord_u220=bool(is_extend and args[8]==HUMANUP_M1_HF5_U220_SHA)
     coord_u208=bool(is_extend and args[8]==HUMANUP_M1_HF5_U208_SHA)
     coord_continue=bool(is_extend and args[8] in (HUMANUP_M1_HF5_U192_SHA,HUMANUP_M1_HF5_U208_SHA,HUMANUP_M1_HF5_U220_SHA,HUMANUP_M1_HF5_U224_SHA))
@@ -14588,6 +14616,9 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         plan['policy_contract']['freeze_normalizer']=True
         plan['budget'].update(run_max_new_transitions=0,run_max_new_ppo_updates=0,run_max_new_history_updates=0)
         plan['u160_transfer_treatment']=dict(enabled=True,actual_reward=True,scope='frozen_U176',protects_source_bilateral_credit=True)
+    if coord_u224:
+        plan['u240_b_kl_treatment']=humanup_m1_hf5_u240_b_treatment()
+        plan['mode']='P1_STAGE1_HF5_DIRECT_GAUSSIAN_PPO_EXTEND_U225_U240_B'
     plan_raw=rt.canonical(plan);digest=rt.sha(plan_raw)
     if is_plan:
         print(('IARL_HUMANUP_M1_HF5_RESUME_PLAN_ZERO_NATIVE=1' if is_resume else 'IARL_HUMANUP_M1_HF5_RUN_PLAN_ZERO_NATIVE=1'),flush=True)
@@ -14598,6 +14629,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     # Strictly verify exact fresh PPO/resume plan digest BEFORE any native import!
     req_dig=args[-1]
     need(req_dig==digest,'M1_S1_HF5_PPO_DIGEST_MISMATCH')
+    need(digest!=HUMANUP_M1_HF5_U240_A_PLAN,'M1_HF5_U240_A_STALE_DIGEST')
     need(digest!=HUMANUP_M1_HF5_U224_PLAN,'M1_HF5_U224_STALE_DIGEST')
     need(digest!=HUMANUP_M1_HF5_U220_PLAN,'M1_HF5_U221_STALE_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_FINAL_REF_DIGEST,'M1_S1_HF5_PPO_STALE_CHECK_DIGEST')
@@ -15222,7 +15254,11 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             num_envs=n_envs,rollout_len=r_len,direct_gaussian=True,stage1_hf5=True,
             freeze_normalizer=False,return_hf5_lane_trace=True,
             hf5_self_shadow_only=True,continuous_hf5_monitor=True)
-        ppo_step_jit=jax.jit(lambda p,o,fb,k,c:rt.humanup_m1_ppo_update(jax,jp,p,o,fb,k,c))
+        if coord_u224:
+            ppo_step_jit=jax.jit(lambda p,o,fb,k,c:rt.humanup_m1_ppo_update(
+                jax,jp,p,o,fb,k,c,stratum_kl_control=True))
+        else:
+            ppo_step_jit=jax.jit(lambda p,o,fb,k,c:rt.humanup_m1_ppo_update(jax,jp,p,o,fb,k,c))
         dag_step_jit=jax.jit(lambda p,o,fb,k,c:rt.humanup_m1_dagger_update(jax,jp,p,o,fb,k,c))
 
         # 3) Continuous PPORMA training loop (global u = start_u .. max_u - 1)
@@ -15367,6 +15403,16 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 receipt=dict(ok=bool(parity_ok),unroll=u+1,rows=int(n_envs*r_len),
                     optimizer_updates=0,parent_ppo_updates=int(p_ppo_u),parent_history_updates=int(p_hist_u),
                     same_training_rollout=True,delta_atol=2e-5,row_conservation_violations=rv)
+                if coord_u224:
+                    receipt['u240_b_kl_treatment']=humanup_m1_hf5_u240_b_treatment()
+                    # Both reset strata must actually be present in the valid training rows.
+                    valid_kl=np.asarray(flat_batch['valid'],bool)
+                    fallen_kl=np.asarray(flat_batch['fallen_mask'],bool)
+                    receipt['valid_fallen_rows']=int(np.sum(valid_kl&fallen_kl))
+                    receipt['valid_standing_rows']=int(np.sum(valid_kl&~fallen_kl))
+                    parity_ok=bool(parity_ok and receipt['valid_fallen_rows']>0
+                        and receipt['valid_standing_rows']>0 and int(valid_kl.sum())==n_envs*r_len)
+                    receipt['ok']=parity_ok
                 parity_name=f'u{u+1}_coord_height_pre_sgd_validation'
                 rt.record(slot/(parity_name+'.json'),receipt)
                 u_sum[parity_name]=receipt
@@ -15441,6 +15487,17 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 p_ok,p_reasons=humanup_m1_validate_learner_update(
                     jax,params,ppo_opt,rma_counter,params_p,ppo_opt_p,rma_c_p,pm,
                     mode='ppo',expected_updates=exp_upd,lr_bounds=(1e-5,1e-2))
+                if coord_u224:
+                    kl_keys=('kl_control_mean','kl_control_max','kl_fallen_max','kl_standing_max',
+                             'kl_control_above_2target_frac','lr_min_observed','lr_max_observed')
+                    if not all(k in pm for k in kl_keys):
+                        p_reasons.append('missing_u240_b_kl_metrics')
+                    elif not (abs(float(pm['kl_control_max'])-max(float(pm['kl_fallen_max']),float(pm['kl_standing_max'])))<=1e-6
+                        and float(pm['kl_control_mean'])+1e-6>=max(float(pm['kl_fallen']),float(pm['kl_standing']))
+                        and 0.<=float(pm['kl_control_above_2target_frac'])<=1.
+                        and 1e-5-1e-12<=float(pm['lr_min_observed'])<=float(pm['lr_max_observed'])<=1e-2+1e-12):
+                        p_reasons.append('u240_b_kl_metrics_inconsistent')
+                    p_ok=bool(p_ok and not p_reasons)
                 if not p_ok:
                     t_upd=float(time.monotonic()-tu1);record_warnings(f'u{u+1}_update',cw)
                     u_sum.update(history_actor=bool(use_hist),update_wall_s=t_upd,finite=False,
@@ -15485,7 +15542,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 normalizer_count=float(cstate['norm_count']),regularization_scale=float(cstate['reg_scale']),
                 ppo_metrics={k:float(v) for k,v in pm.items()},
                 hist_metrics=({k:float(v) for k,v in hm.items()} if hm is not None else None),
-                per_stratum_kl_clip_note='microbatch_stratum_means_approximate_if_unequal_stratum_counts',
+                per_stratum_kl_clip_note=('valid_count_weighted_stratum_means_per_minibatch' if coord_u224
+                    else 'microbatch_stratum_means_approximate_if_unequal_stratum_counts'),
                 action_std=dict(min=float(std_np.min()),mean=float(std_np.mean()),max=float(std_np.max())),
                 param_sha256=param_digest(params),finite=True)
             unroll_logs.append(u_sum)
@@ -15494,7 +15552,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                   f'sps={u_sum["sps"]:.0f} f_rz={u_sum["fallen"]["max_root_z"]:.3f} '
                   f'f_M={u_sum["fallen"]["milestones"]["m_dwell3_lanes"]} f_E={u_sum["fallen"]["milestones"]["e_dwell3_lanes"]} '
                   f'nr_unres={u_sum["self_event_monitor"]["lanes_near_rsum_unresolved_term_or_end"]} '
-                  f'lr={float(pm["lr_after"]):.2e} kl={float(pm["kl_mean"]):.4f}{camp_sfx}',flush=True)
+                  f'lr={float(pm["lr_after"]):.2e} kl={float(pm["kl_mean"]):.4f}{camp_sfx}'
+                  +(f' kl_ctrl={float(pm["kl_control_mean"]):.4f} kl_s_max={float(pm["kl_standing_max"]):.4f}' if coord_u224 else ''),flush=True)
 
             if u1 in sched_cps:
                 cp_ctrl=u1*r_len;cp_trans=cp_ctrl*n_envs

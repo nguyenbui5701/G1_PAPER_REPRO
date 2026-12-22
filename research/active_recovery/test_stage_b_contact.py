@@ -11581,6 +11581,8 @@ class HumanUPM1HF5U176RootCauseTest(unittest.TestCase):
                 b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U208_SHA,'0'*64],mode='extend-check')
 
     def test_u220_rolling_resume(self):
+        if b.rt.sha((b.rt.ROOT/'research/active_recovery/terrain_runtime.py').read_bytes())==b.HUMANUP_M1_HF5_U240_B_RUNTIME_SHA:
+            self.skipTest('U220 positive replay requires historical U240-A source; current gate tested separately')
         path=os.environ.get('IARL_HUMANUP_M1_HF5_U220_ARCHIVE','')
         if not path or not Path(path).is_file():self.skipTest('Exact U220 archive unavailable')
         args=(path,b.HUMANUP_M1_HF5_U220_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
@@ -11637,3 +11639,126 @@ class HumanUPM1HF5U176RootCauseTest(unittest.TestCase):
         self.assertEqual(240+b.humanup_m1_hf5_history_calls(0,240),252)
         with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP'):
             b.humanup_m1_hf5_extension_schedule(240)
+
+
+class HumanUPM1HF5U240BKLTest(unittest.TestCase):
+    """U240-B: exact masked counts, unchanged gradient path, bounded LR treatment."""
+    def test_masked_minibatch_reduction_and_legacy_gradient_parity(self):
+        from unittest import mock
+        jax=HumanUPM1PPOP1Test._fake_jax()
+        params={k:np.ones(4,np.float32) for k in ('actor','critic','priv','history','std')}
+        # Uneven groups including an absent stratum in a microbatch, and an invalid high-KL row.
+        f=np.array([1,1,1,1,1,1,0,0,0,0,0,0,1,0,0,0],bool)
+        v=np.ones(16,bool);v[15]=False
+        kl=np.arange(16,dtype=np.float32)*.01;kl[15]=100.
+        flat=dict(obs=np.arange(16,dtype=np.float32)[:,None],fallen_mask=f,valid=v,k=kl)
+        def fake_loss(jx,jp,p,sub,c):
+            m=jp.mean(sub['obs'])
+            def masked(a,mask):return jp.sum(jp.where(mask,a,0.))/jp.maximum(jp.sum(mask),1.)
+            fv=sub['valid']&sub['fallen_mask'];sv=sub['valid']&~sub['fallen_mask']
+            k=sub['k']
+            parts=dict(surrogate=m,kl=masked(k,sub['valid']),
+                kl_fallen=masked(k,fv),kl_standing=masked(k,sv),
+                clip_frac_fallen=masked(k>.09,fv),clip_frac_standing=masked(k>.09,sv))
+            return m,m,parts
+        def grad(fn,has_aux=False):
+            def go(p,idx):
+                return fn(p,idx),{k:np.full_like(a,np.mean(idx)*.01) for k,a in p.items()}
+            return go
+        jax.value_and_grad=grad
+        idx=np.arange(16)
+        with mock.patch.object(b.rt,'humanup_m1_rma_losses',side_effect=fake_loss):
+            old,legacy,g0=b.rt.humanup_m1_rma_minibatch_grad(jax,np,params,flat,idx,0,microbatches=4)
+            new,weighted,g1=b.rt.humanup_m1_rma_minibatch_grad(jax,np,params,flat,idx,0,microbatches=4,stratum_kl_control=True)
+        self.assertEqual(old,new)
+        for key in g0:np.testing.assert_array_equal(g0[key],g1[key])
+        self.assertEqual(legacy['kl'],weighted['kl']) # global metric remains source-mode
+        for name,mask in [('fallen',v&f),('standing',v&~f)]:
+            self.assertEqual(weighted['kl_'+name+'_count'],mask.sum())
+            self.assertAlmostEqual(weighted['kl_'+name],float(kl[mask].mean()),places=6)
+            self.assertAlmostEqual(weighted['clip_frac_'+name],float((kl[mask]>.09).mean()),places=6)
+        self.assertNotAlmostEqual(legacy['kl_standing'],weighted['kl_standing'])
+        self.assertEqual(b.rt.humanup_m1_kl_stratum_weighted_mean(np,0.,0.),0.)
+
+    def test_kl_controller_masks_minority_spike_and_preserves_ownership(self):
+        from unittest import mock
+        jax=HumanUPM1PPOP1Test._fake_jax()
+        params={k:np.ones(4,np.float32) for k in ('actor','critic','priv','history','std')}
+        m=b.rt.humanup_m1_adam_init(jax,np,params,b.rt.HUMANUP_M1_PPO_GROUPS,2e-4)
+        flat=dict(obs=np.zeros((16,868),np.float32),fallen_mask=np.arange(16)<12)
+        # Example minority spike hidden by global average. Actual U233 metrics are per-unroll summaries.
+        def fake_mb(jx,jp,p,fb,idx,c,*,mode,microbatches,stratum_kl_control=False):
+            g={k:np.full_like(v,0. if k=='history' else .1) for k,v in p.items()}
+            parts=dict(surrogate=np.float32(.1),value=np.float32(.2),entropy=np.float32(1.),
+                priv=np.float32(.3),priv_coef=np.float32(0.),kl=np.float32(.010),
+                kl_fallen=np.float32(.004),kl_standing=np.float32(.034),
+                clip_frac=np.float32(.12),clip_frac_fallen=np.float32(.03),clip_frac_standing=np.float32(.39))
+            return np.float32(.3),parts,g
+        key=jax.random.PRNGKey(1)
+        with mock.patch.object(b.rt,'humanup_m1_rma_minibatch_grad',side_effect=fake_mb):
+            pa,oa,ca,ma=b.rt.humanup_m1_ppo_update(jax,np,params,m,flat,key,0,microbatches=1)
+            pb,ob,cb,mb=b.rt.humanup_m1_ppo_update(jax,np,params,m,flat,key,0,microbatches=1,stratum_kl_control=True)
+        self.assertAlmostEqual(float(oa['lr']),2e-4,places=9)
+        self.assertAlmostEqual(float(ob['lr']),1e-5,places=9)
+        self.assertEqual((int(oa['step']),int(ob['step']),int(ca),int(cb)),(20,20,1,1))
+        self.assertEqual(int(ma['updates']),20);self.assertEqual(int(mb['updates']),20)
+        self.assertNotIn('kl_control_max',ma)
+        self.assertAlmostEqual(mb['kl_control_max'],.034,places=6)
+        self.assertEqual(float(mb['kl_control_above_2target_frac']),1.)
+        self.assertTrue(np.array_equal(params['history'],pa['history']))
+        self.assertTrue(np.array_equal(params['history'],pb['history']))
+        self.assertFalse(np.array_equal(pa['actor'],pb['actor']))
+        # Neither treatment silently changes the target, nor admits no-strata PPO.
+        k=b.rt.humanup_m1_kl_control
+        self.assertEqual(k(np,.010,.004,.034),.010)
+        self.assertEqual(k(np,.010,.004,.034,stratum_kl_control=True),.034)
+        with self.assertRaisesRegex(ValueError,'M1_STRATUM_KL_SCOPE'):
+            b.rt.humanup_m1_ppo_update(jax,np,params,m,{'obs':flat['obs']},key,0,microbatches=1,stratum_kl_control=True)
+
+    def test_treatment_plan_and_review_only_baseline(self):
+        from unittest.mock import patch
+        treatment=b.humanup_m1_hf5_u240_b_treatment()
+        self.assertEqual(treatment['experiment'],'U240-B')
+        self.assertEqual(treatment['reference_plan_sha256'],b.HUMANUP_M1_HF5_U240_A_PLAN)
+        self.assertEqual(treatment['kl_target'],.008)
+        self.assertTrue(treatment['loss_gradient_reward_physics_unchanged'])
+        self.assertTrue(treatment['no_hard_kl_cap'])
+        self.assertTrue(treatment['no_frozen_replay'])
+        self.assertEqual(b.rt.sha((b.rt.ROOT/'research/active_recovery/terrain_runtime.py').read_bytes()),
+                         b.HUMANUP_M1_HF5_U240_B_RUNTIME_SHA)
+        with patch.object(b,'humanup_m1_ppo_p1_prior',side_effect=AssertionError('unexpected input access')):
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_U240_A_REVIEW_ONLY'):
+                b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U240_A_SHA],mode='extend-plan')
+
+    def test_prior_u220_runtime_gate_is_not_relaxed(self):
+        path=os.environ.get('IARL_HUMANUP_M1_HF5_U220_ARCHIVE','')
+        if not path or not Path(path).is_file():self.skipTest('Exact U220 archive unavailable')
+        args=(path,b.HUMANUP_M1_HF5_U220_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_U220_PHYSICS_DRIFT'):
+            b.humanup_m1_hf5_extend_resume_ref(*args,load_arrays=True)
+
+    def test_real_jax_small_learner(self):
+        # Actual JAX compilation, synthetic task only. Lab can run this on CPU;
+        # no MJX/GPU/physical rollout and no persisted scientific optimizer update.
+        try:
+            import jax
+            import jax.numpy as jp
+        except ImportError:self.skipTest('JAX unavailable on this host')
+        with jax.default_device(jax.devices('cpu')[0]):
+            params=b.rt.humanup_m1_rma_init(jax,jp,jax.random.PRNGKey(7))
+            obs=jax.random.normal(jax.random.PRNGKey(8),(16,868),dtype=jp.float32)*.02
+            mean,value,_,_=b.rt.humanup_m1_rma_apply(jax,jp,params,obs)
+            std=jp.broadcast_to(params['std'],mean.shape);raw=mean+.01
+            logp,_=b.rt.humanup_m1_gaussian(jp,mean,std,raw)
+            flat=dict(obs=obs,mean=mean,std=std,raw=raw,logp=logp,value=value,
+                      returns=value+.1,adv=jp.ones(16,jp.float32),valid=jp.ones(16,bool),
+                      fallen_mask=jp.arange(16)<12)
+            opt=b.rt.humanup_m1_adam_init(jax,jp,params,b.rt.HUMANUP_M1_PPO_GROUPS,2e-4)
+            f=jax.jit(lambda p,o: b.rt.humanup_m1_ppo_update(jax,jp,p,o,flat,jax.random.PRNGKey(9),
+                              jp.asarray(0,jp.int32),epochs=1,minibatches=2,microbatches=2,stratum_kl_control=True))
+            result,new_opt,ctr,metrics=f(params,opt)
+            self.assertEqual(int(ctr),1);self.assertEqual(int(new_opt['step']),2)
+            self.assertTrue(all(np.isfinite(np.asarray(v)).all() for v in metrics.values()))
+            self.assertAlmostEqual(float(metrics['kl_control_max']),
+                                   max(float(metrics['kl_fallen_max']),float(metrics['kl_standing_max'])),places=6)

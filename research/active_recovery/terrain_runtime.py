@@ -6778,8 +6778,18 @@ def humanup_m1_adaptive_lr(xp,lr,kl_mean,desired_kl=HUMANUP_M1_PPO_KL_TARGET):
     return xp.where(hi,xp.maximum(1e-5,lr/1.5),xp.where(lo,xp.minimum(1e-2,lr*1.5),lr))
 
 
+def humanup_m1_kl_stratum_weighted_mean(xp,weighted_sum,count):
+    # Empty strata do not invent KL or change the controller's nonempty stratum.
+    return weighted_sum/xp.maximum(count,1.)
+
+
+def humanup_m1_kl_control(xp,kl_global,kl_fallen,kl_standing,*,stratum_kl_control=False):
+    """U240-B adapts LR only; source PPORMA remains the default."""
+    return xp.maximum(kl_fallen,kl_standing) if stratum_kl_control else kl_global
+
+
 def humanup_m1_rma_minibatch_grad(jax,jp,params,flat_batch,indices,counter,*,mode='ppo',
-        microbatches=HUMANUP_M1_PPO_MICROBATCHES,prior_head=None):
+        microbatches=HUMANUP_M1_PPO_MICROBATCHES,prior_head=None,stratum_kl_control=False):
     """Exact minibatch loss/parts/grad via microbatch gradient accumulation (zero approximation).
     Cuts peak activation VRAM by `microbatches` while matching full-minibatch mean/KL/grad.
     """
@@ -6798,23 +6808,44 @@ def humanup_m1_rma_minibatch_grad(jax,jp,params,flat_batch,indices,counter,*,mod
     p_keys=('surrogate','value','entropy','priv','hist','kl','priv_coef')
     if 'fallen_mask' in flat_batch:
         p_keys=p_keys+('clip_frac','kl_fallen','kl_standing','clip_frac_fallen','clip_frac_standing')
+    if stratum_kl_control and (mode!='ppo' or 'fallen_mask' not in flat_batch):
+        raise ValueError('M1_STRATUM_KL_SCOPE')
+    if stratum_kl_control:
+        p_keys=p_keys+('kl_fallen_count','kl_standing_count')
     zero_p={k:jp.asarray(0.,jp.float32) for k in p_keys}
     def body(carry,idx):
         l_acc,g_acc,p_acc=carry
         (l,parts),g=val_and_grad(params,idx)
         g_acc=jax.tree_util.tree_map(lambda a,b:a+b,g_acc,g)
+        if stratum_kl_control:
+            # Aggregate per-stratum means by actual valid counts across microbatches.
+            # The loss and gradient use exactly the original reduction.
+            valid=flat_batch['valid'][idx]; fallen=flat_batch['fallen_mask'][idx]
+            parts=dict(parts)
+            for name,mask in (('fallen',valid&fallen),('standing',valid&~fallen)):
+                count=jp.sum(mask).astype(jp.float32)
+                parts['kl_'+name]=parts['kl_'+name]*count
+                parts['clip_frac_'+name]=parts['clip_frac_'+name]*count
+                parts['kl_'+name+'_count']=count
         p_acc={k:p_acc[k]+parts.get(k,jp.asarray(0.,jp.float32)) for k in p_acc}
         return (l_acc+l,g_acc,p_acc),None
     (l_sum,g_sum,p_sum),_=jax.lax.scan(body,(jp.asarray(0.,jp.float32),zero_g,zero_p),chunks)
     inv=jp.asarray(1./microbatches,jp.float32)
-    return l_sum*inv,{k:v*inv for k,v in p_sum.items()},jax.tree_util.tree_map(lambda x:x*inv,g_sum)
+    parts_mean={k:v*inv for k,v in p_sum.items()}
+    if stratum_kl_control:
+        for name in ('fallen','standing'):
+            count=p_sum['kl_'+name+'_count']
+            parts_mean['kl_'+name+'_count']=count
+            for key in ('kl_'+name,'clip_frac_'+name):
+                parts_mean[key]=humanup_m1_kl_stratum_weighted_mean(jp,p_sum[key],count)
+    return l_sum*inv,parts_mean,jax.tree_util.tree_map(lambda x:x*inv,g_sum)
 
 
 def humanup_m1_ppo_update(jax,jp,params,ppo_opt,flat_batch,key,counter,*,
         epochs=HUMANUP_M1_PPO_EPOCHS,minibatches=HUMANUP_M1_PPO_MINIBATCHES,
         microbatches=HUMANUP_M1_PPO_MICROBATCHES,desired_kl=HUMANUP_M1_PPO_KL_TARGET,
-        max_grad_norm=HUMANUP_M1_PPO_MAX_GRAD_NORM,prior_head=None):
-    """Exact upstream PPORMA.update(): 5 epochs x 4 minibatches, adaptive KL LR,
+        max_grad_norm=HUMANUP_M1_PPO_MAX_GRAD_NORM,prior_head=None,stratum_kl_control=False):
+    """Default upstream PPORMA.update(): 5 epochs x 4 minibatches, adaptive KL LR,
     privileged actor/critic/priv/std Adam, counter += 1 once per iteration.
     """
     n=flat_batch['obs'].shape[0]
@@ -6822,23 +6853,28 @@ def humanup_m1_ppo_update(jax,jp,params,ppo_opt,flat_batch,key,counter,*,
     perm=jax.random.permutation(key,n).reshape(minibatches,-1)
     lr_before=ppo_opt['lr']
     has_strata='fallen_mask' in flat_batch
+    if stratum_kl_control and not has_strata:
+        raise ValueError('M1_STRATUM_KL_SCOPE')
     z0=jp.asarray(0.,jp.float32)
     def mb_step(carry,idx):
         p,opt=carry
         kw=dict(mode='ppo',microbatches=microbatches)
         if prior_head is not None:kw['prior_head']=prior_head
+        if stratum_kl_control:kw['stratum_kl_control']=True
         loss,parts,grads=humanup_m1_rma_minibatch_grad(jax,jp,p,flat_batch,idx,counter,**kw)
-        new_lr=humanup_m1_adaptive_lr(jp,opt['lr'],parts['kl'],desired_kl)
+        kl_control=humanup_m1_kl_control(jp,parts['kl'],parts.get('kl_fallen',z0),
+            parts.get('kl_standing',z0),stratum_kl_control=stratum_kl_control)
+        new_lr=humanup_m1_adaptive_lr(jp,opt['lr'],kl_control,desired_kl)
         p2,opt2,gnorm=humanup_m1_adam_step(
             jax,jp,p,grads,opt,HUMANUP_M1_PPO_GROUPS,max_grad_norm=max_grad_norm,lr=new_lr)
         return (p2,opt2),(loss,parts['surrogate'],parts['value'],parts['entropy'],
             parts['priv'],parts['kl'],parts['priv_coef'],gnorm,new_lr,
             parts.get('clip_frac',z0),parts.get('kl_fallen',z0),parts.get('kl_standing',z0),
-            parts.get('clip_frac_fallen',z0),parts.get('clip_frac_standing',z0))
+            parts.get('clip_frac_fallen',z0),parts.get('clip_frac_standing',z0),kl_control)
     def epoch_step(carry,_):
         return jax.lax.scan(mb_step,carry,perm)
     (params,ppo_opt),hist=jax.lax.scan(epoch_step,(params,ppo_opt),None,length=epochs)
-    loss,surr,val,ent,priv,kl,pcoef,gnorm,lrs,cfrac,kl_f,kl_s,cf_f,cf_s=hist
+    loss,surr,val,ent,priv,kl,pcoef,gnorm,lrs,cfrac,kl_f,kl_s,cf_f,cf_s,kl_ctrl=hist
     metrics=dict(
         loss=jp.mean(loss),surrogate=jp.mean(surr),value=jp.mean(val),entropy=jp.mean(ent),
         priv=jp.mean(priv),priv_coef=jp.mean(pcoef),kl_mean=jp.mean(kl),kl_max=jp.max(kl),
@@ -6847,6 +6883,11 @@ def humanup_m1_ppo_update(jax,jp,params,ppo_opt,flat_batch,key,counter,*,
     if has_strata:
         metrics.update(clip_frac=jp.mean(cfrac),kl_fallen=jp.mean(kl_f),kl_standing=jp.mean(kl_s),
             clip_frac_fallen=jp.mean(cf_f),clip_frac_standing=jp.mean(cf_s))
+    if stratum_kl_control:
+        metrics.update(kl_control_mean=jp.mean(kl_ctrl),kl_control_max=jp.max(kl_ctrl),
+            kl_fallen_max=jp.max(kl_f),kl_standing_max=jp.max(kl_s),
+            kl_control_above_2target_frac=jp.mean((kl_ctrl>2.*desired_kl).astype(jp.float32)),
+            lr_min_observed=jp.min(lrs),lr_max_observed=jp.max(lrs))
     return params,ppo_opt,counter+jp.asarray(1,jp.int32),metrics
 
 
