@@ -119,7 +119,12 @@ def retained_training(slot=None):
 
 def admission(host_path, head):
     rt.assert_host()
-    current = source_check(head)
+    return admission_material(host_path,source_check(head))
+
+
+def admission_material(host_path,current):
+    """Read-only exact historical material; never grants runtime by itself."""
+    rt.assert_host()
     retained = retained_training()
     r2 = train.retained_r2()
     r2_plan = json.loads((pre.SLOT/"plan.json").read_bytes())

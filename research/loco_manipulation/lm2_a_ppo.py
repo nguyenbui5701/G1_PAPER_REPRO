@@ -111,13 +111,16 @@ def boundary_audit(jax,xp,previous,post):
     return restored_ok&next_ok
 
 
-def make_kernels(api,nets,env):
+def make_kernels(api,nets,env,*,reward_profile=a.REWARD_PROFILE_LEGACY):
     """Construct JIT kernels in an admitted child, no dispatch on construction."""
     need(rt.NATIVE_AUTHORIZED,"PPO_NATIVE_AUTHORITY")
     jax,jp,ox=api["jax"],api["jp"],api["optax"]
     cfg=a.ppo_kwargs();verify_stock(api["ppo_raw"])
     tx=optimizer(api);inference=api["networks"].make_inference_fn(nets)
-    collect=c.make_collector(api["ppo_raw"],jax,jp,api["acting"])
+    revision=reward_profile==a.REWARD_PROFILE_HELD
+    extras=("truncation","terrain_valid")+b.reward_fields(reward_profile)
+    collect=c.make_collector(api["ppo_raw"],jax,jp,api["acting"],reward_profile=reward_profile)
+    metric_keys=pre.METRICS+(b.REVISION_FIELDS if revision else ())
     loss=functools.partial(api["losses"].compute_ppo_loss,ppo_network=nets,
                            **{k:cfg[k] for k in LOSS_ARGS})
     # This is exactly gradients.loss_and_pgrad with no pmean: one device.
@@ -134,7 +137,9 @@ def make_kernels(api,nets,env):
         extra=data.extras["state_extras"]
         finite=check(data)
         reward_ok=jp.all(jp.abs(data.reward-(extra["lm2_native_reward"]+extra["lm2_delta"]))<=2e-6)
-        metrics={k:jp.stack((jp.min(extra[k]),jp.mean(extra[k]),jp.max(extra[k]))) for k in pre.METRICS}
+        if revision:
+            reward_ok &= b.revision_reward_ok(jp,extra,data.reward)
+        metrics={k:jp.stack((jp.min(extra[k]),jp.mean(extra[k]),jp.max(extra[k]))) for k in metric_keys}
         return finite,reward_ok,metrics
 
     @jax.jit
@@ -158,7 +163,21 @@ def make_kernels(api,nets,env):
     def gradient(params,norm,batch,key):
         (value,metrics),grads=gradfn(params,norm,batch,key)
         grad_norm=ox.global_norm(grads)
+        if revision:
+            # Compare current actor (including the updated normalizer) with
+            # stored behavior log-prob on exactly the sampled raw actions.
+            # Diagnostics only; never feed these into the loss or optimizer.
+            logits=nets.policy_network.apply(norm,params.policy,batch.observation)
+            lp=nets.parametric_action_distribution.log_prob(logits,batch.extras["policy_extras"]["raw_action"])
+            old=batch.extras["policy_extras"]["log_prob"]
+            need(lp.shape==old.shape==batch.reward.shape,"PPO_DIAGNOSTIC_ABI")
+            log_ratio=lp-old
+            ratio=jp.exp(log_ratio)
+            metrics={**metrics,"diagnostic_approx_kl":jp.mean(jp.expm1(log_ratio)-log_ratio),
+                     "diagnostic_clip_fraction":jp.mean(jp.abs(ratio-1.)>cfg["clipping_epsilon"])}
         ok=check((value,metrics,grads,grad_norm))
+        if revision:
+            ok &= (metrics["diagnostic_approx_kl"]>=-1e-6)&(metrics["diagnostic_clip_fraction"]>=0)&(metrics["diagnostic_clip_fraction"]<=1)
         return grads,metrics,grad_norm,ok
 
     @jax.jit
@@ -177,7 +196,7 @@ def make_kernels(api,nets,env):
         def step(carry,_):
             previous,k=carry
             k,next_key=jax.random.split(k)
-            post,row=api["acting"].actor_step(env,previous,policy,k,extra_fields=c.EXTRAS)
+            post,row=api["acting"].actor_step(env,previous,policy,k,extra_fields=extras)
             ok=boundary_audit(jax,jp,previous,post)
             return (post,next_key),(row,ok)
         (_, _),(data,ok)=jax.lax.scan(step,(s,key),(),length=EVAL_T)
@@ -188,20 +207,21 @@ def make_kernels(api,nets,env):
                 reset=jax.jit(env.reset))
 
 
-def transition_shapes(data,n,t):
+def transition_shapes(data,n,t,*,reward_profile=a.REWARD_PROFILE_LEGACY):
     need(data.discount.shape==data.reward.shape==(n,t) and data.action.shape==(n,t,29),
          "PPO_TRANSITION_ABI")
     for obs in (data.observation,data.next_observation):
         need(set(obs)==set(rt.abi.OBS) and all(obs[k].shape==(n,t,d) for k,d in rt.abi.OBS.items()),
              "PPO_OBSERVATION_ABI")
     e=data.extras
-    need(set(e["state_extras"])==set(c.EXTRAS) and
+    need(set(e["state_extras"])==set(("truncation","terrain_valid")+b.reward_fields(reward_profile)) and
          e["policy_extras"]["raw_action"].shape==(n,t,29) and
          e["policy_extras"]["log_prob"].shape==(n,t),"PPO_EXTRAS_ABI")
 
 
-def audit_collection(api,kernels,data,n,t,slot,idx,*,boundary=None,init_ok=True):
-    transition_shapes(data,n,t)
+def audit_collection(api,kernels,data,n,t,slot,idx,*,boundary=None,init_ok=True,
+                     reward_profile=a.REWARD_PROFILE_LEGACY,revision_audit=None):
+    transition_shapes(data,n,t,reward_profile=reward_profile)
     finite,reward_ok,values=api["jax"].device_get(kernels["summary"](data))
     extra=data.extras["state_extras"]
     m={k:np.asarray(data.discount if k=="discount" else extra[k]) for k in pre.MASKS}
@@ -228,6 +248,11 @@ def audit_collection(api,kernels,data,n,t,slot,idx,*,boundary=None,init_ok=True)
                                        for x in np.sum(np.where(active,reward,0),axis=1)]
     ok=summary["all_valid"] and bool(finite) and bool(reward_ok) and bool(init_ok) and boundary_faults==0
     if boundary is not None:ok &= bool(np.all(np.any(m["discount"]==0,axis=1)))
+    if reward_profile==a.REWARD_PROFILE_HELD:
+        need(revision_audit is not None,"PPO_V2_AUDIT")
+        revision_ok,revision_report=revision_audit(slot,idx,extra,data.reward,m,is_eval=boundary is not None)
+        report["revision"]=revision_report
+        ok &= revision_ok
     return bool(ok),report
 
 
@@ -251,8 +276,10 @@ def loss_only_data(data):
                               "state_extras":{"truncation":data.extras["state_extras"]["truncation"]}})
 
 
-def write_checkpoint(api,slot,rollout,norm,params,opt_state,local_key,reset_keys,eval_key):
-    need(rollout in (10,20),"PPO_CHECKPOINT_SCHEDULE")
+def write_checkpoint(api,slot,rollout,norm,params,opt_state,local_key,reset_keys,eval_key,
+                     *,checkpoint_rollouts=(10,20),label_prefix="A"):
+    need(rollout in checkpoint_rollouts,"PPO_CHECKPOINT_SCHEDULE")
+    tag=f"{label_prefix}{rollout}"
     jax,ser=api["jax"],api["serialization"]
     count=int(jax.device_get(adam_counter(api,opt_state)))
     steps=rollout*CAP;normalizer_count=a.R38_NORMALIZER_COUNT+steps
@@ -266,21 +293,32 @@ def write_checkpoint(api,slot,rollout,norm,params,opt_state,local_key,reset_keys
         need(np.isfinite(np.asarray(jax.device_get(leaf))).all(),"PPO_CHECKPOINT_FINITE")
     records={}
     for label,obj in (("policy",pair),("fullstate",payload)):
-        name=f"{label}_A{rollout}.msgpack";raw=ser.to_bytes(obj)
+        name=f"{label}_{tag}.msgpack";raw=ser.to_bytes(obj)
         rec=terrain.write(slot/name,raw)
         terrain.exact(jax,np,obj,ser.from_bytes(obj,(slot/name).read_bytes()),"PPO_READBACK_"+label)
         records[label]=dict(name=name,**rec)
     parts=rt.policy_schema((slot/records["policy"]["name"]).read_bytes(),normalizer_count)
     rt.fullstate_policy((slot/records["fullstate"]["name"]).read_bytes(),parts,steps)
-    row=dict(label=f"A{rollout}",rollout=rollout,training_transitions=steps,adam=count,
+    row=dict(label=tag,rollout=rollout,training_transitions=steps,adam=count,
              normalizer_count=normalizer_count,reset_boundary=True,resume_authorized=False,**records)
-    terrain.record(slot/f"checkpoint_A{rollout}.json",row)
+    terrain.record(slot/f"checkpoint_{tag}.json",row)
     return row
 
 
-def train(api,plan,slot,ledger):
+def train(api,plan,slot,ledger,*,checkpoint_rollouts=(10,20),
+          label_prefix="A",reward_profile=a.REWARD_PROFILE_LEGACY,revision_audit=None):
     """Admitted worker only; all actual collection/update charges via ledger."""
     need(rt.NATIVE_AUTHORIZED and plan["training_authorized"] and plan["runtime_authorized"],"PPO_HOLD")
+    revision=reward_profile==a.REWARD_PROFILE_HELD
+    if revision:
+        need(plan["training"]["reward"]["profile"]==reward_profile and checkpoint_rollouts==(4,)
+             and label_prefix=="V2_" and revision_audit is not None
+             and plan["training"]["ppo"]==dict(a.ppo_kwargs(),num_timesteps=4*CAP,num_evals=2)
+             and plan["training"]["charged_controls_cap"]==4*CAP+2*EVAL_N*EVAL_T
+             and plan["training"]["optimizer_attempt_cap"]==4*UPDATES,"PPO_V2_CONTRACT")
+    else:
+        need(reward_profile==a.REWARD_PROFILE_LEGACY and checkpoint_rollouts==(10,20)
+             and label_prefix=="A" and revision_audit is None,"PPO_LEGACY_CONTRACT")
     jax,jp=api["jax"],api["jp"]
     nets,original=pre.typed_parent(api,plan)
     norm,actor,critic=original
@@ -293,14 +331,20 @@ def train(api,plan,slot,ledger):
     need(cfg.reward_config.to_dict()==plan["checkpoints"]["parent_reward"] and
          cfg.push_config.enable and float(cfg.action_scale)==.5,"PPO_ORIGINAL_CONFIG")
     cfg.push_config.enable=False
-    native=b.build(rt.ROOT,cfg,plan["geometry"])
+    native=b.build(rt.ROOT,cfg,plan["geometry"],reward_profile=reward_profile)
     inv=rt.abi.compiled_inventory(native.mj_model,plan["mechanics"])
     rt.abi.exact_array(np.asarray(native._default_pose),np.asarray(plan["geometry"]["base_default_pose"],np.float32),"PPO_DEFAULT")
     need(terrain.sha(terrain.canonical(inv))==plan["prior_r2"]["pins"]["compiled_inventory.json"]["sha256"],
          "PPO_R2_INVENTORY")
     terrain.record(slot/"compiled_inventory.json",inv)
     env=b.wrap_environment(jax,jp,native)
-    kernels=make_kernels(api,nets,env)
+    kernels=make_kernels(api,nets,env,reward_profile=reward_profile)
+    if revision:
+        generated={"collector.py":c.collect_source(api["ppo_raw"],reward_profile=reward_profile).encode(),
+                   "ppo_HELD.py":c.held_ppo_source(api["ppo_raw"],reward_profile=reward_profile).encode()}
+        need({name:dict(bytes=len(raw),sha256=terrain.sha(raw)) for name,raw in generated.items()}==
+             plan["projection"],"PPO_V2_PROJECTION")
+        for name,raw in generated.items():terrain.write(slot/name,raw)
     # Mirror stock Brax single-process initial key and epoch/reset schedule.
     _,local_key=jax.random.split(jax.random.PRNGKey(a.TRAIN_SEED))
     local_key=jax.random.fold_in(local_key,0)
@@ -319,24 +363,24 @@ def train(api,plan,slot,ledger):
         idx=ledger.begin("eval",rollout)
         data,boundary,init_ok=eval_compiled(policy_tuple(),unroll_key)
         good,report=audit_collection(api,kernels,data,EVAL_N,EVAL_T,slot,idx,
-                                     boundary=boundary,init_ok=init_ok)
+                                     boundary=boundary,init_ok=init_ok,reward_profile=reward_profile,revision_audit=revision_audit)
         ledger.end(idx,good,report)
         need(good,"PPO_INTERNAL_EVAL_GATE")
         return key
 
     eval_key=evaluate(0,eval_key)
     checkpoints=[]
-    for epoch in range(2):
+    previous_rollout=0
+    for end_rollout in checkpoint_rollouts:
         epoch_key,local_key=jax.random.split(local_key)
         key=jax.random.split(epoch_key,1)[0]
-        for step in range(1,11):
-            rollout=epoch*10+step
+        for rollout in range(previous_rollout+1,end_rollout+1):
             key_sgd,key_collect,key=jax.random.split(key,3)
             if collect_compiled is None:
                 collect_compiled=kernels["collect"].lower(policy_tuple(),state,key_collect).compile()
             idx=ledger.begin("collect",rollout)
             state,data=collect_compiled(policy_tuple(),state,key_collect)
-            good,report=audit_collection(api,kernels,data,N,T,slot,idx)
+            good,report=audit_collection(api,kernels,data,N,T,slot,idx,reward_profile=reward_profile,revision_audit=revision_audit)
             ledger.end(idx,good,report)
             need(good,"PPO_COLLECTION_GATE")
             # No normalizer update until the actual full collection passed.
@@ -365,11 +409,13 @@ def train(api,plan,slot,ledger):
                     params,opt=new_p,new_opt
                 del shuffled,batch,grads
             del data
-            print("LM2_A_PPO_ROLLOUT",rollout,"/20",flush=True)
+            print("LM2_A_PPO_ROLLOUT",rollout,f"/{checkpoint_rollouts[-1]}",flush=True)
         # Stock num_resets_per_eval=1 reset edge, including the final edge.
         reset_keys=jax.random.split(reset_keys[0],N)
         state=kernels["reset"](reset_keys)
         terrain.record(slot/f"reset_{rollout:02d}.json",validate_reset(api,state))
         eval_key=evaluate(rollout,eval_key)
-        checkpoints.append(write_checkpoint(api,slot,rollout,norm,params,opt,local_key,reset_keys,eval_key))
+        checkpoints.append(write_checkpoint(api,slot,rollout,norm,params,opt,local_key,reset_keys,eval_key,
+                                            checkpoint_rollouts=checkpoint_rollouts,label_prefix=label_prefix))
+        previous_rollout=rollout
     return checkpoints

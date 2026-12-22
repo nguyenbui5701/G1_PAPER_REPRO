@@ -1225,3 +1225,87 @@ V2 reward or full pinned Brax projection verified; do not open native/SGD.
 GitHub ls-remote failed certificate validation and current session has no
 GitHub connector; source held local (no TLS bypass, no remote force or
 claim of push). No rule/version change.
+
+## 2026-12-22 ICT — LM2-A V2 reward-only bounded pilot admission (HELD)
+Owner "continue" after V2 source proposal; source-only, no explicit numerical
+runtime GO. Governance IARL MASTER DIRECTIVE v2.6.0 and LM addenda. Parent
+77cf347683e3eb6b81584799724f18f12591d305/tree
+17f95057bbc7e73b81d5b0458cfc22fbdf5d7eb1 (held V2 reward). Hypothesis:
+four initial R38 PPO collections with V2 dense pose objective, all other
+learning/physics controls frozen, will give an early learning-direction
+signal; not enough to assert mastery. Keep old A10/A20 diagnostic only,
+immutable R38 typed parent (count 446693376) and fresh Adam count 0.
+New separate module lm2_a_v2.py is justified by immutable old consumed
+one-use route/slot/receipt identity. Reuse actual previous supervisor,
+worker, collector/loss/update and checkpoint code via explicit profile,
+schedule and route options; historical defaults, 823-event replay,
+checkpoint labels and receipt formats unchanged. Existing launch.sh points
+to new HELD plan, no busy/process probe; no new legacy markers.
+Exact proposed one-attempt budget, not authority:
+8192 lanes *32 *4 = 1048576 training controls, 4*5*8=160 optimizer
+attempts; initial/final internal stochastic 2*1000 controls each =4000
+(max all post-done AutoReset controls counted); total cap 1052576, 166
+ordered events. No extra native preflight charge, no matched eval/SGD
+beyond this cap. Initial diagnostic before any SGD, then audited collection
+before normalizer and any update; every actual loss/gradient finite and
+diagnostic in domain before optimizer dispatch; verify actual Adam count
+and post-update finiteness. Final V2_4 checkpoint only after final internal
+eval and validated reset edge, expected count 447741952 and Adam 160.
+Original seed 2602111; episode length1000, unroll32, 8192 env, batch1024,
+8 minibatches, 5 passes, lr1e-4, gamma .98, GAE .95, reward scale .1,
+entropy0, clipping .2, grad clip1, same normalizer semantics, same command
+distribution/reset75%/flat object-free mechanics/termination. Only the
+reward profile from parent is changed relative to original LM2-A plus
+shorter budget; no auxiliary loss, architecture/PD/gait/action overrides.
+Manual GPU selection, existing aggregate 11673MiB strict cap, 16MiB per
+file, 512MiB output cap, 2GiB free, proposed 1800s watchdog, no retry/resume.
+New slot iarl_lm2-a_v2_pilot_once_<original LM2 host sha> only after
+future separate GO. Host plan and CLI worker/native branches fail closed
+while RUNTIME_GO=false, all authorizations=0. Read-only source scope exact
+direct child, clean tracked source and expected blobs; manifest of actual
+94 matched eval files d9fd8b58d1ec0c3d530d20847ba66ac738d9d6efc3d32bd908d1f0e55209264f,
+evaluation plan/terminal/report pins and exact 24-batch/72000-control
+replay, HOLD_POSE_COMPATIBILITY and zero holder pass; recreate exact old
+eval admission from retained 1691-file PPO, R2, all prior pins, original
+host, actual Lab upstream/model/checkpoint and bootstrap. New plan copies
+materials, never inherits older runtime authorizations/caps. Lab host-only
+compile of exact pinned Brax collector and held PPO source with V2 extra
+fields and loss/acting source pins; receipts matched again in worker.
+No source-only test claims native compile or real optimizer execution.
+Device audit reward identity plus per-row signed V2 component identity and
+independent host reconstruction with 14 float32 raw arrays and 6 parts
+split into two compressed NPZ (<16MiB each worst-case pre-compression),
+masked terminal/clock/gate/resets from original ledger, archive hash/size,
+no favorable filtering. Host replay reconstructs V2 position from actual
+bilateral errors; other raw scores are native measurements, not independent
+reconstruction of qpos/rotation FK. Cohort (pose/nominal x command)
+counts, errors, world tilt, reward components, true terminals and
+instantaneous bilateral 5cm/10deg counts. Initial/final first-episode
+hold length/first gate/control longest run, survival, error, tilt; not
+matched scientific evaluation (only stochastic 2 lanes per eval, may not
+cover all reset/command combinations). Actual per-minibatch sample
+approx KL mean(expm1(log ratio)-log ratio), clip fraction |ratio-1|>.2
+from current actor/normalizer and stored behavior raw actions/logprob;
+diagnostics only, no LR/entropy/objective change and not exact distribution
+KL or gradient attribution. Any malformed/nonfinite or invalid collection
+stops before further optimizer; no automatic scientific promotion.
+Proposed follow-on, only after pilot evidence and distinct GO: frozen
+R38/V2_4 same 48 conditions per policy *500=48000 controls, 96 episodes,
+0 SGD, unchanged scientific gates and paired reset proof. No new matches
+authorized here. If pilot shows no temporal hold gain or major gait
+degradation, do not extend automatically; revisit posture acquisition
+auxiliary loss or command curriculum based on measured evidence.
+Rollback reviewed revert branch-only; preserve all old source/slots/refs.
+
+Local host regression: 116 discovered, 110 PASS, 6 skips because exact
+upstream Joystick/XML/Brax fixtures were unavailable in this session;
+all 12 V2 pilot tests PASS, actual retained LM2/R1/failed preflight/R2/PPO/
+matched-evaluation fixtures enabled. Complete 166-event synthetic receipt
+replay, V2 checkpoint counter/name/readback replay, partial ledger, tamper
+and per-file bounds PASS; actual 94-file prior matched evidence replay
+PASS. Host projection mock tests only; actual pinned Brax projection,
+native GPU/backend, real gradients and memory remain unqualified on Lab.
+py_compile/bash -n/diff-check PASS. GitHub TLS certificate check fails,
+no active GitHub connector, no TLS bypass or push claimed. Source bundle
+handoff if needed. No separate numerical/runtime approval or scientific
+acceptance.

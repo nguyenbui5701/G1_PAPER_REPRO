@@ -5,11 +5,11 @@ set -euo pipefail
 
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
-PHASE=LM2-A-EVAL
-RUN_STATE=HOLD                 # Prior LM2-A-EVAL consumed; V2 is source-only
-MODULE=research.loco_manipulation.lm2_a_eval
+PHASE=LM2-A-V2-PILOT
+RUN_STATE=HOLD                 # V2 pilot source only; distinct numerical GO required
+MODULE=research.loco_manipulation.lm2_a_v2
 HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
-SLOT_PREFIX=iarl_lm2-a_eval_once_
+SLOT_PREFIX=iarl_lm2-a_v2_pilot_once_
 RECEIPT_GLOB=iarl_lm2_host_*
 # --- Stable Lab settings ---
 BASE=/home/labrobot/nguyenbui/humanoid
@@ -22,7 +22,7 @@ fail() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|plan <approved-full-HEAD>|run <approved-full-HEAD>]"
     printf 'Phase: %s  Run state: %s\n' "$PHASE" "$RUN_STATE"
-    printf '%s\n' 'Frozen R38/A10/A20: 144 matched episodes, 72000 controls maximum, 0 SGD. Plan is host-only.'
+    printf '%s\n' 'V2 pilot: 1048576 train + 4000 internal eval controls, 160 optimizer attempts. Plan is host-only; runtime HOLD.'
 }
 
 status() {
@@ -85,18 +85,18 @@ plan() {
 run() {
     [[ "$RUN_STATE" == GO ]] || fail 'Native HOLD.'
     check_head "$@"
-    [[ ! -e "$SLOT" && ! -L "$SLOT" ]] || fail 'LM2-A EVAL one-use slot consumed.'
+    [[ ! -e "$SLOT" && ! -L "$SLOT" ]] || fail 'LM2-A V2 pilot one-use slot consumed.'
     local receipt
     receipt="$(find_receipt)"
     env -u PYTHONPATH -u PYTHONHOME -u LD_LIBRARY_PATH \
         PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
-        "$PY" -B -m "$MODULE" --run-eval --host-plan "$receipt" --expected-head "$1"
+        "$PY" -B -m "$MODULE" --run-training --host-plan "$receipt" --expected-head "$1"
 }
 
 # Unique outer capture; no reused/truncated logs. A failed admission may
 # leave a log, but never reopens a claimed simulation slot.
 captured_run() {
-    [[ "$RUN_STATE" == GO ]] || fail 'EVAL runtime HOLD; source GO is not runtime GO.'
+    [[ "$RUN_STATE" == GO ]] || fail 'V2 pilot runtime HOLD; source GO is not runtime GO.'
     local outer digest bytes
     local -a codes
     outer="$(mktemp "$STORAGE/iarl_${PHASE,,}_outer_${HOST_SHA}_XXXXXX.log")"

@@ -159,16 +159,16 @@ def authorize_plan(r2_plan,r2,host_path,current):
                 approved_host_plan_sha256=HELD_PLAN_SHA,
                 approved_host_source=held["source"])
 
-def schedule():
+def schedule(*,checkpoint_rollouts=a.CHECKPOINT_ROLLOUTS):
     def event(kind,rollout,pass_id=None,minibatch=None):
         return dict(kind=kind,rollout=rollout,physical_controls={"collect":ppo.CAP,"eval":ppo.EVAL_N*ppo.EVAL_T}.get(kind,0),
                     optimizer_attempts=int(kind=="sgd"),pass_id=pass_id,minibatch=minibatch)
     rows=[event("eval",0)]
-    for rollout in range(1,ppo.ROLLOUTS+1):
+    for rollout in range(1,checkpoint_rollouts[-1]+1):
         rows.append(event("collect",rollout))
         for p in range(ppo.E):
             for m in range(ppo.M):rows.append(event("sgd",rollout,p,m))
-        if rollout in a.CHECKPOINT_ROLLOUTS:rows.append(event("eval",rollout))
+        if rollout in checkpoint_rollouts:rows.append(event("eval",rollout))
     return [dict(index=i,**row) for i,row in enumerate(rows)]
 
 def evpath(slot,i,kind):
@@ -176,8 +176,8 @@ def evpath(slot,i,kind):
 
 class Ledger:
     """Durable pre-dispatch charges; no next dispatch on a failed/open event."""
-    def __init__(self,slot):
-        self.slot=slot;self.rows=schedule();self.index=0;self.pending=None;self.failed=False
+    def __init__(self,slot,rows=None):
+        self.slot=slot;self.rows=schedule() if rows is None else rows;self.index=0;self.pending=None;self.failed=False
         need(not list(slot.glob("event_*.json")),"PPO_LEDGER_EXISTS")
     def begin(self,kind,rollout,pass_id=None,minibatch=None):
         need(not self.failed and self.pending is None and self.index<len(self.rows),"PPO_LEDGER_CLOSED")
@@ -213,8 +213,8 @@ def replay_collection(slot,row,report):
     if is_eval:good &= bool(np.all(np.any(m["discount"]==0,axis=1)))
     return bool(good)
 
-def replay_ledger(slot):
-    rows=schedule();charged=attempted=updates=train=completed=dispatched=0
+def replay_ledger(slot,*,rows=None,physical=PHYSICAL,attempts=ATTEMPTS,collection_replay=None,sgd_replay=None):
+    rows=schedule() if rows is None else rows;charged=attempted=updates=train=completed=dispatched=0
     paths=set(slot.glob("event_*.json"));ended=False
     for row in rows:
         i=row["index"];d=evpath(slot,i,"dispatch");r=evpath(slot,i,"result")
@@ -228,29 +228,31 @@ def replay_ledger(slot):
         if row["kind"]=="sgd":
             need(math.isfinite(report["grad_norm"]) and report["grad_norm"]>=0
                  and all(math.isfinite(v) for v in report["loss"].values()),"PPO_GRAD_REPLAY")
+            if sgd_replay is not None:sgd_replay(report)
             if res["ok"]:need(report["adam"]==updates+1,"PPO_ADAM_REPLAY");updates+=1
         else:
-            need(res["ok"]==replay_collection(slot,row,report),"PPO_COLLECTION_REPLAY")
+            need(res["ok"]==(replay_collection if collection_replay is None else collection_replay)(slot,row,report),"PPO_COLLECTION_REPLAY")
             if res["ok"] and row["kind"]=="collect":train+=row["physical_controls"]
         if not res["ok"]:ended=True;break
         completed+=1
-    need(not paths and charged<=PHYSICAL and attempted<=ATTEMPTS,"PPO_LEDGER_GAP")
+    need(not paths and charged<=physical and attempted<=attempts,"PPO_LEDGER_GAP")
     return dict(charged_controls=charged,optimizer_attempts=attempted,optimizer_updates=updates,
                 training_transitions=train,dispatched_events=dispatched,completed_events=completed,
                 complete=completed==len(rows),accounting_verified=True)
 
-def checkpoints(slot):
+def checkpoints(slot,*,checkpoint_rollouts=a.CHECKPOINT_ROLLOUTS,label_prefix="A"):
     records=[]
-    for rollout in a.CHECKPOINT_ROLLOUTS:
-        record=json.loads((slot/f"checkpoint_A{rollout}.json").read_bytes())
+    for rollout in checkpoint_rollouts:
+        tag=f"{label_prefix}{rollout}"
+        record=json.loads((slot/f"checkpoint_{tag}.json").read_bytes())
         steps=rollout*ppo.CAP;count=a.R38_NORMALIZER_COUNT+steps
-        need(record["label"]==f"A{rollout}" and record["rollout"]==rollout and
+        need(record["label"]==tag and record["rollout"]==rollout and
              record["training_transitions"]==steps and record["adam"]==rollout*ppo.UPDATES
              and record["normalizer_count"]==count and record["reset_boundary"] is True
              and record["resume_authorized"] is False,"PPO_CHECKPOINT_RECEIPT")
         payload={}
         for kind in ("policy","fullstate"):
-            rec=record[kind];name=f"{kind}_A{rollout}.msgpack"
+            rec=record[kind];name=f"{kind}_{tag}.msgpack"
             need(rec["name"]==name,"PPO_CHECKPOINT_NAME")
             payload[kind]=terrain.read_pinned(slot/name,rec)
         parts=rt.policy_schema(payload["policy"],count)
@@ -264,15 +266,16 @@ def checkpoints(slot):
         records.append(record)
     return records
 
-def worker(slot,token):
-    need(RUNTIME_GO,"PPO_RUNTIME_HOLD")
+def worker(slot,token,*,route=None):
+    route=sys.modules[__name__] if route is None else route
+    need(route.RUNTIME_GO,"PPO_RUNTIME_HOLD")
     rt.assert_host()
-    need(slot==SLOT and slot.resolve()==slot,"PPO_SLOT")
+    need(slot==route.SLOT and slot.resolve()==slot,"PPO_SLOT")
     claim=json.loads((slot/"claim.json").read_bytes());raw=(slot/"plan.json").read_bytes();plan=json.loads(raw)
     need(os.getppid()==claim["supervisor_pid"] and secrets.compare_digest(claim["token"],token)
          and claim["plan_sha256"]==terrain.sha(raw) and plan["training_authorized"]
          and plan["runtime_authorized"],"PPO_CLAIM")
-    expected,host,files,env=admission(Path(plan["lm2_host_path"]),plan["source"]["head"])
+    expected,host,files,env=route.admission(Path(plan["lm2_host_path"]),plan["source"]["head"])
     need(raw==terrain.canonical(expected) and (slot/"host_plan.json").read_bytes()==host
          and all((slot/k).read_bytes()==v for k,v in files.items()),"PPO_WORKER_ADMISSION")
     need(all(os.environ.get(k)==env[k] for k in ("PYTHONPATH","JAX_PLATFORMS","XLA_PYTHON_CLIENT_PREALLOCATE",
@@ -312,16 +315,18 @@ def worker(slot,token):
     api=dict(jax=jax,jp=jp,serialization=serialization,networks=networks,running_statistics=running_statistics,
              locomotion=locomotion,ENV=ENV,paper=build_paper_config(),optax=optax,losses=losses,acting=acting,
              gradients=gradients,ppo_raw=Path(inspect.getfile(train.train)).read_bytes())
-    saved=ppo.train(api,plan,slot,Ledger(slot))
-    summary=replay_ledger(slot)
-    need(summary["complete"] and saved==checkpoints(slot),"PPO_FINAL_GATE")
+    saved=ppo.train(api,plan,slot,route.Ledger(slot),**getattr(route,"TRAIN_OPTIONS",{}))
+    summary=route.replay_ledger(slot)
+    need(summary["complete"] and saved==route.checkpoints(slot),"PPO_FINAL_GATE")
     report=dict(ledger=summary,checkpoints=saved,scientific_acceptance=False,parent_selected=None,matched_eval_authorized=False)
+    if hasattr(route,"review_summary"):report["pilot_review"]=route.review_summary(slot)
     rec=terrain.record(slot/"training.json",report)
     terrain.record(slot/"worker_complete.json",dict(status="COMPLETE_TRAINING",training=rec))
 
-def supervise(host_path,head):
-    need(RUNTIME_GO,"PPO_RUNTIME_HOLD")
-    plan,host,files,env=admission(host_path,head);slot=SLOT
+def supervise(host_path,head,*,route=None):
+    route=sys.modules[__name__] if route is None else route
+    need(route.RUNTIME_GO,"PPO_RUNTIME_HOLD")
+    plan,host,files,env=route.admission(host_path,head);slot=route.SLOT
     need(terrain.STORAGE.resolve()==terrain.STORAGE and terrain.STORAGE.is_dir()
          and shutil.disk_usage(terrain.STORAGE).free>=rt.FREE_RESERVE,"PPO_DISK")
     need(not slot.exists() and not slot.is_symlink(),"PPO_SLOT_CONSUMED")
@@ -343,26 +348,27 @@ def supervise(host_path,head):
             g=rt.gpu_sample();peak=max(peak,g["used_mib"])
             stream.write(terrain.canonical(dict(elapsed_seconds=time.monotonic()-start,**g)));stream.flush()
             rt.check_gpu(g,initial["uuid"])
-            need(time.monotonic()-start<terrain.DEADLINE,"PPO_WATCHDOG")
+            need(time.monotonic()-start<getattr(route,"WATCHDOG",terrain.DEADLINE),"PPO_WATCHDOG")
             need(shutil.disk_usage(terrain.STORAGE).free>=rt.FREE_RESERVE,"PPO_DISK")
             need(sum(p.stat().st_size for p in slot.iterdir() if p.is_file())<=terrain.OUTPUT_CAP,"PPO_OUTPUT")
             need((slot/"worker.log").stat().st_size<=rt.LOG_CAP,"PPO_LOG")
         env["CUDA_VISIBLE_DEVICES"]=initial["uuid"]
         with (slot/"worker.log").open("xb") as log,(slot/"gpu.jsonl").open("xb") as gpu:
             sample(gpu)
-            process=subprocess.Popen([sys.executable,"-B","-m","research.loco_manipulation.lm2_a_train",
+            process=subprocess.Popen([sys.executable,"-B","-m",getattr(route,"WORKER_MODULE","research.loco_manipulation.lm2_a_train"),
                 "--worker",str(slot),"--token",token],cwd=rt.ROOT,env=env,stdout=log,
                 stderr=subprocess.STDOUT,start_new_session=True)
             while process.poll() is None:sample(gpu);time.sleep(1)
             rc=process.wait();sample(gpu)
         need(rc==0,"PPO_WORKER_FAILED")
-        ledger=replay_ledger(slot)
+        ledger=route.replay_ledger(slot)
         done=json.loads((slot/"worker_complete.json").read_bytes())
         report=json.loads((slot/"training.json").read_bytes())
         need(done==dict(status="COMPLETE_TRAINING",training=terrain.receipt(slot/"training.json"))
-             and ledger["complete"] and report["ledger"]==ledger and report["checkpoints"]==checkpoints(slot)
+             and ledger["complete"] and report["ledger"]==ledger and report["checkpoints"]==route.checkpoints(slot)
              and not report["scientific_acceptance"] and report["parent_selected"] is None
-             and not report["matched_eval_authorized"],"PPO_COMPLETE")
+             and not report["matched_eval_authorized"]
+             and (not hasattr(route,"review_summary") or report["pilot_review"]==route.review_summary(slot)),"PPO_COMPLETE")
     except BaseException as exc:
         error=repr(exc)
         if process is not None and process.poll() is None:
@@ -373,10 +379,10 @@ def supervise(host_path,head):
             except ProcessLookupError:pass
         if process is not None:rc=process.poll()
     finally:signal.signal(signal.SIGTERM,previous)
-    try:ledger=replay_ledger(slot)
+    try:ledger=route.replay_ledger(slot)
     except Exception as exc:
         error=error or repr(exc)
-        ledger=dict(charged_controls=PHYSICAL,optimizer_attempts=ATTEMPTS,optimizer_updates=None,
+        ledger=dict(charged_controls=route.PHYSICAL,optimizer_attempts=route.ATTEMPTS,optimizer_updates=None,
                     training_transitions=None,accounting_verified=False,complete=False)
     terminal=dict(status="COMPLETE_TRAINING" if error is None else "STOP_TECHNICAL",error=error,
                   worker_rc=rc,peak_sampled_gpu_mib=peak,elapsed_seconds=time.monotonic()-start,
