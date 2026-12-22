@@ -12910,7 +12910,13 @@ HUMANUP_M1_HF5_U208_PLAN='23316623048d5239543027169aa4a33b30713af53c28dd70eb8a49
 HUMANUP_M1_HF5_U208_PARAM='bf1fd91a2c8f3e591c29c1395a1bab4834e9fe9aa15e098547b53177ec214bd9'
 HUMANUP_M1_HF5_U208_MANIFEST='cc4b19acf47eaab7fa8c415ecd1185672d63b81e815e31993d89e0d97861f9bf'
 
-def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expected_parent_f_sha,expected_source_sha,*,load_arrays=False,allow_u160_frozen=False,allow_u176_frozen=False,allow_u192_reviewed=False,allow_u208_reviewed=False):
+HUMANUP_M1_HF5_U224_SHA='01e58f3e1a4723763f33884daf870c45bba70dda6605c103ecf1177c25fb8de0'
+HUMANUP_M1_HF5_U224_HEAD='10bf8f984ea71521113d202c0ac8d855d99976e4'
+HUMANUP_M1_HF5_U224_PLAN='ced13ab3f5ffd6909bad1662c9c66ca4eaeace0365450ba452e71c2d49cc2321'
+HUMANUP_M1_HF5_U224_PARAM='2769ceea9a09cba83990b0d7278cc976abb0b84ce5db2331b6935ab8bdecc432'
+HUMANUP_M1_HF5_U224_MANIFEST='5b24e2eee7323c2c1b265e28f6f15adf654644626afc01cae6367b7e98f68647'
+
+def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expected_parent_f_sha,expected_source_sha,*,load_arrays=False,allow_u160_frozen=False,allow_u176_frozen=False,allow_u192_reviewed=False,allow_u208_reviewed=False,allow_u224_reviewed=False):
     """Verify full, owner-pinned complete parent archive, clean boundary pair and source lineage.
     U8 must be the exact reviewed archive; subsequent archives must carry an authorized extension
     plan, exact complete receipts and a supplied full archive SHA. Review-only archives cannot resume.
@@ -12949,6 +12955,25 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
     is_u176_frozen=bool(allow_u176_frozen and u==176)
     is_u192_reviewed=bool(allow_u192_reviewed and u==192)
     is_u208_reviewed=bool(allow_u208_reviewed and u==208)
+    is_u224_reviewed=bool(allow_u224_reviewed and u==224)
+    if u==224 and digest!=HUMANUP_M1_HF5_U220_PLAN:
+        need(is_u224_reviewed and archive_sha==HUMANUP_M1_HF5_U224_SHA
+             and len(raw)==49651931 and head==HUMANUP_M1_HF5_U224_HEAD
+             and digest==HUMANUP_M1_HF5_U224_PLAN and start==220
+             and plan['extension_cap_unroll']==224
+             and rt.sha(lg('review_manifest.json'))==HUMANUP_M1_HF5_U224_MANIFEST
+             and plan['parent_resume_ref']['archive']['sha256']==HUMANUP_M1_HF5_U220_SHA
+             and plan['parent_resume_ref']['plan_sha256']==HUMANUP_M1_HF5_U220_PLAN
+             and plan['parent_resume_ref']['param_sha256']==HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS[HUMANUP_M1_HF5_U220_PLAN]['param_sha']
+             and plan['u176_coord_height_treatment']['alpha']==.30
+             and plan['u176_coord_height_treatment']['support_transfer_unchanged'] is True,
+             'M1_HF5_U224_EXACT_REVIEWED_PARENT_REQUIRED')
+        v=json.loads(get('u221_coord_height_pre_sgd_validation.json'))
+        er=json.loads(get('eval_report.json'))
+        need(v['ok'] and v['same_training_rollout'] and v['optimizer_updates']==0
+             and v['rows']==262144 and not any(v['row_conservation_violations'].values())
+             and er['transfer_review']['ok'] and er['transfer_review']['coord_height']
+             and er['joint_review']['reward_parity_ok'],'M1_HF5_U224_PARENT_REWARD_PARITY')
     if u==208:
         need(is_u208_reviewed and archive_sha==HUMANUP_M1_HF5_U208_SHA
              and len(raw)==90573310 and head==HUMANUP_M1_HF5_U208_HEAD
@@ -13055,7 +13080,7 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
         exit_mode='extend-run';exp_exit_code='0'
         u=int(roll_hold_cfg['u'])
     else:
-        if not (is_u160_frozen or is_u176_frozen or is_u192_reviewed or is_u208_reviewed):
+        if not (is_u160_frozen or is_u176_frozen or is_u192_reviewed or is_u208_reviewed or is_u224_reviewed):
             humanup_m1_hf5_extension_schedule(u)  # refuses U160 for training
         if u==8:
             need(archive_sha==HUMANUP_M1_S1_HF5_EXTEND_U8_SHA and digest==HUMANUP_M1_S1_HF5_EXTEND_U8_PLAN
@@ -13071,9 +13096,9 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
             r_orig=(p_ref.get('resume_kind')=='REVIEWED_HOLD_ROLLING_PREFIX'
                     and p_ref.get('plan_sha256') in HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS
                     and start==int(HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS[p_ref['plan_sha256']]['u']))
-            prev_end=208 if is_u208_reviewed else 192 if is_u192_reviewed else 176 if is_u176_frozen else humanup_m1_hf5_extension_schedule(start,allow_reviewed_hold=(u10_orig or u24_orig or r_orig))[0]
+            prev_end=224 if is_u224_reviewed else 208 if is_u208_reviewed else 192 if is_u192_reviewed else 176 if is_u176_frozen else humanup_m1_hf5_extension_schedule(start,allow_reviewed_hold=(u10_orig or u24_orig or r_orig))[0]
             need(prev_end==u and plan['schema']==HUMANUP_M1_S1_HF5_EXTEND_SCHEMA
-                 and plan['extension_cap_unroll']==(208 if is_u208_reviewed else 192 if is_u192_reviewed else 176 if is_u176_frozen else 160 if start>=128 else 128)
+                 and plan['extension_cap_unroll']==(224 if is_u224_reviewed else 208 if is_u208_reviewed else 192 if is_u192_reviewed else 176 if is_u176_frozen else 160 if start>=128 else 128)
                  and p_ref.get('state',{}).get('unroll')==start,'M1_HF5_EXTEND_PARENT_PLAN_CONTRACT')
             exit_mode='extend-run';exp_exit_code=('1' if is_u144_eval_hold else '0')
     need(lg('source_head.txt').decode().strip()==head and lg('status.txt').decode().splitlines()==
@@ -13119,7 +13144,7 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
              and all(old_treatment.get(k)==v for k,v in expected_treatment.items()
                      if k not in ('scope','end_unroll','hypothesis')),
              'M1_HF5_LOW_HEAD_U48_PARENT_TREATMENT')
-    elif u>=64 and not is_reviewed_rolling_hold and not (is_u176_frozen or is_u192_reviewed or is_u208_reviewed):
+    elif u>=64 and not is_reviewed_rolling_hold and not (is_u176_frozen or is_u192_reviewed or is_u208_reviewed or is_u224_reviewed):
         need(plan.get('low_head_penalty_treatment')==humanup_m1_hf5_low_head_treatment(start,is_extend=True),
              'M1_HF5_LOW_HEAD_PARENT_TREATMENT')
     whole_body_u128_transition=(u==128 and start==112 and digest==HUMANUP_M1_S1_HF5_WHOLE_BODY_U128_PLAN
@@ -13130,7 +13155,7 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
              and rt.sha(lg('review_manifest.json'))==HUMANUP_M1_S1_HF5_WHOLE_BODY_U128_MANIFEST
              and all(rt.sha(get(k))==v for k,v in HUMANUP_M1_S1_HF5_WHOLE_BODY_U128_PINS.items())
              and not plan.get('whole_body_reward_treatment'),'M1_HF5_WHOLE_BODY_U128_PARENT_PINS')
-    elif u>128 and not is_u220_hold and not (is_u176_frozen or is_u192_reviewed or is_u208_reviewed):
+    elif u>128 and not is_u220_hold and not (is_u176_frozen or is_u192_reviewed or is_u208_reviewed or is_u224_reviewed):
         need(plan.get('whole_body_reward_treatment')==humanup_m1_hf5_whole_body_treatment(start,is_extend=True)
              and (is_u160_frozen or (
                  plan.get('parent_resume_ref',{}).get('reviewed_whole_body_u128_transition') is True
@@ -13147,7 +13172,7 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
             # Only runner/launcher may differ at the exact, fully pinned U48 transition.
             if not ((low_head_u48_transition and rel in (
                     'research/active_recovery/stage_b_contact.py','research/active_recovery/iarl_v1_humanup_m1_admission.sh'))
-                    or ((is_u192_reviewed or is_u208_reviewed) and rel in ('research/active_recovery/stage_b_contact.py','research/active_recovery/iarl_v1_humanup_m1_admission.sh'))
+                    or ((is_u192_reviewed or is_u208_reviewed or is_u224_reviewed) and rel in ('research/active_recovery/stage_b_contact.py','research/active_recovery/iarl_v1_humanup_m1_admission.sh'))
                     or ((whole_body_u128_transition or is_u144_eval_hold or is_u160_frozen or is_u176_frozen) and rel in (
                     'research/active_recovery/stage_b_contact.py','research/active_recovery/terrain_runtime.py',
                     'research/active_recovery/iarl_v1_humanup_m1_admission.sh'))):
@@ -13445,6 +13470,12 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
                  and cp['collector_receipt']['sha256']=='add3f309f7b542d84458da95ba40d37a29b7ef77f218c294b18a799df6457550',
                  'M1_HF5_U192_PAIR_PIN')
             extra_ev['reviewed_u192_coord_continuation']=True
+        if is_u224_reviewed:
+            need(cp['param_sha256']==HUMANUP_M1_HF5_U224_PARAM
+                 and cp['receipt']['sha256']=='108bcea73b33fa1d4622207089b2db53cdb6da4ecba8510333bb7f9515537a55'
+                 and cp['collector_receipt']['sha256']=='c68ca78da4cbce188324cef724f4eeef61a55dd18e36bd854750940718822824',
+                 'M1_HF5_U224_PAIR_PIN')
+            extra_ev['reviewed_u224_coord_continuation']=True
         if is_u208_reviewed:
             need(cp['param_sha256']==HUMANUP_M1_HF5_U208_PARAM
                  and cp['receipt']['sha256']=='2add5b42059f043cc1a06f740f9339138a4f16b9a7be3f6305d0e210569969bf'
@@ -14133,10 +14164,11 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
          'M1_S1_HF5_PPO_USAGE: R3 R2 UPSTREAM R5 HF5_P1 HF5_P2 HF5_FINAL [RESUME_ARCHIVE] [DIGEST]')
 
     # Exact reviewed U176 parent; the frozen diagnostic is consumed.
+    coord_u224=bool(is_extend and args[8]==HUMANUP_M1_HF5_U224_SHA)
     coord_u220=bool(is_extend and args[8]==HUMANUP_M1_HF5_U220_SHA)
     coord_u208=bool(is_extend and args[8]==HUMANUP_M1_HF5_U208_SHA)
-    coord_continue=bool(is_extend and args[8] in (HUMANUP_M1_HF5_U192_SHA,HUMANUP_M1_HF5_U208_SHA,HUMANUP_M1_HF5_U220_SHA))
-    coord_active=bool(is_extend and args[8] in (HUMANUP_M1_HF5_U176_SHA,HUMANUP_M1_HF5_U192_SHA,HUMANUP_M1_HF5_U208_SHA,HUMANUP_M1_HF5_U220_SHA))
+    coord_continue=bool(is_extend and args[8] in (HUMANUP_M1_HF5_U192_SHA,HUMANUP_M1_HF5_U208_SHA,HUMANUP_M1_HF5_U220_SHA,HUMANUP_M1_HF5_U224_SHA))
+    coord_active=bool(is_extend and args[8] in (HUMANUP_M1_HF5_U176_SHA,HUMANUP_M1_HF5_U192_SHA,HUMANUP_M1_HF5_U208_SHA,HUMANUP_M1_HF5_U220_SHA,HUMANUP_M1_HF5_U224_SHA))
     need(not coord_active or mode in ('extend-plan','extend-run'),'M1_HF5_U176_DIAGNOSTIC_CONSUMED')
     u176_frozen=False  # historical diagnostic implementation retained, no new route
 
@@ -14167,9 +14199,9 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     if is_extend:
         args_ref=(args[7],args[8],HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw))
         if is_plan:
-            u4_ref_ev=humanup_m1_hf5_extend_resume_ref(*args_ref,allow_u160_frozen=True,allow_u176_frozen=coord_active and not coord_continue,allow_u192_reviewed=coord_continue and not coord_u208,allow_u208_reviewed=coord_u208)
+            u4_ref_ev=humanup_m1_hf5_extend_resume_ref(*args_ref,allow_u160_frozen=True,allow_u176_frozen=coord_active and not coord_continue,allow_u192_reviewed=coord_continue and not (coord_u208 or coord_u220 or coord_u224),allow_u208_reviewed=coord_u208,allow_u224_reviewed=coord_u224)
         else:
-            u4_ref_ev,u4_lrn_arr,u4_col_arr,parent_u1_u4_hist=humanup_m1_hf5_extend_resume_ref(*args_ref,load_arrays=True,allow_u160_frozen=True,allow_u176_frozen=coord_active and not coord_continue,allow_u192_reviewed=coord_continue and not coord_u208,allow_u208_reviewed=coord_u208)
+            u4_ref_ev,u4_lrn_arr,u4_col_arr,parent_u1_u4_hist=humanup_m1_hf5_extend_resume_ref(*args_ref,load_arrays=True,allow_u160_frozen=True,allow_u176_frozen=coord_active and not coord_continue,allow_u192_reviewed=coord_continue and not (coord_u208 or coord_u220 or coord_u224),allow_u208_reviewed=coord_u208,allow_u224_reviewed=coord_u224)
     elif is_resume:
         if is_plan:
             u4_ref_ev=humanup_m1_s1_hf5_u4_resume_ref(
@@ -14198,7 +14230,10 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     transfer_probe=False  # historical frozen probe consumed; do not repeat.
     transfer_active=bool(is_extend and start_u==160 and u4_ref_ev.get('reviewed_u160_frozen_transfer') is True)
     transfer_admission=None
-    if coord_u220:
+    if coord_u224:
+        need(start_u==224 and u4_ref_ev.get('reviewed_u224_coord_continuation') is True,'M1_HF5_U224_PARENT')
+        max_u,sched_cps=240,(232,240)
+    elif coord_u220:
         need(start_u==220 and u4_ref_ev['plan_sha256']==HUMANUP_M1_HF5_U220_PLAN,'M1_HF5_U220_PARENT')
         max_u,sched_cps=224,(224,)
     elif coord_u208:
@@ -14563,6 +14598,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     # Strictly verify exact fresh PPO/resume plan digest BEFORE any native import!
     req_dig=args[-1]
     need(req_dig==digest,'M1_S1_HF5_PPO_DIGEST_MISMATCH')
+    need(digest!=HUMANUP_M1_HF5_U224_PLAN,'M1_HF5_U224_STALE_DIGEST')
     need(digest!=HUMANUP_M1_HF5_U220_PLAN,'M1_HF5_U221_STALE_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_FINAL_REF_DIGEST,'M1_S1_HF5_PPO_STALE_CHECK_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_U4_RESUME_DIGEST,'M1_S1_HF5_PPO_STALE_PARENT_DIGEST')
@@ -15325,7 +15361,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             if coord_active and u==start_u:
                 rv=u_sum['row_conservation_violations']
                 parity_ok=(not any(rv.values()) and committed_ppo==0 and committed_hist==0
-                    and p_ppo_u==({176:3520,192:3840,208:4160,220:4400}[start_u]) and p_hist_u==({176:180,192:200,208:220,220:220}[start_u])
+                    and p_ppo_u==({176:3520,192:3840,208:4160,220:4400,224:4480}[start_u]) and p_hist_u==({176:180,192:200,208:220,220:220,224:240}[start_u])
                     and int(u_sum['dispatched_controls'])==n_envs*r_len
                     and all(np.isfinite(u_sum[a].get('coord_height_delta_mean',np.nan)) for a in ('fallen','standing')))
                 receipt=dict(ok=bool(parity_ok),unroll=u+1,rows=int(n_envs*r_len),

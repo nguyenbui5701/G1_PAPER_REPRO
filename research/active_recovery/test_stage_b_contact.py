@@ -11602,3 +11602,38 @@ class HumanUPM1HF5U176RootCauseTest(unittest.TestCase):
         with patch.object(b,'humanup_m1_ppo_p1_prior',side_effect=AssertionError('unexpected input access')):
             with self.assertRaisesRegex(RuntimeError,'M1_HF5_U176_DIAGNOSTIC_CONSUMED'):
                 b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U220_SHA,'0'*64],mode='extend-check')
+
+    def test_u224_exact_reviewed_parent_only(self):
+        path=os.environ.get('IARL_HUMANUP_M1_HF5_U224_ARCHIVE','')
+        if not path or not Path(path).is_file():self.skipTest('Exact U224 full archive unavailable')
+        args=(path,b.HUMANUP_M1_HF5_U224_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_U224_EXACT_REVIEWED_PARENT_REQUIRED'):
+            b.humanup_m1_hf5_extend_resume_ref(*args)
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_ARCHIVE_HASH'):
+            b.humanup_m1_hf5_extend_resume_ref(path,'0'*64,*args[2:],allow_u224_reviewed=True)
+        ev,lrn,col,hist=b.humanup_m1_hf5_extend_resume_ref(*args,load_arrays=True,allow_u224_reviewed=True)
+        self.assertTrue(ev['reviewed_u224_coord_continuation'])
+        self.assertEqual((len(lrn),len(col)),(104,79))
+        self.assertEqual(ev['state']['committed_ppo_rows'],58720256)
+        self.assertEqual(ev['state']['control_counter'],7168)
+        self.assertEqual(ev['state']['history_updates'],240)
+        self.assertEqual(ev['state']['ppo_updates'],4480)
+        self.assertEqual(ev['param_sha256'],b.HUMANUP_M1_HF5_U224_PARAM)
+        self.assertEqual([x['unroll'] for x in hist],[1,223,224])
+        self.assertEqual(ev,b.humanup_m1_hf5_extend_resume_ref(*args,allow_u224_reviewed=True))
+
+    def test_u224_reject_frozen_replay_before_evidence(self):
+        from unittest.mock import patch
+        with patch.object(b,'humanup_m1_ppo_p1_prior',side_effect=AssertionError('unexpected input access')):
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_U176_DIAGNOSTIC_CONSUMED'):
+                b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U224_SHA,'0'*64],mode='extend-check')
+
+    def test_u240_global_cadence_and_budget(self):
+        self.assertEqual(b.humanup_m1_hf5_history_calls(224,240),0)
+        self.assertEqual(b.humanup_m1_hf5_history_calls(0,240),12)
+        self.assertEqual(b.humanup_m1_hf5_norm_count(8192,240*32),62922752.)
+        self.assertEqual(8192*32*(240-224),4194304)
+        self.assertEqual(240+b.humanup_m1_hf5_history_calls(0,240),252)
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP'):
+            b.humanup_m1_hf5_extension_schedule(240)
