@@ -5141,6 +5141,53 @@ def humanup_m1_hf5_whole_body_reward(xp,total,weighted,root_z,head_z,up,source_f
     adjusted=xp.where((d0==c(0.))&(d1==c(0.)),total,total+d0+d1)
     return adjusted,{**weighted,HUMANUP_M1_HF5_WHOLE_BODY_TERMS[0]:d0,HUMANUP_M1_HF5_WHOLE_BODY_TERMS[1]:d1}
 
+# U160 frozen support-transfer counterfactual; not activated in the training reward.
+# Source stand_on_feet is a binary 2N/net-force/foot-height witness, not a
+# transfer-of-weight witness. Keep the 24 source terms and express the
+# candidate as a signed replacement delta and bounded orientation credit.
+HUMANUP_M1_HF5_TRANSFER_TERMS=('hf5_transfer_support_delta','hf5_transfer_orientation_delta')
+
+def humanup_m1_hf5_support_transfer_reward(xp,total,weighted,root_z,head_z,up,
+        foot_load,other_load,bw,regularization,ordinary):
+    """FP32, batched or scalar; input is existing U160 delivered reward/terms.
+    Counterfactual only until reviewed. Invalid/fatal/emergency rows unchanged.
+    Recompute previous inversion withholding AFTER replacing support credit
+    (avoids double subtraction of support already withheld by U129).
+    """
+    dtype=head_z.dtype
+    c=lambda a:xp.asarray(a,dtype=dtype)
+    clip01=lambda a:xp.clip(a,c(0.),c(1.))
+    h=clip01((head_z-c(.13))/c(.22))
+    r=clip01((root_z-c(.08))/c(.07))
+    u=clip01((up+c(.65))/c(1.55))
+    g=h*r*u
+    load=xp.maximum(foot_load,c(0.))/c(bw)
+    fl=xp.sum(load,axis=-1)
+    other=xp.maximum(other_load,c(0.))/c(bw)
+    share=clip01(fl/(fl+other+c(1e-6)))
+    late=clip01((root_z-c(.45))/c(.20))*clip01((up-c(.65))/c(.25))
+    balance=clip01(xp.min(load,axis=-1)/c(.10))
+    # Single-foot or arm assistance is permitted during transfer; increasingly
+    # prefer two-foot loading near upright, never impose a binary contact gate.
+    support_score=g*clip01(fl/c(.80))*share*(c(1.)-c(.5)*late*(c(1.)-balance))
+    support_credit=c(.05)*regularization*support_score
+    orient_credit=c(.05)*g*(c(1.)-clip01((head_z-c(.60))/c(.50)))
+    base_w={k:v for k,v in weighted.items() if k not in HUMANUP_M1_HF5_WHOLE_BODY_TERMS}
+    support_delta=xp.where(ordinary,support_credit-base_w['stand_on_feet'],c(0.))
+    orient_delta=xp.where(ordinary,orient_credit,c(0.))
+    base_total=sum(base_w.values())+support_delta+orient_delta
+    adjusted,recomputed=humanup_m1_hf5_whole_body_reward(
+        xp,base_total,base_w,root_z,head_z,up,~ordinary)
+    out={**base_w,
+         **{k:xp.where(ordinary,recomputed[k],weighted[k]) for k in HUMANUP_M1_HF5_WHOLE_BODY_TERMS},
+         HUMANUP_M1_HF5_TRANSFER_TERMS[0]:support_delta,
+         HUMANUP_M1_HF5_TRANSFER_TERMS[1]:orient_delta}
+    return xp.where(ordinary,adjusted,total),out,dict(
+        support_credit=xp.where(ordinary,support_credit,c(0.)),
+        orientation_credit=orient_delta,foot_share=share,foot_load_bw=fl,
+        transfer_score=xp.where(ordinary,support_score,c(0.)))
+
+
 def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,hf5_joint_continuation=False,hf5_low_head_penalty=False,hf5_whole_body_reward=False):
     """MJX-native 23 motor, 50Hz task. No hidden pushes, reset or reference.
     Caller wraps with the pinned EpisodeWrapper(VmapWrapper) at 500 controls.
@@ -7707,7 +7754,7 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
         fallen_std_scale=None,standing_std_scale=None,p3_arm=None,limits=None,prior_head=None,
         capture_traces=False,direct_gaussian=False,stage1_hf5=False,hf5_self_shadow_only=False,
         known_pairs=None,expected_ms_im=0.001,cone=0,geom_names=None,allow_prior_floor_engineering=True,
-        hf5_joint_continuation=False):
+        hf5_joint_continuation=False,hf5_transfer_probe=False):
     """Independent post-pilot evaluation: deterministic mean + stochastic K=16 on both
     fallen and standing resets, for BOTH privileged and history actors.
     Zero optimizer, zero hold-action, zero reset assistance, no AutoReset.
@@ -7721,6 +7768,8 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
         raise ValueError('M1_HF5_EVAL_SELF_SHADOW_REQUIRES_DIRECT_HF5')
     if hf5_joint_continuation and not (hf5_self_shadow_only and stage1_hf5 and direct_gaussian and capture_traces):
         raise ValueError('M1_HF5_JOINT_EVAL_SCOPE')
+    if hf5_transfer_probe and not (hf5_joint_continuation and capture_traces):
+        raise ValueError('M1_HF5_TRANSFER_PROBE_SCOPE')
     if p3_arm is not None and p3_arm not in ('B','C'):raise ValueError(f'M1_P3_ARM:{p3_arm}')
     if prior_head is not None and p3_arm!='B':raise ValueError('M1_P3_PRIOR_HEAD_REQUIRES_B')
     if p3_arm is not None and prior_head is None and limits is None:raise ValueError('M1_P3_LIMITS_REQUIRED')
@@ -7923,6 +7972,16 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
                 for reward_name in HUMANUP_M1_HF5_WHOLE_BODY_TERMS:
                     if reward_name in ns.info.get('m1_weighted_reward',{}):
                         out[reward_name]=jp.where(was_done,jp.asarray(0.,jp.float32),ns.info['m1_weighted_reward'][reward_name])
+                if hf5_transfer_probe:
+                    # Evaluation only (34 lanes per actor), no 8192-lane collector
+                    # telemetry. Never overwrite scan PRNG carry with a string.
+                    for term_name in tr.HUMANUP_M1_WEIGHTS:
+                        out['transfer_wgt_'+term_name]=ns.info['m1_weighted_reward'][term_name]
+                        out['transfer_raw_'+term_name]=ns.info['m1_raw_reward'][term_name]
+                    out.update(feet_xyz=w['feet_xyz'],feet_force=w['foot_force'],
+                               feet_velocity=w['feet_velocity'],base_angular=w['base_angular'],
+                               root_linear=w['root_linear'],root_speed=w['root_speed'],
+                               ground_group_load=w['ground_group_load'],com_z=w['com_z'])
                 out.update(
                     qpos=ns.data.qpos,qvel=ns.data.qvel,time=ns.data.time,
                     latent_z=z_sample,a_env=a_env,

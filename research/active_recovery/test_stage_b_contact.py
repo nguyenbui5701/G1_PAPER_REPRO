@@ -11267,4 +11267,104 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'M1_HF5_U144_EVAL_HOLD_EXACT_PINS'):
                 b.humanup_m1_hf5_extend_resume_ref(*args)
 
+    def test_hf5_u160_transfer_counterfactual(self):
+        f=np.float32
+        # Same load under inverted, lifted, and upright trunk configurations.
+        r=np.array([.25,.25,.25,.25,.68,.25,.25],f)
+        h=np.array([.03,.36,.36,.36,1.15,.36,.36],f)
+        up=np.array([-.8,.45,.45,.45,.98,.45,.45],f)
+        feet=np.array([[.4,.4],[.4,.4],[.8,0],[0,0],[.5,.5],[.4,.4],[.4,.4]],f)*f(327.0766)
+        other=np.array([.2,.2,.2,1.,0.,.2,.2],f)*f(327.0766)
+        ordinary=np.array([True,True,True,True,True,False,False])
+        w=dict(head_height_exp=f(.1)*np.expm1(h),body_up_exp=f(.005)*np.exp(up),
+               stand_on_feet=np.array([.05,.05,0.,0.,.05,.05,0.],f),
+               other=np.array([.1,.1,.1,.1,.1,-10.,0.],f))
+        total,w_old=b.rt.humanup_m1_hf5_whole_body_reward(np,sum(w.values()),w,r,h,up,~ordinary)
+        new,terms,diag=b.rt.humanup_m1_hf5_support_transfer_reward(
+            np,total,w_old,r,h,up,feet,other,f(327.0766),np.ones_like(r),ordinary)
+        np.testing.assert_allclose(new[ordinary],sum(terms.values())[ordinary],atol=2e-6,rtol=0)
+        self.assertLessEqual(float(new[0]-total[0]),2e-6)
+        self.assertEqual(float(diag['support_credit'][0]),0.)
+        self.assertGreater(float(diag['support_credit'][1]),0.)
+        self.assertGreater(float(diag['support_credit'][2]),0.) # one foot allowed during transition
+        self.assertEqual(float(diag['support_credit'][3]),0.)
+        self.assertGreater(float(diag['orientation_credit'][3]),0.)
+        self.assertGreater(float(diag['support_credit'][4]),.049)
+        self.assertEqual(float(diag['orientation_credit'][4]),0.)
+        np.testing.assert_array_equal(new[~ordinary],total[~ordinary])
+        for k in w:np.testing.assert_array_equal(w[k],terms[k])
+        for k in b.rt.HUMANUP_M1_HF5_TRANSFER_TERMS:
+            np.testing.assert_array_equal(terms[k][~ordinary],0.)
+
+    def test_hf5_u160_transfer_review_temporal_accounting(self):
+        f=np.float32;shape=(6,34)
+        root=np.full(shape,.25,f);head=np.full(shape,.35,f);up=np.full(shape,.45,f)
+        head[:2]=.03;up[:2]=-.8
+        active=np.ones(shape,bool);fatal=np.zeros(shape,bool);fatal[-1,0]=True
+        ordinary=active&~fatal
+        w={k:np.zeros(shape,f) for k in b.tr.HUMANUP_M1_WEIGHTS}
+        w['stand_on_feet'][:]=.05;w['head_height_exp']=f(.1)*np.expm1(head)
+        w['body_up_exp']=f(.005)*np.exp(up);w['termination'][fatal]=-10.
+        reward,weighted=b.rt.humanup_m1_hf5_whole_body_reward(np,sum(w.values()),w,root,head,up,fatal)
+        z=dict(active=active,valid=active,fatal=fatal,substeps=np.full(shape,20,np.int8),
+               joint_ord_delivered=active,root_z=root,head_z=head,up=up,
+               root_speed=np.zeros(shape,f),foot_load=np.full(shape+(2,),f(.4*327.0766),f),
+               other_load=np.full(shape,f(.2*327.0766),f),joint_reg_scale=np.ones(shape,f),
+               upright_bilat=np.zeros(shape,bool),reward=reward)
+        z.update({'transfer_wgt_'+k:v for k,v in w.items()})
+        z.update({k:weighted[k] for k in b.rt.HUMANUP_M1_HF5_WHOLE_BODY_TERMS})
+        eps=[dict(lane=i,stratum='fallen' if i<17 else 'standing',deterministic=i in (0,17)) for i in range(34)]
+        report={actor:dict(episodes=eps) for actor in ('privileged','history')}
+        raw={actor:dict(z) for actor in report}
+        out=b.humanup_m1_hf5_transfer_review(report,raw,327.0766)
+        self.assertTrue(out['ok'])
+        self.assertTrue(out['signal_exposure'])
+        self.assertFalse(out['training_authorized'])
+        for actor in report:
+            lane=out['actor_strata'][actor]['lanes'][0]
+            self.assertEqual(lane['first_transfer_control'],3)
+            self.assertEqual(lane['longest_transfer'],3)
+            self.assertEqual(lane['inverted_controls'],2)
+            self.assertEqual(float(raw[actor]['candidate_reward'][-1,0]),float(reward[-1,0]))
+        # Positive gain masked out for inverted controls; a corrupted delivered
+        # reward must be detected by original weighted-sum parity.
+        raw['privileged']['reward']=reward.copy()
+        raw['privileged']['reward'][2,0]+=.01
+        self.assertFalse(b.humanup_m1_hf5_transfer_review(report,raw,327.0766)['ok'])
+
+    def test_hf5_u160_frozen_only_archive(self):
+        from unittest import mock
+        name='iarl_humanup_m1_s1_hf5_ppo_resume_HHoOoPy8.tar.gz'
+        candidates=[os.environ.get('IARL_HUMANUP_M1_HF5_U160_ARCHIVE',''),
+                    str(b.rt.ROOT/'upload'/name),str(b.rt.STORAGE/name),str(Path.home()/'Downloads'/name)]
+        archive=next((Path(x) for x in candidates if x and Path(x).is_file()),None)
+        if archive is None:self.skipTest('Exact U160 full archive unavailable')
+        args=(archive,b.HUMANUP_M1_S1_HF5_U160_TRANSFER_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_U160_EXACT_FROZEN_PARENT_REQUIRED'):
+            b.humanup_m1_hf5_extend_resume_ref(*args)
+        ev,lrn,col,hist=b.humanup_m1_hf5_extend_resume_ref(*args,load_arrays=True,allow_u160_frozen=True)
+        self.assertTrue(ev['reviewed_u160_frozen_transfer'])
+        self.assertEqual(ev['param_sha256'],b.HUMANUP_M1_S1_HF5_U160_TRANSFER_PARAM)
+        self.assertEqual((ev['state']['unroll'],ev['state']['committed_ppo_rows'],
+                          ev['state']['ppo_updates'],ev['state']['history_updates'],ev['state']['rma_counter']),
+                         (160,41943040,3200,160,168))
+        self.assertEqual((len(lrn),len(col)),(104,79))
+        # Real episode report, synthetic placeholder only for trace-selection
+        # ABI: confirms best-head history lane5 is no longer omitted.
+        import tarfile,json
+        with tarfile.open(archive,'r:gz') as tf:
+            member=next(m for m in tf if m.name.endswith('/eval_report.json'))
+            report=json.load(tf.extractfile(member))
+        dummy={actor:{} for actor in ('privileged','history')}
+        _,old_index=b.humanup_m1_p3_pack_eval_traces(report,dummy,arm='hf5',digest='d'*64,param_sha='p'*64)
+        _,new_index=b.humanup_m1_p3_pack_eval_traces(report,dummy,arm='hf5',digest='d'*64,param_sha='p'*64,transfer_probe=True)
+        self.assertNotIn(('history',5),[(x['actor'],x['lane']) for x in old_index])
+        self.assertIn(('history',5),[(x['actor'],x['lane']) for x in new_index])
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_PARENT_BOUNDARY_OR_CAP'):
+            b.humanup_m1_hf5_extension_schedule(160)
+        with mock.patch.object(b,'HUMANUP_M1_S1_HF5_U160_TRANSFER_MANIFEST','0'*64):
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_U160_EXACT_FROZEN_PARENT_REQUIRED'):
+                b.humanup_m1_hf5_extend_resume_ref(*args,allow_u160_frozen=True)
+
 if __name__=='__main__':unittest.main()
