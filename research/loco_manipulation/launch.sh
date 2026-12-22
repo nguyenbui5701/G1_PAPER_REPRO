@@ -2,14 +2,15 @@
 # Reusable LM launcher. This file is NOT a runtime authorization.
 # Edit the run-specific configuration after a new Owner GO and source review.
 set -euo pipefail
+export GIT_OPTIONAL_LOCKS=0   # read-only admission checks must not refresh the Git index
 
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
-PHASE=LM2-A-V3-PILOT
-RUN_STATE=HOLD                 # consumed V3 pilot; new PPO requires separate Owner GO
-MODULE=research.loco_manipulation.lm2_a_v3_pilot
+PHASE=LM2-A-V3-R1-PILOT
+RUN_STATE=GO                   # Owner Continue: one V3-R1 pilot
+MODULE=research.loco_manipulation.lm2_a_v3_r1
 HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
-SLOT_PREFIX=iarl_lm2-a_v3_pilot_once_
+SLOT_PREFIX=iarl_lm2-a_v3_r1_pilot_once_
 RECEIPT_GLOB=iarl_lm2_host_*
 # --- Stable Lab settings ---
 BASE=/home/labrobot/nguyenbui/humanoid
@@ -22,7 +23,7 @@ fail() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|plan <approved-full-HEAD>|run <approved-full-HEAD>]"
     printf 'Phase: %s  Run state: %s\n' "$PHASE" "$RUN_STATE"
-    printf '%s\n' 'V3 pilot: 1048576 training controls + 4000 internal eval controls, 96 Adam attempts max; matched evaluation HOLD.'
+    printf '%s\n' 'V3-R1: 1048576 training controls + 4000 internal eval, up to 96 Adam attempts; soft KL skip, hard KL stop; matched eval HOLD.'
 }
 
 status() {
@@ -85,7 +86,7 @@ plan() {
 run() {
     [[ "$RUN_STATE" == GO ]] || fail 'Native HOLD.'
     check_head "$@"
-    [[ ! -e "$SLOT" && ! -L "$SLOT" ]] || fail 'LM2-A V3 pilot one-use slot consumed.'
+    [[ ! -e "$SLOT" && ! -L "$SLOT" ]] || fail 'LM2-A V3-R1 one-use slot consumed.'
     local receipt
     receipt="$(find_receipt)"
     env -u PYTHONPATH -u PYTHONHOME -u LD_LIBRARY_PATH \
@@ -96,7 +97,7 @@ run() {
 # Unique outer capture; no reused/truncated logs. A failed admission may
 # leave a log, but never reopens a claimed simulation slot.
 captured_run() {
-    [[ "$RUN_STATE" == GO ]] || fail 'V3 pilot runtime HOLD.'
+    [[ "$RUN_STATE" == GO ]] || fail 'V3-R1 runtime HOLD.'
     local outer digest bytes
     local -a codes
     outer="$(mktemp "$STORAGE/iarl_${PHASE,,}_outer_${HOST_SHA}_XXXXXX.log")"
