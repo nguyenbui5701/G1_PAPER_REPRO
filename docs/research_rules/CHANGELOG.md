@@ -2068,3 +2068,7 @@ Owner authorizes remaining campaign through U128, not an unbounded single proces
 
 ## 2026-12-22 ICT — P1 Stage I HF5 whole-body learning signal; U128→U160 (Owner GO)
 Owner GO U128→U160: isolated HF5 full20 postphysics whole-body reward deltas, exact reviewed U128 transition, historical U48 treatment metadata compatibility, explicit cap160, two separately admitted 16-unroll blocks, updated launcher archive default and all blob pins. Source-only checks: 4/4 AST-extracted host unittest methods (archive reader projected from independently verified historical bytes, not live Git/MJX), actual 3968 ordinary nonfatal retained control FP32 replay, fatal/nonfatal/emergency/timeout/technical row conservation negative fixture, py_compile. JAX/CUDA not available to SA; no native or optimizer execution, Lab admission pending. Directive v2.6.23-V1 unchanged.
+
+
+## 2026-12-22 ICT — P1 Stage I HF5 U144 final-evaluation repair
+Repair U144 FINAL_EVAL TypeError: reward trace name shadows JAX scan PRNG key k. Rename trace loop variable only; exact reviewed HOLD admission with mandatory frozen eval receipt; reuse extend-plan/check/run and update launcher defaults/pins. Offline 5/5 scoped AST-host tests (archive reader with independently verified historical source projection, exact archive positive/negative pin), py_compile and bash syntax. No JAX/MJX/GPU/optimizer here; Lab check pending.

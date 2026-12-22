@@ -11221,4 +11221,50 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
         ok,viol=b.rt.humanup_m1_hf5_row_conservation_check(np,**kw)
         self.assertFalse(ok[1]);self.assertTrue(viol['reward_value_conservation_bad'][1])
 
+    def test_hf5_eval_reward_trace_preserves_prng_carry(self):
+        # Exercise the real evaluator loop (not a duplicate implementation). Prior for k
+        # overwrote the scan PRNG key with reward-name str even on legacy path.
+        import ast,inspect
+        tree=ast.parse(inspect.getsource(b.rt.humanup_m1_evaluate_policy))
+        loop=[n for n in ast.walk(tree) if isinstance(n,ast.For)
+              and isinstance(n.iter,ast.Name) and n.iter.id=='HUMANUP_M1_HF5_WHOLE_BODY_TERMS']
+        self.assertEqual(len(loop),1)
+        snippet=compile(ast.Module(body=loop,type_ignores=[]),'<eval_reward_trace_loop>','exec')
+        names=b.rt.HUMANUP_M1_HF5_WHOLE_BODY_TERMS
+        key=np.array([123,456],np.uint32)
+        for terms in ({},dict(zip(names,(np.array([-.2,-.1],np.float32),np.array([.1,.2],np.float32))))):
+            env=dict(k=key.copy(),jp=np,ns=SimpleNamespace(info={'m1_weighted_reward':terms}),
+                     out={},was_done=np.array([False,True]),HUMANUP_M1_HF5_WHOLE_BODY_TERMS=names)
+            exec(snippet,env)
+            np.testing.assert_array_equal(env['k'],key)
+            self.assertEqual(env['k'].dtype,key.dtype)
+            self.assertEqual(set(env['out']),set(terms))
+            for n,v in terms.items():np.testing.assert_array_equal(env['out'][n],[v[0],0.])
+
+    def test_hf5_exact_u144_eval_hold_resume(self):
+        from unittest import mock
+        name='iarl_humanup_m1_s1_hf5_ppo_resume_kgD0X7pR.tar.gz'
+        candidates=[os.environ.get('IARL_HUMANUP_M1_HF5_U144_ARCHIVE',''),
+                    str(b.rt.ROOT/'upload'/name),str(b.rt.STORAGE/name),str(Path.home()/'Downloads'/name)]
+        archive=next((Path(x) for x in candidates if x and Path(x).is_file()),None)
+        if archive is None:self.skipTest('Exact U144 full archive unavailable')
+        args=(archive,b.HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        ev,lrn,col,hist=b.humanup_m1_hf5_extend_resume_ref(*args,load_arrays=True)
+        self.assertTrue(ev['reviewed_u144_eval_hold'])
+        self.assertTrue(ev['requires_frozen_eval_repair'])
+        self.assertEqual(ev['rejected_training_rows'],0)
+        self.assertIsNone(ev['eval_report_sha256'])
+        self.assertEqual(ev['param_sha256'],b.HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_PARAM)
+        self.assertEqual((ev['state']['unroll'],ev['state']['committed_ppo_rows'],ev['state']['ppo_updates'],
+                          ev['state']['history_updates'],ev['state']['rma_counter'],ev['state']['normalizer_count']),
+                         (144,37748736,2880,160,152,37756928.0))
+        self.assertEqual((len(lrn),len(col)),(104,79))
+        self.assertEqual([x['unroll'] for x in hist],[1,143,144])
+        self.assertEqual(b.humanup_m1_hf5_extension_schedule(144),(160,(152,160)))
+        self.assertEqual(b.humanup_m1_hf5_history_calls(144,160),0)
+        with mock.patch.object(b,'HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_MANIFEST','0'*64):
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_U144_EVAL_HOLD_EXACT_PINS'):
+                b.humanup_m1_hf5_extend_resume_ref(*args)
+
 if __name__=='__main__':unittest.main()

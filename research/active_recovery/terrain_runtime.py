@@ -7919,9 +7919,10 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
                     joint_weighted_penalty=ns.info['m1_weighted_reward']['dof_pos_limits'],
                     joint_reg_scale=ns.info['m1_regularization'])
             if capture_traces:
-                for k in HUMANUP_M1_HF5_WHOLE_BODY_TERMS:
-                    if k in ns.info.get('m1_weighted_reward',{}):
-                        out[k]=jp.where(was_done,jp.asarray(0.,jp.float32),ns.info['m1_weighted_reward'][k])
+                # Keep the scan's PRNG carry k numeric; trace names are static metadata.
+                for reward_name in HUMANUP_M1_HF5_WHOLE_BODY_TERMS:
+                    if reward_name in ns.info.get('m1_weighted_reward',{}):
+                        out[reward_name]=jp.where(was_done,jp.asarray(0.,jp.float32),ns.info['m1_weighted_reward'][reward_name])
                 out.update(
                     qpos=ns.data.qpos,qvel=ns.data.qvel,time=ns.data.time,
                     latent_z=z_sample,a_env=a_env,

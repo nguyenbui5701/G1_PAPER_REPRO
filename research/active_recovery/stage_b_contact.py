@@ -12832,6 +12832,23 @@ HUMANUP_M1_S1_HF5_WHOLE_BODY_U128_PINS={
     'eval_trajectories.npz':'6018d10ca03c28042c2f03047a8c35e5b8a110b6688de5a2cdecd4125d025e8b'}
 
 
+# U144 committed endpoint, evaluation-only PRNG name collision. No training rows rejected.
+HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_SHA='633438eaf86590561bc921bd5da8046ba263d73d1ff3851976594132e764f635'
+HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_BYTES=82937534
+HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_PLAN='e37965e4d444baf6974303192bac737e7428fb7792c4cbb1f7671c26684894cc'
+HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_HEAD='7124056604dc1277b0c686b8aee22720d1ba859d'
+HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_PARAM='dbbe6281f1de212db4bfbd811ef68a1bd1450a9c8e6c5187f6dfd5715fb61db2'
+HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_MANIFEST='1eccdd3f542ed42413adf53ce802b46eca8553b68516995e53cce15adbe181a7'
+HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_RUNTIME='94964648855b3690ea756d14a12205a096503d491df46622c09e69d96bf3568d'
+HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_DETAIL="Value 'hf5_coordinated_head_delta' with type <class 'str'> is not a valid JAX type"
+HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_PINS={
+    'complete.json':'1a4696a10005a03c585621781d91e89fa9a46cdac661b77ec587610078b59933',
+    'training_metrics.json':'4c68af1724ef2a35e5c05da9ce1f59cd99d5a7e9c1756e88814e62da0b7930d2',
+    'cp_u144_receipt.json':'d502fa4f2a3280aec3fd7360c0a5658fdbdb7db1c6df01388e0cc58a6d4a9cb8',
+    'cp_u144_4608_37748736.npz':'ee4e58cc515e237a13cc69c9574b5ed56075d1e4d6a1cda375061f709b239bc8',
+    'collector_state_resume.npz':'1a08c6ae22ba96d3c296a6a00960a1ed25a5106da92256ca4a2a276b7d6fc5f1'}
+
+
 def humanup_m1_hf5_whole_body_treatment(start_u,*,is_extend):
     if not is_extend or int(start_u) not in (128,144):
         return {}
@@ -12892,6 +12909,15 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
     plan=json.loads(get('plan.json'));digest=rt.sha(get('plan.json'))
     need(rt.sha(rt.canonical(plan))==digest and slot=='iarl_humanup_m1_s1_hf5_ppo_resume_'+digest,'M1_HF5_EXTEND_PLAN_DIGEST')
     head=plan['source'];u=int(plan['budget']['max_unrolls']);start=int(plan['budget']['start_unroll'])
+    is_u144_eval_hold=(digest==HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_PLAN)
+    if is_u144_eval_hold:
+        need(archive_sha==HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_SHA
+             and len(raw)==HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_BYTES
+             and head==HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_HEAD and start==128 and u==144
+             and rt.sha(lg('review_manifest.json'))==HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_MANIFEST
+             and rt.sha(lg('runtime.log'))==HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_RUNTIME
+             and all(rt.sha(get(k))==v for k,v in HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_PINS.items()),
+             'M1_HF5_U144_EVAL_HOLD_EXACT_PINS')
     is_pinned_u10_hold=(archive_sha==HUMANUP_M1_S1_HF5_EXTEND_U10_SHA)
     is_pinned_u24_hold=(archive_sha==HUMANUP_M1_S1_HF5_EXTEND_U24_SHA)
     roll_hold_cfg=HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS.get(digest)
@@ -12956,7 +12982,7 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
             need(prev_end==u and plan['schema']==HUMANUP_M1_S1_HF5_EXTEND_SCHEMA
                  and plan['extension_cap_unroll']==(160 if start>=128 else 128)
                  and p_ref.get('state',{}).get('unroll')==start,'M1_HF5_EXTEND_PARENT_PLAN_CONTRACT')
-            exit_mode='extend-run';exp_exit_code='0'
+            exit_mode='extend-run';exp_exit_code=('1' if is_u144_eval_hold else '0')
     need(lg('source_head.txt').decode().strip()==head and lg('status.txt').decode().splitlines()==
          ['EXIT_CODE='+exp_exit_code,'MODE='+exit_mode,'DIGEST='+digest],'M1_HF5_EXTEND_STATUS_OR_HEAD')
     manifest=json.loads(lg('review_manifest.json'))
@@ -13027,7 +13053,7 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
             # Only runner/launcher may differ at the exact, fully pinned U48 transition.
             if not ((low_head_u48_transition and rel in (
                     'research/active_recovery/stage_b_contact.py','research/active_recovery/iarl_v1_humanup_m1_admission.sh'))
-                    or (whole_body_u128_transition and rel in (
+                    or ((whole_body_u128_transition or is_u144_eval_hold) and rel in (
                     'research/active_recovery/stage_b_contact.py','research/active_recovery/terrain_runtime.py',
                     'research/active_recovery/iarl_v1_humanup_m1_admission.sh'))):
                 need(got==rt.sha((rt.ROOT/rel).read_bytes()),'M1_HF5_EXTEND_SOURCE_CHANGED:'+rel)
@@ -13252,18 +13278,27 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
                 rejected_collector_sha256=cfg['rejected_collector_sha'],
                 note=f'Halted U{rej_u} rows/substeps/collector excluded from resumed U{u} rolling lineage; immutable provenance'))
     else:
-        need(slot+'/eval_report.json' in files and slot+'/eval_trajectories.npz' in files,'M1_HF5_EXTEND_COMPLETE')
-        eval_report=json.loads(get('eval_report.json'))
-        need(all(not eval_report[a]['decision_gates']['any_technical_fault'] for a in ('privileged','history'))
-             and rt.sha(get('eval_trajectories.npz'))==eval_report['eval_trajectories_receipt']['sha256'],
-             'M1_HF5_EXTEND_EVAL_TECHNICAL_OR_TRACE')
+        if is_u144_eval_hold:
+            need(slot+'/eval_report.json' not in files and slot+'/eval_trajectories.npz' not in files
+                 and all(x.get('error')=='TypeError' and x.get('detail')==HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_DETAIL
+                         and x.get('phase')=='FINAL_EVAL' and x.get('eval_trajectories') is None
+                         and x.get('hold_committed_pair') is None for x in (complete,metrics))
+                 and complete.get('last_durable_unroll')==144
+                 and complete.get('run_completed_unrolls')==16 and complete.get('run_technical_valid_rows')==16*rows,
+                 'M1_HF5_U144_EVAL_HOLD_ONLY_FINAL_EVAL')
+        else:
+            need(slot+'/eval_report.json' in files and slot+'/eval_trajectories.npz' in files,'M1_HF5_EXTEND_COMPLETE')
+            eval_report=json.loads(get('eval_report.json'))
+            need(all(not eval_report[a]['decision_gates']['any_technical_fault'] for a in ('privileged','history'))
+                 and rt.sha(get('eval_trajectories.npz'))==eval_report['eval_trajectories_receipt']['sha256'],
+                 'M1_HF5_EXTEND_EVAL_TECHNICAL_OR_TRACE')
         expected=dict(completed_unrolls=u,collected_unrolls=u+1,committed_ppo_trained_rows=trans,
             committed_ppo_updates=u*updates,committed_history_updates=h_calls*updates,rma_counter=u+h_calls,
             normalizer_updates=1+ctrl,committed_history_trained_rows=h_calls*rows,
             physical_dispatched_controls=trans+rows,last_committed_checkpoint=f'U{u}',last_committed_unroll_after_cp=u)
         for k,v in expected.items():
             need(complete.get(k)==v and metrics['accounting'].get(k)==v,'M1_HF5_EXTEND_ACCOUNT:'+k)
-        need(complete['status']==metrics['status']=='RUN_COMPLETE_REVIEW_SCIENCE'
+        need(complete['status']==metrics['status']==('HOLD_PPO_TECHNICAL' if is_u144_eval_hold else 'RUN_COMPLETE_REVIEW_SCIENCE')
              and complete['plan_sha256']==metrics['plan_sha256']==digest
              and complete['phase']=='FINAL_EVAL' and not complete['collector_return_incomplete']
              and not complete['u1_partial_commit']
@@ -13279,16 +13314,21 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
              and cp['rma_counter']==u+h_calls and cp['normalizer_updates']==1+ctrl
              and cp['normalizer_count']==count and cp['collector_receipt']['obs_oldest_old_history_saved']
              and cp['collector_receipt']==complete['collector_resume']==metrics['collector_resume']
-             and cp['param_sha256']==complete['final_param_sha256']==metrics['final_param_sha256'],
+             and (cp['param_sha256']==HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_PARAM==metrics['unrolls'][-1]['param_sha256']
+                  and cp==complete['last_durable_pair']==metrics['last_durable_pair'] if is_u144_eval_hold
+                  else cp['param_sha256']==complete['final_param_sha256']==metrics['final_param_sha256']),
              'M1_HF5_EXTEND_CP_RECEIPT')
         need(cp['receipt']==pin(get(lrn_name)) and all(cp['collector_receipt'][k]==v for k,v in pin(get(col_name)).items()),
              'M1_HF5_EXTEND_CP_HASH')
         hist=metrics['unrolls']
         parent_phys_disp=int(complete['physical_dispatched_controls'])
         parent_phys_subs=int(complete['physical_actual_substeps'])
-        eval_report_sha=rt.sha(get('eval_report.json'))
-        resume_kind='COMPLETE_BLOCK_ENDPOINT'
+        eval_report_sha=(None if is_u144_eval_hold else rt.sha(get('eval_report.json')))
+        resume_kind=('REVIEWED_U144_EVAL_HOLD_COMMITTED_ENDPOINT' if is_u144_eval_hold else 'COMPLETE_BLOCK_ENDPOINT')
         extra_ev=dict(resume_kind=resume_kind)
+        if is_u144_eval_hold:
+            extra_ev.update(reviewed_u144_eval_hold=True,requires_frozen_eval_repair=True,rejected_training_rows=0,
+                evaluation_error=HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_DETAIL)
         if low_head_u48_transition:
             need(cp['param_sha256']==HUMANUP_M1_S1_HF5_LOW_HEAD_U48_PARAM,'M1_HF5_LOW_HEAD_U48_PARAM')
             extra_ev['reviewed_low_head_u48_transition']=True
@@ -13805,7 +13845,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     mapping_transition=bool(source_target_enabled and start_u==32)
     need(not mapping_transition or u4_ref_ev.get('reviewed_source_target_transition') is True,
          'M1_HF5_SOURCE_TARGET_REVIEWED_PARENT_REQUIRED')
-    need(not is_mapping_check or mapping_transition,'M1_HF5_SOURCE_TARGET_CHECK_U32_ONLY')
+    repair_eval_transition=bool(is_extend and start_u==144 and u4_ref_ev.get('reviewed_u144_eval_hold') is True)
+    need(not is_mapping_check or mapping_transition or repair_eval_transition,'M1_HF5_SOURCE_TARGET_CHECK_U32_OR_REVIEWED_U144_ONLY')
     run_unrolls=max_u-start_u
     parent_param=(u4_ref_ev['param_sha256' if is_extend else 'u4_param_sha256'] if is_resume else HUMANUP_M1_S1_HF5_INIT_PARAM_SHA)
     run_history_calls=humanup_m1_hf5_history_calls(start_u,max_u)
@@ -13853,6 +13894,9 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             no_floor_negative_exception_for_stationary=True,unknown_or_overlapping_rows_rejected=True)) if is_extend else {}),
         **(dict(low_head_penalty_treatment=low_head_penalty_treatment) if low_head_penalty_enabled else {}),
         **(dict(whole_body_reward_treatment=whole_body_reward_treatment) if whole_body_reward_enabled else {}),
+        **(dict(u144_eval_repair=dict(enabled=True,required_before_ppo=True,parent_plan_sha256=HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_PLAN,
+             parent_param_sha256=HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_PARAM,episodes=68,optimizer_updates=0,
+             reason='recover missing final eval only; exact U144 learner/collector retained')) if repair_eval_transition else {}),
         prior_m1_r5=r5_ev,prior_s1_hf5_p1_ref=p1_ref_ev,
         prior_s1_hf5_p2_ref=p2_ref_ev,prior_s1_hf5_final_ref=final_ref_ev,
         **(dict(parent_resume_ref=u4_ref_ev) if is_extend else (dict(parent_u4_resume_ref=u4_ref_ev) if is_resume else {})),
@@ -14110,6 +14154,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     need(digest!='1a33cfd7f57c1af1475d817f8798201880d49dfc3c4d22ecf61fb67aec3cc798','M1_S1_HF5_PPO_STALE_U48_HOLD_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_LOW_HEAD_U48_PLAN,'M1_S1_HF5_PPO_STALE_U48_COMPLETE_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_WHOLE_BODY_U128_PLAN,'M1_S1_HF5_PPO_STALE_U128_COMPLETE_DIGEST')
+    need(digest!=HUMANUP_M1_S1_HF5_U144_EVAL_HOLD_PLAN,'M1_S1_HF5_PPO_STALE_U144_EVAL_HOLD_DIGEST')
     if is_extend:
         alloc_ok,alloc_errs=humanup_m1_hf5_allocator_env_check()
         need(alloc_ok,'M1_HF5_EXTEND_ALLOCATOR_ENV:'+','.join(alloc_errs))
@@ -14137,6 +14182,26 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         need(all(not gate_report[a]['decision_gates']['any_technical_fault']
                  and gate_report[a]['decision_gates']['exact_revalidation']['ok'] for a in ('privileged','history')),
              'M1_HF5_SOURCE_TARGET_CHECK_GATE')
+    if repair_eval_transition and not is_mapping_check:
+        check_receipt=mapping_check_slot/'complete.json'
+        check_report=mapping_check_slot/'eval_report.json'
+        check_traces=mapping_check_slot/'eval_trajectories.npz'
+        need(not mapping_check_slot.is_symlink() and all(p.is_file() and not p.is_symlink()
+             for p in (check_receipt,check_report,check_traces)),'M1_HF5_U144_EVAL_REPAIR_REQUIRED')
+        checked=json.loads(check_receipt.read_bytes())
+        need(checked.get('status')=='GO_REVIEW_HF5_U144_EVAL_REPAIR'
+             and checked.get('phase')=='U144_FROZEN_EVAL_REPAIR'
+             and checked.get('plan_sha256')==digest and checked.get('source')==head
+             and checked.get('param_sha256')==parent_param and checked.get('optimizer_updates')==0
+             and checked.get('normalizer_unchanged') is True and checked.get('training_authorized') is False
+             and checked.get('eval_report_sha256')==rt.sha(check_report.read_bytes())
+             and checked.get('eval_traces_sha256')==rt.sha(check_traces.read_bytes()),
+             'M1_HF5_U144_EVAL_REPAIR_RECEIPT')
+        gate_report=json.loads(check_report.read_bytes())
+        need(all(len(gate_report[a]['episodes'])==34
+                 and not gate_report[a]['decision_gates']['any_technical_fault']
+                 and gate_report[a]['decision_gates']['exact_revalidation']['ok'] for a in ('privileged','history'))
+             and gate_report['joint_review']['reward_parity_ok'],'M1_HF5_U144_EVAL_REPAIR_GATE')
     slot_pfx=('iarl_humanup_m1_s1_hf5_ppo_resume_' if is_resume else 'iarl_humanup_m1_s1_hf5_ppo_run_')
     slot=(mapping_check_slot if is_mapping_check else rt.STORAGE/(slot_pfx+digest))
     need(not slot.exists() and not slot.is_symlink(),'M1_S1_HF5_PPO_DIGEST_CONSUMED')
@@ -14408,7 +14473,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         if is_mapping_check:
             # Frozen candidate-only evaluation: no 8192-lane collector, Adam initialization,
             # moment update, reset of the saved collector, or optimizer. Same bank/seeds as U32.
-            phase='JOINT_CONTINUATION_FROZEN_CHECK'
+            phase=('U144_FROZEN_EVAL_REPAIR' if repair_eval_transition else 'JOINT_CONTINUATION_FROZEN_CHECK')
             params=humanup_m1_unflatten_pytree('params',params,u4_lrn_arr,xp=jp)
             nm=jp.asarray(u4_lrn_arr['norm_mean'],jp.float32)
             nv=jp.asarray(u4_lrn_arr['norm_var'],jp.float32)
@@ -14438,7 +14503,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                      and bool(np.isfinite(expected).all()),'M1_HF5_SOURCE_TARGET_TRACE_ABI')
                 max_target_err=max(max_target_err,float(np.max(np.abs(actual-expected))))
                 outside_bound_ctrls+=int(np.sum(np.any((expected<lim_c[:,0]-1e-6)|(expected>lim_c[:,1]+1e-6),axis=-1)))
-            need(max_target_err<=1e-6 and outside_bound_ctrls>0,'M1_HF5_SOURCE_TARGET_TRACE_PARITY_OR_EXPOSURE')
+            need(max_target_err<=1e-6 and (repair_eval_transition or outside_bound_ctrls>0),'M1_HF5_SOURCE_TARGET_TRACE_PARITY_OR_EXPOSURE')
             eval_traces_receipt=humanup_m1_save_checkpoint(slot,'eval_trajectories.npz',eval_arrays,compressed=True)
             eval_report['eval_trace_index']=eval_trace_index
             eval_report['eval_trajectories_receipt']=eval_traces_receipt
@@ -14448,7 +14513,12 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             tech_ok=all(not eval_report[a]['decision_gates']['any_technical_fault']
                         and eval_report[a]['decision_gates']['exact_revalidation']['ok']
                         for a in ('privileged','history'))
-            if not (tech_ok and joint_review['reward_parity_ok']):
+            if repair_eval_transition:
+                # Restore the missing U144 final evaluation, not U32 threshold/exposure qualification.
+                repaired_ok=(tech_ok and joint_review['reward_parity_ok']
+                             and all(len(eval_report[a]['episodes'])==34 for a in ('privileged','history')))
+                status=('GO_REVIEW_HF5_U144_EVAL_REPAIR' if repaired_ok else 'HOLD_HF5_U144_EVAL_REPAIR_TECHNICAL')
+            elif not (tech_ok and joint_review['reward_parity_ok']):
                 status='HOLD_HF5_JOINT_LIMIT_TECHNICAL'
             elif not joint_review['ok']:
                 status='HOLD_HF5_JOINT_LIMIT_REVIEW'

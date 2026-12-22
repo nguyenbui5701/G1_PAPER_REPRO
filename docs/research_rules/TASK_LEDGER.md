@@ -2126,3 +2126,7 @@ Owner authorizes remaining campaign through U128, not an unbounded single proces
 
 ## 2026-12-22 ICT — P1 Stage I HF5 whole-body learning signal; U128→U160 (Owner GO)
 HF5 U128 review CLOSED technically / scientific get-up NOT demonstrated; owner accepts U128 as research checkpoint and approves reward-only U129–160. Source treatment implemented in existing runtime/runner/tests/launcher; exact digest and full checkpoint pair required. Scoped host tests 4/4 + real archive FP32 replay and reward conservation PASS; no simulated/optimizer updates. Next Lab --extend-plan/--extend-run U128→144, then new digest from complete U144→160; review milestones, inverted vs E/higher adv, standing, actual unsupported get-up, and all inherited gates. No Stage II, P2, budget beyond U160 or automatic retry. Source-only implementation is not empirical qualification.
+
+
+## 2026-12-22 ICT — P1 Stage I HF5 U144 final-evaluation repair
+U129–144 PPO committed, 16/16. Original FINAL_EVAL HOLD retained. Lab: new plan, --extend-check pinned U144, GO_REVIEW_HF5_U144_EVAL_REPAIR then --extend-run same digest to U160; stop on HOLD. Do not repeat U129–144. No Stage II, P2 or budget beyond U160.
