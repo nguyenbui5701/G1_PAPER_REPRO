@@ -12510,7 +12510,10 @@ HUMANUP_M1_S1_HF5_EXTEND_U25_COL_FILE='cp_rolling_u25_0800_6553600_collector.npz
 HUMANUP_M1_S1_HF5_EXTEND_U25_COL_SHA='8f46f4080996d02ece891b6d706bd07553d221beadc225d933a43dad950ea4e1'
 HUMANUP_M1_S1_HF5_EXTEND_U25_PARAM_SHA='a6991dba4d9a1dfd315285356bccc9d5e75807ca2bf16695605069be4df88227'
 HUMANUP_M1_S1_HF5_EXTEND_U25_REJECTED_U26_COL_SHA='953186eab371d7ffae1dbd3b86802a098b125b7e2eadb2c53c06cb2ee4d5b8a3'
+HUMANUP_M1_HF5_U220_SHA='8d4b9e5234b2b1fc3359f892fc0434c86fcfb6fc0963bb3af577bf98125122f9'
+HUMANUP_M1_HF5_U220_PLAN='64d2fc707995c3b0a7fb9713a8053954b75fc643fbcb2e467d1884b8e22e532d'
 HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS={
+    HUMANUP_M1_HF5_U220_PLAN: {'archive_sha': '8d4b9e5234b2b1fc3359f892fc0434c86fcfb6fc0963bb3af577bf98125122f9', 'source_head': '3faa1c8be6a6def5f0891b6f528ac9807f317795', 'parent_start_u': 208, 'parent_block_end_u': 224, 'parent_archive_sha': 'b6f4078e16e9f8ec52db01996423eeeb66c7b99e790b9ab1b2750723c3fd468c', 'parent_plan_sha': '23316623048d5239543027169aa4a33b30713af53c28dd70eb8a494dccd68627', 'u': 220, 'rejected_u': 221, 'complete_sha': '8a7476925e8229447354b1fefab0beacb6802e6b40bb577f7f0e9c1a46c64f1e', 'metrics_sha': 'caeb45388bf79c857899b5de02ddd3009c4673e301c6402d43b291dbf1aa556d', 'manifest_sha': '352253707b440246c0c473073bf9357e1f3016c8853880bc5fbf2a5697b4a6dd', 'report_sha': None, 'witness_sha': None, 'rolling_receipt_file': 'cp_rolling_u220_receipt.json', 'rolling_receipt_sha': '71a3e04c855b625b26e1e0900f1170ff09b1ae5c0994581cd1532f5e9e1d8eb8', 'rolling_ptr_sha': '6ea6cc5408ffc94529355a71470e580602870fd8c892c0a41379feb23cd7f2d2', 'learner_file': 'cp_rolling_u220_7040_57671680.npz', 'learner_sha': 'c122fbf7cef40da6131717d4d4dcd3b5c4b095c713a24a5ad18a20079e41d450', 'collector_file': 'cp_rolling_u220_7040_57671680_collector.npz', 'collector_sha': '05f2fd9c284ff783328bcafa2a77d226a0acc00a95f5e7eb73a659623a075698', 'param_sha': '1283d8177a335ef6eb988c184c31584afa517cdc2a35b0405e7c5874159d81a1', 'rejected_collector_sha': '7de792f0a36dea850070d6408ac5e7e5cc4b684474a0973aabdc1b33c1a06390', 'u_phys_disp': 57933824, 'u_phys_sub': 1158405052, 'raw_phys_disp': 58195968, 'raw_phys_sub': 1163646036, 'rejected_rows': 262144, 'rejected_substeps': 5240984},
     '1a33cfd7f57c1af1475d817f8798201880d49dfc3c4d22ecf61fb67aec3cc798': dict(
         archive='iarl_humanup_m1_s1_hf5_ppo_resume_RxmmKgqb.tar.gz',
         source_head='49feaa550544c272e470238bab22968b31dd58d8',
@@ -12761,6 +12764,8 @@ def humanup_m1_hf5_extension_schedule(parent_u,*,allow_reviewed_hold=False):
     Owner-reviewed U24 OOM scheduled-CP prefix & reviewed rolling-prefix HOLDs (e.g. U25->U32)
     continue strictly to the end of their 16-unroll block with remaining scheduled checkpoints.
     """
+    if allow_reviewed_hold and parent_u==220:
+        return 224,(224,)
     if allow_reviewed_hold and parent_u==10:
         return 16,(12,16)
     if allow_reviewed_hold and (parent_u==24 or parent_u in {int(c['u']) for c in HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS.values()}):
@@ -13007,6 +13012,7 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
     is_pinned_u10_hold=(archive_sha==HUMANUP_M1_S1_HF5_EXTEND_U10_SHA)
     is_pinned_u24_hold=(archive_sha==HUMANUP_M1_S1_HF5_EXTEND_U24_SHA)
     roll_hold_cfg=HUMANUP_M1_S1_HF5_REVIEWED_ROLLING_HOLDS.get(digest)
+    is_u220_hold=(digest==HUMANUP_M1_HF5_U220_PLAN)
     is_reviewed_rolling_hold=(roll_hold_cfg is not None and not is_pinned_u10_hold and not is_pinned_u24_hold)
     if is_pinned_u10_hold:
         need(len(raw)==HUMANUP_M1_S1_HF5_EXTEND_U10_BYTES
@@ -13041,7 +13047,7 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
              and start==int(roll_hold_cfg['parent_start_u'])
              and u==int(roll_hold_cfg['parent_block_end_u'])
              and plan['schema']==HUMANUP_M1_S1_HF5_EXTEND_SCHEMA
-             and plan['extension_cap_unroll']==128
+             and plan['extension_cap_unroll']==(224 if is_u220_hold else 128)
              and plan['parent_resume_ref']['archive']['sha256']==roll_hold_cfg['parent_archive_sha']
              and plan['parent_resume_ref']['plan_sha256']==roll_hold_cfg['parent_plan_sha']
              and plan['parent_resume_ref']['state']['unroll']==int(roll_hold_cfg['parent_start_u']),
@@ -13124,7 +13130,7 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
              and rt.sha(lg('review_manifest.json'))==HUMANUP_M1_S1_HF5_WHOLE_BODY_U128_MANIFEST
              and all(rt.sha(get(k))==v for k,v in HUMANUP_M1_S1_HF5_WHOLE_BODY_U128_PINS.items())
              and not plan.get('whole_body_reward_treatment'),'M1_HF5_WHOLE_BODY_U128_PARENT_PINS')
-    elif u>128 and not (is_u176_frozen or is_u192_reviewed or is_u208_reviewed):
+    elif u>128 and not is_u220_hold and not (is_u176_frozen or is_u192_reviewed or is_u208_reviewed):
         need(plan.get('whole_body_reward_treatment')==humanup_m1_hf5_whole_body_treatment(start,is_extend=True)
              and (is_u160_frozen or (
                  plan.get('parent_resume_ref',{}).get('reviewed_whole_body_u128_transition') is True
@@ -13293,8 +13299,8 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
         need(rt.sha(lg('review_manifest.json'))==cfg['manifest_sha']
              and rt.sha(get('complete.json'))==cfg['complete_sha']
              and rt.sha(get('training_metrics.json'))==cfg['metrics_sha']
-             and rt.sha(get('technical_fault_report.json'))==cfg['report_sha']
-             and rt.sha(get('fault_witness.npz'))==cfg['witness_sha']
+             and (is_u220_hold or (rt.sha(get('technical_fault_report.json'))==cfg['report_sha']
+             and rt.sha(get('fault_witness.npz'))==cfg['witness_sha']))
              and rt.sha(get(cp_name))==cfg['rolling_receipt_sha']
              and rt.sha(get('rolling_latest_receipt.json'))==cfg['rolling_ptr_sha']
              and rt.sha(get(lrn_name))==cfg['learner_sha']
@@ -13343,8 +13349,13 @@ def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expecte
              'M1_HF5_EXTEND_ROLLING_CP_RECEIPT')
         all_hist=metrics['unrolls']
         need([int(x['unroll']) for x in all_hist]==list(range(start+1,rej_u+1)),'M1_HF5_EXTEND_ROLLING_UNROLL_LIST')
+        if is_u220_hold:
+            need(all(rt.sha((rt.ROOT/rel).read_bytes())==hist_src[rel] for rel in ('research/active_recovery/terrain_runtime.py','research/active_recovery/terrain_recovery.py')),'M1_HF5_U220_PHYSICS_DRIFT')
+            need(plan['u176_coord_height_treatment']['alpha']==.30 and plan['u176_coord_height_treatment']['support_transfer_unchanged'] is True,'M1_HF5_U220_REWARD_PIN')
         hist=all_hist[:-1];rej_rec=all_hist[-1]
-        need(rej_rec['technical_fault'] and int(rej_rec['dispatched_controls'])==int(cfg['rejected_rows'])
+        need((rej_rec['technical_fault'] or (is_u220_hold and not rej_rec['exact_revalidation']['ok']
+              and complete['reason']=='u221_exact_revalidation:slot0:other_self:exact_negative'
+              and 'ppo_updates_cum' not in rej_rec)) and int(rej_rec['dispatched_controls'])==int(cfg['rejected_rows'])
              and int(rej_rec['actual_substeps'])==int(cfg['rejected_substeps']),
              'M1_HF5_EXTEND_ROLLING_REJECTED_REC')
         parent_phys_disp=int(complete['physical_dispatched_controls'])-int(rej_rec['dispatched_controls'])
@@ -14122,9 +14133,10 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
          'M1_S1_HF5_PPO_USAGE: R3 R2 UPSTREAM R5 HF5_P1 HF5_P2 HF5_FINAL [RESUME_ARCHIVE] [DIGEST]')
 
     # Exact reviewed U176 parent; the frozen diagnostic is consumed.
+    coord_u220=bool(is_extend and args[8]==HUMANUP_M1_HF5_U220_SHA)
     coord_u208=bool(is_extend and args[8]==HUMANUP_M1_HF5_U208_SHA)
-    coord_continue=bool(is_extend and args[8] in (HUMANUP_M1_HF5_U192_SHA,HUMANUP_M1_HF5_U208_SHA))
-    coord_active=bool(is_extend and args[8] in (HUMANUP_M1_HF5_U176_SHA,HUMANUP_M1_HF5_U192_SHA,HUMANUP_M1_HF5_U208_SHA))
+    coord_continue=bool(is_extend and args[8] in (HUMANUP_M1_HF5_U192_SHA,HUMANUP_M1_HF5_U208_SHA,HUMANUP_M1_HF5_U220_SHA))
+    coord_active=bool(is_extend and args[8] in (HUMANUP_M1_HF5_U176_SHA,HUMANUP_M1_HF5_U192_SHA,HUMANUP_M1_HF5_U208_SHA,HUMANUP_M1_HF5_U220_SHA))
     need(not coord_active or mode in ('extend-plan','extend-run'),'M1_HF5_U176_DIAGNOSTIC_CONSUMED')
     u176_frozen=False  # historical diagnostic implementation retained, no new route
 
@@ -14186,7 +14198,10 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     transfer_probe=False  # historical frozen probe consumed; do not repeat.
     transfer_active=bool(is_extend and start_u==160 and u4_ref_ev.get('reviewed_u160_frozen_transfer') is True)
     transfer_admission=None
-    if coord_u208:
+    if coord_u220:
+        need(start_u==220 and u4_ref_ev['plan_sha256']==HUMANUP_M1_HF5_U220_PLAN,'M1_HF5_U220_PARENT')
+        max_u,sched_cps=224,(224,)
+    elif coord_u208:
         need(start_u==208 and u4_ref_ev.get('reviewed_u208_coord_continuation') is True,'M1_HF5_U208_PARENT')
         max_u,sched_cps=224,(216,224)
     elif coord_continue:
@@ -14548,6 +14563,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     # Strictly verify exact fresh PPO/resume plan digest BEFORE any native import!
     req_dig=args[-1]
     need(req_dig==digest,'M1_S1_HF5_PPO_DIGEST_MISMATCH')
+    need(digest!=HUMANUP_M1_HF5_U220_PLAN,'M1_HF5_U221_STALE_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_FINAL_REF_DIGEST,'M1_S1_HF5_PPO_STALE_CHECK_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_U4_RESUME_DIGEST,'M1_S1_HF5_PPO_STALE_PARENT_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_PPO_PRIOR_HOLD_DIGEST,'M1_S1_HF5_PPO_STALE_HOLD_DIGEST')
@@ -15309,7 +15325,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             if coord_active and u==start_u:
                 rv=u_sum['row_conservation_violations']
                 parity_ok=(not any(rv.values()) and committed_ppo==0 and committed_hist==0
-                    and p_ppo_u==({176:3520,192:3840,208:4160}[start_u]) and p_hist_u==({176:180,192:200,208:220}[start_u])
+                    and p_ppo_u==({176:3520,192:3840,208:4160,220:4400}[start_u]) and p_hist_u==({176:180,192:200,208:220,220:220}[start_u])
                     and int(u_sum['dispatched_controls'])==n_envs*r_len
                     and all(np.isfinite(u_sum[a].get('coord_height_delta_mean',np.nan)) for a in ('fallen','standing')))
                 receipt=dict(ok=bool(parity_ok),unroll=u+1,rows=int(n_envs*r_len),

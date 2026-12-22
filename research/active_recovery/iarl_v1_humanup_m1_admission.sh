@@ -339,9 +339,9 @@ if cap==208:
     assert not any(v["row_conservation_violations"].values())
     assert json.loads((p/"eval_report.json").read_bytes())["transfer_review"]["ok"]
 if cap==224:
-    assert end==224 and budget["start_unroll"]==208 and budget["durable_checkpoints_unrolls"]==[216,224]
+    assert end==224 and (budget["start_unroll"],budget["durable_checkpoints_unrolls"]) in ((208,[216,224]),(220,[224]))
     assert plan["u176_coord_height_treatment"]["alpha"]==.30 and plan["u176_coord_height_treatment"]["no_frozen_replay"]
-    v=json.loads((p/"u209_coord_height_pre_sgd_validation.json").read_bytes())
+    v=json.loads((p/("u%d_coord_height_pre_sgd_validation.json" % (budget["start_unroll"]+1))).read_bytes())
     assert v["ok"] and v["same_training_rollout"] and v["optimizer_updates"]==0 and v["rows"]==262144
     assert not any(v["row_conservation_violations"].values())
     assert json.loads((p/"eval_report.json").read_bytes())["transfer_review"]["ok"]
