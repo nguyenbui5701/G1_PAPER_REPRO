@@ -11529,3 +11529,28 @@ class HumanUPM1HF5U176RootCauseTest(unittest.TestCase):
         ok,v=b.rt.humanup_m1_hf5_row_conservation_check(np,**kw)
         self.assertFalse(ok[1]);self.assertTrue(v['reward_value_conservation_bad'][1])
         self.assertEqual(b.humanup_m1_hf5_history_calls(176,192),1)
+
+    def test_u192_exact_reviewed_parent_only(self):
+        path=os.environ.get('IARL_HUMANUP_M1_HF5_U192_ARCHIVE','')
+        if not path or not Path(path).is_file():self.skipTest('Exact U192 full archive unavailable')
+        args=(path,b.HUMANUP_M1_HF5_U192_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_U192_EXACT_REVIEWED_PARENT_REQUIRED'):
+            b.humanup_m1_hf5_extend_resume_ref(*args)
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_EXTEND_ARCHIVE_HASH'):
+            b.humanup_m1_hf5_extend_resume_ref(path,'0'*64,*args[2:],allow_u192_reviewed=True)
+        ev,lrn,col,hist=b.humanup_m1_hf5_extend_resume_ref(*args,load_arrays=True,allow_u192_reviewed=True)
+        self.assertTrue(ev['reviewed_u192_coord_continuation'])
+        self.assertEqual((len(lrn),len(col)),(104,79))
+        self.assertEqual(ev['state']['committed_ppo_rows'],50331648)
+        self.assertEqual(ev['state']['control_counter'],6144)
+        self.assertEqual(ev['param_sha256'],b.HUMANUP_M1_HF5_U192_PARAM)
+        self.assertEqual([x['unroll'] for x in hist],[1,191,192])
+        self.assertEqual(b.humanup_m1_hf5_history_calls(192,208),1)
+        self.assertEqual(b.humanup_m1_hf5_history_calls(0,208),11)
+
+    def test_u192_reject_frozen_replay_before_evidence(self):
+        from unittest.mock import patch
+        with patch.object(b,'humanup_m1_ppo_p1_prior',side_effect=AssertionError('unexpected input access')):
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_U176_DIAGNOSTIC_CONSUMED'):
+                b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U192_SHA,'0'*64],mode='extend-check')
