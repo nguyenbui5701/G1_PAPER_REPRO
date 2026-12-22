@@ -11109,7 +11109,7 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
 
 
     def test_hf5_u49_u128_low_head_treatment_and_schedule(self):
-        for start in (0,8,16,32,46,128,129):
+        for start in (0,8,16,32,46,160,161):
             self.assertEqual(b.humanup_m1_hf5_low_head_treatment(start,is_extend=True),{})
         self.assertEqual(b.humanup_m1_hf5_low_head_treatment(48,is_extend=False),{})
         expected=b.humanup_m1_hf5_low_head_treatment(47,is_extend=True)
@@ -11154,5 +11154,71 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
             self.assertAlmostEqual(float(total),sum(float(v) for v in out.values()),places=5)
             for k,v in w.items():
                 self.assertAlmostEqual(float(out[k]),float(v)*(scale if k in b.rt.HUMANUP_M1_HF5_LOW_HEAD_PENALTY_TERMS else 1.),places=5)
+
+    def test_hf5_u128_u160_schedule_and_reward_replay(self):
+        from unittest import mock
+        self.assertEqual(b.humanup_m1_hf5_extension_schedule(128),(144,(136,144)))
+        self.assertEqual(b.humanup_m1_hf5_extension_schedule(144),(160,(152,160)))
+        with self.assertRaises(RuntimeError):
+            b.humanup_m1_hf5_extension_schedule(160)
+        self.assertEqual(b.humanup_m1_hf5_history_calls(128,160),1)
+        self.assertEqual(b.humanup_m1_hf5_low_head_treatment(128,is_extend=True)['end_unroll'],160)
+        self.assertFalse(b.humanup_m1_hf5_whole_body_treatment(112,is_extend=True))
+        self.assertFalse(b.humanup_m1_hf5_whole_body_treatment(160,is_extend=True))
+        self.assertEqual(b.humanup_m1_hf5_whole_body_treatment(128,is_extend=True),
+                         b.humanup_m1_hf5_whole_body_treatment(144,is_extend=True))
+        name='iarl_humanup_m1_s1_hf5_ppo_resume_OG9p9ihH.tar.gz'
+        paths=[os.environ.get('IARL_HUMANUP_M1_HF5_U128_ARCHIVE',''),
+               str(b.rt.ROOT/'upload'/name),str(b.rt.STORAGE/name),str(Path.home()/'Downloads'/name)]
+        archive=next((Path(p) for p in paths if p and Path(p).is_file()),None)
+        if archive is None:
+            self.skipTest('Exact full U128 archive unavailable')
+        args=(archive,b.HUMANUP_M1_S1_HF5_WHOLE_BODY_U128_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        ev,lrn,col,hist=b.humanup_m1_hf5_extend_resume_ref(*args,load_arrays=True)
+        self.assertTrue(ev['reviewed_whole_body_u128_transition'])
+        self.assertEqual(ev['param_sha256'],b.HUMANUP_M1_S1_HF5_WHOLE_BODY_U128_PARAM)
+        self.assertEqual((ev['state']['unroll'],ev['state']['committed_ppo_rows'],ev['state']['ppo_updates'],
+                          ev['state']['history_updates'],ev['state']['rma_counter'],ev['state']['normalizer_count']),
+                         (128,33554432,2560,140,135,33562624.0))
+        self.assertEqual((len(lrn),len(col)),(104,79))
+        self.assertEqual([x['unroll'] for x in hist],[1,127,128])
+        with mock.patch.object(b,'HUMANUP_M1_S1_HF5_WHOLE_BODY_U128_MANIFEST','0'*64):
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_WHOLE_BODY_U128_PARENT_PINS'):
+                b.humanup_m1_hf5_extend_resume_ref(*args)
+
+    def test_hf5_u129_whole_body_reward_conservation(self):
+        f=np.float32
+        def run(root,head,up,total,fatal=False):
+            w=dict(head_height_exp=f(.1)*np.expm1(f(head)),body_up_exp=f(.005)*np.exp(f(up)))
+            w['other']=f(total)-sum(w.values())
+            new,out=b.rt.humanup_m1_hf5_whole_body_reward(np,f(total),w,f(root),f(head),f(up),fatal)
+            self.assertEqual({k:out[k] for k in w},w)
+            self.assertAlmostEqual(float(new),sum(float(v) for v in out.values()),places=6)
+            return float(new),out
+        r,o=run(.28,.02,-.89,.12)
+        self.assertLess(r,.01)
+        self.assertEqual(float(o['hf5_coordinated_head_delta']),0.)
+        self.assertAlmostEqual(run(.28,.02,-.89,-.05)[0],-.05,places=6)
+        self.assertGreater(run(.15,.25,.0,-.005)[0],-.005)
+        self.assertEqual(run(.7,1.2,1.,.4)[0],float(f(.4)))
+        self.assertEqual(run(.07,.13,.5,.1)[0],float(f(.1)))
+        self.assertEqual(run(.28,.02,-.89,-10.,True)[0],-10.)
+        self.assertEqual(run(.15,.25,.0,-10.,True)[0],-10.)
+        # Same collector/evaluator guard; valid, source fatal, gross, Cat A, and timeout.
+        te=np.array([0,0,0,1,0],bool);gr=np.array([0,0,1,0,0],bool)
+        sf=np.array([0,1,0,0,0],bool);to=np.array([0,0,0,0,1],bool)
+        w={'base':np.array([.20,-10,0,0,.20],f),
+           'hf5_inverted_surplus_delta':np.array([-.10,0,0,0,0],f),
+           'hf5_coordinated_head_delta':np.array([.02,0,0,0,.03],f)}
+        kw=dict(substeps=np.array([20,20,12,2,20]),tech_b=te,gross_b=gr,phys_b=te|gr,src_b=sf,
+            fatal_b=te|gr|sf,done_b=te|gr|sf,timeout_b=to,ord_b=~(te|gr),emg_b=gr,
+            gross_self_b=np.zeros(5,bool),reward=np.array([.12,-10,-10,0,.23],f),
+            raw_rew_dict={'base':np.zeros(5,f)},wgt_rew_dict=w)
+        ok,_=b.rt.humanup_m1_hf5_row_conservation_check(np,**kw)
+        np.testing.assert_array_equal(ok,[True,True,True,False,True])
+        w['hf5_coordinated_head_delta'][1]=.01;kw['reward'][1]=-9.99
+        ok,viol=b.rt.humanup_m1_hf5_row_conservation_check(np,**kw)
+        self.assertFalse(ok[1]);self.assertTrue(viol['reward_value_conservation_bad'][1])
 
 if __name__=='__main__':unittest.main()

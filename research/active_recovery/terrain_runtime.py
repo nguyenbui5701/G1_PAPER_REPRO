@@ -5120,7 +5120,28 @@ def humanup_m1_hf5_low_head_reward(xp,weighted,head_z):
     w={k:(v*scale if k in HUMANUP_M1_HF5_LOW_HEAD_PENALTY_TERMS else v) for k,v in weighted.items()}
     return sum(w.values()),w
 
-def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,hf5_joint_continuation=False,hf5_low_head_penalty=False):
+# U129-U160 research adaptation: two separately accounted additive deltas.
+HUMANUP_M1_HF5_WHOLE_BODY_TERMS=('hf5_inverted_surplus_delta','hf5_coordinated_head_delta')
+
+def humanup_m1_hf5_whole_body_reward(xp,total,weighted,root_z,head_z,up,source_fatal):
+    """Full20 post-physics reward only; preserve all 24 weighted source/low-head terms."""
+    dtype=head_z.dtype
+    c=lambda x:xp.asarray(x,dtype=dtype)
+    clip01=lambda x:xp.clip(x,c(0.),c(1.))
+    h=xp.clip(head_z,c(0.),c(1.3))
+    severity=(clip01((root_z-c(.08))/c(.07))*clip01((c(.13)-h)/c(.08))*clip01(-up/c(.65)))
+    protected=weighted['head_height_exp']+weighted['body_up_exp']
+    withheld=severity*xp.maximum(total-protected,c(0.))
+    # Monotone head mapping; exact identity outside [.05,.60].
+    h_eff=xp.where(h<=c(.05),h,xp.where(h<=c(.13),c(.05)+c(4.)*(h-c(.05)),
+        xp.where(h<c(.60),c(.37)+(c(.60)-c(.37))/(c(.60)-c(.13))*(h-c(.13)),h)))
+    head_extra=clip01((root_z-c(.07))/c(.01))*xp.maximum(c(.1)*(xp.exp(h_eff)-xp.exp(h)),c(0.))
+    d0=xp.where(source_fatal,c(0.),-withheld)
+    d1=xp.where(source_fatal,c(0.),head_extra)
+    adjusted=xp.where((d0==c(0.))&(d1==c(0.)),total,total+d0+d1)
+    return adjusted,{**weighted,HUMANUP_M1_HF5_WHOLE_BODY_TERMS[0]:d0,HUMANUP_M1_HF5_WHOLE_BODY_TERMS[1]:d1}
+
+def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,hf5_joint_continuation=False,hf5_low_head_penalty=False,hf5_whole_body_reward=False):
     """MJX-native 23 motor, 50Hz task. No hidden pushes, reset or reference.
     Caller wraps with the pinned EpisodeWrapper(VmapWrapper) at 500 controls.
     State is a Playground State; finished lanes are not re-integrated.
@@ -5886,7 +5907,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                 m1_physical_fault=w['fault'],m1_source_fault=jp.asarray(False),m1_timeout=jp.asarray(False),
                 m1_witness=_pub_w(w),m1_last_torque=jp.zeros(23,jp.float32),m1_target=default,m1_source_target=default,m1_target_clamp=action,
                 m1_raw_reward={k:zero for k in tr.HUMANUP_M1_WEIGHTS},
-                m1_weighted_reward={k:zero for k in tr.HUMANUP_M1_WEIGHTS})
+                m1_weighted_reward={k:zero for k in tuple(tr.HUMANUP_M1_WEIGHTS)+(HUMANUP_M1_HF5_WHOLE_BODY_TERMS if hf5_whole_body_reward else ())})
             if stage1_env_mapping:
                 z23=jp.zeros(23,jp.float32);f0=jp.asarray(False);i0=jp.asarray(0,jp.int32)
                 info.update(
@@ -6315,12 +6336,16 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                 fatal=term['source_fault'])
                             if hf5_low_head_penalty:
                                 r_tot,r_wgt=humanup_m1_hf5_low_head_reward(jp,r_wgt,w['head'][1])
+                            if hf5_whole_body_reward:
+                                r_tot,r_wgt=humanup_m1_hf5_whole_body_reward(jp,r_tot,r_wgt,d.qpos[2],
+                                    w['head'][1],-w['gravity'][2],term['source_fault'])
                             return (jp.asarray(r_tot,r_dtype),
                                     {k:jp.asarray(r_raw[k],r_dtype) for k in tr.HUMANUP_M1_WEIGHTS},
-                                    {k:jp.asarray(r_wgt[k],r_dtype) for k in tr.HUMANUP_M1_WEIGHTS})
+                                    {k:jp.asarray(v,r_dtype) for k,v in r_wgt.items()})
                         def _zero_ord_reward(_):
                             z_terms={k:z0 for k in tr.HUMANUP_M1_WEIGHTS}
-                            return z0,z_terms,dict(z_terms)
+                            z_wgt={**z_terms,**({k:z0 for k in HUMANUP_M1_HF5_WHOLE_BODY_TERMS} if hf5_whole_body_reward else {})}
+                            return z0,z_terms,z_wgt
                         ord_rew,ord_raw,ord_wgt=jax.lax.cond(is_full0,_eval_ord_reward,_zero_ord_reward,operand=None)
                         obs,hist=observation(d,action,prior['m1_history'],tick,w)
                         obs_bad=~jp.all(jp.isfinite(obs))
@@ -6333,7 +6358,7 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                         timeout_out=is_full&term['timeout']
                         h_tech=is_tech
                         t_bits=t_bits|w['tech_bits']|((obs_bad|rew_bad).astype(jp.int32)<<8)
-                        # Delivery: full20 -> exact 24-term reward; partial emergency -> separate -10.0; Cat A tech -> 0.0
+                        # Delivery: full20 -> 24 source/low-head terms + optional two explicit deltas; emergency -> -10.0; Cat A -> 0.0
                         reward=jp.where(is_full,ord_rew,jp.where(is_gross,jp.asarray(HUMANUP_M1_S1_HF5_EMERGENCY_PENALTY,r_dtype),z0))
                         raw={k:jp.where(is_full,v,z0) for k,v in ord_raw.items()}
                         weighted={k:jp.where(is_full,v,z0) for k,v in ord_wgt.items()}
@@ -6827,7 +6852,7 @@ def humanup_m1_hf5_row_conservation_check(jp,*,substeps,tech_b,gross_b,phys_b,sr
         * timeout_b implies ord_b & (substeps == 20) & (~fatal_b)
         * no stray gross_self_b when hf5_self_shadow_only=True
         * emg_b reward == -10.0 (1e-4) with zero raw/weighted 24-term ordinary rewards (1e-5)
-        * ord_b reward == sum(weighted 24 terms) within (1e-4 + 1e-5*|sum|)
+        * ord_b reward == sum(weighted source terms and opt-in deltas) within (1e-4 + 1e-5*|sum|)
     Returns (row_ok: bool[N], violations: dict[name -> bool[N]]).
     """
     nt=~tech_b
@@ -6846,6 +6871,9 @@ def humanup_m1_hf5_row_conservation_check(jp,*,substeps,tech_b,gross_b,phys_b,sr
         cat_a_sem_bad=cat_a_sem_bad|(tech_b&((raw_abs>1e-5)|(wgt_abs>1e-5)))
         ord_rew_bad=nt&ord_b&(jp.abs(rew_f-wgt_sum)>(1e-4+1e-5*jp.abs(wgt_sum)))
         rew_val_bad=emg_rew_bad|ord_rew_bad
+        if HUMANUP_M1_HF5_WHOLE_BODY_TERMS[0] in wgt_rew_dict:
+            d0,d1=(wgt_rew_dict[k] for k in HUMANUP_M1_HF5_WHOLE_BODY_TERMS)
+            rew_val_bad=rew_val_bad|(~jp.isfinite(d0))|(~jp.isfinite(d1))|(d0>0.)|(d1<0.)|((src_b|(~ord_b))&((d0!=0.)|(d1!=0.)))
     else:
         rew_val_bad=emg_rew_bad
     viol=dict(
@@ -7891,6 +7919,9 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
                     joint_weighted_penalty=ns.info['m1_weighted_reward']['dof_pos_limits'],
                     joint_reg_scale=ns.info['m1_regularization'])
             if capture_traces:
+                for k in HUMANUP_M1_HF5_WHOLE_BODY_TERMS:
+                    if k in ns.info.get('m1_weighted_reward',{}):
+                        out[k]=jp.where(was_done,jp.asarray(0.,jp.float32),ns.info['m1_weighted_reward'][k])
                 out.update(
                     qpos=ns.data.qpos,qvel=ns.data.qvel,time=ns.data.time,
                     latent_z=z_sample,a_env=a_env,
@@ -11238,7 +11269,7 @@ def humanup_m1_stage1_hf5_pop_probe(jax,jp,task_f,fallen_tpl,standing_tpl,params
                     still_mean_ep1_return=(float(np.mean(ep1_ret[still])) if np.any(still) else None))
         # GAE / reward signal quantiles for this stratum
         adv_s=adv_raw_np[m2];ret_s=ret_np[m2];val_s=val_np[m2]
-        rew_ord_terms={k:float(np.sum(v))/max(ord_c,1) for k,v in st['weighted_reward_terms'].items()}
+        rew_ord_terms={k:float(np.sum(v))/max(ord_c,1) for k,v in st['weighted_reward_terms'].items() if k not in HUMANUP_M1_HF5_WHOLE_BODY_TERMS}
         raw_ord_terms={k:float(np.sum(v))/max(ord_c,1) for k,v in st['raw_reward_terms'].items()}
         out_s=dict(
             lanes=n_l,
@@ -11924,12 +11955,20 @@ def humanup_m1_stage1_hf5_summarize_unroll(telem,u_track,env_state_end,raw_adv,a
             work_abs_total_j=float(np.sum(st['work_abs_sum'])),
             rew_nonterm_mean=float(np.sum(st['rew_nonterm_sum'])/max(disp-done_c,1)),
             rew_emergency_total=float(np.sum(st['rew_emergency_sum'])),
-            weighted_reward_24_mean={k:float(np.sum(v))/max(ord_c,1) for k,v in st['weighted_reward_terms'].items()},
+            weighted_reward_24_mean={k:float(np.sum(v))/max(ord_c,1) for k,v in st['weighted_reward_terms'].items() if k not in HUMANUP_M1_HF5_WHOLE_BODY_TERMS},
+            **(dict(whole_body_reward_delta_mean={k:float(np.sum(st['weighted_reward_terms'][k]))/max(ord_c,1)
+                    for k in HUMANUP_M1_HF5_WHOLE_BODY_TERMS}) if HUMANUP_M1_HF5_WHOLE_BODY_TERMS[0] in st['weighted_reward_terms'] else {}),
             raw_reward_24_mean={k:float(np.sum(v))/max(ord_c,1) for k,v in st['raw_reward_terms'].items()},
             adv_raw_mean=(float(np.mean(adv_s)) if adv_s.size>0 else 0.),
             adv_raw_pos_frac=(float(np.mean(adv_s>0.)) if adv_s.size>0 else 0.),
             top_joints=top_j)
         if sname=='fallen':
+            if HUMANUP_M1_HF5_WHOLE_BODY_TERMS[0] in st['weighted_reward_terms']:
+                inv=valid_nf_f&(rz_a>=.15)&(hz_a<=.05)&(up_a<=-.65)
+                strata['fallen']['whole_body_learning_signal']={
+                    k:dict(controls=int(np.sum(v)),reward_mean=_opt_mean(rew_np,v),
+                           adv_raw_mean=_opt_mean(raw_adv_np,v),adv_norm_mean=_opt_mean(adv_norm_np,v))
+                    for k,v in (('inverted',inv),('early_lift',e_hit),('higher_lift',hl_hit))}
             f_no_fat=ut['at_risk_fallen']&(~np.any(pre_f&fatal_a,axis=0))
             strata['fallen']['unroll_survive_all_steps_rate']=float(np.sum(f_no_fat)/max(n_at_risk,1))
             strata['fallen']['milestones']=dict(
