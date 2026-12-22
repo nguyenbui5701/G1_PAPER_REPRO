@@ -1380,3 +1380,91 @@ Scientific HOLD: of 6145 pose-initialized lanes in the first 8192x32 rollout, 61
   plus matched survival/tracking gate unchanged before scaling.
   No arbitrary threshold relaxation, no unrestricted increases to
   reward/PPO budget, no extra stage on roadmap at this point.
+
+
+## 2026-12-22 ICT — Owner GO LM2-A V3 source/preflight preparation, runtime HELD
+Owner chose GO LM2_v3 after V2 HOLD; source-only preparation on experiment/iarl-v1-loco-manipulation, direct child of 1a6d626c603488d8d65a01154ec825b738b48aea/tree 73e209df0298351650783263980e6a25b639b50e. V2_4 unqualified, not a parent/resume. Authentic frozen R38 actor/critic/normalizer (fresh Adam 0) and same object-free flat V2 reward/29-action/103+216-observation/0.5 target scale/0.02 ctrl/0.002 physics/limits, true termination, mixed reset probability .75, four command probabilities unchanged. Appendix E SteadyTray upper-body action-distribution regularization is inspiration, not exact reproduction: V3 uses soft deterministic post-tanh mean target toward reachable 14-arm IK on authentic pose-seeded reset observations, balanced mean+worst-side MSE (mix .5, weight 1), frozen R38 deterministic lower+waist mode MSE on identical current observations (15 DOFs, weight 1); frozen teacher normalizer and actor, no action overwrite, no synthetic physical reset, no std loss in initial pilot. Retain physical V2 reward/penalties unchanged to isolate the auxiliary intervention before modifying environment terms. V3 host admission pins exact 370-file V2 manifest plus all old material/plan and projection receipts; additionally pin local Brax distribution.py and pinned parent networks.py source/API. Separate native one-use gradient preflight slot iarl_lm2-a_v3_preflight_once_<host SHA>, one 8192x32=262144-control collection, one 1024x32 minibatch (4 gradient evaluations incl. artificial lower-label sensitivity probe, not a physical or optimization action), no optimizer/normalizer update or checkpoint, 0 training transitions. Verify prestate anchor observation and mask, actual deterministic mode/tanh parity, per-side MSE and weighted component gradient norms, teacher equality and sensitivity, sample KL/clip fraction near zero, frozen parameters/counters and replay pinned raw V2 reward/masks/anchor evidence. Runtime and optimizer authorizations all zero until distinct reviewed Lab plan receipt; launcher HOLD with plan/status/bundle. Prospective, NOT implemented training executor or authorized PPO: 4x8192x32=1048576 transitions, 4000 internal eval, 1052576 physical, 3 epochs x8 x4=96 max attempts, LR 5e-5 initial, bounded sample-KL controller 2.5e-5..5e-5, target .01, stop-before-update if >.03; checkpoint V3_4 count447741952/Adam96 on full completion. Owner manual GPU schedule/no process probe, <11673MiB sampled cap, 1800s watchdog, 512/16MiB output/file-log caps and 2GiB free. No retry, reopening, old slot/ref edits, further training, matched eval, crouch/terrain/payload/push/DR/hardware/LM2-B/LM3 or automatic scientific acceptance. Separate native GO for preflight and later PPO admission. Details in LM2_DESIGN.md.
+
+
+### V3 objective and numerical decision
+
+Paper evidence: SteadyTray Appendix E, Eq. (4), adds a Stage 1
+upper-body mean/std regularizer to PPO and releases it in Stage 2;
+its adapter runner uses frozen base actor, temporal encoders/adapters
+and a trainable critic, adaptive desired KL=.01. Local original source:
+`source/steadytray/steadytray/tasks/agents/rsl_rl_ppo_cfg.py` and
+`.../tasks/envs/steady_tray_env_cfg.py`. Original joint-deviation reward
+uses exp(-.3 sum(abs(q-q_default))), physical tray contacts/orientation.
+Our test is intentionally narrower: no history adapter/foreign checkpoint,
+no physical tray, no literal freezing of a hand joint. R38 whole network
+still receives PPO gradients in the proposed training. V2 was already
+reward-only and failed to maintain gate beyond c2; R1 hard action override
+failed survival. Therefore V3 first tests *policy-space* supervision.
+
+Let `m_theta(o)=tanh(mu_theta(o))` be the deterministic squashed
+Brax mode, not the expectation of a squashed random variable. The physical
+policy remains stochastic in collection. Reference action per arm joint
+`u*=(q_IK-q_default)/0.5`; in authenticated geometry all 14 actions
+reachable (max abs ~.66647); 15 lower/waist IK coordinates equal original
+default. Each left/right 7-DOF squared-error mean on pose-seeded authentic
+reset rows is `e_L,e_R`. Define:
+
+- `L_arm = E_pose[.25(e_L+e_R)+.5 max(e_L,e_R)]`.
+- `L_ret = E_batch[||m_theta(o)[0:15]-m_R38(o)[0:15]||^2/15]`.
+- `L = L_BraxPPO + 1.0 L_arm + 1.0 L_ret`.
+
+Both regularizers act on actor only. Critic gradients from stock PPO
+unchanged. Anchor bank is the first real mixed reset (all 8192 rows),
+masked to pose-seeded rows only; exact pre-action observation equals
+first transition observation, pose mask matches row telemetry. Future
+pilot reuses this fixed bank across all four rollouts, shuffles in
+lockstep with minibatches; lower retention teacher sees identical
+current observations with frozen original normalizer; student follows
+original normalizer continuation. No actor action injection or
+hard-control path. Initial loss weights prospective (not tuned or
+from exact paper coefficients); preflight records separate gradient
+norms for stock actor/critic, weighted arm/retention, combined, and
+artificial .05 lower label sensitivity (no environment dispatch).
+Initial retention objective zero by exact restore, gradient zero;
+sensitivity confirms derivative path. No std penalty in this first
+test; monitor actual policy movement and do not silently force
+exploration down. Paper includes std as well; explicit difference.
+
+Keep V2 physical reward/profile unchanged for the first test, including
+normalized torque and arm velocity/target rate, joint position limits,
+contact, action mapping and original physical termination. The balanced
+worst-side auxiliary term addresses averaging weakness without a second
+simultaneous reward treatment. Changing Cartesian reward/torque/limits
+now would confound the pilot; consider separately after evidence.
+Same mixed reset, commands, horizon, AutoReset semantics as V2; count
+seeded success separately from acquisition, no reset to grant success.
+
+Preflight uses exact original typed R38 norm/actor/critic; gradient-only
+on a 1024x32 real accepted batch after one collection; no normalizer
+update. The host replay recovers actual reference arm MSE from archived
+mode, indices, seed mask and target; gradient values remain observed
+device scalars, not independently recomputed off Lab. Fail closed on
+nonfinite, incorrect mode/squash/teacher parity, zero arm/sensitivity
+gradient, missing mask/anchor/projection or nonzero SGD/counters. Numerical
+dry-run does not establish convergence, safe gait or successful hold.
+
+Future pilot proposal, pending real preflight and separate review:
+4 rollouts, three passes of eight minibatches each (96 maximum attempts)
+rather than V2's five passes, maximum same 1,048,576 train transitions;
+two internal stochastic evaluations (4,000), sole full checkpoint V3_4.
+Fixed shape, no further run on partial/failed trial. Adaptive bounded
+LR design: after each complete epoch, mean sample KL >.02 halves LR,
+<.005 allows factor 1.25, clamp [2.5e-5,5e-5]; hard pre-update sample
+KL >.03 stops pilot before next update (no automatic resume), target
+.01 diagnostic. Need actual Brax numerical probe before implementing
+its training optimizer/counter schedule; no hidden implementation
+or authorization for training in this commit. Entropy=0/gamma=.98/
+GAE=.95/clip=.2/grad norm=1 and physical reward unchanged from R38/V2,
+not literal SteadyTray. Future V3 acceptance requires meaningful
+non-seed bilateral hold/acquisition and matched R38 survival/tracking
+and strict holder gates unchanged: 48 matched conditions each *500
+controls = 96 episodes/48000 controls/0 SGD under separate GO;
+no automatic scientific promotion. Initial seed-only gate is not
+learning or retention evidence.
+
+CPU regression 128/134 PASS (6 exact upstream fixture skips); all 15 V3 tests PASS including numeric finite differences and mocked probe control flow, host admission using actual retained V2/eval fixtures with Lab source projection mocked, exact 370-file V2 replay, tamper, source scope and HOLD guards. JAX/Brax/MJX not installed in source workspace; no native gradient/SGD or GPU dispatch, actual Lab pin and probe required. Bash syntax, py_compile and diff-check PASS.
