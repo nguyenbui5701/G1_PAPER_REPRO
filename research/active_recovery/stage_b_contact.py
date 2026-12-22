@@ -12937,7 +12937,27 @@ def humanup_m1_hf5_u240_b_treatment():
         loss_gradient_reward_physics_unchanged=True,no_frozen_replay=True)
 
 
-def humanup_m1_hf5_u232_eval_ref(path,archive_sha,expected_model_sha,expected_parent_f_sha,expected_source_sha,*,load_arrays=False):
+HUMANUP_M1_HF5_U232_OVERNIGHT_CAP=344
+HUMANUP_M1_HF5_U232_EVAL_EVIDENCE=dict(
+    archive_sha256='23b7a069423ed288e194a5b8c4a25d75232590510a62bc383ff899c41a7afd90',
+    plan_sha256='ecea94a33e1b07735aa9676195d61925a50b2f3bde05aba728aaf1f84a22dd5e',
+    complete_sha256='2d70139a13c2bb0917cc3d262fceb56e00c183092ae35e2876adff5d6191758e',
+    eval_report_sha256='6ae7218efe181b42622d576f6b4078a77a3d927dc3a368284b03f7e59ce53b13',
+    param_sha256='de6fea277d57a2bd0eb72f74133efe63a75d708e4904f019b752301cb02327d3',
+    completed_eval=True,optimizer_updates=0,technical_ok=True)
+
+
+def humanup_m1_hf5_overnight_treatment():
+    return {**humanup_m1_hf5_u240_b_treatment(),
+            'experiment':'U232_OVERNIGHT_KL','scope':'U233_through_U344_cap',
+            'resume_from_exact_u224':False,'resume_from_exact_u232':True}
+
+
+def humanup_m1_hf5_overnight_should_finish(u,cap,remaining_s):
+    return u>=cap or remaining_s<=600
+
+
+def humanup_m1_hf5_u232_eval_ref(path,archive_sha,expected_model_sha,expected_parent_f_sha,expected_source_sha,*,load_arrays=False,for_training=False):
     """Exact reviewed U240-A archive, intermediate U232 pair, evaluation only."""
     path=Path(path)
     need(path.is_file() and not path.is_symlink() and path.stat().st_size==90323698
@@ -13014,6 +13034,16 @@ def humanup_m1_hf5_u232_eval_ref(path,archive_sha,expected_model_sha,expected_pa
          and rt.sha(b''.join(lrn[k].tobytes() for k in sorted(lrn) if k.startswith('params__')))==cp['param_sha256'],
          'M1_HF5_U232_PARAM')
     hist=metrics['unrolls'][:8]
+    if for_training:
+        need(int(lrn['ppo_opt__step'])==4640 and int(lrn['hist_opt__step'])==240
+             and all(np.all(a>=0) for k,a in lrn.items() if k.startswith(('ppo_opt__v__','hist_opt__v__')))
+             and col['qpos'].shape==(8192,30) and col['qvel'].shape==(8192,29) and col['ctrl'].shape==(8192,23)
+             and col['m1_history'].shape==(8192,10,74) and col['obs_oldest_old_history'].shape==(8192,74)
+             and np.array_equal(col['episode_ticks'],col['m1_tick']) and np.array_equal(col['episode_steps'],col['m1_tick'])
+             and np.all((col['m1_index']>=0)&(col['m1_index']<5))
+             and hist[-1]['param_sha256']==cp['param_sha256']
+             and all(x['monitor']['status']=='CONTINUE' and x['monitor']['nr_baseline_u1']==1
+                     for x in hist),'M1_HF5_U232_TRAINING_PAIR')
     need([x['unroll'] for x in hist]==list(range(225,233)) and all(x['finite'] and x['batch_integrity_ok']
          and not x['technical_fault'] and not any(x['row_conservation_violations'].values()) for x in hist),
          'M1_HF5_U232_PREFIX')
@@ -13027,7 +13057,11 @@ def humanup_m1_hf5_u232_eval_ref(path,archive_sha,expected_model_sha,expected_pa
             parent_physical_actual_substeps=complete['parent_physical_actual_substeps']+sum(x['actual_substeps'] for x in hist),
             parent_collected_unrolls=233,parent_completed_unrolls=232,parent_discarded_u5_rows=262144),
         reviewed_u232_eval_only=True)
-    return (ev,lrn,col,[]) if load_arrays else ev
+    if for_training:
+        ev.update(reviewed_u232_eval_only=False,reviewed_u232_training_parent=True,
+                  matched_eval=HUMANUP_M1_HF5_U232_EVAL_EVIDENCE)
+    parent_hist=([dict(unroll=1,self_event_monitor=dict(lanes_near_rsum_unresolved_term_or_end=1))]+hist[-2:]) if for_training else []
+    return (ev,lrn,col,parent_hist) if load_arrays else ev
 
 
 def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expected_parent_f_sha,expected_source_sha,*,load_arrays=False,allow_u160_frozen=False,allow_u176_frozen=False,allow_u192_reviewed=False,allow_u208_reviewed=False,allow_u224_reviewed=False):
@@ -14285,12 +14319,22 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
 
     # Exact reviewed U176 parent; the frozen diagnostic is consumed.
     coord_u224=bool(is_extend and args[8]==HUMANUP_M1_HF5_U224_SHA)
-    u232_eval=bool(is_extend and args[8]==HUMANUP_M1_HF5_U240_A_SHA)
+    u232_parent=bool(is_extend and args[8]==HUMANUP_M1_HF5_U240_A_SHA)
+    deadline_raw=os.environ.get('IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH','')
+    overnight=bool(u232_parent and deadline_raw and mode in ('extend-plan','extend-run'))
+    need(not deadline_raw or overnight,'M1_HF5_OVERNIGHT_SCOPE')
+    deadline_epoch=0
+    if overnight:
+        need(deadline_raw.isdecimal(),'M1_HF5_OVERNIGHT_DEADLINE_FORMAT')
+        deadline_epoch=int(deadline_raw)
+        need(900<=deadline_epoch-time.time()<=32400,'M1_HF5_OVERNIGHT_DEADLINE_RANGE')
+    u232_eval=u232_parent and not overnight
+    kl_treatment_on=coord_u224 or overnight
     need(not u232_eval or mode in ('extend-plan','extend-check'),'M1_HF5_U232_EVAL_ONLY')
     coord_u220=bool(is_extend and args[8]==HUMANUP_M1_HF5_U220_SHA)
     coord_u208=bool(is_extend and args[8]==HUMANUP_M1_HF5_U208_SHA)
     coord_continue=bool(is_extend and args[8] in (HUMANUP_M1_HF5_U192_SHA,HUMANUP_M1_HF5_U208_SHA,HUMANUP_M1_HF5_U220_SHA,HUMANUP_M1_HF5_U224_SHA))
-    coord_active=bool(u232_eval or is_extend and args[8] in (HUMANUP_M1_HF5_U176_SHA,HUMANUP_M1_HF5_U192_SHA,HUMANUP_M1_HF5_U208_SHA,HUMANUP_M1_HF5_U220_SHA,HUMANUP_M1_HF5_U224_SHA))
+    coord_active=bool(u232_parent or is_extend and args[8] in (HUMANUP_M1_HF5_U176_SHA,HUMANUP_M1_HF5_U192_SHA,HUMANUP_M1_HF5_U208_SHA,HUMANUP_M1_HF5_U220_SHA,HUMANUP_M1_HF5_U224_SHA))
     need(not coord_active or u232_eval or mode in ('extend-plan','extend-run'),'M1_HF5_U176_DIAGNOSTIC_CONSUMED')
     u176_frozen=False  # historical diagnostic implementation retained, no new route
 
@@ -14320,9 +14364,9 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     u4_ref_ev=None;u4_lrn_arr=None;u4_col_arr=None;parent_u1_u4_hist=[]
     if is_extend:
         args_ref=(args[7],args[8],HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw))
-        if u232_eval:
-            if is_plan:u4_ref_ev=humanup_m1_hf5_u232_eval_ref(*args_ref)
-            else:u4_ref_ev,u4_lrn_arr,u4_col_arr,parent_u1_u4_hist=humanup_m1_hf5_u232_eval_ref(*args_ref,load_arrays=True)
+        if u232_parent:
+            if is_plan:u4_ref_ev=humanup_m1_hf5_u232_eval_ref(*args_ref,for_training=overnight)
+            else:u4_ref_ev,u4_lrn_arr,u4_col_arr,parent_u1_u4_hist=humanup_m1_hf5_u232_eval_ref(*args_ref,load_arrays=True,for_training=overnight)
         elif is_plan:
             u4_ref_ev=humanup_m1_hf5_extend_resume_ref(*args_ref,allow_u160_frozen=True,allow_u176_frozen=coord_active and not coord_continue,allow_u192_reviewed=coord_continue and not (coord_u208 or coord_u220 or coord_u224),allow_u208_reviewed=coord_u208,allow_u224_reviewed=coord_u224)
         else:
@@ -14355,7 +14399,11 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     transfer_probe=False  # historical frozen probe consumed; do not repeat.
     transfer_active=bool(is_extend and start_u==160 and u4_ref_ev.get('reviewed_u160_frozen_transfer') is True)
     transfer_admission=None
-    if u232_eval:
+    if overnight:
+        need(start_u==232 and u4_ref_ev['reviewed_u232_training_parent'],'M1_HF5_U232_TRAIN_PARENT')
+        max_u=HUMANUP_M1_HF5_U232_OVERNIGHT_CAP
+        sched_cps=tuple(range(start_u+16,max_u+1,16))
+    elif u232_eval:
         need(start_u==232 and u4_ref_ev['reviewed_u232_eval_only'],'M1_HF5_U232_PARENT')
         max_u,sched_cps=232,()
     elif coord_u224:
@@ -14724,6 +14772,13 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     if coord_u224:
         plan['u240_b_kl_treatment']=humanup_m1_hf5_u240_b_treatment()
         plan['mode']='P1_STAGE1_HF5_DIRECT_GAUSSIAN_PPO_EXTEND_U225_U240_B'
+    if overnight:
+        plan['mode']='P1_STAGE1_HF5_U232_OVERNIGHT_PPO'
+        plan['u240_b_kl_treatment']=humanup_m1_hf5_overnight_treatment()
+        plan['overnight_contract']=dict(deadline_epoch=deadline_epoch,finish_reserve_s=600,
+            max_unroll=HUMANUP_M1_HF5_U232_OVERNIGHT_CAP,checkpoint_every_unrolls=16,
+            stop_only_after_committed_unroll=True,matched_eval=HUMANUP_M1_HF5_U232_EVAL_EVIDENCE)
+        plan['resource_contract']['watchdog_s']=33000
     plan_raw=rt.canonical(plan);digest=rt.sha(plan_raw)
     if is_plan:
         print(('IARL_HUMANUP_M1_HF5_RESUME_PLAN_ZERO_NATIVE=1' if is_resume else 'IARL_HUMANUP_M1_HF5_RUN_PLAN_ZERO_NATIVE=1'),flush=True)
@@ -15366,7 +15421,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             num_envs=n_envs,rollout_len=r_len,direct_gaussian=True,stage1_hf5=True,
             freeze_normalizer=False,return_hf5_lane_trace=True,
             hf5_self_shadow_only=True,continuous_hf5_monitor=True)
-        if coord_u224:
+        if kl_treatment_on:
             ppo_step_jit=jax.jit(lambda p,o,fb,k,c:rt.humanup_m1_ppo_update(
                 jax,jp,p,o,fb,k,c,stratum_kl_control=True))
         else:
@@ -15376,7 +15431,11 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         # 3) Continuous PPORMA training loop (global u = start_u .. max_u - 1)
         status='RUNNING';phase='TRAIN_LOOP'
         crit=HUMANUP_M1_S1_HF5_PPO_MONITOR_CRITERIA
-        for u in range(start_u,max_u):
+        # The generator respects a shortened end chosen only after a successful commit.
+        # A technical break still bypasses the for-else final evaluation.
+        deadline_stop=None
+        if overnight:need(deadline_epoch-time.time()>600,'M1_HF5_OVERNIGHT_START_TOO_LATE')
+        for u in (i for i in range(start_u,max_u) if i<max_u):
             use_hist=(u%rt.HUMANUP_M1_PPO_DAGGER_FREQ==0)
             g_ctrl_start=int(np.asarray(cstate['control_counter']))
             stand_start_n=int(np.sum(np.asarray(cstate['env_state'].info['m1_index'])==4))
@@ -15509,14 +15568,14 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             if coord_active and u==start_u:
                 rv=u_sum['row_conservation_violations']
                 parity_ok=(not any(rv.values()) and committed_ppo==0 and committed_hist==0
-                    and p_ppo_u==({176:3520,192:3840,208:4160,220:4400,224:4480}[start_u]) and p_hist_u==({176:180,192:200,208:220,220:220,224:240}[start_u])
+                    and p_ppo_u==({176:3520,192:3840,208:4160,220:4400,224:4480,232:4640}[start_u]) and p_hist_u==({176:180,192:200,208:220,220:220,224:240,232:240}[start_u])
                     and int(u_sum['dispatched_controls'])==n_envs*r_len
                     and all(np.isfinite(u_sum[a].get('coord_height_delta_mean',np.nan)) for a in ('fallen','standing')))
                 receipt=dict(ok=bool(parity_ok),unroll=u+1,rows=int(n_envs*r_len),
                     optimizer_updates=0,parent_ppo_updates=int(p_ppo_u),parent_history_updates=int(p_hist_u),
                     same_training_rollout=True,delta_atol=2e-5,row_conservation_violations=rv)
-                if coord_u224:
-                    receipt['u240_b_kl_treatment']=humanup_m1_hf5_u240_b_treatment()
+                if kl_treatment_on:
+                    receipt['u240_b_kl_treatment']=plan['u240_b_kl_treatment']
                     # Both reset strata must actually be present in the valid training rows.
                     valid_kl=np.asarray(flat_batch['valid'],bool)
                     fallen_kl=np.asarray(flat_batch['fallen_mask'],bool)
@@ -15599,7 +15658,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 p_ok,p_reasons=humanup_m1_validate_learner_update(
                     jax,params,ppo_opt,rma_counter,params_p,ppo_opt_p,rma_c_p,pm,
                     mode='ppo',expected_updates=exp_upd,lr_bounds=(1e-5,1e-2))
-                if coord_u224:
+                if kl_treatment_on:
                     kl_keys=('kl_control_mean','kl_control_max','kl_fallen_max','kl_standing_max',
                              'kl_control_above_2target_frac','lr_min_observed','lr_max_observed')
                     if not all(k in pm for k in kl_keys):
@@ -15654,7 +15713,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 normalizer_count=float(cstate['norm_count']),regularization_scale=float(cstate['reg_scale']),
                 ppo_metrics={k:float(v) for k,v in pm.items()},
                 hist_metrics=({k:float(v) for k,v in hm.items()} if hm is not None else None),
-                per_stratum_kl_clip_note=('valid_count_weighted_stratum_means_per_minibatch' if coord_u224
+                per_stratum_kl_clip_note=('valid_count_weighted_stratum_means_per_minibatch' if kl_treatment_on
                     else 'microbatch_stratum_means_approximate_if_unequal_stratum_counts'),
                 action_std=dict(min=float(std_np.min()),mean=float(std_np.mean()),max=float(std_np.max())),
                 param_sha256=param_digest(params),finite=True)
@@ -15665,8 +15724,18 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                   f'f_M={u_sum["fallen"]["milestones"]["m_dwell3_lanes"]} f_E={u_sum["fallen"]["milestones"]["e_dwell3_lanes"]} '
                   f'nr_unres={u_sum["self_event_monitor"]["lanes_near_rsum_unresolved_term_or_end"]} '
                   f'lr={float(pm["lr_after"]):.2e} kl={float(pm["kl_mean"]):.4f}{camp_sfx}'
-                  +(f' kl_ctrl={float(pm["kl_control_mean"]):.4f} kl_s_max={float(pm["kl_standing_max"]):.4f}' if coord_u224 else ''),flush=True)
+                  +(f' kl_ctrl={float(pm["kl_control_mean"]):.4f} kl_s_max={float(pm["kl_standing_max"]):.4f}' if kl_treatment_on else ''),flush=True)
 
+            if overnight:
+                remaining_s=deadline_epoch-time.time()
+                if humanup_m1_hf5_overnight_should_finish(u1,max_u,remaining_s):
+                    if u1<max_u:
+                        deadline_stop=dict(actual_end_unroll=u1,planned_cap=extension_cap,
+                            deadline_epoch=deadline_epoch,remaining_s=remaining_s,reason='deadline_reserve')
+                        rt.record(slot/'overnight_stop.json',deadline_stop)
+                        print(f'IARL_M1_HF5_OVERNIGHT_STOP U{u1} remaining_s={remaining_s:.0f}',flush=True)
+                        max_u=u1
+                    sched_cps=tuple(n for n in sched_cps if n<=u1)+( (u1,) if u1 not in sched_cps else () )
             if u1 in sched_cps:
                 cp_ctrl=u1*r_len;cp_trans=cp_ctrl*n_envs
                 cp_name=f'cp_u{u1}_{cp_ctrl:04d}_{cp_trans}.npz'

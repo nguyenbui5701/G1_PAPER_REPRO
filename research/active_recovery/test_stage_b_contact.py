@@ -11746,6 +11746,37 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'M1_HF5_U232_ARCHIVE_PIN'):
             b.humanup_m1_hf5_u232_eval_ref(args[0],'0'*64,*args[2:])
 
+    def test_u232_overnight_training_pair_and_monitor_prefix(self):
+        path=os.environ.get('IARL_HUMANUP_M1_HF5_U240_A_ARCHIVE','')
+        if not path or not Path(path).is_file():self.skipTest('Exact U240-A archive unavailable')
+        args=(path,b.HUMANUP_M1_HF5_U240_A_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        dry=b.humanup_m1_hf5_u232_eval_ref(*args,for_training=True)
+        live,lrn,col,hist=b.humanup_m1_hf5_u232_eval_ref(*args,load_arrays=True,for_training=True)
+        self.assertEqual(dry,live)
+        self.assertTrue(dry['reviewed_u232_training_parent'])
+        self.assertFalse(dry['reviewed_u232_eval_only'])
+        self.assertEqual([h['unroll'] for h in hist],[1,231,232])
+        self.assertEqual(int(lrn['ppo_opt__step']),4640)
+        self.assertEqual(int(lrn['hist_opt__step']),240)
+        self.assertEqual(int(col['control_counter']),7424)
+        self.assertEqual(dry['matched_eval']['param_sha256'],dry['param_sha256'])
+
+    def test_overnight_boundary_and_kl(self):
+        cap=b.HUMANUP_M1_HF5_U232_OVERNIGHT_CAP
+        self.assertEqual(cap,344)
+        self.assertFalse(b.humanup_m1_hf5_overnight_should_finish(300,cap,601))
+        self.assertTrue(b.humanup_m1_hf5_overnight_should_finish(300,cap,600))
+        self.assertTrue(b.humanup_m1_hf5_overnight_should_finish(cap,cap,10000))
+        t=b.humanup_m1_hf5_overnight_treatment()
+        self.assertTrue(t['resume_from_exact_u232'] and t['loss_gradient_reward_physics_unchanged'])
+        self.assertEqual(t['kl_target'],.008)
+        end=344;done=[]
+        for u in (i for i in range(232,end) if i<end):
+            done.append(u+1)
+            if u+1==301:end=u+1
+        self.assertEqual(done,list(range(233,302)))
+
     def test_prior_u220_runtime_gate_is_not_relaxed(self):
         path=os.environ.get('IARL_HUMANUP_M1_HF5_U220_ARCHIVE','')
         if not path or not Path(path).is_file():self.skipTest('Exact U220 archive unavailable')
