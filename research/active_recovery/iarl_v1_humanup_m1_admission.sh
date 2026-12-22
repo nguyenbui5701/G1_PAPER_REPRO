@@ -152,15 +152,15 @@ research/active_recovery/iarl_v1_humanup_m1_admission.sh
 research/active_recovery/stage_b_contact.py
 research/active_recovery/terrain_runtime.py
 research/active_recovery/test_stage_b_contact.py' ]] || fail UNREVIEWED_DIFF
-[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == bd7b490f1853ffd5a4200bbecc69a84647dfb267 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
-[[ $(git hash-object docs/research_rules/CHANGELOG.md) == ad1d49d2dcc0116a7b55a41146f2c6b6c68127c8 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
-[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == ca53938f466ee6a2be81f4d7136a3fa2beb81aee ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
-[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 74ba8ab9949b2cf592ed88e8dbd8b20221000d0a ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
-[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == 8d5d8350dcedc7cc66838790eee6539006896cdd ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
-[[ $(git hash-object research/active_recovery/stage_b_contact.py) == ccfcaef284807020abe6ffe9a8cd5fa6a0349b7c ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
+[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 92164abb20d009cfcb843498698e8dbd2ea37bf1 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
+[[ $(git hash-object docs/research_rules/CHANGELOG.md) == ea2c43bc49ce1781a517fc39c15105696deeb310 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
+[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 9dbf57e2e8b9bb2a85b8e138c76b9287981b5235 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
+[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == c37d9a7dc695ac294700ab1c87187707851d3d1c ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
+[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == e32c4aa1a5272d89b1f0d617d242403b18a12bfe ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
+[[ $(git hash-object research/active_recovery/stage_b_contact.py) == e829d924860f9342270ad0c2c7822a14d649fb40 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
 [[ $(git hash-object research/active_recovery/terrain_recovery.py) == 64092e0e2dfd7cfb594907dae0b4254fe1821f97 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_recovery.py
 [[ $(git hash-object research/active_recovery/terrain_runtime.py) == 1053cbd24bd5be0666f358a6aa849c8a0f41e8b6 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
-[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 64391f295a8d3c47dca05b7561dc72c182151952 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
+[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 4c13d6df994d3a0b16480d19655c6a42fe244ca8 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
 [[ $(git hash-object "$launcher") == $(git rev-parse HEAD:research/active_recovery/iarl_v1_humanup_m1_admission.sh) ]] || fail LAUNCHER_BLOB_MISMATCH
 git rev-parse HEAD > "$work/source_head.txt"
 [[ -f "$r2" && ! -L "$r2" ]] || fail "R2 archive missing: $r2"
@@ -177,7 +177,7 @@ fi
 if [[ $mode == extend-plan || $mode == extend-check || $mode == extend-run ]]; then
   [[ -f "$extend_arc" && ! -L "$extend_arc" ]] || fail "Full reviewed parent archive missing: $extend_arc"
   [[ $extend_sha =~ ^[0-9a-f]{64}$ ]] || fail EXTEND_PARENT_SHA_FORMAT
-  if [[ $extend_sha == ad4ed28a7a54fdccbd2b1378482b97b98e18dc6da1aa98772a26454f097a731d ]]; then fail U240_A_REVIEW_ONLY; fi
+  if [[ $mode == extend-run && $extend_sha == ad4ed28a7a54fdccbd2b1378482b97b98e18dc6da1aa98772a26454f097a731d ]]; then fail U232_EVAL_ONLY; fi
   if [[ $mode == extend-check && $extend_sha == 01e58f3e1a4723763f33884daf870c45bba70dda6605c103ecf1177c25fb8de0 ]]; then fail U224_CONTINUATION_NO_FROZEN_REPLAY; fi
   if [[ $mode == extend-check && $extend_sha == b6f4078e16e9f8ec52db01996423eeeb66c7b99e790b9ab1b2750723c3fd468c ]]; then fail U208_CONTINUATION_NO_FROZEN_REPLAY; fi
   if [[ $mode == extend-check && $extend_sha == ab10f9ea24e31aaf9bd57c36e32da4c8984af6bd0278f1f0bd598a99fd5f2c15 ]]; then fail U192_CONTINUATION_NO_FROZEN_REPLAY; fi
@@ -296,7 +296,7 @@ if [[ $rc == 0 ]]; then
     emitted_status=$(grep -E '^IARL_HUMANUP_M1_STATUS=' "$work/runtime.log" | tail -n 1 | cut -d'=' -f2-)
     complete_status=$("$python" -c 'import json,sys; c=json.load(open(sys.argv[1])); assert c["optimizer_updates"]==0 and not c["training_authorized"]; print(c["status"])' "$slot/complete.json") || fail COMPLETE_STATUS_PARSE_FAILED
     [[ "$emitted_status" == "$complete_status" ]] || fail COMPLETE_STATUS_MISMATCH
-    [[ "$complete_status" == GO_REVIEW_HF5_JOINT_LIMIT_PPO || "$complete_status" == HOLD_HF5_JOINT_LIMIT_TECHNICAL || "$complete_status" == HOLD_HF5_JOINT_LIMIT_REVIEW || "$complete_status" == GO_REVIEW_HF5_U144_EVAL_REPAIR || "$complete_status" == HOLD_HF5_U144_EVAL_REPAIR_TECHNICAL || "$complete_status" == GO_REVIEW_HF5_U160_TRANSFER_SIGNAL || "$complete_status" == HOLD_HF5_U160_TRANSFER_TECHNICAL || "$complete_status" == HOLD_HF5_U160_TRANSFER_EXPOSURE || "$complete_status" == COMPLETE_HF5_U176_ROOT_CAUSE_REVIEW || "$complete_status" == HOLD_HF5_U176_ROOT_CAUSE_TECHNICAL ]] || fail MAPPING_CHECK_STATUS_INVALID
+    [[ "$complete_status" == GO_REVIEW_HF5_JOINT_LIMIT_PPO || "$complete_status" == HOLD_HF5_JOINT_LIMIT_TECHNICAL || "$complete_status" == HOLD_HF5_JOINT_LIMIT_REVIEW || "$complete_status" == GO_REVIEW_HF5_U144_EVAL_REPAIR || "$complete_status" == HOLD_HF5_U144_EVAL_REPAIR_TECHNICAL || "$complete_status" == GO_REVIEW_HF5_U160_TRANSFER_SIGNAL || "$complete_status" == HOLD_HF5_U160_TRANSFER_TECHNICAL || "$complete_status" == HOLD_HF5_U160_TRANSFER_EXPOSURE || "$complete_status" == COMPLETE_HF5_U176_ROOT_CAUSE_REVIEW || "$complete_status" == HOLD_HF5_U176_ROOT_CAUSE_TECHNICAL ]] || [[ "$complete_status" == COMPLETE_HF5_U232_MATCHED_EVAL || "$complete_status" == HOLD_HF5_U232_MATCHED_EVAL_TECHNICAL ]] || fail MAPPING_CHECK_STATUS_INVALID
  else
    grep -q '^IARL_HUMANUP_M1_NATIVE_IMPORT_OK ' "$work/runtime.log" || fail GPU_IMPORT_RECEIPT_MISSING
    grep -Eq '^IARL_HUMANUP_M1_MODEL_RECEIPT_OK [0-9a-f]{64}$' "$work/runtime.log" || fail MODEL_RECEIPT_PREFLIGHT_MISSING

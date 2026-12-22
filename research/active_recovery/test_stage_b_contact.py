@@ -11727,8 +11727,24 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
         self.assertEqual(b.rt.sha((b.rt.ROOT/'research/active_recovery/terrain_runtime.py').read_bytes()),
                          b.HUMANUP_M1_HF5_U240_B_RUNTIME_SHA)
         with patch.object(b,'humanup_m1_ppo_p1_prior',side_effect=AssertionError('unexpected input access')):
-            with self.assertRaisesRegex(RuntimeError,'M1_HF5_U240_A_REVIEW_ONLY'):
-                b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U240_A_SHA],mode='extend-plan')
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_U232_EVAL_ONLY'):
+                b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U240_A_SHA,'unused'],mode='extend-run')
+
+    def test_u232_exact_pair_eval_only(self):
+        path=os.environ.get('IARL_HUMANUP_M1_HF5_U240_A_ARCHIVE','')
+        if not path or not Path(path).is_file():self.skipTest('Exact U240-A archive unavailable')
+        args=(path,b.HUMANUP_M1_HF5_U240_A_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        dry=b.humanup_m1_hf5_u232_eval_ref(*args)
+        live,lrn,col,hist=b.humanup_m1_hf5_u232_eval_ref(*args,load_arrays=True)
+        self.assertEqual(dry,live)
+        self.assertTrue(live['reviewed_u232_eval_only'])
+        self.assertEqual(int(lrn['unroll']),232)
+        self.assertEqual(int(col['control_counter']),7424)
+        self.assertEqual(live['state']['ppo_updates'],4640)
+        self.assertEqual(hist,[])
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_U232_ARCHIVE_PIN'):
+            b.humanup_m1_hf5_u232_eval_ref(args[0],'0'*64,*args[2:])
 
     def test_prior_u220_runtime_gate_is_not_relaxed(self):
         path=os.environ.get('IARL_HUMANUP_M1_HF5_U220_ARCHIVE','')

@@ -12937,6 +12937,99 @@ def humanup_m1_hf5_u240_b_treatment():
         loss_gradient_reward_physics_unchanged=True,no_frozen_replay=True)
 
 
+def humanup_m1_hf5_u232_eval_ref(path,archive_sha,expected_model_sha,expected_parent_f_sha,expected_source_sha,*,load_arrays=False):
+    """Exact reviewed U240-A archive, intermediate U232 pair, evaluation only."""
+    path=Path(path)
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size==90323698
+         and archive_sha==HUMANUP_M1_HF5_U240_A_SHA,'M1_HF5_U232_ARCHIVE_PIN')
+    raw=path.read_bytes()
+    need(rt.sha(raw)==archive_sha,'M1_HF5_U232_ARCHIVE_HASH')
+    slot='iarl_humanup_m1_s1_hf5_ppo_resume_'+HUMANUP_M1_HF5_U240_A_PLAN
+    logs='iarl_humanup_m1_s1_hf5_ppo_resume_0wVxXXEL'
+    files={};total=0
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        for m in tf:
+            if m.isdir():
+                need(m.name in (slot,logs),'M1_HF5_U232_DIR')
+                continue
+            parts=m.name.split('/')
+            need(m.isfile() and len(parts)==2 and parts[0] in (slot,logs)
+                 and parts[1] not in ('','.','..') and m.name not in files
+                 and 0<=m.size<=64*1024**2,'M1_HF5_U232_MEMBER')
+            total+=m.size
+            need(total<=256*1024**2 and len(files)<64,'M1_HF5_U232_SIZE')
+            files[m.name]=tf.extractfile(m).read()
+    get=lambda n:files[slot+'/'+n]
+    lg=lambda n:files[logs+'/'+n]
+    manifest=json.loads(lg('review_manifest.json'));entries=manifest['members']
+    need(len(entries)==23 and len(entries)==len(files)-1
+         and {e['path'] for e in entries}==set(files)-{logs+'/review_manifest.json'}
+         and all(e['bytes']==len(files[e['path']]) and e['sha256']==rt.sha(files[e['path']]) for e in entries),
+         'M1_HF5_U232_MANIFEST')
+    plan=json.loads(get('plan.json'));head=HUMANUP_M1_HF5_U240_A_HEAD
+    digest=HUMANUP_M1_HF5_U240_A_PLAN
+    need(rt.sha(get('plan.json'))==digest and plan['source']==head
+         and lg('source_head.txt').decode().strip()==head
+         and lg('status.txt').decode().splitlines()==['EXIT_CODE=0','MODE=extend-run','DIGEST='+digest]
+         and plan['budget']['start_unroll']==224 and plan['budget']['max_unrolls']==240,
+         'M1_HF5_U232_PARENT_PLAN')
+    need(subprocess.run(['git','merge-base','--is-ancestor',head,rt.git('rev-parse','HEAD')],cwd=rt.ROOT).returncode==0,
+         'M1_HF5_U232_SOURCE_ANCESTRY')
+    for rel,receipt in plan['source_pins'].items():
+        blob=subprocess.check_output(['git','show',head+':'+rel],cwd=rt.ROOT)
+        need(pin(blob)==receipt,'M1_HF5_U232_HIST_SOURCE:'+rel)
+    need(rt.sha((rt.ROOT/'research/active_recovery/terrain_runtime.py').read_bytes())==HUMANUP_M1_HF5_U240_B_RUNTIME_SHA,
+         'M1_HF5_U232_RUNTIME_PIN')
+    need(rt.sha(get('model.json'))==expected_model_sha and rt.sha(get('parent_f_model.json'))==expected_parent_f_sha
+         and rt.sha(get('source_contract.json'))==expected_source_sha
+         and rt.sha(get('teacher_reset_bank.npz'))==HUMANUP_M1_S1_HF4_REF_BANK_SHA,
+         'M1_HF5_U232_MODEL_BANK')
+    complete=json.loads(get('complete.json'));metrics=json.loads(get('training_metrics.json'))
+    cp=json.loads(get('cp_u232_receipt.json'))
+    need(complete['status']=='RUN_COMPLETE_REVIEW_SCIENCE' and metrics['status']==complete['status']
+         and complete['plan_sha256']==metrics['plan_sha256']==digest
+         and cp==complete['checkpoints']['U232']==metrics['checkpoints']['U232']
+         and cp['unroll']==232 and cp['param_sha256']=='de6fea277d57a2bd0eb72f74133efe63a75d708e4904f019b752301cb02327d3',
+         'M1_HF5_U232_RECEIPT')
+    ln,cn=cp['file'],cp['collector_file']
+    need(ln=='cp_u232_7424_60817408.npz' and cn=='cp_u232_7424_60817408_collector.npz'
+         and pin(get(ln))==cp['receipt']
+         and all(pin(get(cn))[k]==cp['collector_receipt'][k] for k in ('bytes','sha256')),
+         'M1_HF5_U232_PAIR_PIN')
+    with np.load(io.BytesIO(get(ln)),allow_pickle=False) as a:
+        need(len(a.files)==104 and len(set(a.files))==104,'M1_HF5_U232_LEARNER_KEYS')
+        lrn={k:a[k].copy() for k in a.files}
+    with np.load(io.BytesIO(get(cn)),allow_pickle=False) as a:
+        need(len(a.files)==79 and set(a.files)==HUMANUP_M1_S1_HF5_U4_COL_EXPECTED_KEYS|{'obs_oldest_old_history'},
+             'M1_HF5_U232_COLLECTOR_KEYS')
+        col={k:a[k].copy() for k in a.files}
+    for arrays in (lrn,col):
+        need(all(a.dtype.kind in 'biuf' and np.isfinite(a).all() for a in arrays.values()),'M1_HF5_U232_FINITE')
+    for k in ('norm_mean','norm_var','norm_count','reg_scale','term_heights','control_counter','rng_key','opt_key'):
+        need(np.array_equal(lrn[k],col[k]) and lrn[k].dtype==col[k].dtype,'M1_HF5_U232_PAIR:'+k)
+    for k,v in dict(unroll=232,control_counter=7424,ppo_updates=4640,hist_updates=240,rma_counter=244,
+                    norm_updates=7425,norm_count=60825600.).items():
+        need(lrn[k].ndim==0 and lrn[k].item()==v,'M1_HF5_U232_COUNTER:'+k)
+    need(np.all(lrn['params__std']>0) and np.all(lrn['norm_var']>=0)
+         and rt.sha(b''.join(lrn[k].tobytes() for k in sorted(lrn) if k.startswith('params__')))==cp['param_sha256'],
+         'M1_HF5_U232_PARAM')
+    hist=metrics['unrolls'][:8]
+    need([x['unroll'] for x in hist]==list(range(225,233)) and all(x['finite'] and x['batch_integrity_ok']
+         and not x['technical_fault'] and not any(x['row_conservation_violations'].values()) for x in hist),
+         'M1_HF5_U232_PREFIX')
+    ev=dict(archive=pin(raw),source=head,plan_sha256=digest,checkpoint_receipt_sha256=rt.sha(get('cp_u232_receipt.json')),
+        learner=dict(file=ln,**pin(get(ln))),collector=dict(file=cn,**pin(get(cn))),param_sha256=cp['param_sha256'],
+        state=dict(unroll=232,control_counter=7424,committed_ppo_rows=60817408,ppo_updates=4640,
+            history_updates=240,rma_counter=244,normalizer_updates=7425,normalizer_count=60825600.),
+        parent_accounting=dict(parent_ppo_updates=4640,parent_history_updates=240,parent_rma_counter=244,
+            parent_normalizer_updates=7425,parent_committed_ppo_trained_rows=60817408,
+            parent_physical_dispatched_controls=complete['parent_physical_dispatched_controls']+8*262144,
+            parent_physical_actual_substeps=complete['parent_physical_actual_substeps']+sum(x['actual_substeps'] for x in hist),
+            parent_collected_unrolls=233,parent_completed_unrolls=232,parent_discarded_u5_rows=262144),
+        reviewed_u232_eval_only=True)
+    return (ev,lrn,col,[]) if load_arrays else ev
+
+
 def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expected_parent_f_sha,expected_source_sha,*,load_arrays=False,allow_u160_frozen=False,allow_u176_frozen=False,allow_u192_reviewed=False,allow_u208_reviewed=False,allow_u224_reviewed=False):
     """Verify full, owner-pinned complete parent archive, clean boundary pair and source lineage.
     U8 must be the exact reviewed archive; subsequent archives must carry an authorized extension
@@ -14192,12 +14285,13 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
 
     # Exact reviewed U176 parent; the frozen diagnostic is consumed.
     coord_u224=bool(is_extend and args[8]==HUMANUP_M1_HF5_U224_SHA)
-    need(not (is_extend and args[8]==HUMANUP_M1_HF5_U240_A_SHA),'M1_HF5_U240_A_REVIEW_ONLY')
+    u232_eval=bool(is_extend and args[8]==HUMANUP_M1_HF5_U240_A_SHA)
+    need(not u232_eval or mode in ('extend-plan','extend-check'),'M1_HF5_U232_EVAL_ONLY')
     coord_u220=bool(is_extend and args[8]==HUMANUP_M1_HF5_U220_SHA)
     coord_u208=bool(is_extend and args[8]==HUMANUP_M1_HF5_U208_SHA)
     coord_continue=bool(is_extend and args[8] in (HUMANUP_M1_HF5_U192_SHA,HUMANUP_M1_HF5_U208_SHA,HUMANUP_M1_HF5_U220_SHA,HUMANUP_M1_HF5_U224_SHA))
-    coord_active=bool(is_extend and args[8] in (HUMANUP_M1_HF5_U176_SHA,HUMANUP_M1_HF5_U192_SHA,HUMANUP_M1_HF5_U208_SHA,HUMANUP_M1_HF5_U220_SHA,HUMANUP_M1_HF5_U224_SHA))
-    need(not coord_active or mode in ('extend-plan','extend-run'),'M1_HF5_U176_DIAGNOSTIC_CONSUMED')
+    coord_active=bool(u232_eval or is_extend and args[8] in (HUMANUP_M1_HF5_U176_SHA,HUMANUP_M1_HF5_U192_SHA,HUMANUP_M1_HF5_U208_SHA,HUMANUP_M1_HF5_U220_SHA,HUMANUP_M1_HF5_U224_SHA))
+    need(not coord_active or u232_eval or mode in ('extend-plan','extend-run'),'M1_HF5_U176_DIAGNOSTIC_CONSUMED')
     u176_frozen=False  # historical diagnostic implementation retained, no new route
 
     # 1) Pure dry metadata authentication (ZERO native/JAX/MuJoCo/GPU!)
@@ -14226,7 +14320,10 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     u4_ref_ev=None;u4_lrn_arr=None;u4_col_arr=None;parent_u1_u4_hist=[]
     if is_extend:
         args_ref=(args[7],args[8],HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw))
-        if is_plan:
+        if u232_eval:
+            if is_plan:u4_ref_ev=humanup_m1_hf5_u232_eval_ref(*args_ref)
+            else:u4_ref_ev,u4_lrn_arr,u4_col_arr,parent_u1_u4_hist=humanup_m1_hf5_u232_eval_ref(*args_ref,load_arrays=True)
+        elif is_plan:
             u4_ref_ev=humanup_m1_hf5_extend_resume_ref(*args_ref,allow_u160_frozen=True,allow_u176_frozen=coord_active and not coord_continue,allow_u192_reviewed=coord_continue and not (coord_u208 or coord_u220 or coord_u224),allow_u208_reviewed=coord_u208,allow_u224_reviewed=coord_u224)
         else:
             u4_ref_ev,u4_lrn_arr,u4_col_arr,parent_u1_u4_hist=humanup_m1_hf5_extend_resume_ref(*args_ref,load_arrays=True,allow_u160_frozen=True,allow_u176_frozen=coord_active and not coord_continue,allow_u192_reviewed=coord_continue and not (coord_u208 or coord_u220 or coord_u224),allow_u208_reviewed=coord_u208,allow_u224_reviewed=coord_u224)
@@ -14258,7 +14355,10 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     transfer_probe=False  # historical frozen probe consumed; do not repeat.
     transfer_active=bool(is_extend and start_u==160 and u4_ref_ev.get('reviewed_u160_frozen_transfer') is True)
     transfer_admission=None
-    if coord_u224:
+    if u232_eval:
+        need(start_u==232 and u4_ref_ev['reviewed_u232_eval_only'],'M1_HF5_U232_PARENT')
+        max_u,sched_cps=232,()
+    elif coord_u224:
         need(start_u==224 and u4_ref_ev.get('reviewed_u224_coord_continuation') is True,'M1_HF5_U224_PARENT')
         max_u,sched_cps=240,(232,240)
     elif coord_u220:
@@ -14299,7 +14399,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     need(not mapping_transition or u4_ref_ev.get('reviewed_source_target_transition') is True,
          'M1_HF5_SOURCE_TARGET_REVIEWED_PARENT_REQUIRED')
     repair_eval_transition=bool(is_extend and start_u==144 and u4_ref_ev.get('reviewed_u144_eval_hold') is True)
-    need(not is_mapping_check or mapping_transition or repair_eval_transition or transfer_probe or u176_frozen,'M1_HF5_SOURCE_TARGET_CHECK_U32_OR_REVIEWED_U144_OR_U160_FROZEN_ONLY')
+    need(not is_mapping_check or mapping_transition or repair_eval_transition or transfer_probe or u176_frozen or u232_eval,'M1_HF5_SOURCE_TARGET_CHECK_U32_OR_REVIEWED_U144_OR_U160_FROZEN_ONLY')
     run_unrolls=max_u-start_u
     parent_param=(u4_ref_ev['param_sha256' if is_extend else 'u4_param_sha256'] if is_resume else HUMANUP_M1_S1_HF5_INIT_PARAM_SHA)
     run_history_calls=humanup_m1_hf5_history_calls(start_u,max_u)
@@ -14616,6 +14716,11 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         plan['policy_contract']['freeze_normalizer']=True
         plan['budget'].update(run_max_new_transitions=0,run_max_new_ppo_updates=0,run_max_new_history_updates=0)
         plan['u160_transfer_treatment']=dict(enabled=True,actual_reward=True,scope='frozen_U176',protects_source_bilateral_credit=True)
+    if u232_eval:
+        plan.update(mode='P1_STAGE1_HF5_U232_MATCHED_EVALUATION',training_authorized=False)
+        plan['eval_contract'].update(checkpoint='U232',optimizer_updates=0,max_eval_substeps=680000)
+        plan['policy_contract']['freeze_normalizer']=True
+        need(run_unrolls==run_history_calls==0,'M1_HF5_U232_ZERO_TRAINING_BUDGET')
     if coord_u224:
         plan['u240_b_kl_treatment']=humanup_m1_hf5_u240_b_treatment()
         plan['mode']='P1_STAGE1_HF5_DIRECT_GAUSSIAN_PPO_EXTEND_U225_U240_B'
@@ -14964,7 +15069,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         if is_mapping_check:
             # Frozen candidate-only evaluation: no 8192-lane collector, Adam initialization,
             # moment update, reset of the saved collector, or optimizer. Same bank/seeds as U32.
-            phase=('U176_ROOT_CAUSE_FROZEN' if u176_frozen else 'U160_FROZEN_TRANSFER_PROBE' if transfer_probe else 'U144_FROZEN_EVAL_REPAIR' if repair_eval_transition else 'JOINT_CONTINUATION_FROZEN_CHECK')
+            phase=('U232_MATCHED_EVAL' if u232_eval else 'U176_ROOT_CAUSE_FROZEN' if u176_frozen else 'U160_FROZEN_TRANSFER_PROBE' if transfer_probe else 'U144_FROZEN_EVAL_REPAIR' if repair_eval_transition else 'JOINT_CONTINUATION_FROZEN_CHECK')
             params=humanup_m1_unflatten_pytree('params',params,u4_lrn_arr,xp=jp)
             nm=jp.asarray(u4_lrn_arr['norm_mean'],jp.float32)
             nv=jp.asarray(u4_lrn_arr['norm_var'],jp.float32)
@@ -14976,7 +15081,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 capture_traces=True,direct_gaussian=True,stage1_hf5=True,hf5_self_shadow_only=True,
                 known_pairs=known_pairs_run,expected_ms_im=known_pairs_run['expected_ms_im'],
                 cone=int(m_run.opt.cone),geom_names=geom_names_list,allow_prior_floor_engineering=True,
-                hf5_joint_continuation=joint_continuation_enabled,hf5_transfer_probe=transfer_probe or u176_frozen,
+                hf5_joint_continuation=joint_continuation_enabled,hf5_transfer_probe=transfer_probe or u176_frozen or u232_eval,
                 hf5_root_cause=u176_frozen)
             if u176_frozen:
                 arrays={}
@@ -15062,14 +15167,14 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 print('IARL_HUMANUP_M1_STATUS='+status,flush=True)
                 return
             transfer_review=None
-            if transfer_probe:
-                transfer_review=humanup_m1_hf5_transfer_review(eval_report,raw_eval_traces,act_b_run['bodyweight_n'])
+            if transfer_probe or u232_eval:
+                transfer_review=humanup_m1_hf5_transfer_review(eval_report,raw_eval_traces,act_b_run['bodyweight_n'],active_reward=u232_eval,coord_height=u232_eval)
                 eval_report['transfer_review']=transfer_review
             joint_review=humanup_m1_hf5_joint_eval_review(eval_report,raw_eval_traces,act_b_run,joint_abort_vec)
             eval_report['joint_review']=joint_review
             eval_arrays,eval_trace_index=humanup_m1_hf5_pack_eval_traces(
                 eval_report,raw_eval_traces,bank=active_bank,digest=digest,
-                model_sha=model_run_sha,param_sha=p_before,transfer_probe=transfer_probe)
+                model_sha=model_run_sha,param_sha=p_before,transfer_probe=transfer_probe or u232_eval)
             # Check the actual recorded PD target, not merely the configured flag.
             target_traces=[k[:-len('__executed_target')] for k in eval_arrays if k.endswith('__executed_target')]
             need(bool(target_traces),'M1_HF5_SOURCE_TARGET_TRACE_MISSING')
@@ -15082,7 +15187,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                      and bool(np.isfinite(expected).all()),'M1_HF5_SOURCE_TARGET_TRACE_ABI')
                 max_target_err=max(max_target_err,float(np.max(np.abs(actual-expected))))
                 outside_bound_ctrls+=int(np.sum(np.any((expected<lim_c[:,0]-1e-6)|(expected>lim_c[:,1]+1e-6),axis=-1)))
-            need(max_target_err<=1e-6 and (repair_eval_transition or transfer_probe or outside_bound_ctrls>0),'M1_HF5_SOURCE_TARGET_TRACE_PARITY_OR_EXPOSURE')
+            need(max_target_err<=1e-6 and (repair_eval_transition or transfer_probe or u232_eval or outside_bound_ctrls>0),'M1_HF5_SOURCE_TARGET_TRACE_PARITY_OR_EXPOSURE')
             eval_traces_receipt=humanup_m1_save_checkpoint(slot,'eval_trajectories.npz',eval_arrays,compressed=True)
             eval_report['eval_trace_index']=eval_trace_index
             eval_report['eval_trajectories_receipt']=eval_traces_receipt
@@ -15092,7 +15197,13 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             tech_ok=all(not eval_report[a]['decision_gates']['any_technical_fault']
                         and eval_report[a]['decision_gates']['exact_revalidation']['ok']
                         for a in ('privileged','history'))
-            if transfer_probe:
+            if u232_eval:
+                ok=(tech_ok and joint_review['reward_parity_ok'] and transfer_review['ok']
+                    and all(len(eval_report[a]['episodes'])==34 for a in ('privileged','history'))
+                    and sum(eval_report[a]['decision_gates']['total_eval_controls'] for a in ('privileged','history'))<=34000
+                    and sum(eval_report[a]['decision_gates']['total_eval_substeps'] for a in ('privileged','history'))<=680000)
+                status='COMPLETE_HF5_U232_MATCHED_EVAL' if ok else 'HOLD_HF5_U232_MATCHED_EVAL_TECHNICAL'
+            elif transfer_probe:
                 probe_ok=(tech_ok and joint_review['reward_parity_ok'] and transfer_review['ok']
                           and all(len(eval_report[a]['episodes'])==34 for a in ('privileged','history')))
                 status=('HOLD_HF5_U160_TRANSFER_TECHNICAL' if not probe_ok else
@@ -15113,7 +15224,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                 status=status,phase=phase,plan_sha256=digest,source=head,param_sha256=p_before,
                 optimizer_updates=0,normalizer_unchanged=True,training_authorized=False,
                 joint_review=joint_review,
-                **(dict(transfer_review=transfer_review) if transfer_probe else {}),
+                **(dict(transfer_review=transfer_review) if transfer_probe or u232_eval else {}),
+                **(dict(checkpoint='U232') if u232_eval else {}),
                 max_source_target_trace_error_rad=max_target_err,
                 selected_trace_controls_outside_old_target_bounds=outside_bound_ctrls,
                 scientific_recovery=False,derived_model_sha256=model_run_sha,
