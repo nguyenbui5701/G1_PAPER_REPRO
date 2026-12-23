@@ -12012,12 +12012,12 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
         self.assertEqual(float(b.rt.humanup_m1_hf5_stage1_nosym_delta(np,w_std,np.bool_(True))),0.0)
         self.assertEqual(float(b.rt.humanup_m1_hf5_stage1_nosym_delta(np,w_fall,np.bool_(False))),0.0)
 
-        # (2) Treatment metadata, history cadence (u=360, 380 -> 2 calls = 40 updates) & extend-check rejection
+        # (2) Treatment metadata, history cadence (u=360 -> 1 call = 20 updates) & extend-check rejection
         s1=b.humanup_m1_hf5_u384_stage1_treatment()
         self.assertTrue(s1['resume_from_exact_u352'] and s1['zeroes_soft_symmetry_body']
                         and s1['zeroes_soft_symmetry_waist'] and s1['retains_loaded_lift_potential'])
         self.assertEqual(s1['additive_term'],'hf5_stage1_nosym_delta')
-        self.assertEqual(b.humanup_m1_hf5_history_calls(352,384),2)
+        self.assertEqual(b.humanup_m1_hf5_history_calls(352,368),1)
         with mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH':''}):
             with self.assertRaisesRegex(RuntimeError,'M1_HF5_U352_RUN_ONLY'):
                 b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U352_SHA,'unused'],mode='extend-check')
@@ -12044,7 +12044,7 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
 
         # (3b) Verify launcher post-run Python snippet (line 331 fix) PASSES on real ENAr9coy slot (cap=352)
         sh_txt=(b.rt.ROOT/'research/active_recovery/iarl_v1_humanup_m1_admission.sh').read_text(encoding='utf-8')
-        self.assertIn('assert cap in (128,160,176,192,208,224,240,256,320,344,352,384)',sh_txt)
+        self.assertIn('assert cap in (128,160,176,192,208,224,240,256,320,344,352,368,384)',sh_txt)
         m_blk=sh_txt.split('     if [[ $mode == extend-run ]]; then\n       "$python" -c \'\n',1)[1].split('\n\' "$slot"',1)[0]
         with tempfile.TemporaryDirectory() as td:
             slot_dir=Path(td)/('iarl_humanup_m1_s1_hf5_ppo_resume_'+b.HUMANUP_M1_HF5_U352_PLAN)
@@ -12100,14 +12100,14 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
             ext_args=['r3','r2','.','r5','p1','p2','fin',str(u352_p),b.HUMANUP_M1_HF5_U352_SHA]
             b.humanup_m1_stage1_hf5_ppo(ext_args,mode='extend-plan')
             ep=json.loads(buf.getvalue().strip().splitlines()[-1])
-            self.assertEqual(ep['mode'],'P1_STAGE1_HF5_U353_U384_STAGE1_NOSYM')
+            self.assertEqual(ep['mode'],'P1_STAGE1_HF5_U353_U368_STAGE1_NOSYM')
             self.assertEqual(ep['budget']['start_unroll'],352)
-            self.assertEqual(ep['budget']['max_unrolls'],384)
-            self.assertEqual(ep['budget']['run_max_unrolls'],32)
-            self.assertEqual(ep['budget']['run_max_new_transitions'],8388608)
-            self.assertEqual(ep['budget']['run_max_new_ppo_updates'],640)
-            self.assertEqual(ep['budget']['run_max_new_history_updates'],40)
-            self.assertEqual(ep['budget']['durable_checkpoints_unrolls'],[360,368,376,384])
+            self.assertEqual(ep['budget']['max_unrolls'],368)
+            self.assertEqual(ep['budget']['run_max_unrolls'],16)
+            self.assertEqual(ep['budget']['run_max_new_transitions'],4194304)
+            self.assertEqual(ep['budget']['run_max_new_ppo_updates'],320)
+            self.assertEqual(ep['budget']['run_max_new_history_updates'],20)
+            self.assertEqual(ep['budget']['durable_checkpoints_unrolls'],[360,368])
             self.assertEqual(ep['resource_contract']['watchdog_s'],18000)
             self.assertTrue(ep['stage1_nosym_treatment']['zeroes_soft_symmetry_body'])
             self.assertTrue(ep['stage1_nosym_treatment']['zeroes_soft_symmetry_waist'])

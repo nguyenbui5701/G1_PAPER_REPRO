@@ -13646,18 +13646,18 @@ HUMANUP_M1_HF5_U352_PARAM='800f36276b9dec1e309da9db932c93934ee3fd470755d5a08b840
 
 
 def humanup_m1_hf5_u384_stage1_treatment():
-    """Stage I asymmetric motion-discovery treatment for U353..U384:
+    """Stage I asymmetric motion-discovery treatment for U353..U368 (16-unroll early check):
     zeroes soft_symmetry_body + soft_symmetry_waist on ordinary steps via additive delta
     hf5_stage1_nosym_delta while retaining loaded-lift potential and all 22 other source rewards,
     physics, PD, torque caps, gates and reset bank unchanged."""
-    llp={**humanup_m1_hf5_u352_llp_treatment(),'experiment':'U384_STAGE1_NOSYM_DISCOVERY',
-         'scope':'U353_through_U384','resume_from_exact_u320':False,'resume_from_exact_u352':True}
-    kl={**llp['kl_treatment'],'experiment':'U384_STAGE1_NOSYM_DISCOVERY',
-        'scope':'U353_through_U384','resume_from_exact_u320':False,'resume_from_exact_u352':True}
+    llp={**humanup_m1_hf5_u352_llp_treatment(),'experiment':'U368_STAGE1_NOSYM_DISCOVERY',
+         'scope':'U353_through_U368','resume_from_exact_u320':False,'resume_from_exact_u352':True}
+    kl={**llp['kl_treatment'],'experiment':'U368_STAGE1_NOSYM_DISCOVERY',
+        'scope':'U353_through_U368','resume_from_exact_u320':False,'resume_from_exact_u352':True}
     llp['kl_treatment']=kl
     return dict(
-        experiment='U384_STAGE1_NOSYM_DISCOVERY',
-        scope='U353_through_U384',
+        experiment='U368_STAGE1_NOSYM_DISCOVERY',
+        scope='U353_through_U368',
         resume_from_exact_u352=True,
         zeroes_soft_symmetry_body=True,
         zeroes_soft_symmetry_waist=True,
@@ -15184,7 +15184,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     transfer_admission=None
     if u352_parent:
         need(start_u==352 and u4_ref_ev['reviewed_u352_complete'],'M1_HF5_U352_PARENT')
-        max_u,sched_cps=384,tuple(range(360,385,8))
+        max_u,sched_cps=368,(360,368)
     elif u320_parent:
         need(start_u==320 and u4_ref_ev['reviewed_u320_complete'],'M1_HF5_U320_PARENT')
         max_u,sched_cps=352,tuple(range(328,353,8))
@@ -15572,7 +15572,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         plan['mode']='P1_STAGE1_HF5_DIRECT_GAUSSIAN_PPO_EXTEND_U225_U240_B'
     if u352_parent:
         s1_tr=humanup_m1_hf5_u384_stage1_treatment()
-        plan['mode']='P1_STAGE1_HF5_U353_U384_STAGE1_NOSYM'
+        plan['mode']='P1_STAGE1_HF5_U353_U368_STAGE1_NOSYM'
         plan['stage1_nosym_treatment']=s1_tr
         plan['loaded_lift_potential_treatment']=s1_tr['llp_treatment']
         plan['u240_b_kl_treatment']=s1_tr['kl_treatment']
