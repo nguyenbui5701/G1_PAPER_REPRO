@@ -4458,13 +4458,19 @@ def humanup_m1_gaussian(xp,mean,std,raw):
     return logp,entropy
 
 
-def humanup_m1_gae(xp,rewards,values,next_values,done,timeout,valid):
+def humanup_m1_gae(xp,rewards,values,next_values,done,timeout,valid,*,fallen_mask=None):
     """Source PPORMA timeout correction uses CURRENT V, not terminal V.
     Valid is a rollout mask for genuinely stopped admission lanes only.
     The production collector must fill slots via real episode boundaries.
+    When fallen_mask is supplied, normalizes raw GAE advantages independently
+    within valid fallen and valid standing strata (zero mean, unit unbiased std
+    per stratum) so cross-stratum Critic baseline lag cannot shift standing
+    mean advantage away from zero.
     """
     if not (rewards.shape==values.shape==next_values.shape==done.shape==timeout.shape==valid.shape):
         raise ValueError('M1_GAE_ABI')
+    if fallen_mask is not None and fallen_mask.shape!=valid.shape:
+        raise ValueError('M1_GAE_STRATUM_ABI')
     corrected=rewards+.99*values*timeout
     advantage=xp.zeros_like(values[0]);out=[]
     for i in range(rewards.shape[0]-1,-1,-1):
@@ -4473,10 +4479,22 @@ def humanup_m1_gae(xp,rewards,values,next_values,done,timeout,valid):
                            .99*.95*not_done*advantage,0.)
         out.append(advantage)
     adv=xp.stack(out[::-1]);returns=adv+values
-    # Source unbiased batch std over real transitions only.
-    n=xp.sum(valid);avg=xp.sum(xp.where(valid,adv,0.))/xp.maximum(n,1)
-    var=xp.sum(xp.where(valid,(adv-avg)**2,0.))/xp.maximum(n-1,1)
-    normalized=xp.where(valid,(adv-avg)/(xp.sqrt(var)+1e-8),0.)
+    if fallen_mask is None:
+        # Source unbiased batch std over real transitions only.
+        n=xp.sum(valid);avg=xp.sum(xp.where(valid,adv,0.))/xp.maximum(n,1)
+        var=xp.sum(xp.where(valid,(adv-avg)**2,0.))/xp.maximum(n-1,1)
+        normalized=xp.where(valid,(adv-avg)/(xp.sqrt(var)+1e-8),0.)
+        return returns,normalized,adv
+    fm=xp.asarray(fallen_mask,dtype=bool)
+    v_b=xp.asarray(valid,dtype=bool)
+    z0=xp.zeros_like(adv)
+    eps_a=xp.asarray(1e-8,dtype=adv.dtype)
+    def _norm_stratum(m):
+        sn=xp.sum(m)
+        savg=xp.sum(xp.where(m,adv,z0))/xp.maximum(sn,1)
+        svar=xp.sum(xp.where(m,(adv-savg)**2,z0))/xp.maximum(sn-1,1)
+        return xp.where(m&(sn>1),(adv-savg)/(xp.sqrt(svar)+eps_a),z0)
+    normalized=(_norm_stratum(v_b&fm)+_norm_stratum(v_b&(~fm))).astype(adv.dtype)
     return returns,normalized,adv
 
 

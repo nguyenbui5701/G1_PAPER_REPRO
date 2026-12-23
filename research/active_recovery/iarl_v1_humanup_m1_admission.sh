@@ -43,11 +43,11 @@ prior_hf5_final="${IARL_HUMANUP_M1_S1_HF5_FINAL_ARCHIVE:-$storage/iarl_humanup_m
 if [[ ! -f "$prior_hf5_final" && -z ${IARL_HUMANUP_M1_S1_HF5_FINAL_ARCHIVE:-} ]]; then prior_hf5_final="$HOME/Downloads/iarl_humanup_m1_s1_hf5_final_check_65OqyM9f.tar.gz"; fi
 resume_arc="${IARL_HUMANUP_M1_HF5_RESUME_ARCHIVE:-$storage/iarl_humanup_m1_s1_hf5_ppo_run_hQEaoBCP.tar.gz}"
 if [[ ! -f "$resume_arc" && -z ${IARL_HUMANUP_M1_HF5_RESUME_ARCHIVE:-} ]]; then resume_arc="$HOME/Downloads/iarl_humanup_m1_s1_hf5_ppo_run_hQEaoBCP.tar.gz"; fi
-extend_arc="${IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE:-$storage/iarl_humanup_m1_s1_hf5_ppo_resume_8Tt78YsQ.tar.gz}"
-if [[ ! -f "$extend_arc" && -z ${IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE:-} ]]; then extend_arc="$HOME/Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_8Tt78YsQ.tar.gz"; fi
+extend_arc="${IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE:-$storage/iarl_humanup_m1_s1_hf5_ppo_resume_cmQhXsXX.tar.gz}"
+if [[ ! -f "$extend_arc" && -z ${IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE:-} ]]; then extend_arc="$HOME/Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_cmQhXsXX.tar.gz"; fi
 extend_sha="${IARL_HUMANUP_M1_HF5_EXTEND_SHA256:-}"
 if [[ -z "$extend_sha" && -z ${IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE:-} ]]; then
-  extend_sha=01e58f3e1a4723763f33884daf870c45bba70dda6605c103ecf1177c25fb8de0
+  extend_sha=08a8627cbd83e479db5fc42e55a52f9eaf088672075b3e6b172a7984cc19a6ae
 fi
 upstream="${IARL_HUMANUP_CHECKOUT:-$base/HumanUP}"
 if [[ ! -d "$upstream" && -z ${IARL_HUMANUP_CHECKOUT:-} && -d "$base/humanup" ]]; then upstream="$base/humanup"; fi
@@ -152,15 +152,15 @@ research/active_recovery/iarl_v1_humanup_m1_admission.sh
 research/active_recovery/stage_b_contact.py
 research/active_recovery/terrain_runtime.py
 research/active_recovery/test_stage_b_contact.py' ]] || fail UNREVIEWED_DIFF
-[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 23666eff21ed19e251f3fc4ec87700d04254f80f ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
-[[ $(git hash-object docs/research_rules/CHANGELOG.md) == ade15cb749f12b9ddcba8d1d3a8a8199132910b5 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
-[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 8cd5e77bb730fbbb8842cbfbc8992ad97f817ddb ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
-[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 942665fd54d647a5332b723bf0de4dd46b2a3c14 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
-[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == c8a8a9d78b0b40a264fc5a6d48f3011a8633a70d ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
-[[ $(git hash-object research/active_recovery/stage_b_contact.py) == fcf66c0a3a5308f7869ed030e57bd8a04aa5ad77 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
+[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == ed3a61f873f6dc7021b846f91f8522c33bc723ec ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
+[[ $(git hash-object docs/research_rules/CHANGELOG.md) == e2e9d4b8d3b9df4fd0a90d8bf27f8d2f12a6ec07 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
+[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == bd75f43bc66ed9901179020c1344848a67a8cea7 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
+[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == a4b59859162a95eb8a913addd66d818a363a1cf5 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
+[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == d636575f767e674ce21289b137c1a49df86084da ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
+[[ $(git hash-object research/active_recovery/stage_b_contact.py) == f69f650eef3893a6f335b082220e34d5c6070a7d ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
 [[ $(git hash-object research/active_recovery/terrain_recovery.py) == 64092e0e2dfd7cfb594907dae0b4254fe1821f97 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_recovery.py
-[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 15d857877f22bc836c9ed3d9bc162493c0b201b7 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
-[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 4c0326919ba2a73937183b6596e861870e28dd61 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
+[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 9c2fb6cac91550f70bbe849a8a1a6b6f0f07916d ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
+[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 71a6f006c681f1242fc4cc564950f614b31beba5 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
 [[ $(git hash-object "$launcher") == $(git rev-parse HEAD:research/active_recovery/iarl_v1_humanup_m1_admission.sh) ]] || fail LAUNCHER_BLOB_MISMATCH
 git rev-parse HEAD > "$work/source_head.txt"
 [[ -f "$r2" && ! -L "$r2" ]] || fail "R2 archive missing: $r2"
@@ -179,10 +179,20 @@ if [[ $mode == extend-plan || $mode == extend-check || $mode == extend-run ]]; t
   [[ $extend_sha =~ ^[0-9a-f]{64}$ ]] || fail EXTEND_PARENT_SHA_FORMAT
   overnight_deadline="${IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH:-}"
   if [[ -n "$overnight_deadline" ]]; then
-    [[ ($mode == extend-plan || $mode == extend-run) && $extend_sha == ad4ed28a7a54fdccbd2b1378482b97b98e18dc6da1aa98772a26454f097a731d && $overnight_deadline =~ ^[0-9]{10}$ ]] || fail U232_OVERNIGHT_SCOPE
-    remaining_s=$(( overnight_deadline - $(date +%s) ))
-    (( remaining_s >= 900 && remaining_s <= 32400 )) || fail U232_OVERNIGHT_DEADLINE_RANGE
+    if [[ $extend_sha == 08a8627cbd83e479db5fc42e55a52f9eaf088672075b3e6b172a7984cc19a6ae ]]; then
+      [[ ($mode == extend-plan || $mode == extend-run) && $overnight_deadline =~ ^[0-9]{10}$ ]] || fail U370_OVERNIGHT_SCOPE
+      remaining_s=$(( overnight_deadline - $(date +%s) ))
+      (( remaining_s >= 1200 && remaining_s <= 36000 )) || fail U370_OVERNIGHT_DEADLINE_RANGE
+    else
+      [[ ($mode == extend-plan || $mode == extend-run) && $extend_sha == ad4ed28a7a54fdccbd2b1378482b97b98e18dc6da1aa98772a26454f097a731d && $overnight_deadline =~ ^[0-9]{10}$ ]] || fail U232_OVERNIGHT_SCOPE
+      remaining_s=$(( overnight_deadline - $(date +%s) ))
+      (( remaining_s >= 900 && remaining_s <= 32400 )) || fail U232_OVERNIGHT_DEADLINE_RANGE
+    fi
+  elif [[ $extend_sha == 08a8627cbd83e479db5fc42e55a52f9eaf088672075b3e6b172a7984cc19a6ae ]]; then
+    if [[ $mode == extend-check ]]; then fail U370_RUN_ONLY; fi
+    fail U370_OVERNIGHT_DEADLINE_REQUIRED
   elif [[ $mode == extend-run && $extend_sha == ad4ed28a7a54fdccbd2b1378482b97b98e18dc6da1aa98772a26454f097a731d ]]; then fail U232_EVAL_ONLY; fi
+  if [[ $mode == extend-check && $extend_sha == 08a8627cbd83e479db5fc42e55a52f9eaf088672075b3e6b172a7984cc19a6ae ]]; then fail U370_RUN_ONLY; fi
   if [[ $mode == extend-check && $extend_sha == 23804a69a228a92989d6e2dab7637bbef1e65f93f1dabc40021838828c4d48cd ]]; then fail U352_RUN_ONLY; fi
   if [[ $mode == extend-check && $extend_sha == 98700eb3c73d172ef3e9857e89ebf83005c151569cbafb809f5b32d2ed60ec52 ]]; then fail U320_RUN_ONLY; fi
   if [[ $mode == extend-check && $extend_sha == a0a3baf292029d49b74892c0a36c0f9c2b6b71f0c5a696ee0ec97cbcb30c7d11 ]]; then fail U280_RUN_ONLY; fi
@@ -242,7 +252,11 @@ else
  if [[ $extend_sha == 98700eb3c73d172ef3e9857e89ebf83005c151569cbafb809f5b32d2ed60ec52 ]]; then wall_limit=18000s; fi
  if [[ $extend_sha == a0a3baf292029d49b74892c0a36c0f9c2b6b71f0c5a696ee0ec97cbcb30c7d11 ]]; then wall_limit=18000s; fi
  if [[ $extend_sha == 1d258e3763ff1dc0695cc63e545f081cad54fcd66b684977c203c39ccfc5df0a ]]; then wall_limit=28000s; fi
- if [[ -n "${overnight_deadline:-}" ]]; then wall_limit="$(( overnight_deadline - $(date +%s) + 600 ))s"; fi
+ if [[ -n "${overnight_deadline:-}" ]]; then
+   ov_pad=600
+   if [[ $extend_sha == 08a8627cbd83e479db5fc42e55a52f9eaf088672075b3e6b172a7984cc19a6ae ]]; then ov_pad=900; fi
+   wall_limit="$(( overnight_deadline - $(date +%s) + ov_pad ))s"
+ fi
  slot="$storage/iarl_humanup_m1_s1_hf5_ppo_resume_$digest"
  [[ ! -e "$slot" && ! -L "$slot" ]] || fail DIGEST_ALREADY_CONSUMED
  args=(--humanup-m1-s1-hf5-extend-run "$r3" "$r2" "$upstream" "$prior_r5" "$prior_hf5_p1" "$prior_hf5_p2" "$prior_hf5_final" "$extend_arc" "$extend_sha" "$digest")
@@ -330,7 +344,57 @@ import hashlib,json,sys
 from pathlib import Path
 p=Path(sys.argv[1]); plan=json.loads((p/"plan.json").read_bytes()); c=json.loads((p/"complete.json").read_bytes())
 budget=plan["budget"]; end=budget["max_unrolls"]; cap=plan["extension_cap_unroll"]
-assert cap in (128,160,176,192,208,224,240,256,320,344,352,368,384) and end<=cap and c["extension_cap_unroll"]==cap
+assert cap in (128,160,176,192,208,224,240,256,320,344,352,368,384,482) and end<=cap and c["extension_cap_unroll"]==cap
+if cap==482:
+    assert plan["mode"]=="P1_STAGE1_HF5_U371_U482_OVERNIGHT_STAGE1_LIFTOFF" and budget["start_unroll"]==370 and end==482
+    ov=plan["overnight_contract"]; assert ov["max_unroll"]==482 and ov["finish_reserve_s"]==900
+    assert plan["parent_resume_ref"]["reviewed_u370_hold"]
+    assert c["start_param_sha256"]=="84fe3114b58f8742f4a1667822dd64d2b01d7f21a19544b3d32e4e09611d5560"
+    for retired in ("low_head_penalty_treatment","whole_body_reward_treatment","u160_transfer_treatment","u176_coord_height_treatment","loaded_lift_potential_treatment"):
+        assert retired not in plan
+    s1=plan["stage1_liftoff_treatment"]; assert s1["resume_from_exact_u370"] and s1["zeroes_soft_symmetry_body"] and s1["zeroes_soft_symmetry_waist"]
+    assert s1["critic_warmup_unrolls"]==0 and s1["lr_reset"]==1e-4 and s1["std_bounds"]==[0.15,1.0]
+    assert s1["per_stratum_gae_advantage_normalization"] and s1["bounded_exact_negative_unroll_retry"]["enabled"]
+    assert s1["dual_matched_evaluation"]["enabled"]
+    actual=c["completed_unrolls"]; assert 370<actual<=end
+    if actual<end:
+        stop=json.loads((p/"overnight_stop.json").read_bytes())
+        assert stop["actual_end_unroll"]==actual and stop["planned_cap"]==482
+        assert stop["deadline_epoch"]==ov["deadline_epoch"] and stop["remaining_s"]<=900
+    end=actual
+    budget=dict(budget,max_transitions=end*262144,max_ppo_updates=end*20,
+        max_history_updates=((end+19)//20)*20,max_rma_counter=end+(end+19)//20,
+        expected_normalizer_update_steps=1+end*32,
+        durable_checkpoints_unrolls=sorted(set(n for n in budget["durable_checkpoints_unrolls"] if n<=end)|{end}))
+    kl=plan["u240_b_kl_treatment"]; assert kl["resume_from_exact_u370"] and kl["kl_target"]==.008 and kl["per_stratum_gae_advantage_normalization"]
+    v=json.loads((p/"u371_stage1_liftoff_pre_sgd_validation.json").read_bytes())
+    assert v["ok"] and v["same_training_rollout"] and v["optimizer_updates"]==0 and v["rows"]==262144
+    assert v["per_stratum_gae_verified"] and not any(v["row_conservation_violations"].values())
+    assert v["stage1_liftoff_treatment"]==s1 and v["u240_b_kl_treatment"]==kl
+    assert v["valid_fallen_rows"]>0 and v["valid_standing_rows"]>0 and v["valid_fallen_rows"]+v["valid_standing_rows"]==262144
+    retries=c["unroll_retry_ledger"]; assert len(retries)<=6 and c["run_discarded_retry_unrolls"]==len(retries)
+    assert c["run_collected_unrolls"]==c["run_completed_unrolls"]+len(retries)
+    bcp=json.loads((p/"cp_best_receipt.json").read_bytes()); assert 371<=bcp["unroll"]<=end
+    for fk,rk in (("file","receipt"),("collector_file","collector_receipt")):
+        bn=bcp[fk]; assert Path(bn).name==bn
+        bp=p/bn; assert bp.is_file() and not bp.is_symlink()
+        bd=bp.read_bytes(); assert len(bd)==bcp[rk]["bytes"] and hashlib.sha256(bd).hexdigest()==bcp[rk]["sha256"]
+    er=json.loads((p/"eval_report.json").read_bytes())
+    ber=json.loads((p/"best_checkpoint_eval_report.json").read_bytes())
+    btr_p=p/"best_checkpoint_eval_trajectories.npz"; assert btr_p.is_file() and not btr_p.is_symlink()
+    assert hashlib.sha256(btr_p.read_bytes()).hexdigest()==ber["eval_trajectories_receipt"]["sha256"]
+    assert (er["stage1_liftoff_review"]["ok"] and ber["stage1_liftoff_review"]["ok"]) or c["status"]=="HOLD_EVAL_TECHNICAL"
+    assert er["best_vs_final_eval_comparison"]==ber["best_vs_final_eval_comparison"]==c["best_vs_final_eval_comparison"]
+    unrolls=json.loads((p/"training_metrics.json").read_bytes())["unrolls"]
+    assert [u["unroll"] for u in unrolls]==list(range(371,end+1))
+    for u in unrolls:
+        assert not bool(u["critic_only_warmup"])
+        pm=u["ppo_metrics"]; assert pm["updates"]==20 and u["per_stratum_kl_clip_note"]=="valid_count_weighted_stratum_means_per_minibatch"
+        assert 0.15-1e-6<=u["action_std"]["min"]<=u["action_std"]["max"]<=1.0+1e-6
+        assert abs(pm["kl_control_max"]-max(pm["kl_fallen_max"],pm["kl_standing_max"]))<=1e-6
+        assert pm["kl_control_mean"]+1e-6>=max(pm["kl_fallen"],pm["kl_standing"])
+        assert 0<=pm["kl_control_above_2target_frac"]<=1
+        assert 1e-5-1e-12<=pm["lr_min_observed"]<=pm["lr_max_observed"]<=1e-2+1e-12
 if cap==256:
     assert plan["mode"]=="P1_STAGE1_HF5_U241_U256_B_RESUME" and end==256 and budget["start_unroll"]==240
     assert budget["durable_checkpoints_unrolls"]==[244,248,252,256]
