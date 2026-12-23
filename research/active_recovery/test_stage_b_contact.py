@@ -11724,8 +11724,8 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
         self.assertTrue(treatment['loss_gradient_reward_physics_unchanged'])
         self.assertTrue(treatment['no_hard_kl_cap'])
         self.assertTrue(treatment['no_frozen_replay'])
-        self.assertEqual(b.rt.sha((b.rt.ROOT/'research/active_recovery/terrain_runtime.py').read_bytes()),
-                         b.HUMANUP_M1_HF5_U240_B_RUNTIME_SHA)
+        self.assertEqual(b.rt.git('hash-object','research/active_recovery/terrain_recovery.py'),
+                         b.HUMANUP_M1_S1_HF5_TERRAIN_RECOVERY_BLOB)
         with patch.object(b,'humanup_m1_ppo_p1_prior',side_effect=AssertionError('unexpected input access')):
             with self.assertRaisesRegex(RuntimeError,'M1_HF5_U232_EVAL_ONLY'):
                 b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U240_A_SHA,'unused'],mode='extend-run')
@@ -11889,3 +11889,113 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
             self.assertTrue(all(np.isfinite(np.asarray(v)).all() for v in metrics.values()))
             self.assertAlmostEqual(float(metrics['kl_control_max']),
                                    max(float(metrics['kl_fallen_max']),float(metrics['kl_standing_max'])),places=6)
+
+    def test_u320_complete_parent_and_loaded_lift_potential_treatment(self):
+        import io,json
+        from types import SimpleNamespace
+        from unittest import mock
+        # (1) Pure math: loaded-lift potential eliminates seated jitter, rewards loaded rise, zeroes inversion & non-ordinary
+        w_dbh=dict(delta_base_height=np.float32(0.02))
+        # Seated upright jitter (rz=0.17->0.171, com=0.25->0.251, up=0.95, foot=80N, other=250N): delta < 0!
+        d_sit=float(b.rt.humanup_m1_hf5_loaded_lift_potential_delta(
+            np,w_dbh,np.float32(0.17),np.float32(0.25),np.float32(0.95),np.array([40.,40.],np.float32),np.float32(250.),
+            np.float32(0.171),np.float32(0.251),np.float32(0.95),np.array([40.,40.],np.float32),np.float32(250.),np.bool_(True)))
+        self.assertLess(d_sit,-0.015)
+        # Actual loaded lift step (rz=0.25->0.28, com=0.32->0.35, up=0.95, foot_share 0.50->0.85): strongly positive!
+        d_rise=float(b.rt.humanup_m1_hf5_loaded_lift_potential_delta(
+            np,w_dbh,np.float32(0.25),np.float32(0.32),np.float32(0.95),np.array([80.,80.],np.float32),np.float32(160.),
+            np.float32(0.28),np.float32(0.35),np.float32(0.95),np.array([140.,140.],np.float32),np.float32(50.),np.bool_(True)))
+        self.assertGreater(d_rise,0.05)
+        self.assertLessEqual(d_rise,b.rt.HUMANUP_M1_HF5_LLP_CLIP)
+        # Inverted pose (up=-0.70): Phi(next)==0, never positive!
+        phi_inv=float(b.rt.humanup_m1_hf5_loaded_lift_potential(
+            np,np.float32(0.40),np.float32(0.40),np.float32(-0.70),np.array([150.,150.],np.float32),np.float32(0.)))
+        self.assertEqual(phi_inv,0.0)
+        # Non-ordinary (fatal/emergency) MUST be exactly 0.0
+        d_nonord=float(b.rt.humanup_m1_hf5_loaded_lift_potential_delta(
+            np,w_dbh,np.float32(0.17),np.float32(0.25),np.float32(0.95),np.array([40.,40.],np.float32),np.float32(250.),
+            np.float32(0.50),np.float32(0.50),np.float32(0.95),np.array([160.,160.],np.float32),np.float32(0.),np.bool_(False)))
+        self.assertEqual(d_nonord,0.0)
+        # Treatment metadata & unauthorized extend-check rejection
+        tr_llp=b.humanup_m1_hf5_u352_llp_treatment()
+        self.assertTrue(tr_llp['resume_from_exact_u320'] and tr_llp['replaces_binary_delta_base_height'])
+        self.assertEqual(b.humanup_m1_hf5_history_calls(320,352),2)  # global u=320, 340
+        with mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH':''}):
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_U320_RUN_ONLY'):
+                b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U320_SHA,'unused'],mode='extend-check')
+
+        # (2) Real Hk9QSNSJ U320 archive authentication + mocked-upstream dry plan parity
+        cands=[os.environ.get('IARL_HUMANUP_M1_HF5_U320_ARCHIVE',''),
+               str(b.rt.ROOT/'upload/iarl_humanup_m1_s1_hf5_ppo_resume_Hk9QSNSJ.tar.gz'),
+               str(Path.home()/'Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_Hk9QSNSJ.tar.gz')]
+        u320_p=next((Path(p) for p in cands if p and Path(p).is_file()),None)
+        if u320_p is None:
+            self.skipTest('Exact U320 archive (Hk9QSNSJ) unavailable')
+        args=(u320_p,b.HUMANUP_M1_HF5_U320_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        dry=b.humanup_m1_hf5_u320_ref(*args)
+        live,lrn,col,hist=b.humanup_m1_hf5_u320_ref(*args,load_arrays=True)
+        self.assertEqual(dry,live)
+        self.assertEqual([h['unroll'] for h in hist],[1,319,320])
+        self.assertEqual((int(lrn['unroll']),int(col['control_counter']),int(lrn['ppo_opt__step']),
+                          int(lrn['hist_opt__step']),int(dry['state']['standing_lanes'])),
+                         (320,10240,6400,320,1638))
+        del lrn,col
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_U320_PIN'):
+            b.humanup_m1_hf5_u320_ref(u320_p,'0'*64,*args[2:])
+
+        # (3) Mocked-upstream --extend-plan with real Hk9QSNSJ U320 archive (ZERO native!)
+        fake_src=dict(a=1,fallen_reset=dict(q=[0.]),status='R2_SOURCE_RESET_NATIVE_CANDIDATE_RUNTIME_UNVERIFIED')
+        fake_r5_plan=dict(native=dict(jax='0.4.35',mujoco='3.2.7',mjx='3.2.7'))
+        fake_boot_rec=dict(
+            historical_bootstrap_sha256='f'*64,expected_historical_bootstrap_sha256='f'*64,
+            verified_via='HOST_SUBPROCESS_HISTORICAL_ENV_PROJECTION',
+            historical_projection_env_override=dict(XLA_PYTHON_CLIENT_PREALLOCATE='false',
+                stripped_extend_vars=['XLA_PYTHON_CLIENT_ALLOCATOR','XLA_PYTHON_CLIENT_MEM_FRACTION']),
+            active_process_allocator_env=dict(XLA_PYTHON_CLIENT_PREALLOCATE='true',
+                XLA_PYTHON_CLIENT_MEM_FRACTION='0.85',XLA_PYTHON_CLIENT_ALLOCATOR='default'),
+            parent_env_mutated=False,native_imported_in_verifier=False)
+        def _fake_git(*a):
+            if a==('rev-parse','HEAD'):return b.HUMANUP_M1_S1_HF5_PPO_PARENT
+            if a==('symbolic-ref','--short','HEAD'):return b.rt.BRANCH
+            if a[:2]==('status','--porcelain'):return ''
+            if a==('hash-object','research/active_recovery/terrain_recovery.py'):return b.HUMANUP_M1_S1_HF5_TERRAIN_RECOVERY_BLOB
+            raise AssertionError(a)
+        orig_co=b.subprocess.check_output
+        def _fake_co(cmd,**kw):
+            if isinstance(cmd,(list,tuple)) and 'rev-parse' in cmd and b.HUMANUP_COMMIT+'^{commit}' in cmd:
+                return (b.HUMANUP_COMMIT+'\n').encode()
+            return orig_co(cmd,**kw)
+        buf=io.StringIO()
+        with mock.patch.object(b,'humanup_m1_ppo_p1_prior',return_value=(dict(archive=dict(sha256='r5')),dict(),None,dict(),dict(),fake_src,fake_r5_plan)), \
+             mock.patch.object(b,'humanup_m1_m0_evidence',return_value=(dict(m0='ok'),None,dict())), \
+             mock.patch.object(b,'humanup_r3_archive',return_value=(dict(cp3_pd=dict(),bootstrap='f'*64),)), \
+             mock.patch.object(b,'humanup_m1_binding_source',return_value=dict(a=1)), \
+             mock.patch.object(b,'humanup_m1_r2_source_reset',return_value=dict(q=[0.])), \
+             mock.patch.object(b,'humanup_m1_s1_hf5_p1_ref',return_value=(dict(ref='p1'),dict())), \
+             mock.patch.object(b,'humanup_m1_s1_hf5_p2_ref',return_value=dict(ref='p2')), \
+             mock.patch.object(b,'humanup_m1_s1_hf5_final_ref',return_value=dict(ref='final')), \
+             mock.patch.object(b,'humanup_m1_hf5_historical_bootstrap_verify',return_value=fake_boot_rec), \
+             mock.patch.object(b,'humanup_m1_hf5_u320_ref',side_effect=lambda *a,**kw:(dry,{},{},[]) if kw.get('load_arrays') else dry), \
+             mock.patch.object(b,'humanup_m1_native_import',side_effect=AssertionError('MUST_NOT_IMPORT_NATIVE')), \
+             mock.patch.object(b.rt,'git',side_effect=_fake_git), \
+             mock.patch.object(b.subprocess,'check_output',side_effect=_fake_co), \
+             mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_LAUNCHER_SHA256':'a'*64,
+                 'XLA_PYTHON_CLIENT_PREALLOCATE':'true','XLA_PYTHON_CLIENT_MEM_FRACTION':'0.85',
+                 'XLA_PYTHON_CLIENT_ALLOCATOR':'default','IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH':''}), \
+             mock.patch('sys.stdout',buf):
+            ext_args=['r3','r2','.','r5','p1','p2','fin',str(u320_p),b.HUMANUP_M1_HF5_U320_SHA]
+            b.humanup_m1_stage1_hf5_ppo(ext_args,mode='extend-plan')
+            ep=json.loads(buf.getvalue().strip().splitlines()[-1])
+            self.assertEqual(ep['mode'],'P1_STAGE1_HF5_U321_U352_LLP')
+            self.assertEqual(ep['budget']['start_unroll'],320)
+            self.assertEqual(ep['budget']['max_unrolls'],352)
+            self.assertEqual(ep['budget']['run_max_unrolls'],32)
+            self.assertEqual(ep['budget']['run_max_new_transitions'],8388608)
+            self.assertEqual(ep['budget']['run_max_new_ppo_updates'],640)
+            self.assertEqual(ep['budget']['run_max_new_history_updates'],40)
+            self.assertEqual(ep['budget']['durable_checkpoints_unrolls'],[328,336,344,352])
+            self.assertEqual(ep['resource_contract']['watchdog_s'],18000)
+            self.assertTrue(ep['loaded_lift_potential_treatment']['replaces_binary_delta_base_height'])
+            with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
+                b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_HF5_U320_PLAN],mode='extend-run')

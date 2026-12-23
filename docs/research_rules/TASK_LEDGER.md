@@ -2189,3 +2189,8 @@ Owner explicitly replaces the U312 endpoint with U320 (64 unrolls, 4x16). Same a
 
 ## 2026-12-23 ICT — P1 Stage I HF5 U280 HOLD continuation to U320 (Owner GO)
 See ACTIVE_EXPERIMENT.md U280 HOLD review. Archive a0a3baf292029d49b74892c0a36c0f9c2b6b71f0c5a696ee0ec97cbcb30c7d11; plan b8a073e6b7bfd476e8feeae79f707ff2697ca4e3c45c02057d2884bd876bb246; source 81ede2ec5287240e2ab07ae6956ce4874ab555a0; exact scheduled U280 pair, U281 reject excluded, Owner GO remaining 40 rollout to U320. 6 host PASS/6 SKIP, native pending; governance unchanged.
+
+## 2026-12-23 — P1 Stage I HF5 — U320→U352 Loaded-Lift Potential Treatment (`Hk9QSNSJ`, OWNER GO, LAB RUN PENDING)
+- Authenticated `Hk9QSNSJ.tar.gz` (`98700eb3...`, `RUN_COMPLETE_REVIEW_SCIENCE`, `U281→U320`, `0` tech faults) and diagnosed seated-upright local optimum (`mean_rz=0.172 m`, `0/32` get-up, `mean_other=263–314 N` at `up>=0.90`, knee torque sat `4–9%`, `adv_raw_mean(higher_lift)=+0.0040`, binary `delta_base_height=+0.0104`/step jitter).
+- Implemented single minimal HumanUP Stage I compatible learning-signal change (`hf5_loaded_lift_potential`, `gamma*Phi(s')-Phi(s)` replacing binary `delta_base_height` on ordinary steps, `terrain_recovery.py` UNCHANGED `64092e0e...`) + exact U320 parent reader + `P1_STAGE1_HF5_U321_U352_LLP` (`32` unrolls, `8,388,608` rows, `640` PPO, `40` hist, CPs `U328/U336/U344/U352`, `u321_loaded_lift_pre_sgd_validation.json`, watchdog `18000s`).
+- Verification & next step: `py_compile`, `bash -n`, `git diff --check`, targeted `unittest` (`7 PASS, 7 SKIP`); ZERO native runs. Owner executes `--extend-plan` -> `--extend-run <FRESH_DIGEST>` on Lab with `Hk9QSNSJ.tar.gz`.

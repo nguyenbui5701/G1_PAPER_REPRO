@@ -5123,6 +5123,40 @@ def humanup_m1_hf5_low_head_reward(xp,weighted,head_z):
 # U129-U160 research adaptation: two separately accounted additive deltas.
 HUMANUP_M1_HF5_WHOLE_BODY_TERMS=('hf5_inverted_surplus_delta','hf5_coordinated_head_delta')
 HUMANUP_M1_HF5_COORD_HEIGHT_TERMS=('hf5_coord_height_delta',)
+HUMANUP_M1_HF5_LOADED_LIFT_POTENTIAL_TERMS=('hf5_loaded_lift_potential_delta',)
+HUMANUP_M1_HF5_LLP_GAMMA=0.99
+HUMANUP_M1_HF5_LLP_SCALE=2.0
+HUMANUP_M1_HF5_LLP_CLIP=0.12
+
+
+def humanup_m1_hf5_loaded_lift_potential(xp,root_z,com_z,up,foot_load,other_load,*,scale=HUMANUP_M1_HF5_LLP_SCALE):
+    """Smooth bounded whole-body loaded-lift potential Phi(s) in [0, scale].
+    Stage I motion-discovery compatible: no target pose/trajectory, allows temporary lowering
+    and arm assistance (0.35 base + 0.65 foot_share), zeroed when inverted (up <= -0.65)."""
+    dtype=root_z.dtype
+    c=lambda x:xp.asarray(x,dtype=dtype)
+    clip01=lambda x:xp.clip(x,c(0.),c(1.))
+    pb=clip01(root_z/c(.728))
+    pc=clip01(com_z/c(.70))
+    h_lift=c(.5)*(pb+pc)
+    u=clip01((up+c(.65))/c(1.55))
+    ft=xp.sum(xp.maximum(foot_load,c(0.)),axis=-1)
+    ot=xp.maximum(other_load,c(0.))
+    fshare=clip01(ft/(ft+ot+c(1e-6)))
+    return c(scale)*h_lift*u*(c(.35)+c(.65)*fshare)
+
+
+def humanup_m1_hf5_loaded_lift_potential_delta(xp,weighted,prev_root_z,prev_com_z,prev_up,prev_foot_load,prev_other_load,
+        root_z,com_z,up,foot_load,other_load,ordinary,*,gamma=HUMANUP_M1_HF5_LLP_GAMMA,
+        scale=HUMANUP_M1_HF5_LLP_SCALE,clip_val=HUMANUP_M1_HF5_LLP_CLIP):
+    """Additive delta replacing binary delta_base_height with bounded PBRS gamma*Phi(s') - Phi(s)
+    on ordinary (full20 & ~source_fatal) steps only; 0 on fatal/emergency/Cat A."""
+    dtype=root_z.dtype
+    c=lambda x:xp.asarray(x,dtype=dtype)
+    phi_prev=humanup_m1_hf5_loaded_lift_potential(xp,prev_root_z,prev_com_z,prev_up,prev_foot_load,prev_other_load,scale=scale)
+    phi_next=humanup_m1_hf5_loaded_lift_potential(xp,root_z,com_z,up,foot_load,other_load,scale=scale)
+    shaping=xp.clip(c(gamma)*phi_next-phi_prev,c(-clip_val),c(clip_val))
+    return xp.where(ordinary,shaping-weighted['delta_base_height'],c(0.))
 
 def humanup_m1_hf5_coord_height_delta(xp,weighted,root_z,head_z,com_z,up,head_extra,ordinary):
     # U177-U192: redistribute 30% of height credit, not a pose/action target.
@@ -5215,7 +5249,7 @@ def humanup_m1_hf5_support_transfer_reward(xp,total,weighted,root_z,head_z,up,
         transfer_score=xp.where(ordinary,support_score,c(0.)))
 
 
-def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,hf5_joint_continuation=False,hf5_low_head_penalty=False,hf5_whole_body_reward=False,hf5_support_transfer=False,hf5_root_cause=False,hf5_coord_height=False):
+def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,hf5_joint_continuation=False,hf5_low_head_penalty=False,hf5_whole_body_reward=False,hf5_support_transfer=False,hf5_root_cause=False,hf5_coord_height=False,hf5_loaded_lift_potential=False):
     """MJX-native 23 motor, 50Hz task. No hidden pushes, reset or reference.
     Caller wraps with the pinned EpisodeWrapper(VmapWrapper) at 500 controls.
     State is a Playground State; finished lanes are not re-integrated.
@@ -5293,9 +5327,11 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
         need(stage1_hf5 and hf5_joint_continuation and hf5_whole_body_reward and hf5_low_head_penalty
              and body_group_ids is not None,'M1_HF5_SUPPORT_TRANSFER_SCOPE')
     if hf5_coord_height:need(hf5_support_transfer and not diagnostic,"M1_HF5_COORD_HEIGHT_SCOPE")
+    if hf5_loaded_lift_potential:need(hf5_coord_height and not diagnostic,"M1_HF5_LOADED_LIFT_POTENTIAL_SCOPE")
     extra_reward_terms=((HUMANUP_M1_HF5_WHOLE_BODY_TERMS if hf5_whole_body_reward else ())
                         +(HUMANUP_M1_HF5_TRANSFER_TERMS if hf5_support_transfer else ())
-                        +(HUMANUP_M1_HF5_COORD_HEIGHT_TERMS if hf5_coord_height else ()))
+                        +(HUMANUP_M1_HF5_COORD_HEIGHT_TERMS if hf5_coord_height else ())
+                        +(HUMANUP_M1_HF5_LOADED_LIFT_POTENTIAL_TERMS if hf5_loaded_lift_potential else ()))
     # Keep j_abort for all existing per-joint shadow diagnostics/accounting.
     # Only the extreme simulation-integrity envelope is an enforced joint stop.
     # No joint range, actuator, solver or reward changes.
@@ -6456,6 +6492,13 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                     jp,r_tot,r_wgt,d.qpos[2],w['head'][1],-w['gravity'][2],
                                     w['foot_load'],w['other_load'],w['bw'],prior['m1_regularization'],
                                     ~term['source_fault'],protect_bilateral=True,com_z=w['com_z'] if hf5_coord_height else None)
+                            if hf5_loaded_lift_potential:
+                                pw=prior['m1_witness']
+                                d_llp=humanup_m1_hf5_loaded_lift_potential_delta(
+                                    jp,r_wgt,pw['root_height'],pw['com_z'],pw['up'],pw['foot_load'],pw['other_load'],
+                                    d.qpos[2],w['com_z'],-w['gravity'][2],w['foot_load'],w['other_load'],~term['source_fault'])
+                                r_tot=r_tot+d_llp
+                                r_wgt={**r_wgt,HUMANUP_M1_HF5_LOADED_LIFT_POTENTIAL_TERMS[0]:d_llp}
                             return (jp.asarray(r_tot,r_dtype),
                                     {k:jp.asarray(r_raw[k],r_dtype) for k in tr.HUMANUP_M1_WEIGHTS},
                                     {k:jp.asarray(v,r_dtype) for k,v in r_wgt.items()})
@@ -7048,6 +7091,11 @@ def humanup_m1_hf5_row_conservation_check(jp,*,substeps,tech_b,gross_b,phys_b,sr
                     HUMANUP_M1_HF5_COORD_HEIGHT_TERMS if HUMANUP_M1_HF5_COORD_HEIGHT_TERMS[0] in wgt_rew_dict else ()):
                 v=wgt_rew_dict[name]
                 rew_val_bad=rew_val_bad|~jp.isfinite(v)|(jp.abs(v-expected[name])>2e-5)
+            if HUMANUP_M1_HF5_LOADED_LIFT_POTENTIAL_TERMS[0] in wgt_rew_dict:
+                v_llp=wgt_rew_dict[HUMANUP_M1_HF5_LOADED_LIFT_POTENTIAL_TERMS[0]]
+                rew_val_bad=(rew_val_bad|(~jp.isfinite(v_llp))
+                             |((~ordinary)&(v_llp!=0.))
+                             |(ordinary&((v_llp<-(HUMANUP_M1_HF5_LLP_CLIP+0.0201))|(v_llp>(HUMANUP_M1_HF5_LLP_CLIP+1e-4)))))
     else:
         rew_val_bad=emg_rew_bad
     viol=dict(
@@ -8115,7 +8163,7 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
                 for reward_name in HUMANUP_M1_HF5_WHOLE_BODY_TERMS:
                     if reward_name in ns.info.get('m1_weighted_reward',{}):
                         out[reward_name]=jp.where(was_done,jp.asarray(0.,jp.float32),ns.info['m1_weighted_reward'][reward_name])
-                for transfer_name in HUMANUP_M1_HF5_TRANSFER_TERMS+HUMANUP_M1_HF5_COORD_HEIGHT_TERMS:
+                for transfer_name in HUMANUP_M1_HF5_TRANSFER_TERMS+HUMANUP_M1_HF5_COORD_HEIGHT_TERMS+HUMANUP_M1_HF5_LOADED_LIFT_POTENTIAL_TERMS:
                     if transfer_name in ns.info.get('m1_weighted_reward',{}):
                         out[transfer_name]=jp.where(was_done,jp.asarray(0.,jp.float32),ns.info['m1_weighted_reward'][transfer_name])
                 if hf5_transfer_probe:
@@ -12208,6 +12256,8 @@ def humanup_m1_stage1_hf5_summarize_unroll(telem,u_track,env_state_end,raw_adv,a
                 if HUMANUP_M1_HF5_TRANSFER_TERMS[0] in st['weighted_reward_terms'] else {}),
             **(dict(coord_height_delta_mean=float(np.sum(st['weighted_reward_terms'][HUMANUP_M1_HF5_COORD_HEIGHT_TERMS[0]]))/max(ord_c,1))
                 if HUMANUP_M1_HF5_COORD_HEIGHT_TERMS[0] in st['weighted_reward_terms'] else {}),
+            **(dict(loaded_lift_potential_delta_mean=float(np.sum(st['weighted_reward_terms'][HUMANUP_M1_HF5_LOADED_LIFT_POTENTIAL_TERMS[0]]))/max(ord_c,1))
+                if HUMANUP_M1_HF5_LOADED_LIFT_POTENTIAL_TERMS[0] in st['weighted_reward_terms'] else {}),
             raw_reward_24_mean={k:float(np.sum(v))/max(ord_c,1) for k,v in st['raw_reward_terms'].items()},
             adv_raw_mean=(float(np.mean(adv_s)) if adv_s.size>0 else 0.),
             adv_raw_pos_frac=(float(np.mean(adv_s>0.)) if adv_s.size>0 else 0.),

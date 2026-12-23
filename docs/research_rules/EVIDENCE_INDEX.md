@@ -2411,3 +2411,7 @@ Owner explicitly replaces the U312 endpoint with U320 (64 unrolls, 4x16). Same a
 
 ## 2026-12-23 ICT — P1 Stage I HF5 U280 HOLD continuation to U320 (Owner GO)
 See ACTIVE_EXPERIMENT.md U280 HOLD review. Archive a0a3baf292029d49b74892c0a36c0f9c2b6b71f0c5a696ee0ec97cbcb30c7d11; plan b8a073e6b7bfd476e8feeae79f707ff2697ca4e3c45c02057d2884bd876bb246; source 81ede2ec5287240e2ab07ae6956ce4874ab555a0; exact scheduled U280 pair, U281 reject excluded, Owner GO remaining 40 rollout to U320. 6 host PASS/6 SKIP, native pending; governance unchanged.
+
+## 2026-12-23 — P1 Stage I HF5 — Completed U320 Archive (`Hk9QSNSJ`) & U320→U352 Source-Only Implementation
+- `iarl_humanup_m1_s1_hf5_ppo_resume_Hk9QSNSJ.tar.gz` (`214,259,319` B, SHA256 `98700eb3c73d172ef3e9857e89ebf83005c151569cbafb809f5b32d2ed60ec52`, plan `4d36a7c3...`, `source_head=a393000f...`, `32/32` manifest, `RUN_COMPLETE_REVIEW_SCIENCE`, `40/40` unrolls, `0` technical faults, `wall_s=11,370.5s`, peak VRAM `11,009 MiB`, U320 learner `00634914...` + collector `ad871a73...`, param `19c61a57...`, `eval_report.json` `b85bd243...`, `eval_trajectories.npz` `cf40ba69...`): authenticated parent for `U320→U352`.
+- Offline verification (ZERO native MJX/GPU/PPO/optimizer): `py_compile`, `bash -n`, `git diff --check`, and targeted `unittest` (`7 PASS, 7 SKIP` — real `Hk9QSNSJ` auth, dry-plan U320→U352 parity, loaded-lift potential math & row-conservation checks PASS).
