@@ -2182,3 +2182,6 @@ Overnight archive EzDYjw01 exact SHA 2b8bda7a202ecd94cb4de91580089c1bcc76fba730e
 
 ## 2026-12-23 ICT — P1 Stage I HF5 U256 review and U257–U312 continuous PPO (Owner GO)
 See ACTIVE_EXPERIMENT.md U256 review; Exact U256 continuation via existing launcher, cap U312, seven schedule pairs, 10 host tests PASS / 1 JAX SKIP, native pending; governance unchanged.
+
+## 2026-12-23 ICT — Owner correction: U257–U320 continuous PPO
+Owner explicitly replaces the U312 endpoint with U320 (64 unrolls, 4x16). Same authenticated U256 parent and all scientific and numerical gates. 16,777,216 new committed rows, 1,280 PPO and 60 history updates; total 83,886,080 rows. Durable pairs every 8 U through U320, rolling pair every committed U, final 68 matched episodes. Watchdog 28000s for expanded budget; no retry or automatic promotion. Native Lab pending. Prior U312 dispatch superseded; rollback by reviewed revert.

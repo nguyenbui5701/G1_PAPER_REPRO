@@ -13208,9 +13208,9 @@ HUMANUP_M1_HF5_U256_HEAD='d95a6f9ceedf9201c7ca043d44bbc3567267e20b'
 HUMANUP_M1_HF5_U256_PARAM='398472917115d02836404f4381f5775562f3a6238c1b89dec7632f17479b14fb'
 
 
-def humanup_m1_hf5_u312_treatment():
+def humanup_m1_hf5_u320_treatment():
     return {**humanup_m1_hf5_u256_treatment(),
-            'experiment':'U312_B_CONTINUE','scope':'U257_through_U312',
+            'experiment':'U320_B_CONTINUE','scope':'U257_through_U320',
             'resume_from_exact_u240_b':False,'resume_from_exact_u256':True}
 
 
@@ -14688,7 +14688,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     transfer_admission=None
     if u256_parent:
         need(start_u==256 and u4_ref_ev['reviewed_u256_complete'],'M1_HF5_U256_PARENT')
-        max_u,sched_cps=312,tuple(range(264,313,8))
+        max_u,sched_cps=320,tuple(range(264,321,8))
     elif u240_b_hold:
         need(start_u==240 and u4_ref_ev['reviewed_u240_b_hold'],'M1_HF5_U240_B_HOLD_PARENT')
         max_u,sched_cps=256,(244,248,252,256)
@@ -15066,9 +15066,9 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         plan['u240_b_kl_treatment']=humanup_m1_hf5_u240_b_treatment()
         plan['mode']='P1_STAGE1_HF5_DIRECT_GAUSSIAN_PPO_EXTEND_U225_U240_B'
     if u256_parent:
-        plan['mode']='P1_STAGE1_HF5_U257_U312_B_CONTINUE'
-        plan['u240_b_kl_treatment']=humanup_m1_hf5_u312_treatment()
-        plan['resource_contract']['watchdog_s']=24000
+        plan['mode']='P1_STAGE1_HF5_U257_U320_B_CONTINUE'
+        plan['u240_b_kl_treatment']=humanup_m1_hf5_u320_treatment()
+        plan['resource_contract']['watchdog_s']=28000
     if u240_b_hold:
         plan['mode']='P1_STAGE1_HF5_U241_U256_B_RESUME'
         plan['u240_b_kl_treatment']=humanup_m1_hf5_u256_treatment()

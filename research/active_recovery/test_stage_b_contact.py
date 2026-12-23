@@ -11805,12 +11805,12 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'M1_HF5_U240_B_HOLD_RUN_ONLY'):
                 b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U240_B_HOLD_SHA,'unused'],mode='extend-check')
 
-    def test_u312_exact_parent_and_scope(self):
+    def test_u320_exact_parent_and_scope(self):
         from unittest.mock import patch
-        t=b.humanup_m1_hf5_u312_treatment()
+        t=b.humanup_m1_hf5_u320_treatment()
         self.assertTrue(t['resume_from_exact_u256'] and t['loss_gradient_reward_physics_unchanged'])
         self.assertEqual(t['kl_target'],.008)
-        self.assertEqual(b.humanup_m1_hf5_history_calls(256,312),3)
+        self.assertEqual(b.humanup_m1_hf5_history_calls(256,320),3)
         with patch.dict(os.environ,{'IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH':''}):
             with self.assertRaisesRegex(RuntimeError,'M1_HF5_U256_RUN_ONLY'):
                 b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U256_SHA,'unused'],mode='extend-check')
