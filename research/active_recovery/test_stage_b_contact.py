@@ -11829,6 +11829,34 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'M1_HF5_U256_PIN'):
             b.humanup_m1_hf5_u256_ref(args[0],'0'*64,*args[2:])
 
+    def test_u280_hold_exact_parent_and_scope(self):
+        from unittest.mock import patch
+        t=b.humanup_m1_hf5_u320_resume_treatment()
+        self.assertTrue(t['resume_from_exact_u280'] and t['loss_gradient_reward_physics_unchanged'])
+        self.assertEqual(t['kl_target'],.008)
+        self.assertEqual(b.humanup_m1_hf5_history_calls(280,320),2)
+        with patch.dict(os.environ,{'IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH':''}):
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_U280_RUN_ONLY'):
+                b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U280_HOLD_SHA,'unused'],mode='extend-check')
+        path=os.environ.get('IARL_HUMANUP_M1_HF5_U280_ARCHIVE','')
+        if not path or not Path(path).is_file():self.skipTest('Exact U280 archive unavailable')
+        args=(path,b.HUMANUP_M1_HF5_U280_HOLD_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        dry=b.humanup_m1_hf5_u280_hold_ref(*args)
+        live,lrn,col,hist=b.humanup_m1_hf5_u280_hold_ref(*args,load_arrays=True)
+        self.assertEqual(dry,live)
+        self.assertEqual([h['unroll'] for h in hist],[1,279,280])
+        self.assertEqual(int(lrn['unroll']),280)
+        self.assertEqual(int(col['control_counter']),8960)
+        self.assertEqual(int(lrn['ppo_opt__step']),5600)
+        self.assertEqual(int(lrn['hist_opt__step']),280)
+        self.assertEqual(dry['parent_accounting']['parent_physical_dispatched_controls'],73662464)
+        self.assertEqual(dry['parent_accounting']['parent_physical_actual_substeps'],1472867146)
+        self.assertEqual(dry['rejected_unroll_provenance']['optimizer_updates'],0)
+        self.assertNotEqual(dry['collector']['sha256'],dry['rejected_unroll_provenance']['rejected_collector_sha256'])
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_U280_HOLD_PIN'):
+            b.humanup_m1_hf5_u280_hold_ref(args[0],'0'*64,*args[2:])
+
     def test_prior_u220_runtime_gate_is_not_relaxed(self):
         path=os.environ.get('IARL_HUMANUP_M1_HF5_U220_ARCHIVE','')
         if not path or not Path(path).is_file():self.skipTest('Exact U220 archive unavailable')

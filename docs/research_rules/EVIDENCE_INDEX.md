@@ -2407,3 +2407,7 @@ See ACTIVE_EXPERIMENT.md U256 review; Archive/plan/parent pins: 1d258e3763ff1dc0
 
 ## 2026-12-23 ICT — Owner correction: U257–U320 continuous PPO
 Owner explicitly replaces the U312 endpoint with U320 (64 unrolls, 4x16). Same authenticated U256 parent and all scientific and numerical gates. 16,777,216 new committed rows, 1,280 PPO and 60 history updates; total 83,886,080 rows. Durable pairs every 8 U through U320, rolling pair every committed U, final 68 matched episodes. Watchdog 28000s for expanded budget; no retry or automatic promotion. Native Lab pending. Prior U312 dispatch superseded; rollback by reviewed revert.
+
+
+## 2026-12-23 ICT — P1 Stage I HF5 U280 HOLD continuation to U320 (Owner GO)
+See ACTIVE_EXPERIMENT.md U280 HOLD review. Archive a0a3baf292029d49b74892c0a36c0f9c2b6b71f0c5a696ee0ec97cbcb30c7d11; plan b8a073e6b7bfd476e8feeae79f707ff2697ca4e3c45c02057d2884bd876bb246; source 81ede2ec5287240e2ab07ae6956ce4874ab555a0; exact scheduled U280 pair, U281 reject excluded, Owner GO remaining 40 rollout to U320. 6 host PASS/6 SKIP, native pending; governance unchanged.
