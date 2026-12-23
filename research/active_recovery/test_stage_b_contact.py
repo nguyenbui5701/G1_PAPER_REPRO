@@ -12002,22 +12002,151 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
 
     def test_u352_complete_parent_and_stage1_nosym_discovery(self):
         import io,json,subprocess,sys,tarfile,tempfile
+        from types import SimpleNamespace
         from unittest import mock
-        # (1) Pure math: stage1_nosym_delta cancels soft_symmetry_body + soft_symmetry_waist on ordinary steps only
-        w_fall=dict(soft_symmetry_body=np.float32(-0.112),soft_symmetry_waist=np.float32(-0.034))
-        w_std=dict(soft_symmetry_body=np.float32(0.0),soft_symmetry_waist=np.float32(0.0))
-        d_fall=float(b.rt.humanup_m1_hf5_stage1_nosym_delta(np,w_fall,np.bool_(True)))
-        self.assertAlmostEqual(d_fall,0.146,places=6)
-        self.assertAlmostEqual(float(w_fall['soft_symmetry_body'])+float(w_fall['soft_symmetry_waist'])+d_fall,0.0,places=6)
-        self.assertEqual(float(b.rt.humanup_m1_hf5_stage1_nosym_delta(np,w_std,np.bool_(True))),0.0)
-        self.assertEqual(float(b.rt.humanup_m1_hf5_stage1_nosym_delta(np,w_fall,np.bool_(False))),0.0)
+        # (1) Pure math: stage1_nosym_delta + liftoff_gate_delta + clean_pbrs_delta
+        # Verify: (a) sitting net reward < 0 (no sitting subsidy) while > -10.0 (no suicide incentive),
+        # (b) forward torso lean (up=0.38, hz=0.30, rz=0.195) incurs ZERO posture loss & turns positive,
+        # (c) monotonic get-up gradient K1_sit < K2_lean < K3_squat < K4_mid < K5_stand,
+        # (d) standing (rz>=0.45, cz>=0.42) has liftoff_gate_delta == 0.0 (100% pure HumanUP parity),
+        # (e) inverted (up <= -0.10) has Phi_clean == 0.0 and zero orientation forgiveness.
+        def _net_step(rz,prz,hz,cz,pcz,up,pup,ft,spen=-0.035,ord_flag=True):
+            w24={k:np.float32(0.0) for k in b.tr.HUMANUP_M1_WEIGHTS}
+            w24['base_height_exp']=np.float32(0.10*(np.exp(np.clip(rz,0.,0.728))-1.))
+            w24['head_height_exp']=np.float32(0.10*(np.exp(np.clip(hz,0.,1.30))-1.))
+            w24['delta_base_height']=np.float32(0.02 if rz>prz else 0.0)
+            w24['body_up_exp']=np.float32(0.005*np.exp(up))
+            w24['orientation']=np.float32(-0.02*(1.0-up*up))
+            w24['feet_distance']=np.float32(0.040)
+            w24['feet_height']=np.float32(0.030)
+            w24['stand_on_feet']=np.float32(0.050 if ft>20. else 0.0)
+            w24['soft_symmetry_body']=np.float32(-0.112 if hz<=1.1 else 0.0)
+            w24['soft_symmetry_waist']=np.float32(-0.034 if hz<=1.1 else 0.0)
+            w24['action_rate']=np.float32(spen)
+            ord_b=np.bool_(ord_flag)
+            d_ns=b.rt.humanup_m1_hf5_stage1_nosym_delta(np,w24,ord_b)
+            d_lg=b.rt.humanup_m1_hf5_stage1_liftoff_gate_delta(
+                np,w24,np.float32(rz),np.float32(cz),np.float32(up),ord_b)
+            d_cp=b.rt.humanup_m1_hf5_stage1_clean_pbrs_delta(
+                np,w24,np.float32(prz),np.float32(pcz),np.float32(pup),
+                np.float32(rz),np.float32(cz),np.float32(up),ord_b)
+            return float(sum(w24.values())+d_ns+d_lg+d_cp),float(d_ns),float(d_lg),float(d_cp),w24
 
-        # (2) Treatment metadata, history cadence (u=360 -> 1 call = 20 updates) & extend-check rejection
+        r_split,d_ns_s,d_lg_s,d_cp_s,w24_s=_net_step(0.180,0.180,0.33,0.183,0.183,0.72,0.72,184.,spen=-0.055)
+        r_sit,_,_,_,_=_net_step(0.165,0.165,0.46,0.200,0.200,0.93,0.93,30.,spen=-0.025)
+        r_lean,_,_,_,_=_net_step(0.195,0.180,0.30,0.215,0.195,0.38,0.72,240.,spen=-0.045)
+        r_squat,_,_,_,w24_sq=_net_step(0.280,0.250,0.50,0.320,0.290,0.48,0.42,327.,spen=-0.045)
+        r_mid,_,_,_,_=_net_step(0.480,0.440,0.85,0.500,0.460,0.78,0.72,327.,spen=-0.035)
+        r_stand,_,d_lg_std,_,w24_std=_net_step(0.728,0.728,1.25,0.700,0.700,0.98,0.98,327.,spen=-0.025)
+        self.assertLess(r_split,-0.02)
+        self.assertGreater(r_split,-0.10)  # strictly above -10.0/100 => zero suicide incentive
+        self.assertLess(r_sit,0.0)
+        self.assertGreater(r_lean,0.0)
+        self.assertTrue(r_split<r_sit<r_lean<r_squat<r_mid<r_stand)
+        self.assertAlmostEqual(d_lg_std,0.0,places=6)
+        self.assertEqual(float(b.rt.humanup_m1_hf5_stage1_clean_potential(
+            np,np.float32(0.40),np.float32(0.40),np.float32(-0.20))),0.0)
+        _,ns0,lg0,cp0,_=_net_step(0.35,0.25,0.60,0.35,0.25,0.80,0.70,327.,ord_flag=False)
+        self.assertEqual((ns0,lg0,cp0),(0.0,0.0,0.0))
+
+        # (1b) Row-conservation check passes when exact & rejects tampered liftoff delta (with support_transfer OFF!)
+        raw_d={k:np.array([0.],np.float32) for k in b.tr.HUMANUP_M1_WEIGHTS}
+        wgt_d={k:np.array([float(v)],np.float32) for k,v in w24_s.items()}
+        wgt_d[b.rt.HUMANUP_M1_HF5_STAGE1_NOSYM_TERMS[0]]=np.array([d_ns_s],np.float32)
+        wgt_d[b.rt.HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS[0]]=np.array([d_lg_s],np.float32)
+        wgt_d[b.rt.HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS[1]]=np.array([d_cp_s],np.float32)
+        tw=dict(root_height=np.array([0.180],np.float32),com_z=np.array([0.183],np.float32),up=np.array([0.72],np.float32))
+        f_b=np.array([False]);t_b=np.array([True])
+        ok_rc,viol_rc=b.rt.humanup_m1_hf5_row_conservation_check(
+            np,substeps=np.array([20],np.int32),tech_b=f_b,gross_b=f_b,phys_b=f_b,src_b=f_b,fatal_b=f_b,
+            done_b=f_b,timeout_b=f_b,ord_b=t_b,emg_b=f_b,gross_self_b=f_b,
+            reward=np.array([r_split],np.float32),raw_rew_dict=raw_d,wgt_rew_dict=wgt_d,transfer_witness=tw)
+        self.assertTrue(bool(ok_rc[0]) and not any(bool(v[0]) for v in viol_rc.values()))
+        wgt_bad={**wgt_d,b.rt.HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS[0]:np.array([d_lg_s+0.01],np.float32)}
+        ok_bad,viol_bad=b.rt.humanup_m1_hf5_row_conservation_check(
+            np,substeps=np.array([20],np.int32),tech_b=f_b,gross_b=f_b,phys_b=f_b,src_b=f_b,fatal_b=f_b,
+            done_b=f_b,timeout_b=f_b,ord_b=t_b,emg_b=f_b,gross_self_b=f_b,
+            reward=np.array([r_split+0.01],np.float32),raw_rew_dict=raw_d,wgt_rew_dict=wgt_bad,transfer_witness=tw)
+        self.assertFalse(bool(ok_bad[0]));self.assertTrue(bool(viol_bad['reward_value_conservation_bad'][0]))
+
+        # (1c) Validator enforces critic_only group/moment freeze + std_bounds [0.15, 1.0]
+        def _leaves(t):
+            return [x for v in t.values() for x in _leaves(v)] if isinstance(t,dict) else [np.asarray(t)]
+        fake_jax=SimpleNamespace(tree_util=SimpleNamespace(tree_leaves=_leaves))
+        p0=dict(actor=dict(w=np.ones(4,np.float32)),critic=dict(w=np.ones(4,np.float32)),
+                priv=dict(w=np.ones(2,np.float32)),history=dict(w=np.ones(2,np.float32)),
+                std=np.full(23,0.8,np.float32))
+        o0=dict(step=np.int32(7040),lr=np.float32(2e-4),
+                m={g:dict(w=np.zeros(2,np.float32)) for g in b.rt.HUMANUP_M1_PPO_GROUPS},
+                v={g:dict(w=np.zeros(2,np.float32)) for g in b.rt.HUMANUP_M1_PPO_GROUPS})
+        p1={**p0,'critic':dict(w=np.full(4,1.1,np.float32))}
+        o1={**o0,'step':np.int32(7060),'m':{**o0['m'],'critic':dict(w=np.full(2,0.01,np.float32))}}
+        pm_ok=dict(updates=20,loss=0.5)
+        ok_cw,rs_cw=b.humanup_m1_validate_learner_update(
+            fake_jax,p0,o0,370,p1,o1,371,pm_ok,mode='ppo',expected_updates=20,
+            fixed_lr=2e-4,critic_only=True,std_bounds=(0.15,1.0))
+        self.assertTrue(ok_cw,msg=rs_cw)
+        # Mutating actor during critic_only MUST fail!
+        p_mut={**p1,'actor':dict(w=np.full(4,1.2,np.float32))}
+        ok_mut,rs_mut=b.humanup_m1_validate_learner_update(
+            fake_jax,p0,o0,370,p_mut,o1,371,pm_ok,mode='ppo',expected_updates=20,
+            fixed_lr=2e-4,critic_only=True,std_bounds=(0.15,1.0))
+        self.assertFalse(ok_mut);self.assertIn('frozen_group_mutated:actor',rs_mut)
+        # std > 1.0 MUST fail std_bounds!
+        p_hi={**p1,'std':np.full(23,1.2,np.float32)}
+        ok_hi,rs_hi=b.humanup_m1_validate_learner_update(
+            fake_jax,p0,o0,370,p_hi,o1,371,pm_ok,mode='ppo',expected_updates=20,std_bounds=(0.15,1.0))
+        self.assertFalse(ok_hi);self.assertTrue(any('std_out_of_bounds' in r for r in rs_hi))
+
+        # (1d) FINAL_EVAL stage1_liftoff_review + pack_eval_traces work cleanly with all retired keys absent!
+        fe_eps=[dict(lane=0,stratum='fallen',deterministic=True,survival_controls=2,fatal=False,timeout=False,
+                     technical_ok=True,nf_max_root_z=0.36,nf_max_head_z=0.58,nf_max_up=0.72,
+                     max_motion_discovery_dwell=2,max_upright_bilateral_dwell=0,unsupported_fallen_to_standing=False),
+                dict(lane=1,stratum='standing',deterministic=True,survival_controls=2,fatal=False,timeout=False,
+                     technical_ok=True,nf_max_root_z=0.74,nf_max_head_z=1.18,nf_max_up=0.99,
+                     max_motion_discovery_dwell=2,max_upright_bilateral_dwell=2,unsupported_fallen_to_standing=False)]
+        fe_rep=dict(privileged=dict(episodes=fe_eps),history=dict(episodes=fe_eps))
+        fe_tr={}
+        for ac in ('privileged','history'):
+            z_ac=dict(
+                active=np.ones((2,2),bool),valid=np.ones((2,2),bool),fatal=np.zeros((2,2),bool),
+                timeout=np.zeros((2,2),bool),substeps=np.full((2,2),20,np.int8),
+                joint_ord_delivered=np.ones((2,2),bool),
+                root_z=np.array([[0.18,0.74],[0.36,0.74]],np.float32),
+                com_z=np.array([[0.183,0.68],[0.36,0.68]],np.float32),
+                head_z=np.array([[0.34,1.18],[0.58,1.18]],np.float32),
+                up=np.array([[0.72,0.99],[0.72,0.99]],np.float32),
+                foot_load=np.zeros((2,2,2),np.float32),other_load=np.zeros((2,2),np.float32),
+                bilat=np.array([[False,True],[True,True]]),upright_bilat=np.array([[False,True],[False,True]]),
+                root_speed=np.zeros((2,2),np.float32),a_env=np.zeros((2,2,23),np.float32))
+            for k in b.tr.HUMANUP_M1_WEIGHTS:
+                z_ac['transfer_wgt_'+k]=np.array([[w24_s[k],w24_std[k]],[w24_sq[k],w24_std[k]]],np.float32)
+                z_ac['transfer_raw_'+k]=np.zeros((2,2),np.float32)
+            base_z={k:z_ac['transfer_wgt_'+k] for k in b.tr.HUMANUP_M1_WEIGHTS}
+            ord_z=np.ones((2,2),bool)
+            z_ac[b.rt.HUMANUP_M1_HF5_STAGE1_NOSYM_TERMS[0]]=b.rt.humanup_m1_hf5_stage1_nosym_delta(np,base_z,ord_z)
+            z_ac[b.rt.HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS[0]]=b.rt.humanup_m1_hf5_stage1_liftoff_gate_delta(
+                np,base_z,z_ac['root_z'],z_ac['com_z'],z_ac['up'],ord_z)
+            z_ac[b.rt.HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS[1]]=np.array([[0.0,0.0],[0.09,0.0]],np.float32)
+            z_ac['reward']=(sum(base_z.values())+z_ac[b.rt.HUMANUP_M1_HF5_STAGE1_NOSYM_TERMS[0]]
+                            +z_ac[b.rt.HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS[0]]
+                            +z_ac[b.rt.HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS[1]]).astype(np.float32)
+            fe_tr[ac]=z_ac
+        rev_lf=b.humanup_m1_hf5_stage1_liftoff_review(fe_rep,fe_tr)
+        self.assertTrue(rev_lf['ok'])
+        fake_bank=dict(qpos=np.zeros((5,30),np.float32),qvel=np.zeros((5,29),np.float32))
+        pk_arr,pk_idx=b.humanup_m1_hf5_pack_eval_traces(
+            fe_rep,fe_tr,bank=fake_bank,digest='d'*64,model_sha='m'*64,param_sha='p'*64,transfer_probe=True)
+        self.assertIn('privileged_all__hf5_stage1_liftoff_gate_delta',pk_arr)
+        self.assertIn('privileged_all__hf5_stage1_clean_pbrs_delta',pk_arr)
+        self.assertNotIn('privileged_all__candidate_reward',pk_arr)
+
+        # (2) Treatment metadata, history cadence (u=360, 380 -> 2 calls = 40 updates) & extend-check rejection
         s1=b.humanup_m1_hf5_u384_stage1_treatment()
         self.assertTrue(s1['resume_from_exact_u352'] and s1['zeroes_soft_symmetry_body']
-                        and s1['zeroes_soft_symmetry_waist'] and s1['retains_loaded_lift_potential'])
-        self.assertEqual(s1['additive_term'],'hf5_stage1_nosym_delta')
-        self.assertEqual(b.humanup_m1_hf5_history_calls(352,368),1)
+                        and s1['zeroes_soft_symmetry_waist'] and s1['critic_warmup_unrolls']==4)
+        self.assertEqual(s1['std_bounds'],[0.15,1.0])
+        self.assertEqual(b.humanup_m1_hf5_history_calls(352,384),2)
         with mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH':''}):
             with self.assertRaisesRegex(RuntimeError,'M1_HF5_U352_RUN_ONLY'):
                 b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U352_SHA,'unused'],mode='extend-check')
@@ -12100,17 +12229,21 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
             ext_args=['r3','r2','.','r5','p1','p2','fin',str(u352_p),b.HUMANUP_M1_HF5_U352_SHA]
             b.humanup_m1_stage1_hf5_ppo(ext_args,mode='extend-plan')
             ep=json.loads(buf.getvalue().strip().splitlines()[-1])
-            self.assertEqual(ep['mode'],'P1_STAGE1_HF5_U353_U368_STAGE1_NOSYM')
+            self.assertEqual(ep['mode'],'P1_STAGE1_HF5_U353_U384_STAGE1_LIFTOFF')
             self.assertEqual(ep['budget']['start_unroll'],352)
-            self.assertEqual(ep['budget']['max_unrolls'],368)
-            self.assertEqual(ep['budget']['run_max_unrolls'],16)
-            self.assertEqual(ep['budget']['run_max_new_transitions'],4194304)
-            self.assertEqual(ep['budget']['run_max_new_ppo_updates'],320)
-            self.assertEqual(ep['budget']['run_max_new_history_updates'],20)
-            self.assertEqual(ep['budget']['durable_checkpoints_unrolls'],[360,368])
+            self.assertEqual(ep['budget']['max_unrolls'],384)
+            self.assertEqual(ep['budget']['run_max_unrolls'],32)
+            self.assertEqual(ep['budget']['run_max_new_transitions'],8388608)
+            self.assertEqual(ep['budget']['run_max_new_ppo_updates'],640)
+            self.assertEqual(ep['budget']['run_max_new_history_updates'],40)
+            self.assertEqual(ep['budget']['durable_checkpoints_unrolls'],[360,368,376,384])
             self.assertEqual(ep['resource_contract']['watchdog_s'],18000)
-            self.assertTrue(ep['stage1_nosym_treatment']['zeroes_soft_symmetry_body'])
-            self.assertTrue(ep['stage1_nosym_treatment']['zeroes_soft_symmetry_waist'])
-            self.assertTrue(ep['loaded_lift_potential_treatment']['replaces_binary_delta_base_height'])
+            for retired in ('low_head_penalty_treatment','whole_body_reward_treatment',
+                            'u160_transfer_treatment','u176_coord_height_treatment','loaded_lift_potential_treatment'):
+                self.assertNotIn(retired,ep)
+            self.assertEqual(ep['stage1_liftoff_treatment']['critic_warmup_unrolls'],4)
+            self.assertEqual(ep['stage1_liftoff_treatment']['std_bounds'],[0.15,1.0])
             with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
                 b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_HF5_U352_PLAN],mode='extend-run')
+            with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
+                b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_HF5_U358_HOLD_PLAN],mode='extend-run')
