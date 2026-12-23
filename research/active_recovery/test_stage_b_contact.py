@@ -11805,6 +11805,30 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'M1_HF5_U240_B_HOLD_RUN_ONLY'):
                 b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U240_B_HOLD_SHA,'unused'],mode='extend-check')
 
+    def test_u312_exact_parent_and_scope(self):
+        from unittest.mock import patch
+        t=b.humanup_m1_hf5_u312_treatment()
+        self.assertTrue(t['resume_from_exact_u256'] and t['loss_gradient_reward_physics_unchanged'])
+        self.assertEqual(t['kl_target'],.008)
+        self.assertEqual(b.humanup_m1_hf5_history_calls(256,312),3)
+        with patch.dict(os.environ,{'IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH':''}):
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_U256_RUN_ONLY'):
+                b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U256_SHA,'unused'],mode='extend-check')
+        path=os.environ.get('IARL_HUMANUP_M1_HF5_U256_ARCHIVE','')
+        if not path or not Path(path).is_file():self.skipTest('Exact U256 archive unavailable')
+        args=(path,b.HUMANUP_M1_HF5_U256_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        dry=b.humanup_m1_hf5_u256_ref(*args)
+        live,lrn,col,hist=b.humanup_m1_hf5_u256_ref(*args,load_arrays=True)
+        self.assertEqual(dry,live)
+        self.assertEqual([h['unroll'] for h in hist],[1,255,256])
+        self.assertEqual(int(lrn['unroll']),256)
+        self.assertEqual(int(col['control_counter']),8192)
+        self.assertEqual(int(lrn['ppo_opt__step']),5120)
+        self.assertEqual(int(lrn['hist_opt__step']),260)
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_U256_PIN'):
+            b.humanup_m1_hf5_u256_ref(args[0],'0'*64,*args[2:])
+
     def test_prior_u220_runtime_gate_is_not_relaxed(self):
         path=os.environ.get('IARL_HUMANUP_M1_HF5_U220_ARCHIVE','')
         if not path or not Path(path).is_file():self.skipTest('Exact U220 archive unavailable')
