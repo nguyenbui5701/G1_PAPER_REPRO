@@ -11999,3 +11999,118 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
             self.assertTrue(ep['loaded_lift_potential_treatment']['replaces_binary_delta_base_height'])
             with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
                 b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_HF5_U320_PLAN],mode='extend-run')
+
+    def test_u352_complete_parent_and_stage1_nosym_discovery(self):
+        import io,json,subprocess,sys,tarfile,tempfile
+        from unittest import mock
+        # (1) Pure math: stage1_nosym_delta cancels soft_symmetry_body + soft_symmetry_waist on ordinary steps only
+        w_fall=dict(soft_symmetry_body=np.float32(-0.112),soft_symmetry_waist=np.float32(-0.034))
+        w_std=dict(soft_symmetry_body=np.float32(0.0),soft_symmetry_waist=np.float32(0.0))
+        d_fall=float(b.rt.humanup_m1_hf5_stage1_nosym_delta(np,w_fall,np.bool_(True)))
+        self.assertAlmostEqual(d_fall,0.146,places=6)
+        self.assertAlmostEqual(float(w_fall['soft_symmetry_body'])+float(w_fall['soft_symmetry_waist'])+d_fall,0.0,places=6)
+        self.assertEqual(float(b.rt.humanup_m1_hf5_stage1_nosym_delta(np,w_std,np.bool_(True))),0.0)
+        self.assertEqual(float(b.rt.humanup_m1_hf5_stage1_nosym_delta(np,w_fall,np.bool_(False))),0.0)
+
+        # (2) Treatment metadata, history cadence (u=360, 380 -> 2 calls = 40 updates) & extend-check rejection
+        s1=b.humanup_m1_hf5_u384_stage1_treatment()
+        self.assertTrue(s1['resume_from_exact_u352'] and s1['zeroes_soft_symmetry_body']
+                        and s1['zeroes_soft_symmetry_waist'] and s1['retains_loaded_lift_potential'])
+        self.assertEqual(s1['additive_term'],'hf5_stage1_nosym_delta')
+        self.assertEqual(b.humanup_m1_hf5_history_calls(352,384),2)
+        with mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH':''}):
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_U352_RUN_ONLY'):
+                b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U352_SHA,'unused'],mode='extend-check')
+
+        # (3) Real ENAr9coy U352 archive authentication + launcher line-331 post-run check + dry-plan U352->U384
+        cands=[os.environ.get('IARL_HUMANUP_M1_HF5_U352_ARCHIVE',''),
+               str(b.rt.ROOT/'upload/iarl_humanup_m1_s1_hf5_ppo_resume_ENAr9coy.tar.gz'),
+               str(Path.home()/'Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_ENAr9coy.tar.gz')]
+        u352_p=next((Path(p) for p in cands if p and Path(p).is_file()),None)
+        if u352_p is None:
+            self.skipTest('Exact U352 archive (ENAr9coy) unavailable')
+        args=(u352_p,b.HUMANUP_M1_HF5_U352_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+              b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+        dry=b.humanup_m1_hf5_u352_ref(*args)
+        live,lrn,col,hist=b.humanup_m1_hf5_u352_ref(*args,load_arrays=True)
+        self.assertEqual(dry,live)
+        self.assertEqual([h['unroll'] for h in hist],[1,351,352])
+        self.assertEqual((int(lrn['unroll']),int(col['control_counter']),int(lrn['ppo_opt__step']),
+                          int(lrn['hist_opt__step']),int(dry['state']['standing_lanes'])),
+                         (352,11264,7040,360,1638))
+        del lrn,col
+        with self.assertRaisesRegex(RuntimeError,'M1_HF5_U352_PIN'):
+            b.humanup_m1_hf5_u352_ref(u352_p,'0'*64,*args[2:])
+
+        # (3b) Verify launcher post-run Python snippet (line 331 fix) PASSES on real ENAr9coy slot (cap=352)
+        sh_txt=(b.rt.ROOT/'research/active_recovery/iarl_v1_humanup_m1_admission.sh').read_text(encoding='utf-8')
+        self.assertIn('assert cap in (128,160,176,192,208,224,240,256,320,344,352,384)',sh_txt)
+        m_blk=sh_txt.split('     if [[ $mode == extend-run ]]; then\n       "$python" -c \'\n',1)[1].split('\n\' "$slot"',1)[0]
+        with tempfile.TemporaryDirectory() as td:
+            slot_dir=Path(td)/('iarl_humanup_m1_s1_hf5_ppo_resume_'+b.HUMANUP_M1_HF5_U352_PLAN)
+            slot_dir.mkdir()
+            sub='iarl_humanup_m1_s1_hf5_ppo_resume_'+b.HUMANUP_M1_HF5_U352_PLAN+'/'
+            with tarfile.open(u352_p,'r:gz') as tf:
+                for m in tf:
+                    if m.isfile() and m.name.startswith(sub):
+                        (slot_dir/Path(m.name).name).write_bytes(tf.extractfile(m).read())
+            r=subprocess.run([sys.executable,'-c',m_blk,str(slot_dir)],capture_output=True,text=True)
+            self.assertEqual(r.returncode,0,msg=r.stderr)
+
+        # (4) Mocked-upstream --extend-plan with real ENAr9coy U352 archive (ZERO native!)
+        fake_src=dict(a=1,fallen_reset=dict(q=[0.]),status='R2_SOURCE_RESET_NATIVE_CANDIDATE_RUNTIME_UNVERIFIED')
+        fake_r5_plan=dict(native=dict(jax='0.4.35',mujoco='3.2.7',mjx='3.2.7'))
+        fake_boot_rec=dict(
+            historical_bootstrap_sha256='f'*64,expected_historical_bootstrap_sha256='f'*64,
+            verified_via='HOST_SUBPROCESS_HISTORICAL_ENV_PROJECTION',
+            historical_projection_env_override=dict(XLA_PYTHON_CLIENT_PREALLOCATE='false',
+                stripped_extend_vars=['XLA_PYTHON_CLIENT_ALLOCATOR','XLA_PYTHON_CLIENT_MEM_FRACTION']),
+            active_process_allocator_env=dict(XLA_PYTHON_CLIENT_PREALLOCATE='true',
+                XLA_PYTHON_CLIENT_MEM_FRACTION='0.85',XLA_PYTHON_CLIENT_ALLOCATOR='default'),
+            parent_env_mutated=False,native_imported_in_verifier=False)
+        def _fake_git(*a):
+            if a==('rev-parse','HEAD'):return b.HUMANUP_M1_S1_HF5_PPO_PARENT
+            if a==('symbolic-ref','--short','HEAD'):return b.rt.BRANCH
+            if a[:2]==('status','--porcelain'):return ''
+            if a==('hash-object','research/active_recovery/terrain_recovery.py'):return b.HUMANUP_M1_S1_HF5_TERRAIN_RECOVERY_BLOB
+            raise AssertionError(a)
+        orig_co=b.subprocess.check_output
+        def _fake_co(cmd,**kw):
+            if isinstance(cmd,(list,tuple)) and 'rev-parse' in cmd and b.HUMANUP_COMMIT+'^{commit}' in cmd:
+                return (b.HUMANUP_COMMIT+'\n').encode()
+            return orig_co(cmd,**kw)
+        buf=io.StringIO()
+        with mock.patch.object(b,'humanup_m1_ppo_p1_prior',return_value=(dict(archive=dict(sha256='r5')),dict(),None,dict(),dict(),fake_src,fake_r5_plan)), \
+             mock.patch.object(b,'humanup_m1_m0_evidence',return_value=(dict(m0='ok'),None,dict())), \
+             mock.patch.object(b,'humanup_r3_archive',return_value=(dict(cp3_pd=dict(),bootstrap='f'*64),)), \
+             mock.patch.object(b,'humanup_m1_binding_source',return_value=dict(a=1)), \
+             mock.patch.object(b,'humanup_m1_r2_source_reset',return_value=dict(q=[0.])), \
+             mock.patch.object(b,'humanup_m1_s1_hf5_p1_ref',return_value=(dict(ref='p1'),dict())), \
+             mock.patch.object(b,'humanup_m1_s1_hf5_p2_ref',return_value=dict(ref='p2')), \
+             mock.patch.object(b,'humanup_m1_s1_hf5_final_ref',return_value=dict(ref='final')), \
+             mock.patch.object(b,'humanup_m1_hf5_historical_bootstrap_verify',return_value=fake_boot_rec), \
+             mock.patch.object(b,'humanup_m1_hf5_u352_ref',side_effect=lambda *a,**kw:(dry,{},{},[]) if kw.get('load_arrays') else dry), \
+             mock.patch.object(b,'humanup_m1_native_import',side_effect=AssertionError('MUST_NOT_IMPORT_NATIVE')), \
+             mock.patch.object(b.rt,'git',side_effect=_fake_git), \
+             mock.patch.object(b.subprocess,'check_output',side_effect=_fake_co), \
+             mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_LAUNCHER_SHA256':'a'*64,
+                 'XLA_PYTHON_CLIENT_PREALLOCATE':'true','XLA_PYTHON_CLIENT_MEM_FRACTION':'0.85',
+                 'XLA_PYTHON_CLIENT_ALLOCATOR':'default','IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH':''}), \
+             mock.patch('sys.stdout',buf):
+            ext_args=['r3','r2','.','r5','p1','p2','fin',str(u352_p),b.HUMANUP_M1_HF5_U352_SHA]
+            b.humanup_m1_stage1_hf5_ppo(ext_args,mode='extend-plan')
+            ep=json.loads(buf.getvalue().strip().splitlines()[-1])
+            self.assertEqual(ep['mode'],'P1_STAGE1_HF5_U353_U384_STAGE1_NOSYM')
+            self.assertEqual(ep['budget']['start_unroll'],352)
+            self.assertEqual(ep['budget']['max_unrolls'],384)
+            self.assertEqual(ep['budget']['run_max_unrolls'],32)
+            self.assertEqual(ep['budget']['run_max_new_transitions'],8388608)
+            self.assertEqual(ep['budget']['run_max_new_ppo_updates'],640)
+            self.assertEqual(ep['budget']['run_max_new_history_updates'],40)
+            self.assertEqual(ep['budget']['durable_checkpoints_unrolls'],[360,368,376,384])
+            self.assertEqual(ep['resource_contract']['watchdog_s'],18000)
+            self.assertTrue(ep['stage1_nosym_treatment']['zeroes_soft_symmetry_body'])
+            self.assertTrue(ep['stage1_nosym_treatment']['zeroes_soft_symmetry_waist'])
+            self.assertTrue(ep['loaded_lift_potential_treatment']['replaces_binary_delta_base_height'])
+            with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
+                b.humanup_m1_stage1_hf5_ppo(ext_args+[b.HUMANUP_M1_HF5_U352_PLAN],mode='extend-run')
