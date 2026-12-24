@@ -5147,8 +5147,9 @@ HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS=('hf5_stage1_liftoff_gate_delta','hf5_stage1
 HUMANUP_M1_HF5_STAGE1_SITTING_FARM_TERMS=(
     'head_height_exp','body_up_exp','stand_on_feet','feet_distance','feet_height','feet_contact_forces_increase')
 HUMANUP_M1_HF5_STAGE1_FOOT_SHARE_FLOOR_N=30.0
+HUMANUP_M1_HF5_STAGE1_ANTI_HEADSTAND_PENALTY=0.06
 HUMANUP_M1_HF5_STAGE1_STD_MIN=0.15
-HUMANUP_M1_HF5_STAGE1_STD_MAX=1.0
+HUMANUP_M1_HF5_STAGE1_STD_MAX=0.65
 HUMANUP_M1_HF5_LLP_GAMMA=0.99
 HUMANUP_M1_HF5_LLP_SCALE=2.0
 HUMANUP_M1_HF5_LLP_CLIP=0.12
@@ -5194,7 +5195,7 @@ def humanup_m1_hf5_stage1_nosym_delta(xp,weighted,ordinary):
 
 def humanup_m1_hf5_stage1_liftoff_gate_delta(xp,weighted,root_z,com_z,head_z,up,foot_load,other_load,
         regularization,ordinary):
-    """Stage I upright foot-supported pelvis-liftoff gate + monotonic orientation on ordinary steps:
+    """Stage I upright foot-supported pelvis-liftoff gate + anti-headstand separation on ordinary steps:
     - Upright & head-above-pelvis gate g_up = clip(up/0.25, 0, 1) * clip((head_z - root_z - 0.04)/0.12, 0, 1)
       equals 0.0 when inverted (up <= 0) or head-down/pike/headstand (head_z <= root_z + 0.04), and 1.0
       as soon as up >= 0.25 (~75 deg forward lean allowed) and head_z >= root_z + 0.16 m.
@@ -5202,13 +5203,17 @@ def humanup_m1_hf5_stage1_liftoff_gate_delta(xp,weighted,root_z,com_z,head_z,up,
       prevents camping upright on shins/knees or hands (f_share=0 when feet carry 0 N, 1.0 on pure foot stance).
     - Gates all 6 farmable terms (head_height_exp, body_up_exp, stand_on_feet, feet_distance, feet_height,
       feet_contact_forces_increase) by g_lift = min(clip((root_z-0.22)/0.23), clip((com_z-0.22)/0.20)) * g_up * f_share,
-      and gates base_height_exp by g_base = g_up * (0.20 + 0.80 * f_share) so inverted headstand, pike, sitting,
-      and shin-kneeling all yield negative net reward (< 0, strictly > -10.0 so zero suicide incentive), while
-      upright foot-supported standing (rz>=0.45, cz>=0.42, up>=0.25, hz-rz>=0.16, other_load=0, foot_load>=30 N)
-      has g_lift == 1.0 and g_base == 1.0 (exact 0.0 delta = 100% pure HumanUP Stage I standing parity).
-    - Fixes HumanUP's even (1 - up^2) orientation blindspot on the inverted hemisphere (up < 0) by adding
-      -0.02 * regularization * up^2 when up < 0 (total orientation penalty identically -0.02 * reg for all up <= 0),
-      while forgiving forward-lean orientation penalty (1 - g_lift) * g_up * (-w_orientation) during upright CoM shift."""
+      and gates base_height_exp by g_base = g_up * (0.20 + 0.80 * f_share) so upright foot-supported standing
+      (rz>=0.45, cz>=0.42, up>=0.25, hz-rz>=0.16, other_load=0, foot_load>=30 N) has g_lift == 1.0 and g_base == 1.0
+      (exact 0.0 delta = 100% pure HumanUP Stage I standing parity).
+    - Closes the U418 'head-crown + flat-feet tripod' loophole where inverted tripod escaped feet_orientation
+      (-0.0011 vs -0.0194 seated):
+      1) Forgives BOTH orientation AND feet_orientation while upright & low: (1 - g_lift) * g_up * -(w_orient + w_feet_orient),
+         so seated/forward-lean foot placement is never penalized harder than an inverted flat-foot tripod.
+      2) Adds monotonic inverted orientation fix (-0.02 * reg * up^2 for up < 0) PLUS bounded anti-headstand penalty
+         -0.06 * reg * max(1 - clip((head_z - root_z)/0.12, 0, 1), clip(-up/0.50, 0, 1)) (= 0.0 whenever up >= 0 and
+         head_z >= root_z + 0.12 m; ~ -0.087/step total in headstand so V_inf ~ -8.7 > -10.0 fatal => ZERO suicide
+         incentive while strictly ~7x worse than upright sitting ~ -0.012/step)."""
     dtype=root_z.dtype
     c=lambda x:xp.asarray(x,dtype=dtype)
     clip01=lambda x:xp.clip(x,c(0.),c(1.))
@@ -5223,8 +5228,10 @@ def humanup_m1_hf5_stage1_liftoff_gate_delta(xp,weighted,root_z,com_z,head_z,up,
     base_hold=(g_base-c(1.))*weighted['base_height_exp']
     reg=xp.asarray(regularization,dtype=dtype)
     inv_orient_fix=xp.where(up<c(0.),c(-.02)*reg*(up*up),c(0.))
-    fwd_forgive=(c(1.)-g_lift)*g_up*(-weighted['orientation'])
-    return xp.where(ordinary,(g_lift-c(1.))*farm_sum+base_hold+inv_orient_fix+fwd_forgive,c(0.))
+    inv_sev=xp.maximum(c(1.)-clip01((head_z-root_z)/c(.12)),clip01(-up/c(.50)))
+    anti_headstand=c(-HUMANUP_M1_HF5_STAGE1_ANTI_HEADSTAND_PENALTY)*reg*inv_sev
+    fwd_forgive=(c(1.)-g_lift)*g_up*(-(weighted['orientation']+weighted['feet_orientation']))
+    return xp.where(ordinary,(g_lift-c(1.))*farm_sum+base_hold+inv_orient_fix+anti_headstand+fwd_forgive,c(0.))
 
 
 def humanup_m1_hf5_stage1_clean_potential(xp,root_z,com_z,head_z,up,*,scale=HUMANUP_M1_HF5_LLP_SCALE):
