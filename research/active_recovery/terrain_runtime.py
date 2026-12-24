@@ -5144,7 +5144,9 @@ HUMANUP_M1_HF5_COORD_HEIGHT_TERMS=('hf5_coord_height_delta',)
 HUMANUP_M1_HF5_LOADED_LIFT_POTENTIAL_TERMS=('hf5_loaded_lift_potential_delta',)
 HUMANUP_M1_HF5_STAGE1_NOSYM_TERMS=('hf5_stage1_nosym_delta',)
 HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS=('hf5_stage1_liftoff_gate_delta','hf5_stage1_clean_pbrs_delta')
-HUMANUP_M1_HF5_STAGE1_SITTING_FARM_TERMS=('head_height_exp','body_up_exp','stand_on_feet','feet_distance','feet_height')
+HUMANUP_M1_HF5_STAGE1_SITTING_FARM_TERMS=(
+    'head_height_exp','body_up_exp','stand_on_feet','feet_distance','feet_height','feet_contact_forces_increase')
+HUMANUP_M1_HF5_STAGE1_FOOT_SHARE_FLOOR_N=30.0
 HUMANUP_M1_HF5_STAGE1_STD_MIN=0.15
 HUMANUP_M1_HF5_STAGE1_STD_MAX=1.0
 HUMANUP_M1_HF5_LLP_GAMMA=0.99
@@ -5190,46 +5192,63 @@ def humanup_m1_hf5_stage1_nosym_delta(xp,weighted,ordinary):
     return xp.where(ordinary,-(weighted['soft_symmetry_body']+weighted['soft_symmetry_waist']),zero)
 
 
-def humanup_m1_hf5_stage1_liftoff_gate_delta(xp,weighted,root_z,com_z,up,ordinary):
-    """Stage I pelvis-liftoff gate + forward-lean CoM-transfer forgiveness on ordinary steps:
-    - Gates seated-farmable upright/foot terms (head_height_exp, body_up_exp, stand_on_feet,
-      feet_distance, feet_height) by g_lift = min(clip((root_z-0.22)/0.23), clip((com_z-0.22)/0.20))
-      so camping in a seated/split-legged posture (rz<=0.22 or cz<=0.22) yields negative net reward (<0),
-      eliminating the seated survival subsidy while matching 100% pure HumanUP when standing (rz>=0.45, cz>=0.42).
-    - Forgives non-inverted forward-lean orientation penalty when pitching torso forward (up > 0) while low,
-      matching HumanUP Sec. I.c ('torso first needs to tilt down before tilting up'), while retaining 100%
-      orientation penalty when inverted (up <= 0)."""
+def humanup_m1_hf5_stage1_liftoff_gate_delta(xp,weighted,root_z,com_z,head_z,up,foot_load,other_load,
+        regularization,ordinary):
+    """Stage I upright foot-supported pelvis-liftoff gate + monotonic orientation on ordinary steps:
+    - Upright & head-above-pelvis gate g_up = clip(up/0.25, 0, 1) * clip((head_z - root_z - 0.04)/0.12, 0, 1)
+      equals 0.0 when inverted (up <= 0) or head-down/pike/headstand (head_z <= root_z + 0.04), and 1.0
+      as soon as up >= 0.25 (~75 deg forward lean allowed) and head_z >= root_z + 0.16 m.
+    - Foot-support share f_share = clip((fl_l + fl_r) / max(fl_l + fl_r + other_load, 30 N), 0, 1)
+      prevents camping upright on shins/knees or hands (f_share=0 when feet carry 0 N, 1.0 on pure foot stance).
+    - Gates all 6 farmable terms (head_height_exp, body_up_exp, stand_on_feet, feet_distance, feet_height,
+      feet_contact_forces_increase) by g_lift = min(clip((root_z-0.22)/0.23), clip((com_z-0.22)/0.20)) * g_up * f_share,
+      and gates base_height_exp by g_base = g_up * (0.20 + 0.80 * f_share) so inverted headstand, pike, sitting,
+      and shin-kneeling all yield negative net reward (< 0, strictly > -10.0 so zero suicide incentive), while
+      upright foot-supported standing (rz>=0.45, cz>=0.42, up>=0.25, hz-rz>=0.16, other_load=0, foot_load>=30 N)
+      has g_lift == 1.0 and g_base == 1.0 (exact 0.0 delta = 100% pure HumanUP Stage I standing parity).
+    - Fixes HumanUP's even (1 - up^2) orientation blindspot on the inverted hemisphere (up < 0) by adding
+      -0.02 * regularization * up^2 when up < 0 (total orientation penalty identically -0.02 * reg for all up <= 0),
+      while forgiving forward-lean orientation penalty (1 - g_lift) * g_up * (-w_orientation) during upright CoM shift."""
     dtype=root_z.dtype
     c=lambda x:xp.asarray(x,dtype=dtype)
     clip01=lambda x:xp.clip(x,c(0.),c(1.))
-    g_lift=xp.minimum(clip01((root_z-c(.22))/c(.23)),clip01((com_z-c(.22))/c(.20)))
+    g_up=clip01(up/c(.25))*clip01((head_z-root_z-c(.04))/c(.12))
+    ft=xp.sum(xp.maximum(foot_load,c(0.)),axis=-1)
+    ot=xp.maximum(other_load,c(0.))
+    f_share=clip01(ft/xp.maximum(ft+ot,c(HUMANUP_M1_HF5_STAGE1_FOOT_SHARE_FLOOR_N)))
+    g_h=xp.minimum(clip01((root_z-c(.22))/c(.23)),clip01((com_z-c(.22))/c(.20)))
+    g_lift=g_h*g_up*f_share
+    g_base=g_up*(c(.20)+c(.80)*f_share)
     farm_sum=sum(weighted[k] for k in HUMANUP_M1_HF5_STAGE1_SITTING_FARM_TERMS)
-    fwd_forgive=(c(1.)-g_lift)*clip01(up/c(.25))*(-weighted['orientation'])
-    return xp.where(ordinary,(g_lift-c(1.))*farm_sum+fwd_forgive,c(0.))
+    base_hold=(g_base-c(1.))*weighted['base_height_exp']
+    reg=xp.asarray(regularization,dtype=dtype)
+    inv_orient_fix=xp.where(up<c(0.),c(-.02)*reg*(up*up),c(0.))
+    fwd_forgive=(c(1.)-g_lift)*g_up*(-weighted['orientation'])
+    return xp.where(ordinary,(g_lift-c(1.))*farm_sum+base_hold+inv_orient_fix+fwd_forgive,c(0.))
 
 
-def humanup_m1_hf5_stage1_clean_potential(xp,root_z,com_z,up,*,scale=HUMANUP_M1_HF5_LLP_SCALE):
-    """Contact-chatter-free pelvis+CoM liftoff potential Phi_clean(s) in [0, scale].
-    Orientation gate clip((up+0.10)/0.40, 0, 1) equals 1.0 for all up >= +0.30 (zero penalty for
-    forward torso pitch up to ~72 deg during CoM shift), 0.0 when inverted (up <= -0.10),
-    and 0.0 while seated (root_z <= 0.19 and com_z <= 0.20)."""
+def humanup_m1_hf5_stage1_clean_potential(xp,root_z,com_z,head_z,up,*,scale=HUMANUP_M1_HF5_LLP_SCALE):
+    """Contact-chatter-free upright pelvis+CoM liftoff potential Phi_clean(s) in [0, scale].
+    Upright gate clip((up+0.10)/0.40, 0, 1) * clip((head_z - root_z - 0.04)/0.12, 0, 1) equals 1.0
+    for all up >= +0.30 with head >= root_z + 0.16 m (zero penalty for forward torso pitch up to ~72 deg),
+    0.0 when inverted or head-below-pelvis (up <= -0.10 or head_z <= root_z + 0.04), and 0.0 while seated."""
     dtype=root_z.dtype
     c=lambda x:xp.asarray(x,dtype=dtype)
     clip01=lambda x:xp.clip(x,c(0.),c(1.))
     h_p=c(.5)*(clip01((root_z-c(.19))/c(.538))+clip01((com_z-c(.20))/c(.50)))
-    u_g=clip01((up+c(.10))/c(.40))
+    u_g=clip01((up+c(.10))/c(.40))*clip01((head_z-root_z-c(.04))/c(.12))
     return c(scale)*h_p*u_g
 
 
-def humanup_m1_hf5_stage1_clean_pbrs_delta(xp,weighted,prev_root_z,prev_com_z,prev_up,
-        root_z,com_z,up,ordinary,*,gamma=HUMANUP_M1_HF5_LLP_GAMMA,
+def humanup_m1_hf5_stage1_clean_pbrs_delta(xp,weighted,prev_root_z,prev_com_z,prev_head_z,prev_up,
+        root_z,com_z,head_z,up,ordinary,*,gamma=HUMANUP_M1_HF5_LLP_GAMMA,
         scale=HUMANUP_M1_HF5_LLP_SCALE,clip_val=HUMANUP_M1_HF5_LLP_CLIP):
-    """Additive delta replacing binary delta_base_height with contact-free liftoff PBRS
+    """Additive delta replacing binary delta_base_height with contact-free upright liftoff PBRS
     gamma*Phi_clean(s') - Phi_clean(s) on ordinary steps; 0 on fatal/emergency/Cat A."""
     dtype=root_z.dtype
     c=lambda x:xp.asarray(x,dtype=dtype)
-    phi_prev=humanup_m1_hf5_stage1_clean_potential(xp,prev_root_z,prev_com_z,prev_up,scale=scale)
-    phi_next=humanup_m1_hf5_stage1_clean_potential(xp,root_z,com_z,up,scale=scale)
+    phi_prev=humanup_m1_hf5_stage1_clean_potential(xp,prev_root_z,prev_com_z,prev_head_z,prev_up,scale=scale)
+    phi_next=humanup_m1_hf5_stage1_clean_potential(xp,root_z,com_z,head_z,up,scale=scale)
     shaping=xp.clip(c(gamma)*phi_next-phi_prev,c(-clip_val),c(clip_val))
     return xp.where(ordinary,shaping-weighted['delta_base_height'],c(0.))
 
@@ -6588,10 +6607,11 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                             if hf5_stage1_liftoff:
                                 pw=prior['m1_witness']
                                 d_lg=humanup_m1_hf5_stage1_liftoff_gate_delta(
-                                    jp,r_wgt,d.qpos[2],w['com_z'],-w['gravity'][2],~term['source_fault'])
+                                    jp,r_wgt,d.qpos[2],w['com_z'],w['head'][1],-w['gravity'][2],
+                                    w['foot_load'],w['other_load'],prior['m1_regularization'],~term['source_fault'])
                                 d_cp=humanup_m1_hf5_stage1_clean_pbrs_delta(
-                                    jp,r_wgt,pw['root_height'],pw['com_z'],pw['up'],
-                                    d.qpos[2],w['com_z'],-w['gravity'][2],~term['source_fault'])
+                                    jp,r_wgt,pw['root_height'],pw['com_z'],pw['head'][1],pw['up'],
+                                    d.qpos[2],w['com_z'],w['head'][1],-w['gravity'][2],~term['source_fault'])
                                 r_tot=r_tot+d_lg+d_cp
                                 r_wgt={**r_wgt,
                                        HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS[0]:d_lg,
@@ -7221,12 +7241,15 @@ def humanup_m1_hf5_row_conservation_check(jp,*,substeps,tech_b,gross_b,phys_b,sr
                          |((~ordinary_any)&(v_ns!=0.))
                          |(ordinary_any&(jp.abs(v_ns-exp_ns)>2e-5)))
         if HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS[0] in wgt_rew_dict:
-            if transfer_witness is None:
+            if transfer_witness is None or transfer_regularization is None:
                 raise ValueError('M1_HF5_STAGE1_LIFTOFF_WITNESS_REQUIRED')
             v_lg=wgt_rew_dict[HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS[0]]
             v_cp=wgt_rew_dict[HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS[1]]
             exp_lg=humanup_m1_hf5_stage1_liftoff_gate_delta(
-                jp,base_any,transfer_witness['root_height'],transfer_witness['com_z'],transfer_witness['up'],ordinary_any)
+                jp,base_any,transfer_witness['root_height'],transfer_witness['com_z'],
+                transfer_witness['head'][...,1],transfer_witness['up'],
+                transfer_witness['foot_load'],transfer_witness['other_load'],
+                transfer_regularization,ordinary_any)
             rew_val_bad=(rew_val_bad|(~jp.isfinite(v_lg))|(~jp.isfinite(v_cp))
                          |((~ordinary_any)&((v_lg!=0.)|(v_cp!=0.)))
                          |(ordinary_any&(jp.abs(v_lg-exp_lg)>2e-5))

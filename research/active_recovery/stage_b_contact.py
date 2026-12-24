@@ -13669,9 +13669,13 @@ def humanup_m1_hf5_u384_stage1_treatment():
         zeroes_soft_symmetry_body=True,
         zeroes_soft_symmetry_waist=True,
         gated_sitting_farm_terms=list(rt.HUMANUP_M1_HF5_STAGE1_SITTING_FARM_TERMS),
-        liftoff_gate_formula='min(clip((root_z-0.22)/0.23,0,1), clip((com_z-0.22)/0.20,0,1))',
-        forward_lean_orientation_forgiveness='(1 - g_lift) * clip(up/0.25, 0, 1) * (-w_orientation)',
-        clean_pbrs_potential='2.0 * 0.5*(clip((root_z-0.19)/0.538,0,1)+clip((com_z-0.20)/0.50,0,1)) * clip((up+0.10)/0.40,0,1)',
+        upright_head_above_pelvis_gate='g_up = clip(up/0.25, 0, 1) * clip((head_z - root_z - 0.04)/0.12, 0, 1)',
+        foot_support_share_gate='f_share = clip((fl_l + fl_r) / max(fl_l + fl_r + other_load, 30.0), 0, 1)',
+        liftoff_gate_formula='g_lift = min(clip((root_z-0.22)/0.23,0,1), clip((com_z-0.22)/0.20,0,1)) * g_up * f_share',
+        base_height_upright_foot_gate='g_base = g_up * (0.20 + 0.80 * f_share)',
+        inverted_orientation_blindspot_fix='-0.02 * regularization * up^2 when up < 0 (monotonic -0.02*reg across up <= 0)',
+        forward_lean_orientation_forgiveness='(1 - g_lift) * g_up * (-w_orientation)',
+        clean_pbrs_potential='2.0 * 0.5*(clip((root_z-0.19)/0.538,0,1)+clip((com_z-0.20)/0.50,0,1)) * clip((up+0.10)/0.40,0,1) * clip((head_z-root_z-0.04)/0.12,0,1)',
         clean_pbrs_gamma=float(rt.HUMANUP_M1_HF5_LLP_GAMMA),
         clean_pbrs_clip=float(rt.HUMANUP_M1_HF5_LLP_CLIP),
         additive_terms=[rt.HUMANUP_M1_HF5_STAGE1_NOSYM_TERMS[0],*rt.HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS],
@@ -13821,6 +13825,12 @@ HUMANUP_M1_HF5_U370_HOLD_BYTES=198422614
 HUMANUP_M1_HF5_U370_HOLD_PLAN='7626584895cd107258c30d45827b4be946f2624aa8be5a8a4b4ff9e1dd8e8e5e'
 HUMANUP_M1_HF5_U370_HOLD_HEAD='0dbf7479cdb60d27708430459e4813f61cd1fcbe'
 HUMANUP_M1_HF5_U370_HOLD_PARAM='84fe3114b58f8742f4a1667822dd64d2b01d7f21a19544b3d32e4e09611d5560'
+HUMANUP_M1_HF5_U475_CONSUMED_ARCHIVE='iarl_humanup_m1_s1_hf5_ppo_resume_3iSJUlrQ.tar.gz'
+HUMANUP_M1_HF5_U475_CONSUMED_SHA='b323c6785bf26e303e2b019a4b1be7f485836dedd84db3e9867c4cd9b9522cdc'
+HUMANUP_M1_HF5_U475_CONSUMED_BYTES=347248601
+HUMANUP_M1_HF5_U475_CONSUMED_PLAN='fe446775384c9867327663488c5f4c673cfea09086e6555964cb8edccd7a20cf'
+HUMANUP_M1_HF5_U475_CONSUMED_HEAD='8bd2ea529e48066f2dc42a11fffc221858efe0bf'
+HUMANUP_M1_HF5_U370_BLOCK_CAP=418
 HUMANUP_M1_HF5_U370_OVERNIGHT_CAP=482
 HUMANUP_M1_HF5_U370_FINISH_RESERVE_S=900
 HUMANUP_M1_HF5_U370_LR_RESET=1e-4
@@ -13828,32 +13838,45 @@ HUMANUP_M1_HF5_EXACT_NEG_MAX_RETRIES_PER_UNROLL=2
 HUMANUP_M1_HF5_EXACT_NEG_MAX_RETRIES_PER_RUN=6
 
 
-def humanup_m1_hf5_u370_overnight_treatment():
-    """Overnight Stage I Pelvis-Liftoff Discovery continuation from exact rolling U370 (cmQhXsXX.tar.gz)
-    to cap U482 (~08:20 ICT deadline with 900s dual-eval finish reserve):
-    - Retains 100% unchanged Stage I Pelvis-Liftoff reward (nosym + liftoff_gate + clean_pbrs),
+def humanup_m1_hf5_u370_overnight_treatment(*,cap_unroll=HUMANUP_M1_HF5_U370_BLOCK_CAP,is_overnight=False):
+    """Stage I Upright Foot-Supported Pelvis-Liftoff Discovery continuation from exact rolling U370 (cmQhXsXX.tar.gz)
+    to fixed 48-unroll block cap U418 (default) or deadline-bounded cap U482 (when overnight deadline is set):
+    - Closes inverted tripod-headstand (U475 3iSJUlrQ), downward-dog pike, shin-kneeling, quadruped-camping,
+      and foot-tapping reward loopholes via upright head-above-pelvis gate g_up, foot-support share gate f_share,
+      and monotonic inverted orientation correction, while keeping 100% pure HumanUP Stage I standing parity,
       terrain_recovery.py physics, PD/torque caps, std_bounds [0.15, 1.0], and all physical/numerical gates.
     - Enables per-stratum GAE advantage normalization (independent zero-mean/unit-std on fallen_mask
       and ~fallen_mask) so fallen Critic lag cannot shift standing mean normalized advantage away from zero.
-    - Resets PPO LR to 1e-4 on U370 restore with 0 Critic-only warmup unrolls (Critic already adapted
-      over U353..U370).
+    - Resets PPO LR to 1e-4 on U370 restore with 0 Critic-only warmup unrolls (U370 upright seated reward
+      is unshifted and Critic already adapted over U353..U370).
     - Enables bounded exact-negative self-contact unroll rollback & re-collect (max 2 retries/unroll,
       max 6 retries/run, strictly for other_self/mapped_self exact_negative with |exact| <= tau32 and
       0 Cat A / row-conservation / overflow faults).
-    - Tracks & persists best online Stage I checkpoint (cp_best_u*) and runs dual 68-episode matched
+    - Tracks & persists best upright Stage I checkpoint (cp_best_u*) and runs dual 68-episode matched
       evaluations (Final checkpoint + Best training checkpoint)."""
+    cap_u=int(cap_unroll)
+    exp_tag=('U370_U482_OVERNIGHT_UPRIGHT_STAGE1_LIFTOFF' if is_overnight else f'U370_U{cap_u}_UPRIGHT_STAGE1_LIFTOFF')
+    scope_tag=(f'U371_through_U{cap_u}_cap' if is_overnight else f'U371_through_U{cap_u}')
     base=humanup_m1_hf5_u384_stage1_treatment()
-    kl={**base['kl_treatment'],'experiment':'U370_U482_OVERNIGHT_STAGE1_LIFTOFF',
-        'scope':'U371_through_U482_cap','resume_from_exact_u352':False,'resume_from_exact_u370':True,
+    kl={**base['kl_treatment'],'experiment':exp_tag,
+        'scope':scope_tag,'resume_from_exact_u352':False,'resume_from_exact_u370':True,
         'per_stratum_gae_advantage_normalization':True}
     return {**base,
-            'experiment':'U370_U482_OVERNIGHT_STAGE1_LIFTOFF',
-            'scope':'U371_through_U482_cap',
+            'experiment':exp_tag,
+            'scope':scope_tag,
             'resume_from_exact_u352':False,
             'resume_from_exact_u370':True,
+            'consumed_prior_headstand_run':dict(
+                archive=HUMANUP_M1_HF5_U475_CONSUMED_ARCHIVE,
+                sha256=HUMANUP_M1_HF5_U475_CONSUMED_SHA,
+                bytes=HUMANUP_M1_HF5_U475_CONSUMED_BYTES,
+                plan_sha256=HUMANUP_M1_HF5_U475_CONSUMED_PLAN,
+                source_head=HUMANUP_M1_HF5_U475_CONSUMED_HEAD,
+                completed_unrolls=475,
+                root_cause='even_1_minus_up2_orientation_and_ungated_base_height_and_liftoff_allowed_inverted_headstand_tripod_farming'),
             'lr_reset':float(HUMANUP_M1_HF5_U370_LR_RESET),
             'critic_warmup_unrolls':0,
-            'actor_discovery_unrolls':int(HUMANUP_M1_HF5_U370_OVERNIGHT_CAP-370),
+            'actor_discovery_unrolls':int(cap_u-370),
             'per_stratum_gae_advantage_normalization':True,
             'bounded_exact_negative_unroll_retry':dict(
                 enabled=True,
@@ -13954,26 +13977,38 @@ def humanup_m1_hf5_is_retryable_exact_negative(reval_rep,u_sum,*,attempt_idx,max
 
 
 def humanup_m1_hf5_stage1_best_unroll_score(u_sum):
-    """Online Stage I Pelvis-Liftoff checkpoint selection score on committed valid unrolls.
-    Rewards true pelvis liftoff (fallen mean_root_z, rew_nonterm_mean), bilateral foot-only
-    support transfer (bilat_rate, max_bilat_dwell/32), and peak lift height (max_root_z),
-    guarded by standing up_090_rate >= 0.40 so standing collapse is never selected."""
+    """Online Stage I Upright Pelvis-Liftoff checkpoint selection score on committed valid unrolls.
+    Rewards true upright pelvis+head liftoff (fallen mean_root_z, mean_head_z, up_065_rate, rew_nonterm_mean),
+    bilateral foot-only support transfer (bilat_rate, max_bilat_dwell/32), and peak lift height (max_root_z),
+    strictly guarded by BOTH fallen uprightness (mean_up > 0 and mean_head_z > mean_root_z + 0.04 so inverted
+    headstand/pike policies score < 0 and can NEVER win cp_best) AND standing up_090_rate >= 0.40."""
     f=u_sum['fallen'];s=u_sum['standing']
     f_mrz=float(f['mean_root_z']);f_pk=float(f['max_root_z'])
+    f_mhz=float(f.get('mean_head_z',f_mrz+0.20));f_mup=float(f.get('mean_up',0.50))
+    f_up65=float(f.get('up_065_rate',0.50))
     f_br=float(f['bilat_rate']);f_bd=int(f['max_bilat_dwell'])
     f_rew=float(f['rew_nonterm_mean']);s_up=float(s['up_090_rate'])
     s_guard=min(max(s_up,0.0)/0.40,1.0)
-    raw_lift=(2.5*(f_mrz-0.170)
+    f_up_guard=(min(max(f_mup,0.0)/0.35,1.0)
+                *min(max((f_mhz-f_mrz-0.04)/0.14,0.0),1.0))
+    raw_lift=(2.2*max(f_mrz-0.170,0.0)
+              +1.2*max(f_mhz-0.340,0.0)
               +1.5*f_rew
-              +2.0*f_br
+              +2.5*f_br
+              +0.35*f_up65
               +0.25*(min(max(f_bd,0),32)/32.0)
               +0.35*min(max(f_pk-0.20,0.0),0.60))
-    score=float(raw_lift*s_guard-0.50*max(0.40-s_up,0.0))
+    inv_pen=0.80*max(-f_mup,0.0)+0.80*max(f_mrz+0.04-f_mhz,0.0)
+    score=float(raw_lift*f_up_guard*s_guard-0.50*max(0.40-s_up,0.0)-inv_pen)
     return dict(
         score=score,
         unroll=int(u_sum['unroll']),
         fallen_mean_root_z=f_mrz,
         fallen_max_root_z=f_pk,
+        fallen_mean_head_z=f_mhz,
+        fallen_mean_up=f_mup,
+        fallen_up_065_rate=f_up65,
+        fallen_upright_guard_factor=float(f_up_guard),
         fallen_bilat_rate=f_br,
         fallen_max_bilat_dwell=f_bd,
         fallen_rew_nonterm_mean=f_rew,
@@ -14049,6 +14084,9 @@ def humanup_m1_hf5_compare_dual_evals(best_rep,final_rep,*,best_unroll,final_unr
             fd=rep[ac]['fallen_det'];fs=rep[ac]['fallen_stoch']
             sd=rep[ac]['standing_det'];ss=rep[ac]['standing_stoch']
             dg=rep[ac]['decision_gates']
+            f_eps=[e for e in rep[ac].get('episodes',[]) if e.get('stratum')=='fallen']
+            f_mean_pk_hz=(float(np.mean([float(e.get('nf_max_head_z',0.0)) for e in f_eps])) if f_eps else 0.0)
+            f_mean_fin_up=(float(np.mean([float(e.get('final_up',0.0)) for e in f_eps])) if f_eps else 0.0)
             out[ac]=dict(
                 any_technical_fault=bool(dg['any_technical_fault']),
                 first_actual_getup_met=bool(dg['first_actual_getup_met']),
@@ -14057,6 +14095,8 @@ def humanup_m1_hf5_compare_dual_evals(best_rep,final_rep,*,best_unroll,final_unr
                 fallen_det_nf_max_root_z=float(fd['nf_max_root_z']),
                 fallen_stoch_nf_mean_max_root_z=float(fs['nf_mean_max_root_z']),
                 fallen_stoch_nf_max_root_z=float(fs['nf_max_root_z']),
+                fallen_mean_nf_max_head_z=f_mean_pk_hz,
+                fallen_mean_final_up=f_mean_fin_up,
                 fallen_stoch_bilateral_episode_count=int(fs['bilateral_episode_count']),
                 fallen_stoch_mean_max_bilateral_dwell=float(fs['mean_max_bilateral_dwell']),
                 standing_det_survival=int(sd['survival_controls']),
@@ -14066,10 +14106,13 @@ def humanup_m1_hf5_compare_dual_evals(best_rep,final_rep,*,best_unroll,final_unr
     def _rank_eval(ex):
         tot_getup=sum(int(ex[a]['fallen_det_getup'])+int(ex[a]['fallen_stoch_getup_count']) for a in ('privileged','history'))
         mean_pk=0.5*(ex['privileged']['fallen_stoch_nf_mean_max_root_z']+ex['history']['fallen_stoch_nf_mean_max_root_z'])
+        mean_hz=0.5*(ex['privileged']['fallen_mean_nf_max_head_z']+ex['history']['fallen_mean_nf_max_head_z'])
+        mean_up=0.5*(ex['privileged']['fallen_mean_final_up']+ex['history']['fallen_mean_final_up'])
+        upright_ok=int(mean_up>=0.0 and mean_hz>=mean_pk)
         tot_bilat=sum(int(ex[a]['fallen_stoch_bilateral_episode_count']) for a in ('privileged','history'))
         mean_s=0.5*(ex['privileged']['standing_stoch_mean_survival']+ex['history']['standing_stoch_mean_survival'])
         tech_clean=all(not ex[a]['any_technical_fault'] for a in ('privileged','history'))
-        return (int(tech_clean),tot_getup,round(mean_pk,6),tot_bilat,round(mean_s,3))
+        return (int(tech_clean),tot_getup,upright_ok,tot_bilat,round(mean_hz,6),round(mean_pk,6),round(mean_s,3))
     recommended=('best_training_checkpoint' if _rank_eval(b_ex)>_rank_eval(f_ex) else 'final_checkpoint')
     return dict(
         best_unroll=int(best_unroll),
@@ -15165,7 +15208,9 @@ def humanup_m1_hf5_stage1_liftoff_review(eval_report,raw_traces):
         lg_d=np.asarray(z[lg_k],np.float32)
         cp_d=np.asarray(z[cp_k],np.float32)
         exp_ns=rt.humanup_m1_hf5_stage1_nosym_delta(np,base,ordinary)
-        exp_lg=rt.humanup_m1_hf5_stage1_liftoff_gate_delta(np,base,z['root_z'],z['com_z'],z['up'],ordinary)
+        exp_lg=rt.humanup_m1_hf5_stage1_liftoff_gate_delta(
+            np,base,z['root_z'],z['com_z'],z['head_z'],z['up'],
+            z['foot_load'],z['other_load'],z['joint_reg_scale'],ordinary)
         pure_sum=sum(base.values())
         recon=np.where(ordinary,pure_sum+ns_d+lg_d+cp_d,actual)
         deliv_err=float(np.max(np.abs(recon[active]-actual[active]),initial=0.))
@@ -15173,7 +15218,7 @@ def humanup_m1_hf5_stage1_liftoff_review(eval_report,raw_traces):
         lg_err=float(np.max(np.abs(lg_d[ordinary]-exp_lg[ordinary]),initial=0.))
         nonord_zero=bool(np.all(ns_d[active&~ordinary]==0.) and np.all(lg_d[active&~ordinary]==0.) and np.all(cp_d[active&~ordinary]==0.))
         cp_bounded=bool(np.all((cp_d[ordinary]>=-(rt.HUMANUP_M1_HF5_LLP_CLIP+0.0201))&(cp_d[ordinary]<=(rt.HUMANUP_M1_HF5_LLP_CLIP+1e-4))))
-        inverted=ordinary&(z['up']<=-.10)
+        inverted=ordinary&((z['up']<=-.10)|(z['head_z']<=(z['root_z']+.04)))
         inv_pbrs_max=float(np.max(cp_d[inverted],initial=0.))
         good=bool(np.isfinite(recon[active]).all() and nonord_zero and cp_bounded
                   and deliv_err<=2e-5 and ns_err<=2e-5 and lg_err<=2e-5 and inv_pbrs_max<=2e-6)
@@ -15568,7 +15613,6 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     u370_parent=bool(is_extend and args[8]==HUMANUP_M1_HF5_U370_HOLD_SHA)
     need(not u370_parent or mode in ('extend-plan','extend-run'),'M1_HF5_U370_RUN_ONLY')
     deadline_raw=os.environ.get('IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH','')
-    need(not u370_parent or bool(deadline_raw),'M1_HF5_U370_OVERNIGHT_DEADLINE_REQUIRED')
     overnight_u232=bool(u232_parent and deadline_raw and mode in ('extend-plan','extend-run'))
     overnight_u370=bool(u370_parent and deadline_raw and mode in ('extend-plan','extend-run'))
     overnight=bool(overnight_u232 or overnight_u370)
@@ -15688,7 +15732,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     transfer_admission=None
     if u370_parent:
         need(start_u==370 and u4_ref_ev['reviewed_u370_hold'],'M1_HF5_U370_PARENT')
-        max_u=HUMANUP_M1_HF5_U370_OVERNIGHT_CAP
+        max_u=(HUMANUP_M1_HF5_U370_OVERNIGHT_CAP if overnight_u370 else HUMANUP_M1_HF5_U370_BLOCK_CAP)
         sched_cps=tuple(range(start_u+16,max_u+1,16))
     elif u352_parent:
         need(start_u==352 and u4_ref_ev['reviewed_u352_complete'],'M1_HF5_U352_PARENT')
@@ -16083,23 +16127,25 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         plan['u240_b_kl_treatment']=humanup_m1_hf5_u240_b_treatment()
         plan['mode']='P1_STAGE1_HF5_DIRECT_GAUSSIAN_PPO_EXTEND_U225_U240_B'
     if u370_parent:
-        s1_ov=humanup_m1_hf5_u370_overnight_treatment()
-        plan['mode']='P1_STAGE1_HF5_U371_U482_OVERNIGHT_STAGE1_LIFTOFF'
+        s1_ov=humanup_m1_hf5_u370_overnight_treatment(cap_unroll=max_u,is_overnight=overnight_u370)
+        plan['mode']=('P1_STAGE1_HF5_U371_U482_OVERNIGHT_UPRIGHT_STAGE1_LIFTOFF'
+                      if overnight_u370 else f'P1_STAGE1_HF5_U371_U{max_u}_UPRIGHT_STAGE1_LIFTOFF')
         plan['stage1_liftoff_treatment']=s1_ov
         plan['u240_b_kl_treatment']=s1_ov['kl_treatment']
-        plan['overnight_contract']=dict(
-            deadline_epoch=deadline_epoch,
-            finish_reserve_s=int(HUMANUP_M1_HF5_U370_FINISH_RESERVE_S),
-            max_unroll=int(HUMANUP_M1_HF5_U370_OVERNIGHT_CAP),
-            checkpoint_every_unrolls=16,
-            stop_only_after_committed_unroll=True,
-            dual_matched_evaluation=['final_checkpoint','best_training_checkpoint'])
+        if overnight_u370:
+            plan['overnight_contract']=dict(
+                deadline_epoch=deadline_epoch,
+                finish_reserve_s=int(HUMANUP_M1_HF5_U370_FINISH_RESERVE_S),
+                max_unroll=int(HUMANUP_M1_HF5_U370_OVERNIGHT_CAP),
+                checkpoint_every_unrolls=16,
+                stop_only_after_committed_unroll=True,
+                dual_matched_evaluation=['final_checkpoint','best_training_checkpoint'])
         plan['eval_contract'].update(
             dual_matched_evaluation=True,
             best_checkpoint_pointer='cp_best_receipt.json',
             best_eval_report_file='best_checkpoint_eval_report.json',
             best_eval_trace_file='best_checkpoint_eval_trajectories.npz')
-        plan['resource_contract']['watchdog_s']=37000
+        plan['resource_contract']['watchdog_s']=(37000 if overnight_u370 else 21600)
     if u352_parent:
         s1_tr=humanup_m1_hf5_u384_stage1_treatment()
         plan['mode']='P1_STAGE1_HF5_U353_U384_STAGE1_LIFTOFF'
@@ -16156,6 +16202,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     need(digest!=HUMANUP_M1_HF5_U352_PLAN,'M1_S1_HF5_PPO_STALE_U352_DIGEST')
     need(digest!=HUMANUP_M1_HF5_U358_HOLD_PLAN,'M1_S1_HF5_PPO_STALE_U358_HOLD_DIGEST')
     need(digest!=HUMANUP_M1_HF5_U370_HOLD_PLAN,'M1_S1_HF5_PPO_STALE_U370_HOLD_DIGEST')
+    need(digest!=HUMANUP_M1_HF5_U475_CONSUMED_PLAN,'M1_S1_HF5_PPO_STALE_U475_CONSUMED_DIGEST')
     need(digest!='1a33cfd7f57c1af1475d817f8798201880d49dfc3c4d22ecf61fb67aec3cc798','M1_S1_HF5_PPO_STALE_U48_HOLD_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_LOW_HEAD_U48_PLAN,'M1_S1_HF5_PPO_STALE_U48_COMPLETE_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_WHOLE_BODY_U128_PLAN,'M1_S1_HF5_PPO_STALE_U128_COMPLETE_DIGEST')
