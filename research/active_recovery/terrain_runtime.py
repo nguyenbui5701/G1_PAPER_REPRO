@@ -5145,7 +5145,7 @@ HUMANUP_M1_HF5_LOADED_LIFT_POTENTIAL_TERMS=('hf5_loaded_lift_potential_delta',)
 HUMANUP_M1_HF5_STAGE1_NOSYM_TERMS=('hf5_stage1_nosym_delta',)
 HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS=('hf5_stage1_liftoff_gate_delta','hf5_stage1_clean_pbrs_delta')
 HUMANUP_M1_HF5_STAGE1_SITTING_FARM_TERMS=(
-    'head_height_exp','body_up_exp','stand_on_feet','feet_distance','feet_height','feet_contact_forces_increase')
+    'base_height_exp','head_height_exp','body_up_exp','stand_on_feet','feet_distance','feet_height','feet_contact_forces_increase')
 HUMANUP_M1_HF5_STAGE1_FOOT_SHARE_FLOOR_N=30.0
 HUMANUP_M1_HF5_STAGE1_ANTI_HEADSTAND_PENALTY=0.06
 HUMANUP_M1_HF5_STAGE1_STD_MIN=0.15
@@ -5201,19 +5201,20 @@ def humanup_m1_hf5_stage1_liftoff_gate_delta(xp,weighted,root_z,com_z,head_z,up,
       as soon as up >= 0.25 (~75 deg forward lean allowed) and head_z >= root_z + 0.16 m.
     - Foot-support share f_share = clip((fl_l + fl_r) / max(fl_l + fl_r + other_load, 30 N), 0, 1)
       prevents camping upright on shins/knees or hands (f_share=0 when feet carry 0 N, 1.0 on pure foot stance).
-    - Gates all 6 farmable terms (head_height_exp, body_up_exp, stand_on_feet, feet_distance, feet_height,
-      feet_contact_forces_increase) by g_lift = min(clip((root_z-0.22)/0.23), clip((com_z-0.22)/0.20)) * g_up * f_share,
-      and gates base_height_exp by g_base = g_up * (0.20 + 0.80 * f_share) so upright foot-supported standing
-      (rz>=0.45, cz>=0.42, up>=0.25, hz-rz>=0.16, other_load=0, foot_load>=30 N) has g_lift == 1.0 and g_base == 1.0
-      (exact 0.0 delta = 100% pure HumanUP Stage I standing parity).
-    - Closes the U418 'head-crown + flat-feet tripod' loophole where inverted tripod escaped feet_orientation
-      (-0.0011 vs -0.0194 seated):
-      1) Forgives BOTH orientation AND feet_orientation while upright & low: (1 - g_lift) * g_up * -(w_orient + w_feet_orient),
-         so seated/forward-lean foot placement is never penalized harder than an inverted flat-foot tripod.
-      2) Adds monotonic inverted orientation fix (-0.02 * reg * up^2 for up < 0) PLUS bounded anti-headstand penalty
-         -0.06 * reg * max(1 - clip((head_z - root_z)/0.12, 0, 1), clip(-up/0.50, 0, 1)) (= 0.0 whenever up >= 0 and
-         head_z >= root_z + 0.12 m; ~ -0.087/step total in headstand so V_inf ~ -8.7 > -10.0 fatal => ZERO suicide
-         incentive while strictly ~7x worse than upright sitting ~ -0.012/step)."""
+    - Gates ALL 7 farmable positive terms (base_height_exp, head_height_exp, body_up_exp, stand_on_feet,
+      feet_distance, feet_height, feet_contact_forces_increase) by g_lift = min(clip((root_z-0.22)/0.23),
+      clip((com_z-0.22)/0.20)) * g_up * f_share so:
+      * Seated frozen posture (rz < 0.22 or cz < 0.22) gets ZERO positive height/foot-stance subsidy even with
+        1 heel resting on the floor (closing the U430 +0.00426/step frozen-sit positive-reward loophole).
+      * Upright foot-supported standing (rz>=0.45, cz>=0.42, up>=0.25, hz-rz>=0.16, other_load=0, foot_load>=30 N)
+        has g_lift == 1.0 (exact 0.0 delta = 100% pure HumanUP Stage I standing parity).
+    - Keeps feet_orientation penalty active while seated/low so upturned heels while sitting remain strictly
+      unprofitable (~ -0.0245/step even at action_rate=0) and planting both feet flat creates a smooth gradient
+      toward liftoff, while forgiving torso pitch orientation during forward-lean CoM transfer:
+      fwd_forgive = (1 - g_lift) * g_up * (-w_orientation).
+    - Keeps monotonic inverted orientation fix (-0.02 * reg * up^2 for up < 0) PLUS bounded anti-headstand
+      penalty -0.06 * reg * max(1 - clip((head_z - root_z)/0.12, 0, 1), clip(-up/0.50, 0, 1)) (~ -0.085/step
+      in headstand, 3.5x worse than frozen sitting while V_inf ~ -8.5 > -10.0 fatal => ZERO suicide incentive)."""
     dtype=root_z.dtype
     c=lambda x:xp.asarray(x,dtype=dtype)
     clip01=lambda x:xp.clip(x,c(0.),c(1.))
@@ -5223,26 +5224,26 @@ def humanup_m1_hf5_stage1_liftoff_gate_delta(xp,weighted,root_z,com_z,head_z,up,
     f_share=clip01(ft/xp.maximum(ft+ot,c(HUMANUP_M1_HF5_STAGE1_FOOT_SHARE_FLOOR_N)))
     g_h=xp.minimum(clip01((root_z-c(.22))/c(.23)),clip01((com_z-c(.22))/c(.20)))
     g_lift=g_h*g_up*f_share
-    g_base=g_up*(c(.20)+c(.80)*f_share)
     farm_sum=sum(weighted[k] for k in HUMANUP_M1_HF5_STAGE1_SITTING_FARM_TERMS)
-    base_hold=(g_base-c(1.))*weighted['base_height_exp']
     reg=xp.asarray(regularization,dtype=dtype)
     inv_orient_fix=xp.where(up<c(0.),c(-.02)*reg*(up*up),c(0.))
     inv_sev=xp.maximum(c(1.)-clip01((head_z-root_z)/c(.12)),clip01(-up/c(.50)))
     anti_headstand=c(-HUMANUP_M1_HF5_STAGE1_ANTI_HEADSTAND_PENALTY)*reg*inv_sev
-    fwd_forgive=(c(1.)-g_lift)*g_up*(-(weighted['orientation']+weighted['feet_orientation']))
-    return xp.where(ordinary,(g_lift-c(1.))*farm_sum+base_hold+inv_orient_fix+anti_headstand+fwd_forgive,c(0.))
+    fwd_forgive=(c(1.)-g_lift)*g_up*(-weighted['orientation'])
+    return xp.where(ordinary,(g_lift-c(1.))*farm_sum+inv_orient_fix+anti_headstand+fwd_forgive,c(0.))
 
 
 def humanup_m1_hf5_stage1_clean_potential(xp,root_z,com_z,head_z,up,*,scale=HUMANUP_M1_HF5_LLP_SCALE):
     """Contact-chatter-free upright pelvis+CoM liftoff potential Phi_clean(s) in [0, scale].
+    Floor raised to (root_z=0.21, com_z=0.225) so steady upright sitting (rz=0.205, cz=0.223) has
+    Phi_clean == 0.0 and full upward PBRS gradient concentrates cleanly on pelvis liftoff (0.21->0.728 m).
     Upright gate clip((up+0.10)/0.40, 0, 1) * clip((head_z - root_z - 0.04)/0.12, 0, 1) equals 1.0
     for all up >= +0.30 with head >= root_z + 0.16 m (zero penalty for forward torso pitch up to ~72 deg),
-    0.0 when inverted or head-below-pelvis (up <= -0.10 or head_z <= root_z + 0.04), and 0.0 while seated."""
+    0.0 when inverted or head-below-pelvis (up <= -0.10 or head_z <= root_z + 0.04)."""
     dtype=root_z.dtype
     c=lambda x:xp.asarray(x,dtype=dtype)
     clip01=lambda x:xp.clip(x,c(0.),c(1.))
-    h_p=c(.5)*(clip01((root_z-c(.19))/c(.538))+clip01((com_z-c(.20))/c(.50)))
+    h_p=c(.5)*(clip01((root_z-c(.21))/c(.518))+clip01((com_z-c(.225))/c(.475)))
     u_g=clip01((up+c(.10))/c(.40))*clip01((head_z-root_z-c(.04))/c(.12))
     return c(scale)*h_p*u_g
 
