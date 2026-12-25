@@ -168,7 +168,7 @@ research/active_recovery/test_stage_b_contact.py' ]] || fail UNREVIEWED_DIFF
 [[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 45136cafb08c8a4e2911bb458963c692a6c8a764 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
 [[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 7345c0b293b437a6809ff5d859c8f324bebb6852 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
 [[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == c3cb1c007ae776b63b2c1c48d12ff767e85ed343 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
-[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 795145201b5dfed704d777ae8bb70ebbec10deed ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
+[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 68aeceb7cb24581d810f33c7988fac858b736cc0 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
 [[ $(git hash-object research/active_recovery/terrain_recovery.py) == 64092e0e2dfd7cfb594907dae0b4254fe1821f97 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_recovery.py
 [[ $(git hash-object research/active_recovery/terrain_runtime.py) == 4946b9e84a599c249329f3d2d1efe445c4799d4c ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
 [[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 9fe702be22f97a2a22b7b590b4220eefa3a2e004 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py

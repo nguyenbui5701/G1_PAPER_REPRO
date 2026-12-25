@@ -16120,6 +16120,7 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
     rt.record(slot/'plan.json',plan)
     rt.write(slot/'source_contract.json',source_raw)
 
+    import time
     t_all0=time.monotonic()
     status='HOLD_HANDOFF_EVAL_TECHNICAL'
     try:
