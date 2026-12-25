@@ -13890,7 +13890,12 @@ HUMANUP_M1_HF5_U603_FINAL_LRN_SHA='616d75c259020d0a0c1b5cf4b157029f175f53cf8e5c1
 HUMANUP_M1_HF5_U603_FINAL_COL_SHA='38ae5616420fa286466cfa370561fd6922a5f7fa07165afab6291a81d8bd01ef'
 HUMANUP_M1_HF5_U603_CP_RCP_SHA='3017819064b7bd9648c4ed8542db4f2858cbd7b0f4e4126b591eb0ac8bb02edb'
 HUMANUP_M1_HF5_U603_STAGE2_REF_NPZ_SHA='2ddcbbd4582986dc69710b2a395a131052762b7955d5958e56a0b25e03dceac8'
-HUMANUP_M1_HF5_U603_BLOCK_CAP=619
+HUMANUP_M1_HF5_STAGE2_V3_ATU_ARCHIVE='iarl_humanup_m1_s1_hf5_ppo_resume_aTUYVBzn.tar.gz'
+HUMANUP_M1_HF5_STAGE2_V3_ATU_SHA='bf9a7b25f0b87fd91ed3b01a2426b1cfda74c193cef581a609c4ca813987e81c'
+HUMANUP_M1_HF5_STAGE2_V3_ATU_BYTES=139583884
+HUMANUP_M1_HF5_STAGE2_V3_ATU_PLAN='ffd572ed6640963c4260329823d5e00b0588061a37bc6b1f6ff870371e3999f0'
+HUMANUP_M1_HF5_STAGE2_V3_ATU_HEAD='4436b81eac4a832f61983872f7a60b3bdee3e102'
+HUMANUP_M1_HF5_U603_BLOCK_CAP=627
 HUMANUP_M1_HF5_U603_OVERNIGHT_CAP=683
 HUMANUP_M1_HF5_U571_BLOCK_CAP=603
 HUMANUP_M1_HF5_U571_OVERNIGHT_CAP=683
@@ -14048,22 +14053,23 @@ def humanup_m1_hf5_u571_stage2_treatment(*,cap_unroll=HUMANUP_M1_HF5_U571_BLOCK_
 
 
 def humanup_m1_hf5_u603_stage2_v3_treatment(*,cap_unroll=HUMANUP_M1_HF5_U603_BLOCK_CAP,is_overnight=False):
-    """HumanUP Stage II-v3 — Noise Annealing, Straight-Waist Pull & Faster History Sync from
-    authenticated FINAL_U603 inside aSCfwbxK.tar.gz (param 5a10d34a..., where STAND_DET achieved
-    100.0% bilateral quiet stance rms_dq=0.005 rad/s, PRIV_FALLEN_DET stood up cleanly 500/500 with
-    96.7% late bilateral hold, and STOCH FALLEN reached 14/16 & 15/16 non-fatal survival):
-      1) Eliminates the 3 remaining bottlenecks diagnosed in aSCfwbxK.tar.gz (Stage II-v2):
-         (a) Cuts entropy_coef 10x (0.01 -> 0.001) and enforces per-joint upstream HUMANUP_M1_STD
-             ceilings [0.08, HUMANUP_M1_STD] (hips 0.3, knees 0.4, ankles 0.2, waist 0.1, arms 0.2)
-             so exploration noise no longer pegs 22/23 joints at 0.45 rad or injects -0.085/step
-             ankle/waist torque-cap jitter into training/stochastic rollouts and cp_best scoring.
-         (b) Adds direct standing straight-waist linear pull (-1.5*g_stand*|q_14|) and tightens
-             the overspeed brake from (1.2 m/s, -2.5) to (0.95 m/s, -3.5) to release waist_pitch
-             from -0.506 rad / -40 Nm and keep History DET well below 2.50 m/s source_fault.
-         (c) Accelerates History DAgger cadence to every 8 unrolls (u=608, 616 -> +40 updates in
-             16 unrolls, finishing just 2 unrolls before U619 Dual Eval), with 0 Critic warmup."""
+    """HumanUP Stage II-v4 — Waist PD Dead-Zone Breaker, Warmup-Protected Noise Annealing &
+    Off-Policy-Safe History DAgger from authenticated FINAL_U603 inside aSCfwbxK.tar.gz (param 5a10d34a...,
+    preserving 100.0% bilateral statue-still STAND_DET rms_dq=0.005 rad/s and 14/16 & 15/16 STOCH FALLEN):
+      1) Eliminates both hidden bottlenecks diagnosed in consumed Stage II-v3 (aTUYVBzn.tar.gz, U604..U619):
+         (a) Breaks the waist_pitch (-0.506 rad / -40 Nm) PD Target Dead-Zone (where a_mean=-2.35 ->
+             target=-1.176 rad saturated PD torque at -40 Nm with zero gradient w.r.t. q/tau) by penalizing
+             standing PD target limit excess (-3.0*g_stand*sum(tgt_exc)) and standing waist actions
+             (-0.35*g_stand*||a_waist||^2), creating a smooth non-zero gradient pulling waist from -29 deg
+             to 0 deg and pelvis_pitch from +12.6 deg to 0 deg without affecting floor get-up (g_stand==0).
+         (b) Restores 4-unroll Critic-only warmup (U604..U607) with smooth std_bounds=[0.10, 0.35] and
+             entropy_coef=0.002 to eliminate the U604 KL=0.191 shock that broke U603's calm standing.
+         (c) Keeps History DAgger every 8 unrolls (u=608, 616, 624 -> +60 hist updates) and 0.95 m/s
+             overspeed brake (which cured History DET to 500/500 at 1.43 m/s), while freezing Privileged
+             actor updates (critic_only=True) on use_hist=True unrolls so History rollouts never inject
+             off-policy logp_priv-logp_hist KL spikes into the Privileged actor."""
     cap_u=int(cap_unroll)
-    exp_tag=('U603_U683_OVERNIGHT_STAGE2_V3_NOISE_ANNEAL' if is_overnight else f'U603_U{cap_u}_STAGE2_V3_NOISE_ANNEAL')
+    exp_tag=('U603_U683_OVERNIGHT_STAGE2_V4_WAIST_DEADZONE' if is_overnight else f'U603_U{cap_u}_STAGE2_V4_WAIST_DEADZONE')
     scope_tag=(f'U604_through_U{cap_u}_cap' if is_overnight else f'U604_through_U{cap_u}')
     kl=dict(
         experiment=exp_tag,
@@ -14074,7 +14080,7 @@ def humanup_m1_hf5_u603_stage2_v3_treatment(*,cap_unroll=HUMANUP_M1_HF5_U603_BLO
         resume_from_exact_final_u603_stage2_v3=True)
     return dict(
         enabled=True,
-        stage='P1_STAGE2_V3_NOISE_ANNEAL_REFINEMENT',
+        stage='P1_STAGE2_V4_WAIST_DEADZONE_REFINEMENT',
         experiment=exp_tag,
         scope=scope_tag,
         resume_from_exact_final_u603_stage2_v3=True,
@@ -14087,21 +14093,28 @@ def humanup_m1_hf5_u603_stage2_v3_treatment(*,cap_unroll=HUMANUP_M1_HF5_U603_BLO
             selected_checkpoint='U603',
             selected_unroll=603,
             param_sha256=HUMANUP_M1_HF5_U603_FINAL_PARAM),
+        consumed_prior_stage2_v3_run=dict(
+            archive=HUMANUP_M1_HF5_STAGE2_V3_ATU_ARCHIVE,
+            sha256=HUMANUP_M1_HF5_STAGE2_V3_ATU_SHA,
+            bytes=HUMANUP_M1_HF5_STAGE2_V3_ATU_BYTES,
+            plan_sha256=HUMANUP_M1_HF5_STAGE2_V3_ATU_PLAN,
+            source_head=HUMANUP_M1_HF5_STAGE2_V3_ATU_HEAD,
+            diagnosed_bottlenecks=['waist_pitch_pd_target_deadzone_neg1176_rad','zero_warmup_u604_kl0191_standing_shock','offpolicy_hist_rollout_actor_update_u609_u617']),
         reference_trajectory=dict(
             source_trace='stage2_reference_trajectory.npz_carried_from_aSCfwbxK',
             standing_target='HUMANUP_M1_DEFAULT_LOCOMOTION_NEUTRAL',
             markov_time_free_reward=True,
             reference_payload_sha256=HUMANUP_M1_HF5_U571_STAGE2_REF_SHA,
             q_ref_sha256=HUMANUP_M1_HF5_U571_STAGE2_Q_REF_SHA),
-        reward_formula='0.02 * (3.5*h_prog*g_rise*rise_bilat + (3.0*q_stand_score + 1.5*waist_score)*g_stand*(0.35+0.65*bilat_bal) + regular_stage2_overspeed095_straight_waist_anti_inv + foot_bilat_anti_lift) + foot_slip',
+        reward_formula='0.02 * (3.5*h_prog*g_rise*rise_bilat + (3.0*q_stand_score + 1.5*waist_score)*g_stand*(0.35+0.65*bilat_bal) + regular_stage2_overspeed095_waist_tgt_exc_and_action_pull_anti_inv + foot_bilat_anti_lift) + foot_slip',
         additive_terms=list(rt.HUMANUP_M1_HF5_STAGE2_TRACK_TERMS),
         entropy_coef=float(rt.HUMANUP_M1_HF5_STAGE2_V3_ENTROPY_COEF),
-        std_bounds_min=float(rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MIN),
-        std_bounds_max_vec=[float(x) for x in rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MAX_VEC],
+        std_bounds=[float(rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MIN),float(rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MAX)],
         history_dagger_every=int(rt.HUMANUP_M1_HF5_STAGE2_V3_DAGGER_FREQ),
+        hist_offpolicy_actor_frozen=True,
         lr_reset=float(HUMANUP_M1_HF5_U370_LR_RESET),
-        critic_warmup_unrolls=0,
-        actor_refinement_unrolls=int(cap_u-603),
+        critic_warmup_unrolls=int(HUMANUP_M1_HF5_STAGE2_CRITIC_WARMUP_UNROLLS),
+        actor_refinement_unrolls=int(cap_u-603-HUMANUP_M1_HF5_STAGE2_CRITIC_WARMUP_UNROLLS),
         per_stratum_gae_advantage_normalization=True,
         early_stop_on_stable_getup=dict(
             enabled=bool(is_overnight),
@@ -17080,7 +17093,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     if u603_stage2_v3_parent:
         need(start_u==603 and u4_ref_ev['reviewed_u603_stage2_v3_final'],'M1_HF5_U603_STAGE2_V3_PARENT')
         max_u=(HUMANUP_M1_HF5_U603_OVERNIGHT_CAP if overnight_u603 else HUMANUP_M1_HF5_U603_BLOCK_CAP)
-        sched_cps=(tuple(range(start_u+16,max_u+1,16)) if overnight_u603 else (611,619))
+        sched_cps=(tuple(range(start_u+16,max_u+1,16)) if overnight_u603 else (615,627))
     elif u571_stage2_parent:
         need(start_u==571 and u4_ref_ev['reviewed_u571_stage2_best'],'M1_HF5_U571_STAGE2_PARENT')
         max_u=(HUMANUP_M1_HF5_U571_OVERNIGHT_CAP if overnight_u571 else HUMANUP_M1_HF5_U571_BLOCK_CAP)
@@ -17504,8 +17517,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         plan['mode']='P1_STAGE1_HF5_DIRECT_GAUSSIAN_PPO_EXTEND_U225_U240_B'
     if u603_stage2_v3_parent:
         s2_603=humanup_m1_hf5_u603_stage2_v3_treatment(cap_unroll=max_u,is_overnight=overnight_u603)
-        plan['mode']=('P1_STAGE2_V3_HF5_U604_U683_OVERNIGHT_NOISE_ANNEAL_REFINEMENT'
-                      if overnight_u603 else f'P1_STAGE2_V3_HF5_U604_U{max_u}_NOISE_ANNEAL_REFINEMENT')
+        plan['mode']=('P1_STAGE2_V4_HF5_U604_U683_OVERNIGHT_WAIST_DEADZONE_REFINEMENT'
+                      if overnight_u603 else f'P1_STAGE2_V4_HF5_U604_U{max_u}_WAIST_DEADZONE_REFINEMENT')
         plan['stage2_track_treatment']=s2_603
         plan['u240_b_kl_treatment']=s2_603['kl_treatment']
         if overnight_u603:
@@ -17522,7 +17535,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             best_checkpoint_pointer='cp_best_receipt.json',
             best_eval_report_file='best_checkpoint_eval_report.json',
             best_eval_trace_file='best_checkpoint_eval_trajectories.npz')
-        plan['resource_contract']['watchdog_s']=(48000 if overnight_u603 else 10800)
+        plan['resource_contract']['watchdog_s']=(48000 if overnight_u603 else 14400)
     if u571_stage2_parent:
         s2_571=humanup_m1_hf5_u571_stage2_treatment(cap_unroll=max_u,is_overnight=overnight_u571)
         plan['mode']=('P1_STAGE2_HF5_U572_U683_OVERNIGHT_MARKOV_BILATERAL_REFINEMENT'
@@ -17687,6 +17700,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     need(digest!=HUMANUP_M1_HF5_U430_OSJ_PLAN,'M1_S1_HF5_PPO_STALE_U430_OSJ_DIGEST')
     need(digest!=HUMANUP_M1_HF5_U574_YFL_PLAN,'M1_S1_HF5_PPO_STALE_U574_YFL_DIGEST')
     need(digest!=HUMANUP_M1_HF5_U603_ASC_PLAN,'M1_S1_HF5_PPO_STALE_U603_ASC_DIGEST')
+    need(digest!=HUMANUP_M1_HF5_STAGE2_V3_ATU_PLAN,'M1_S1_HF5_PPO_STALE_STAGE2_V3_ATU_DIGEST')
     need(digest!='1a33cfd7f57c1af1475d817f8798201880d49dfc3c4d22ecf61fb67aec3cc798','M1_S1_HF5_PPO_STALE_U48_HOLD_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_LOW_HEAD_U48_PLAN,'M1_S1_HF5_PPO_STALE_U48_COMPLETE_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_WHOLE_BODY_U128_PLAN,'M1_S1_HF5_PPO_STALE_U128_COMPLETE_DIGEST')
@@ -18287,7 +18301,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             if liftoff_active or stage2_active:
                 ppo_lr_reset_val=float(HUMANUP_M1_HF5_U370_LR_RESET if (u370_parent or u382_parent or u425_parent or u430_parent or u571_stage2_parent or u603_stage2_v3_parent) else rt.HUMANUP_M1_PPO_LR)
                 s_min=(rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MIN if stage2_v3_active else (rt.HUMANUP_M1_HF5_STAGE2_STD_MIN if stage2_active else rt.HUMANUP_M1_HF5_STAGE1_STD_MIN))
-                s_max=(rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MAX_VEC if stage2_v3_active else (rt.HUMANUP_M1_HF5_STAGE2_STD_MAX if stage2_active else rt.HUMANUP_M1_HF5_STAGE1_STD_MAX))
+                s_max=(rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MAX if stage2_v3_active else (rt.HUMANUP_M1_HF5_STAGE2_STD_MAX if stage2_active else rt.HUMANUP_M1_HF5_STAGE1_STD_MAX))
                 params={**params,'std':jp.clip(params['std'],jp.asarray(s_min,jp.float32),jp.asarray(s_max,jp.float32))}
                 ppo_opt={**ppo_opt,'lr':jp.asarray(ppo_lr_reset_val,jp.float32)}
                 post_proj_param_sha=param_digest(params)
@@ -18303,7 +18317,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             resume_restore_audit=dict(
                 start_param_sha256=start_param_sha,
                 **(dict(post_std_projection_param_sha256=post_proj_param_sha,
-                        std_bounds=([float(s_min),[float(x) for x in s_max]] if stage2_v3_active else [float(s_min),float(s_max)]),
+                        std_bounds=[float(s_min),float(s_max)],
                         ppo_lr_reset=float(ppo_lr_reset_val)) if (liftoff_active or stage2_active) else {}),
                 proprio_max_abs_err=prop_err,
                 normalizer_unchanged=True,
@@ -18342,15 +18356,15 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             freeze_normalizer=False,return_hf5_lane_trace=True,
             hf5_self_shadow_only=True,continuous_hf5_monitor=True)
         entropy_coef_run=(float(rt.HUMANUP_M1_HF5_STAGE2_V3_ENTROPY_COEF) if stage2_v3_active else 0.01)
-        std_bounds_run=((rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MIN,rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MAX_VEC) if stage2_v3_active else
+        std_bounds_run=((rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MIN,rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MAX) if stage2_v3_active else
                         ((rt.HUMANUP_M1_HF5_STAGE2_STD_MIN,rt.HUMANUP_M1_HF5_STAGE2_STD_MAX) if stage2_active else
                          ((rt.HUMANUP_M1_HF5_STAGE1_STD_MIN,rt.HUMANUP_M1_HF5_STAGE1_STD_MAX) if liftoff_active else None)))
-        critic_warmup_unrolls=(0 if stage2_v3_active else
-                               (int(HUMANUP_M1_HF5_STAGE2_CRITIC_WARMUP_UNROLLS) if stage2_active else
-                                (0 if (u370_parent or u382_parent or u425_parent or u430_parent) else
-                                 (int(HUMANUP_M1_HF5_STAGE1_CRITIC_WARMUP_UNROLLS) if liftoff_active else 0))))
+        critic_warmup_unrolls=(int(HUMANUP_M1_HF5_STAGE2_CRITIC_WARMUP_UNROLLS) if stage2_active else
+                               (0 if (u370_parent or u382_parent or u425_parent or u430_parent) else
+                                (int(HUMANUP_M1_HF5_STAGE1_CRITIC_WARMUP_UNROLLS) if liftoff_active else 0)))
         ppo_warmup_jit=(jax.jit(lambda p,o,fb,k,c:rt.humanup_m1_ppo_update(
-            jax,jp,p,o,fb,k,c,stratum_kl_control=True,critic_only=True)) if critic_warmup_unrolls>0 else None)
+            jax,jp,p,o,fb,k,c,stratum_kl_control=True,critic_only=True,entropy_coef=entropy_coef_run))
+            if (critic_warmup_unrolls>0 or stage2_v3_active) else None)
         if kl_treatment_on:
             ppo_step_jit=jax.jit(lambda p,o,fb,k,c:rt.humanup_m1_ppo_update(
                 jax,jp,p,o,fb,k,c,stratum_kl_control=True,std_bounds=std_bounds_run,entropy_coef=entropy_coef_run))
@@ -18708,20 +18722,22 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             tu1=time.monotonic()
             exp_upd=int(rt.HUMANUP_M1_PPO_EPOCHS*rt.HUMANUP_M1_PPO_MINIBATCHES)
             is_critic_warmup=bool((liftoff_active or stage2_active) and (u-start_u)<critic_warmup_unrolls)
-            warmup_fixed_lr=(float(HUMANUP_M1_HF5_U370_LR_RESET) if stage2_active else float(rt.HUMANUP_M1_PPO_LR))
+            is_hist_critic_only=bool(stage2_v3_active and use_hist)
+            use_critic_only=bool(is_critic_warmup or is_hist_critic_only)
+            critic_only_fixed_lr=(float(np.asarray(ppo_opt['lr'])) if use_critic_only else None)
             with warnings.catch_warnings(record=True) as cw:
                 warnings.simplefilter('always')
                 attempted_ppo+=exp_upd
                 attempted_learner_rows+=int(n_envs*r_len)
                 if u==0 and u1_val_report is not None:u1_val_report['sgd_attempted_on_validated_rollout']=True
-                active_ppo_jit=(ppo_warmup_jit if is_critic_warmup else ppo_step_jit)
+                active_ppo_jit=(ppo_warmup_jit if use_critic_only else ppo_step_jit)
                 params_p,ppo_opt_p,rma_c_p,pm=active_ppo_jit(params,ppo_opt,flat_batch,k_ppo,rma_counter)
                 jax.block_until_ready(pm['loss'])
                 p_ok,p_reasons=humanup_m1_validate_learner_update(
                     jax,params,ppo_opt,rma_counter,params_p,ppo_opt_p,rma_c_p,pm,
                     mode='ppo',expected_updates=exp_upd,lr_bounds=(1e-5,1e-2),
-                    fixed_lr=(warmup_fixed_lr if is_critic_warmup else None),
-                    critic_only=is_critic_warmup,std_bounds=std_bounds_run)
+                    fixed_lr=critic_only_fixed_lr,
+                    critic_only=use_critic_only,std_bounds=std_bounds_run)
                 if kl_treatment_on:
                     kl_keys=('kl_control_mean','kl_control_max','kl_fallen_max','kl_standing_max',
                              'kl_control_above_2target_frac','lr_min_observed','lr_max_observed')
@@ -18771,7 +18787,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             last_committed_col_host=_snapshot_collector_host(cstate,opt_key)
             last_committed_norm_updates=int(norm_updates_int)
             u_sum.update(
-                history_actor=bool(use_hist),critic_only_warmup=bool(is_critic_warmup),update_wall_s=t_upd,
+                history_actor=bool(use_hist),critic_only_warmup=bool(is_critic_warmup),
+                hist_offpolicy_actor_frozen=bool(is_hist_critic_only),update_wall_s=t_upd,
                 ppo_updates_cum=p_ppo_u+committed_ppo,hist_updates_cum=p_hist_u+committed_hist,
                 rma_counter=rma_counter_int,normalizer_updates_cum=norm_updates_int,
                 normalizer_count=float(cstate['norm_count']),regularization_scale=float(cstate['reg_scale']),

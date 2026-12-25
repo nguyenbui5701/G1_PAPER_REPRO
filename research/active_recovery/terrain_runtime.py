@@ -5153,8 +5153,9 @@ HUMANUP_M1_HF5_STAGE1_STD_MIN=0.15
 HUMANUP_M1_HF5_STAGE1_STD_MAX=0.65
 HUMANUP_M1_HF5_STAGE2_STD_MIN=0.10
 HUMANUP_M1_HF5_STAGE2_STD_MAX=0.45
-HUMANUP_M1_HF5_STAGE2_V3_ENTROPY_COEF=0.001
-HUMANUP_M1_HF5_STAGE2_V3_STD_MIN=0.08
+HUMANUP_M1_HF5_STAGE2_V3_ENTROPY_COEF=0.002
+HUMANUP_M1_HF5_STAGE2_V3_STD_MIN=0.10
+HUMANUP_M1_HF5_STAGE2_V3_STD_MAX=0.35
 HUMANUP_M1_HF5_STAGE2_V3_STD_MAX_VEC=tr.HUMANUP_M1_STD
 HUMANUP_M1_HF5_STAGE2_V3_DAGGER_FREQ=8
 HUMANUP_M1_HF5_STAGE2_SLOWDOWN=1.5
@@ -5292,6 +5293,8 @@ def humanup_m1_hf5_stage2_track_reward_and_delta(xp,*,weighted,q,qd,tau,limits,t
     mid=c(.5)*(limits[:,0]+limits[:,1])
     half=c(.475)*(limits[:,1]-limits[:,0])
     excess=xp.maximum(xp.abs(q-mid)-half,c(0.))
+    pd_tgt=q_stand+c(.5)*action
+    tgt_exc=xp.maximum(limits[:,0]-pd_tgt,xp.maximum(pd_tgt-limits[:,1],c(0.)))
     tor=xp.maximum(xp.abs(tau)/torque_limits-c(.95),c(0.))
     ank=xp.asarray([4,5,10,11],xp.int32)
     bl_n=l2(base_linear)
@@ -5301,6 +5304,8 @@ def humanup_m1_hf5_stage2_track_reward_and_delta(xp,*,weighted,q,qd,tau,limits,t
         c(-.1)*bl_n
         +c(-3.5)*(overspeed*overspeed)
         +c(-1.5)*g_stand*xp.abs(q[...,14])
+        +c(-3.)*g_stand*xp.sum(tgt_exc,axis=-1)
+        +c(-.35)*g_stand*xp.sum(xp.square(action[...,12:15]),axis=-1)
         +c(-.1)*xp.sum(xp.square(base_angular),axis=-1)
         +c(-.001)*xp.sum(xp.square(qd),axis=-1)
         +c(-.1)*l2(action-last_action)
