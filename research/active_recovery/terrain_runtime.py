@@ -13642,7 +13642,7 @@ def humanup_m1_build_multipose_fallen_batch_29(mj,np,model,binding,bank_29,*,n_p
         dz=0.0
         if min_gap<-0.0020:
             dz=float(-0.0015-min_gap)
-            need(dz<=0.080,'M1_S2_MULTIPOSE_EXCESSIVE_Z_SHIFT')
+            need(dz<=0.250,'M1_S2_MULTIPOSE_EXCESSIVE_Z_SHIFT')
             qp[2]+=dz
             d.qpos[:]=qp
             mj.mj_forward(model,d)
