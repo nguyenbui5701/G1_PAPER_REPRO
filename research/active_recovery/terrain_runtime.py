@@ -5158,6 +5158,10 @@ HUMANUP_M1_HF5_STAGE2_V3_STD_MIN=0.10
 HUMANUP_M1_HF5_STAGE2_V3_STD_MAX=0.35
 HUMANUP_M1_HF5_STAGE2_V3_STD_MAX_VEC=tr.HUMANUP_M1_STD
 HUMANUP_M1_HF5_STAGE2_V3_DAGGER_FREQ=8
+HUMANUP_M1_HF5_STAGE2_V5_ENTROPY_COEF=0.0
+HUMANUP_M1_HF5_STAGE2_V5_STD_MIN=0.08
+HUMANUP_M1_HF5_STAGE2_V5_STD_MAX_VEC=tr.HUMANUP_M1_STD
+HUMANUP_M1_HF5_STAGE2_V5_DAGGER_FREQ=4
 HUMANUP_M1_HF5_STAGE2_SLOWDOWN=1.5
 HUMANUP_M1_HF5_STAGE2_RAW_RISE_TICKS=100
 HUMANUP_M1_HF5_STAGE2_SLOW_RISE_TICKS=150
@@ -5285,16 +5289,17 @@ def humanup_m1_hf5_stage2_track_reward_and_delta(xp,*,weighted,q,qd,tau,limits,t
     q_score=xp.exp(-err2/c(3.))
     waist_err2=(xp.square(q[...,12])+xp.square(q[...,13])+c(2.)*xp.square(q[...,14]))
     waist_score=xp.exp(c(-3.)*waist_err2)
+    pd_tgt=q_stand+c(.5)*action
+    tgt_exc=xp.maximum(limits[:,0]-pd_tgt,xp.maximum(pd_tgt-limits[:,1],c(0.)))
+    dz_score=xp.exp(c(-1.5)*xp.sum(tgt_exc,axis=-1)-c(.25)*xp.sum(xp.square(action[...,12:15]),axis=-1))
     pose_gate=g_stand*(c(.35)+c(.65)*bilat_bal)
-    pose_term=(c(3.)*q_score+c(1.5)*waist_score)*pose_gate
+    pose_term=(c(1.75)*q_score+c(1.25)*waist_score+c(1.5)*dz_score)*pose_gate
     track=rise_term+pose_term
     eff_score=track/c(8.)
 
     mid=c(.5)*(limits[:,0]+limits[:,1])
     half=c(.475)*(limits[:,1]-limits[:,0])
     excess=xp.maximum(xp.abs(q-mid)-half,c(0.))
-    pd_tgt=q_stand+c(.5)*action
-    tgt_exc=xp.maximum(limits[:,0]-pd_tgt,xp.maximum(pd_tgt-limits[:,1],c(0.)))
     tor=xp.maximum(xp.abs(tau)/torque_limits-c(.95),c(0.))
     ank=xp.asarray([4,5,10,11],xp.int32)
     bl_n=l2(base_linear)
@@ -5304,8 +5309,6 @@ def humanup_m1_hf5_stage2_track_reward_and_delta(xp,*,weighted,q,qd,tau,limits,t
         c(-.1)*bl_n
         +c(-3.5)*(overspeed*overspeed)
         +c(-1.5)*g_stand*xp.abs(q[...,14])
-        +c(-3.)*g_stand*xp.sum(tgt_exc,axis=-1)
-        +c(-.35)*g_stand*xp.sum(xp.square(action[...,12:15]),axis=-1)
         +c(-.1)*xp.sum(xp.square(base_angular),axis=-1)
         +c(-.001)*xp.sum(xp.square(qd),axis=-1)
         +c(-.1)*l2(action-last_action)

@@ -13239,13 +13239,14 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
                 r_sim8=subprocess.run([sys.executable,'-',str(sp8)],input=m_blk,capture_output=True,text=True)
                 self.assertEqual(r_sim8.returncode,0,msg=r_sim8.stderr)
 
-        # (9) Stage II-v4 Waist PD Target Dead-Zone Breaker + Warmup-Protected Noise Annealing + Off-Policy-Safe History DAgger (FINAL_U603 -> U627, 24 unrolls):
-        # Verify waist_pitch PD dead-zone has STRICTLY NON-ZERO gradient even while q[14]=-0.506 & tau[14]=-40 Nm stay saturated!
-        self.assertGreater(float(r_st_q)-float(r_bent),0.040)
+        # (9) Stage II-v5 Positive Bounded Dead-Zone Bonus + Zero-Entropy Per-Joint Noise Annealing + Endpoint-Synced History DAgger (BEST_U615 -> U631, 16 unrolls):
+        # Verify waist_pitch PD dead-zone has STRICTLY NON-ZERO gradient AND S-curve standing stays STRONGLY POSITIVE (> +0.13/step, zero suicidal collapse)!
+        self.assertGreater(float(r_st_q)-float(r_bent),0.035)
         self.assertLess(float(r_fast),-0.10)
         lim_wp=lim_t.copy();lim_wp[14]=[-0.52,0.52]
         a_dz_deep=np.zeros(23,np.float32);a_dz_deep[14]=-2.35
         a_dz_pull=np.zeros(23,np.float32);a_dz_pull[14]=-2.00
+        a_dz_zero=np.zeros(23,np.float32)
         tau_sat14=np.zeros(23,np.float32);tau_sat14[14]=-40.0
         r_dz_deep,_,_=b.rt.humanup_m1_hf5_stage2_track_reward_and_delta(
             np,weighted=base_zero,q=q_bent_t,qd=np.zeros(23,np.float32),tau=tau_sat14,
@@ -13267,10 +13268,21 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
             foot_load=np.array([163.5,163.5],np.float32),other_load=np.float32(0.0),
             q_ref_table=s2_syn['q_ref'],rz_ref_table=s2_syn['rz_ref'],hz_ref_table=s2_syn['hz_ref'],
             q_stand=q_stand_t,tick=np.int32(350),is_standing_lane=np.bool_(False),ordinary=np.bool_(True))
-        # Moving a[14] from -2.35 -> -2.00 improves reward by > +0.02/step EVEN WITH IDENTICAL q & tau!
-        self.assertGreater(float(r_dz_pull)-float(r_dz_deep),0.020)
-        # And S-curve standing remains strictly positive (> 0.05/step) so zero drop/abort incentive!
-        self.assertGreater(float(r_dz_deep),0.050)
+        r_dz_zero,_,_=b.rt.humanup_m1_hf5_stage2_track_reward_and_delta(
+            np,weighted=base_zero,q=q_bent_t,qd=np.zeros(23,np.float32),tau=tau_sat14,
+            limits=lim_wp,torque_limits=cap_t,action=a_dz_zero,last_action=a_dz_zero,
+            base_linear=np.zeros(3,np.float32),base_angular=np.zeros(3,np.float32),
+            feet_xyz=np.array([[0.,0.15,0.042],[0.,-0.15,0.042]],np.float32),
+            feet_gravity=np.array([[0.,0.,-1.],[0.,0.,-1.]],np.float32),
+            root_z=np.float32(0.765),head_z=np.float32(1.19),up=np.float32(0.976),
+            foot_load=np.array([163.5,163.5],np.float32),other_load=np.float32(0.0),
+            q_ref_table=s2_syn['q_ref'],rz_ref_table=s2_syn['rz_ref'],hz_ref_table=s2_syn['hz_ref'],
+            q_stand=q_stand_t,tick=np.int32(350),is_standing_lane=np.bool_(False),ordinary=np.bool_(True))
+        # Strict non-zero dead-zone gradient (-2.35 -> -2.00 -> 0.0) EVEN WITH IDENTICAL q & tau!
+        self.assertGreater(float(r_dz_pull)-float(r_dz_deep),0.002)
+        self.assertGreater(float(r_dz_zero)-float(r_dz_deep),0.025)
+        # Positive bounded floor (> +0.13/step) eliminates U620..U627 suicidal standing collapse!
+        self.assertGreater(float(r_dz_deep),0.130)
         # Per-joint std_bounds validator STILL works for vector bounds
         jax_v3=HumanUPM1PPOP3Test._fake_jax()
         v3_bounds=(0.08,b.rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MAX_VEC)
@@ -13445,3 +13457,144 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
                     best_checkpoint=bcp9,best_vs_final_eval_comparison=cmp_d)))
                 r_sim9=subprocess.run([sys.executable,'-',str(sp9)],input=m_blk,capture_output=True,text=True)
                 self.assertEqual(r_sim9.returncode,0,msg=r_sim9.stderr)
+
+        # (10) Stage II-v5 real c77UEzNP BEST_U615 auth + real cap==627 launcher check + dry U615->U631 plan + simulated cap==631 check!
+        cands615=[os.environ.get('IARL_HUMANUP_M1_HF5_U615_ARCHIVE',''),
+                  str(b.rt.ROOT/'upload/iarl_humanup_m1_s1_hf5_ppo_resume_c77UEzNP.tar.gz'),
+                  str(Path.home()/'Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_c77UEzNP.tar.gz')]
+        u615_p=next((Path(p) for p in cands615 if p and Path(p).is_file()),None)
+        if u615_p is not None:
+            args615=(u615_p,b.HUMANUP_M1_HF5_U615_C77_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+                     b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+            dry615=b.humanup_m1_hf5_u615_stage2_v5_ref(*args615)
+            live615,lrn615,col615,hist615,s2_ref615=b.humanup_m1_hf5_u615_stage2_v5_ref(*args615,load_arrays=True)
+            self.assertEqual(dry615,live615)
+            self.assertEqual([h['unroll'] for h in hist615],[1,614,615])
+            self.assertEqual((int(lrn615['unroll']),int(col615['control_counter']),int(lrn615['ppo_opt__step']),
+                              int(lrn615['hist_opt__step']),int(dry615['state']['standing_lanes'])),
+                             (615,19680,12300,640,1638))
+            self.assertEqual(dry615['param_sha256'],b.HUMANUP_M1_HF5_U615_BEST_PARAM)
+            self.assertEqual(s2_ref615['sha256'],b.HUMANUP_M1_HF5_U571_STAGE2_REF_SHA)
+            del lrn615,col615
+            with self.assertRaisesRegex(RuntimeError,'M1_HF5_U615_STAGE2_V5_PIN'):
+                b.humanup_m1_hf5_u615_stage2_v5_ref(u615_p,'0'*64,*args615[2:])
+            with mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH':''}):
+                with self.assertRaisesRegex(RuntimeError,'M1_HF5_U615_STAGE2_V5_RUN_ONLY'):
+                    b.humanup_m1_stage1_hf5_ppo(['unused']*8+[b.HUMANUP_M1_HF5_U615_C77_SHA,'unused'],mode='extend-check')
+
+            with tempfile.TemporaryDirectory() as td_real627:
+                slot_c77='iarl_humanup_m1_s1_hf5_ppo_resume_'+b.HUMANUP_M1_HF5_U615_C77_PLAN
+                sd_real627=Path(td_real627)/slot_c77;sd_real627.mkdir()
+                with tarfile.open(u615_p,'r:gz') as tf:
+                    for m in tf:
+                        if m.isfile() and m.name.startswith(slot_c77+'/'):
+                            (sd_real627/Path(m.name).name).write_bytes(tf.extractfile(m).read())
+                r_c77=subprocess.run([sys.executable,'-',str(sd_real627)],input=m_blk,capture_output=True,text=True)
+                self.assertEqual(r_c77.returncode,0,msg=r_c77.stderr)
+
+            buf631=io.StringIO()
+            with mock.patch.object(b,'humanup_m1_ppo_p1_prior',return_value=(dict(archive=dict(sha256='r5')),dict(),None,dict(),dict(),fake_src,fake_r5_plan)), \
+                 mock.patch.object(b,'humanup_m1_m0_evidence',return_value=(dict(m0='ok'),None,dict())), \
+                 mock.patch.object(b,'humanup_r3_archive',return_value=(dict(cp3_pd=dict(),bootstrap='f'*64),)), \
+                 mock.patch.object(b,'humanup_m1_binding_source',return_value=dict(a=1)), \
+                 mock.patch.object(b,'humanup_m1_r2_source_reset',return_value=dict(q=[0.])), \
+                 mock.patch.object(b,'humanup_m1_s1_hf5_p1_ref',return_value=(dict(ref='p1'),dict())), \
+                 mock.patch.object(b,'humanup_m1_s1_hf5_p2_ref',return_value=dict(ref='p2')), \
+                 mock.patch.object(b,'humanup_m1_s1_hf5_final_ref',return_value=dict(ref='final')), \
+                 mock.patch.object(b,'humanup_m1_hf5_historical_bootstrap_verify',return_value=fake_boot_rec), \
+                 mock.patch.object(b,'humanup_m1_hf5_u615_stage2_v5_ref',side_effect=lambda *a,**kw:(dry615,{},{},[],s2_ref615) if kw.get('load_arrays') else dry615), \
+                 mock.patch.object(b,'humanup_m1_native_import',side_effect=AssertionError('MUST_NOT_IMPORT_NATIVE')), \
+                 mock.patch.object(b.rt,'git',side_effect=_fake_git), \
+                 mock.patch.object(b.subprocess,'check_output',side_effect=_fake_co), \
+                 mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_LAUNCHER_SHA256':'a'*64,
+                     'XLA_PYTHON_CLIENT_PREALLOCATE':'true','XLA_PYTHON_CLIENT_MEM_FRACTION':'0.85',
+                     'XLA_PYTHON_CLIENT_ALLOCATOR':'default',
+                     'IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH':''}), \
+                 mock.patch('sys.stdout',buf631):
+                ext615=['r3','r2','.','r5','p1','p2','fin',str(u615_p),b.HUMANUP_M1_HF5_U615_C77_SHA]
+                b.humanup_m1_stage1_hf5_ppo(ext615,mode='extend-plan')
+                ep631=json.loads(buf631.getvalue().strip().splitlines()[-1])
+                self.assertEqual(ep631['mode'],'P1_STAGE2_V5_HF5_U616_U631_POSITIVE_DEADZONE_REFINEMENT')
+                self.assertEqual(ep631['budget']['start_unroll'],615)
+                self.assertEqual(ep631['budget']['max_unrolls'],631)
+                self.assertEqual(ep631['budget']['run_max_unrolls'],16)
+                self.assertEqual(ep631['budget']['run_max_new_history_updates'],100)
+                self.assertEqual(ep631['budget']['max_history_updates'],740)
+                self.assertEqual(ep631['budget']['max_rma_counter'],668)
+                self.assertEqual(ep631['budget']['durable_checkpoints_unrolls'],[623,631])
+                self.assertEqual(ep631['policy_contract']['history_actor_global_iterations'],[616,620,624,628,630])
+                self.assertEqual(ep631['learner_contract']['entropy_coef'],0.0)
+                self.assertEqual(ep631['learner_contract']['history_dagger_every'],4)
+                self.assertEqual(ep631['stage2_track_treatment']['critic_warmup_unrolls'],4)
+                self.assertTrue(ep631['stage2_track_treatment']['hist_offpolicy_actor_frozen'])
+                self.assertTrue(ep631['stage2_track_treatment']['positive_deadzone_bonus'])
+                self.assertEqual(ep631['stage2_track_treatment']['std_bounds_min'],0.08)
+                self.assertEqual(len(ep631['stage2_track_treatment']['std_bounds_max_vec']),23)
+                with self.assertRaisesRegex(RuntimeError,'M1_S1_HF5_PPO_DIGEST_MISMATCH'):
+                    b.humanup_m1_stage1_hf5_ppo(ext615+[b.HUMANUP_M1_HF5_U615_C77_PLAN],mode='extend-run')
+
+            with tempfile.TemporaryDirectory() as td631v5:
+                sp10=Path(td631v5)
+                (sp10/'plan.json').write_bytes(b.rt.canonical(ep631))
+                s2_npz_r10=b.humanup_m1_save_checkpoint(sp10,'stage2_reference_trajectory.npz',dict(
+                    q_ref=s2_ref615['q_ref'],rz_ref=s2_ref615['rz_ref'],
+                    hz_ref=s2_ref615['hz_ref'],q_stand=s2_ref615['q_stand']),compressed=True)
+                (sp10/'stage2_reference_audit.json').write_bytes(b.rt.canonical(dict(
+                    schema='IARL_HUMANUP_M1_HF5_STAGE2_REFERENCE_1',
+                    sha256=s2_ref615['sha256'],q_ref_sha256=s2_ref615['q_ref_sha256'],
+                    npz_receipt=s2_npz_r10,audit=s2_ref615['audit'])))
+                (sp10/'u616_stage2_track_pre_sgd_validation.json').write_bytes(b.rt.canonical(dict(
+                    ok=True,unroll=616,rows=262144,optimizer_updates=0,same_training_rollout=True,
+                    per_stratum_gae_verified=True,row_conservation_violations=dict(cat_a_tech_fault=0),
+                    stage2_track_treatment=ep631['stage2_track_treatment'],
+                    u240_b_kl_treatment=ep631['u240_b_kl_treatment'],
+                    valid_fallen_rows=209728,valid_standing_rows=52416)))
+                cps10={}
+                for cu in (623,631):
+                    lf=f'cp_u{cu}_{cu*32:04d}_{cu*262144}.npz'
+                    cf=('collector_state_resume.npz' if cu==631 else f'cp_u{cu}_{cu*32:04d}_{cu*262144}_collector.npz')
+                    lr_r=b.humanup_m1_save_checkpoint(sp10,lf,dict(w=np.array([1.0],np.float32)))
+                    cr_r=b.humanup_m1_save_checkpoint(sp10,cf,dict(w=np.array([2.0],np.float32)))
+                    cr_r['obs_oldest_old_history_saved']=True
+                    rc=dict(checkpoint=f'U{cu}',file=lf,collector_file=cf,unroll=cu,receipt=lr_r,collector_receipt=cr_r)
+                    (sp10/f'cp_u{cu}_receipt.json').write_bytes(b.rt.canonical(rc))
+                    cps10[f'U{cu}']=rc
+                sc_s2v5=b.humanup_m1_hf5_stage2_best_unroll_score(dict(
+                    unroll=631,
+                    fallen=dict(mean_root_z=0.76,max_root_z=0.81,mean_head_z=1.21,mean_up=0.985,
+                                up_065_rate=0.98,up_090_rate=0.95,bilat_rate=0.90,max_bilat_dwell=32,
+                                rew_nonterm_mean=0.20,tau_sat_rate=0.001),
+                    standing=dict(up_090_rate=0.995)))
+                bcp10=b.humanup_m1_hf5_publish_best_pair(
+                    sp10,u1=631,ctrl=631*32,trans=631*262144,score_rec=sc_s2v5,
+                    save_learner_fn=lambda fn:b.humanup_m1_save_checkpoint(sp10,fn,dict(w=np.array([3.0],np.float32))),
+                    save_collector_fn=lambda fn:b.humanup_m1_save_checkpoint(sp10,fn,dict(w=np.array([4.0],np.float32))),
+                    meta_dict=dict(param_sha256='e'*64))
+                et10=b.humanup_m1_save_checkpoint(sp10,'eval_trajectories.npz',dict(t=np.array([0.0],np.float32)))
+                bet10=b.humanup_m1_save_checkpoint(sp10,'best_checkpoint_eval_trajectories.npz',dict(t=np.array([1.0],np.float32)))
+                er10=dict(stage2_track_review=dict(ok=True,stage2_track=True,reference_sha256=s2_ref615['sha256']),
+                          eval_trajectories_receipt=et10,best_vs_final_eval_comparison=cmp_d)
+                ber10=dict(stage2_track_review=dict(ok=True,stage2_track=True,reference_sha256=s2_ref615['sha256']),
+                           eval_trajectories_receipt=bet10,best_vs_final_eval_comparison=cmp_d)
+                (sp10/'eval_report.json').write_bytes(b.rt.canonical(er10))
+                (sp10/'best_checkpoint_eval_report.json').write_bytes(b.rt.canonical(ber10))
+                unrolls10=[dict(unroll=uu,critic_only_warmup=(uu<=619),
+                    hist_offpolicy_actor_frozen=((uu-1)%4==0 or (uu-1)==630),
+                    per_stratum_kl_clip_note='valid_count_weighted_stratum_means_per_minibatch',
+                    action_std=dict(min=0.09,mean=0.18,max=0.39),
+                    ppo_metrics=dict(updates=20,kl_fallen=0.005,kl_standing=0.006,kl_fallen_max=0.009,
+                        kl_standing_max=0.011,kl_control_mean=0.007,kl_control_max=0.011,
+                        kl_control_above_2target_frac=0.02,lr_min_observed=6.67e-5,lr_max_observed=1.5e-4))
+                    for uu in range(616,632)]
+                (sp10/'training_metrics.json').write_bytes(b.rt.canonical(dict(unrolls=unrolls10)))
+                (sp10/'complete.json').write_bytes(b.rt.canonical(dict(
+                    status='RUN_COMPLETE_REVIEW_SCIENCE',extension_cap_unroll=631,
+                    start_param_sha256=b.HUMANUP_M1_HF5_U615_BEST_PARAM,
+                    completed_unrolls=631,run_completed_unrolls=16,run_collected_unrolls=16,
+                    run_discarded_retry_unrolls=0,unroll_retry_ledger=[],
+                    committed_ppo_trained_rows=631*262144,committed_ppo_updates=631*20,
+                    committed_history_updates=740,rma_counter=668,
+                    normalizer_updates=1+631*32,checkpoints=cps10,
+                    best_checkpoint=bcp10,best_vs_final_eval_comparison=cmp_d)))
+                r_sim10=subprocess.run([sys.executable,'-',str(sp10)],input=m_blk,capture_output=True,text=True)
+                self.assertEqual(r_sim10.returncode,0,msg=r_sim10.stderr)
