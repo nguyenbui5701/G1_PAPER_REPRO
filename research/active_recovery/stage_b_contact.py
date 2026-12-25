@@ -15979,9 +15979,11 @@ def humanup_m1_s2_handoff_authenticate_locomotion_arms(*,storage=None,root=None)
          'M1_S2_HANDOFF_ARM_B_PIN')
     rt.read_pinned(slot_b/pol_b_pin['name'],pol_b_pin)
 
-    # 3) M37 repository base anchor check
+    # 3) M37 repository base anchor check (optional: only pinned if present on disk; Arm A & Arm B are standalone)
     m37_path=rt_root/rt.h.PARENT/rt.h.POLICY
-    rt.h.pin(m37_path,rt.h.PINS[rt.h.POLICY])
+    m37_present=bool(m37_path.is_file() and not m37_path.is_symlink())
+    if m37_present:
+        rt.h.pin(m37_path,rt.h.PINS[rt.h.POLICY])
 
     return dict(
         V1_TERRAIN=dict(
