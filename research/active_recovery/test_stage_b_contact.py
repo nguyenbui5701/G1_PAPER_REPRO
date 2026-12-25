@@ -13779,10 +13779,12 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
             buf_hp=io.StringIO()
             fake_loco=dict(V1_TERRAIN=dict(policy_pin=dict(sha256='360cba6a'*8)),
                            PROGRESSIVE_R10=dict(policy_pin=dict(sha256='35fe843b'*8)))
-            with mock.patch.object(b,'humanup_m1_ppo_p1_prior',return_value=(dict(archive=dict(sha256='r5')),dict(),b.rt.canonical(dict(s=1)),dict(),dict(),dict(),dict())), \
+            fake_r5_src=dict(s=1,fallen_reset=dict(r=1),status='R2_SOURCE_RESET_NATIVE_CANDIDATE_RUNTIME_UNVERIFIED')
+            with mock.patch.object(b,'humanup_m1_ppo_p1_prior',return_value=(dict(archive=dict(sha256='r5')),dict(),np.zeros((2,2)),dict(),dict(),fake_r5_src,dict())), \
                  mock.patch.object(b,'humanup_m1_m0_evidence',return_value=(dict(m0='ok'),None,dict())), \
                  mock.patch.object(b,'humanup_r3_archive',return_value=(dict(cp3_pd=dict(),bootstrap='f'*64),)), \
                  mock.patch.object(b,'humanup_m1_binding_source',return_value=dict(s=1)), \
+                 mock.patch.object(b,'humanup_m1_r2_source_reset',return_value=dict(r=1)), \
                  mock.patch.object(b,'humanup_m1_s1_hf5_p1_ref',return_value=(dict(ref='p1'),dict())), \
                  mock.patch.object(b,'humanup_m1_s1_hf5_p2_ref',return_value=dict(ref='p2')), \
                  mock.patch.object(b,'humanup_m1_s1_hf5_final_ref',return_value=dict(ref='final')), \

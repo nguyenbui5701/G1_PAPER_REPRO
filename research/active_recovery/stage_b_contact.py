@@ -16024,15 +16024,18 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
     alloc_ok,alloc_errs=humanup_m1_hf5_allocator_env_check()
     need(alloc_ok,'M1_S2_HANDOFF_ALLOCATOR_ENV:'+','.join(alloc_errs))
 
-    r5_ev,_,r5_src_raw,_,_,source,r5_plan=humanup_m1_ppo_p1_prior(r5_p)
+    r5_ev,_,_,_,_,r5_source,r5_plan=humanup_m1_ppo_p1_prior(r5_p)
     evidence,_,old_model=humanup_m1_m0_evidence(r3_p,r2_p)
     old,*_=humanup_r3_archive(r2_p)
     checkout=Path(up_p).resolve()
     def git_up(*a):return subprocess.check_output(['git','-C',str(checkout),*a],timeout=30)
     need(git_up('rev-parse',HUMANUP_COMMIT+'^{commit}').decode().strip()==HUMANUP_COMMIT,'M1_S2_HANDOFF_UPSTREAM_COMMIT')
-    source_up=humanup_m1_binding_source(lambda p:git_up('show',HUMANUP_COMMIT+':'+p),old_model)
+    read_up=lambda path:git_up('show',HUMANUP_COMMIT+':'+path)
+    source_up=humanup_m1_binding_source(read_up,old_model)
+    source_up['fallen_reset']=humanup_m1_r2_source_reset(read_up)
+    source_up['status']='R2_SOURCE_RESET_NATIVE_CANDIDATE_RUNTIME_UNVERIFIED'
     source_raw=rt.canonical(source_up)
-    need(source_raw==r5_src_raw,'M1_S2_HANDOFF_SOURCE_CONTRACT_DRIFT')
+    need(source_raw==rt.canonical(r5_source),'M1_S2_HANDOFF_SOURCE_CONTRACT_DRIFT')
 
     p1_ref_ev,_=humanup_m1_s1_hf5_p1_ref(p1_p,HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw))
     p2_ref_ev=humanup_m1_s1_hf5_p2_ref(p2_p,HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw))
