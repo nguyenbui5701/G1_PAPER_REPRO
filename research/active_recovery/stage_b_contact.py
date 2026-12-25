@@ -16026,7 +16026,7 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
 
     r5_ev,_,r5_src_raw,_,_,source,r5_plan=humanup_m1_ppo_p1_prior(r5_p)
     evidence,_,old_model=humanup_m1_m0_evidence(r3_p,r2_p)
-    old=humanup_r3_archive(r3_p)[0]
+    old,*_=humanup_r3_archive(r2_p)
     checkout=Path(up_p).resolve()
     def git_up(*a):return subprocess.check_output(['git','-C',str(checkout),*a],timeout=30)
     need(git_up('rev-parse',HUMANUP_COMMIT+'^{commit}').decode().strip()==HUMANUP_COMMIT,'M1_S2_HANDOFF_UPSTREAM_COMMIT')
