@@ -13875,7 +13875,12 @@ HUMANUP_M1_HF5_U571_BEST_TRAJ_SHA='188a5ae2fa95325d96fdb9afc71f4a6cd80cb2c63fbd3
 HUMANUP_M1_HF5_U574_FINAL_PARAM='3ac5391986da4c74bee26711f1761152fab8a97f63639d1c93362f455ddfe65e'
 HUMANUP_M1_HF5_U571_STAGE2_REF_SHA='69f5c60d475579513e176bc8b87122e9735a58728f51b30bb0f5ed4b55e25947'
 HUMANUP_M1_HF5_U571_STAGE2_Q_REF_SHA='6750a5002430a2e2c331e57450b8d0905a0d61a507bcc2c2a765c46418338126'
-HUMANUP_M1_HF5_U571_BLOCK_CAP=619
+HUMANUP_M1_HF5_STAGE2_V1_CST_ARCHIVE='iarl_humanup_m1_s1_hf5_ppo_resume_csttiFyg.tar.gz'
+HUMANUP_M1_HF5_STAGE2_V1_CST_SHA='ab21099ecb91401f471fc170e4c711e3ff9c243a9a6c5c44ec59c137ef43c161'
+HUMANUP_M1_HF5_STAGE2_V1_CST_BYTES=179337331
+HUMANUP_M1_HF5_STAGE2_V1_CST_PLAN='0a055827504d19481f3a8c41cdf83adfb51d7d40c380777e9b4c58fcfe0460dd'
+HUMANUP_M1_HF5_STAGE2_V1_CST_HEAD='06ff6341ae18af7ed26a52bc7c18cf726197f2c7'
+HUMANUP_M1_HF5_U571_BLOCK_CAP=603
 HUMANUP_M1_HF5_U571_OVERNIGHT_CAP=683
 HUMANUP_M1_HF5_STAGE2_CRITIC_WARMUP_UNROLLS=4
 HUMANUP_M1_HF5_EARLY_STOP_STREAK=3
@@ -13930,20 +13935,20 @@ def humanup_m1_hf5_stage2_best_unroll_score(u_sum):
 
 
 def humanup_m1_hf5_u571_stage2_treatment(*,cap_unroll=HUMANUP_M1_HF5_U571_BLOCK_CAP,is_overnight=False):
-    """HumanUP Stage II — Slowed-Down Trajectory Tracking & Hardware Stabilization from authenticated
-    BEST_U571 inside yflSQFhw.tar.gz (param cc8ff908..., where BOTH Privileged and History deterministic
-    rollouts stood up cleanly to rz=0.778 m, hz=1.198 m, up=0.981, 0.00 mm self-contact):
-      1) Deterministically builds 1.5x slowed-down Stage II reference trajectory (501x23, SHA256 69f5c60d...)
-         from BEST_U571's history_lane00_fallen_det rollout + C^1 cosine blend (t=151..210) into symmetric
-         locomotion-ready neutral stance HUMANUP_M1_DEFAULT (cutting peak joint velocity by 33% and acc by 56%).
-      2) Switches ordinary-step reward cleanly to HumanUP Stage II (g1waist_track: 0.02*(8*track + regular + foot))
-         via additive hf5_stage2_track_delta with two-sided world height-schedule consistency & upright foot-support
-         gating (zero air-miming, zero rushing, zero sitting subsidy), while keeping terrain_recovery.py 100% untouched.
-      3) Tightens std_bounds from [0.15, 0.65] to [0.10, 0.35] on restore, runs 4 Critic-only warmup unrolls
-         (U572..U575) so Critic value targets adapt cleanly to the Stage II reward scale before Actor updates,
-         and retains per-stratum GAE, bounded exact-negative retry, stable-getup early stop, and dual 68-ep eval."""
+    """HumanUP Stage II-v2 — Time-Free Markov State-Based Refinement & Bilateral Quiet Standing from
+    authenticated BEST_U571 inside yflSQFhw.tar.gz (param cc8ff908..., where BOTH Privileged and History
+    deterministic rollouts stood up cleanly to rz=0.778 m, hz=1.198 m, up=0.981, 0.00 mm self-contact):
+      1) Eliminates all 3 bottlenecks diagnosed in consumed Stage II-v1 (csttiFyg.tar.gz, U572..U619):
+         (a) Removes blind-clock tick indexing (clock-free 868D actors suffered h_gate=0.25 conflict);
+         (b) Gates standing pose q_stand, dedicated straight-waist score (2x waist_pitch focus to unlock
+             -0.506 rad / -40 Nm saturation), and stance spacing by bilateral load balance
+             4*F_L*F_R / max(F_L+F_R, 30)^2 plus anti-foot-lift (-15*excess_z>55mm) and Stage I foot_slip;
+         (c) Adds direct ||base_linear|| > 1.2 m/s overspeed brake (-2.5*excess^2) to eliminate tick 102-115
+             source_abort and loosens std_bounds to [0.10, 0.45] (from pegged 0.35).
+      2) Runs 32 unrolls (U572..U603: 4 Critic-only warmup U572..U575 + 28 PPORMA Stage II-v2 unrolls
+         U576..U603 with fresh History DAgger sync at u=580, 600), keeping terrain_recovery.py 100% untouched."""
     cap_u=int(cap_unroll)
-    exp_tag=('U571_U683_OVERNIGHT_STAGE2_SLOWDOWN_TRACK' if is_overnight else f'U571_U{cap_u}_STAGE2_SLOWDOWN_TRACK')
+    exp_tag=('U571_U683_OVERNIGHT_STAGE2_V2_MARKOV_BILATERAL' if is_overnight else f'U571_U{cap_u}_STAGE2_V2_MARKOV_BILATERAL')
     scope_tag=(f'U572_through_U{cap_u}_cap' if is_overnight else f'U572_through_U{cap_u}')
     kl=dict(
         experiment=exp_tag,
@@ -13954,7 +13959,7 @@ def humanup_m1_hf5_u571_stage2_treatment(*,cap_unroll=HUMANUP_M1_HF5_U571_BLOCK_
         resume_from_exact_best_u571_stage2=True)
     return dict(
         enabled=True,
-        stage='P1_STAGE2_SLOWDOWN_TRAJECTORY_REFINEMENT',
+        stage='P1_STAGE2_V2_MARKOV_BILATERAL_REFINEMENT',
         experiment=exp_tag,
         scope=scope_tag,
         resume_from_exact_best_u571_stage2=True,
@@ -13970,6 +13975,13 @@ def humanup_m1_hf5_u571_stage2_treatment(*,cap_unroll=HUMANUP_M1_HF5_U571_BLOCK_
             best_eval_trajectories_sha256=HUMANUP_M1_HF5_U571_BEST_TRAJ_SHA,
             superseded_final_unroll=574,
             superseded_final_param_sha256=HUMANUP_M1_HF5_U574_FINAL_PARAM),
+        consumed_prior_stage2_v1_run=dict(
+            archive=HUMANUP_M1_HF5_STAGE2_V1_CST_ARCHIVE,
+            sha256=HUMANUP_M1_HF5_STAGE2_V1_CST_SHA,
+            bytes=HUMANUP_M1_HF5_STAGE2_V1_CST_BYTES,
+            plan_sha256=HUMANUP_M1_HF5_STAGE2_V1_CST_PLAN,
+            source_head=HUMANUP_M1_HF5_STAGE2_V1_CST_HEAD,
+            diagnosed_bottlenecks=['single_foot_hopping_missing_bilat_and_foot_slip','blind_clock_tick_mismatch','waist_pitch_neg0506_saturation_and_std_035_ceiling']),
         reference_trajectory=dict(
             source_trace='best_checkpoint_eval_trajectories.npz:history_lane00_fallen_det',
             slowdown_factor=float(rt.HUMANUP_M1_HF5_STAGE2_SLOWDOWN),
@@ -13979,9 +13991,10 @@ def humanup_m1_hf5_u571_stage2_treatment(*,cap_unroll=HUMANUP_M1_HF5_U571_BLOCK_
             hold_start_tick=int(rt.HUMANUP_M1_HF5_STAGE2_SLOW_RISE_TICKS+rt.HUMANUP_M1_HF5_STAGE2_BLEND_TICKS),
             phase_window_ticks=int(rt.HUMANUP_M1_HF5_STAGE2_PHASE_WINDOW_TICKS),
             standing_target='HUMANUP_M1_DEFAULT_LOCOMOTION_NEUTRAL',
+            markov_time_free_reward=True,
             reference_payload_sha256=HUMANUP_M1_HF5_U571_STAGE2_REF_SHA,
             q_ref_sha256=HUMANUP_M1_HF5_U571_STAGE2_Q_REF_SHA),
-        reward_formula='0.02 * (8.0 * exp(-min_win ||q - q_ref||^2 / 4) * h_gate * phase_gate + regular_stage2 + foot_stage2)',
+        reward_formula='0.02 * (3.5*h_prog*g_rise*rise_bilat + (3.0*q_stand_score + 1.5*waist_score)*g_stand*(0.35+0.65*bilat_bal) + regular_stage2_overspeed_anti_inv + foot_bilat_anti_lift) + foot_slip',
         additive_terms=list(rt.HUMANUP_M1_HF5_STAGE2_TRACK_TERMS),
         std_bounds=[float(rt.HUMANUP_M1_HF5_STAGE2_STD_MIN),float(rt.HUMANUP_M1_HF5_STAGE2_STD_MAX)],
         lr_reset=float(HUMANUP_M1_HF5_U370_LR_RESET),
@@ -13989,7 +14002,7 @@ def humanup_m1_hf5_u571_stage2_treatment(*,cap_unroll=HUMANUP_M1_HF5_U571_BLOCK_
         actor_refinement_unrolls=int(cap_u-571-HUMANUP_M1_HF5_STAGE2_CRITIC_WARMUP_UNROLLS),
         per_stratum_gae_advantage_normalization=True,
         early_stop_on_stable_getup=dict(
-            enabled=True,
+            enabled=bool(is_overnight),
             consecutive_unrolls=int(HUMANUP_M1_HF5_EARLY_STOP_STREAK),
             thresholds=dict(
                 fallen_mean_root_z=0.55,
@@ -16704,7 +16717,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     per_stratum_gae_active=bool(u370_parent or u382_parent or u425_parent or u430_parent or u571_stage2_parent)
     exact_neg_retry_active=bool(u370_parent or u382_parent or u425_parent or u430_parent or u571_stage2_parent)
     dual_best_eval_active=bool(u370_parent or u382_parent or u425_parent or u430_parent or u571_stage2_parent)
-    early_stop_active=bool(u430_parent or u571_stage2_parent)
+    early_stop_active=bool(u430_parent or overnight_u571)
     need(not u232_eval or mode in ('extend-plan','extend-check'),'M1_HF5_U232_EVAL_ONLY')
     coord_u220=bool(is_extend and args[8]==HUMANUP_M1_HF5_U220_SHA)
     coord_u208=bool(is_extend and args[8]==HUMANUP_M1_HF5_U208_SHA)
@@ -17220,8 +17233,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         plan['mode']='P1_STAGE1_HF5_DIRECT_GAUSSIAN_PPO_EXTEND_U225_U240_B'
     if u571_stage2_parent:
         s2_571=humanup_m1_hf5_u571_stage2_treatment(cap_unroll=max_u,is_overnight=overnight_u571)
-        plan['mode']=('P1_STAGE2_HF5_U572_U683_OVERNIGHT_SLOWDOWN_TRACK_REFINEMENT'
-                      if overnight_u571 else f'P1_STAGE2_HF5_U572_U{max_u}_SLOWDOWN_TRACK_REFINEMENT')
+        plan['mode']=('P1_STAGE2_HF5_U572_U683_OVERNIGHT_MARKOV_BILATERAL_REFINEMENT'
+                      if overnight_u571 else f'P1_STAGE2_HF5_U572_U{max_u}_MARKOV_BILATERAL_REFINEMENT')
         plan['stage2_track_treatment']=s2_571
         plan['u240_b_kl_treatment']=s2_571['kl_treatment']
         if overnight_u571:
@@ -17238,7 +17251,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             best_checkpoint_pointer='cp_best_receipt.json',
             best_eval_report_file='best_checkpoint_eval_report.json',
             best_eval_trace_file='best_checkpoint_eval_trajectories.npz')
-        plan['resource_contract']['watchdog_s']=(48000 if overnight_u571 else 21600)
+        plan['resource_contract']['watchdog_s']=(48000 if overnight_u571 else 18000)
     if u430_parent:
         s1_430=humanup_m1_hf5_u430_osj_treatment(cap_unroll=max_u,is_overnight=overnight_u430)
         plan['mode']=('P1_STAGE1_HF5_U431_U574_OVERNIGHT_UPRIGHT_STAGE1_LIFTOFF'

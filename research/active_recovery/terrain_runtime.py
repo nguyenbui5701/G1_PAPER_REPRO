@@ -5152,7 +5152,7 @@ HUMANUP_M1_HF5_STAGE1_ANTI_HEADSTAND_PENALTY=0.06
 HUMANUP_M1_HF5_STAGE1_STD_MIN=0.15
 HUMANUP_M1_HF5_STAGE1_STD_MAX=0.65
 HUMANUP_M1_HF5_STAGE2_STD_MIN=0.10
-HUMANUP_M1_HF5_STAGE2_STD_MAX=0.35
+HUMANUP_M1_HF5_STAGE2_STD_MAX=0.45
 HUMANUP_M1_HF5_STAGE2_SLOWDOWN=1.5
 HUMANUP_M1_HF5_STAGE2_RAW_RISE_TICKS=100
 HUMANUP_M1_HF5_STAGE2_SLOW_RISE_TICKS=150
@@ -5236,54 +5236,66 @@ def humanup_m1_hf5_stage2_track_reward_and_delta(xp,*,weighted,q,qd,tau,limits,t
         action,last_action,base_linear,base_angular,feet_xyz,feet_gravity,
         root_z,head_z,up,foot_load,other_load,q_ref_table,rz_ref_table,hz_ref_table,q_stand,
         tick,is_standing_lane,ordinary,phase_window=HUMANUP_M1_HF5_STAGE2_PHASE_WINDOW_TICKS):
-    """HumanUP Stage II (g1waist_track) slowed-trajectory tracking + hardware regularization
+    """HumanUP Stage II-v2 — Time-Free Markov State-Based Refinement & Bilateral Quiet Standing
     expressed as an additive ordinary-step delta over the 24 Stage I accounting terms
     (keeping terrain_recovery.py 100% untouched and preserving exact reward conservation):
-      - Joint tracking (weight 8.0 * dt = +0.16/step): exp(-min_{|dj|<=win} ||q - q_ref[tick+dj]||^2 / 4)
-        for fallen lanes (or ||q - q_stand||^2 for standing lanes), coupled with two-sided world
-        height-schedule consistency exp(-12*(max(|rz - rz_ref|-0.05,0)^2 + max(|hz - hz_ref|-0.07,0)^2))
-        and upright foot-support gating once rz_ref >= 0.45 m (zero air-miming, zero rushing, zero sitting!).
-      - Full pinned HumanUP Stage II hardware regularization (0.02 * regular from tr.humanup_getup_reward):
-        3000x stronger torque penalty (-0.003*||tau||), 10x stronger velocity damping (-0.001*||qd||^2),
-        50x stronger torque-limit margin (-5.0*sum(tor_95pct)), plus dedicated ankle [4,5,10,11] and
-        upper-body/arm [15:23] torque & soft-limit protection.
-      - Upright foot-stance term (0.02 * (2.0*feet_dist*g_stand - 0.5*sum(||foot_up_xy||))): rewards
-        >=0.25 m symmetric flat-foot stance when standing while giving <= 0 to seated postures."""
+      - 100% Markov (independent of elapsed tick so clock-free 868D Privileged & History actors
+        never suffer clock-mismatch gradient noise or overspeed aborts).
+      - Monotonic foot-supported height progress (weight 3.5*dt) + locomotion-ready symmetric
+        HUMANUP_M1_DEFAULT pose convergence (weight 3.0*dt) + dedicated straight-waist alignment
+        (weight 1.5*dt, 2x waist_pitch focus to unlock -0.506 rad / -40 Nm saturation), ALL gated
+        by bilateral load balance bilat_bal = 4*F_L*F_R / max(F_L+F_R, 30)^2 so single-foot
+        hopping loses >80% of standing reward while sitting/kneeling/air-miming/headstand score < 0.
+      - Full pinned HumanUP Stage II hardware regularization (0.02 * regular from tr.humanup_getup_reward)
+        plus direct ||base_linear|| > 1.2 m/s overspeed brake (-2.5 * excess^2) and anti-headstand guard.
+      - Bilateral foot-stance spacing (2.5*feet*g_stand*bilat_bal), flat-foot orientation, anti-foot-lift
+        penalty when standing (-15*g_stand*excess_z_above_55mm), and Stage I foot_slip restoration."""
+    del q_ref_table,rz_ref_table,hz_ref_table,tick,is_standing_lane,phase_window
     dtype=q.dtype
     c=lambda v:xp.asarray(v,dtype=dtype)
     clip01=lambda v:xp.clip(v,c(0.),c(1.))
-    n_tab=int(q_ref_table.shape[0])
-    t_clip=xp.clip(xp.asarray(tick,xp.int32),0,n_tab-1)
-    offs=xp.arange(-int(phase_window),int(phase_window)+1,dtype=xp.int32)
-    win_idx=xp.clip(t_clip[...,None]+offs,0,n_tab-1)
-    q_win=q_ref_table[win_idx]
-    err2_fallen=xp.min(xp.sum(xp.square(q[...,None,:]-q_win),axis=-1),axis=-1)
-    err2_stand=xp.sum(xp.square(q-q_stand),axis=-1)
-    is_st=xp.asarray(is_standing_lane,bool)
-    err2=xp.where(is_st,err2_stand,err2_fallen)
-    rz_tgt=xp.where(is_st,c(.7886),rz_ref_table[t_clip].astype(dtype))
-    hz_tgt=xp.where(is_st,c(1.2200),hz_ref_table[t_clip].astype(dtype))
-    dh_r=xp.maximum(xp.abs(root_z-rz_tgt)-c(.05),c(0.))
-    dh_h=xp.maximum(xp.abs(head_z-hz_tgt)-c(.07),c(0.))
-    h_gate=xp.exp(c(-12.)*(dh_r*dh_r+dh_h*dh_h))
-    ft=xp.sum(xp.maximum(foot_load,c(0.)),axis=-1)
+    l2=lambda v:xp.sqrt(xp.sum(xp.square(v),axis=-1)+c(1e-12))*(xp.sum(xp.square(v),axis=-1)>c(0.)).astype(dtype)
+
+    fl_l=xp.maximum(foot_load[...,0],c(0.))
+    fl_r=xp.maximum(foot_load[...,1],c(0.))
+    ft=fl_l+fl_r
     ot=xp.maximum(other_load,c(0.))
     f_share=clip01(ft/xp.maximum(ft+ot,c(HUMANUP_M1_HF5_STAGE1_FOOT_SHARE_FLOOR_N)))
-    late_phase=clip01((rz_tgt-c(.45))/c(.20))
-    up_support=clip01((up-c(.30))/c(.45))*f_share
-    phase_gate=(c(1.)-late_phase)+late_phase*up_support
-    raw_score=xp.exp(-err2/c(4.))
-    eff_score=raw_score*h_gate*phase_gate
-    track=c(8.)*eff_score
+    ft_den=xp.maximum(ft,c(HUMANUP_M1_HF5_STAGE1_FOOT_SHARE_FLOOR_N))
+    bilat_bal=clip01(c(4.)*fl_l*fl_r/(ft_den*ft_den))
+    g_up=clip01(up/c(.25))*clip01((head_z-root_z-c(.04))/c(.12))
+    g_rise=clip01((root_z-c(.22))/c(.16))*g_up*f_share
+    g_stand=(clip01((root_z-c(.48))/c(.20))
+             *clip01((up-c(.55))/c(.35))
+             *clip01((head_z-root_z-c(.12))/c(.15))
+             *f_share)
+
+    dh_r=xp.maximum(c(.76)-root_z,c(0.))
+    dh_h=xp.maximum(c(1.18)-head_z,c(0.))
+    h_prog=c(.5)*(xp.exp(c(-4.)*dh_r*dh_r)+xp.exp(c(-2.5)*dh_h*dh_h))
+    rise_bilat=(c(1.)-g_stand)+g_stand*(c(.55)+c(.45)*bilat_bal)
+    rise_term=c(3.5)*h_prog*g_rise*rise_bilat
+
+    err2=xp.sum(xp.square(q-q_stand),axis=-1)
+    q_score=xp.exp(-err2/c(3.))
+    waist_err2=(xp.square(q[...,12])+xp.square(q[...,13])+c(2.)*xp.square(q[...,14]))
+    waist_score=xp.exp(c(-3.)*waist_err2)
+    pose_gate=g_stand*(c(.35)+c(.65)*bilat_bal)
+    pose_term=(c(3.)*q_score+c(1.5)*waist_score)*pose_gate
+    track=rise_term+pose_term
+    eff_score=track/c(8.)
 
     mid=c(.5)*(limits[:,0]+limits[:,1])
     half=c(.475)*(limits[:,1]-limits[:,0])
     excess=xp.maximum(xp.abs(q-mid)-half,c(0.))
     tor=xp.maximum(xp.abs(tau)/torque_limits-c(.95),c(0.))
     ank=xp.asarray([4,5,10,11],xp.int32)
-    l2=lambda v:xp.sqrt(xp.sum(xp.square(v),axis=-1)+c(1e-12))*(xp.sum(xp.square(v),axis=-1)>c(0.)).astype(dtype)
+    bl_n=l2(base_linear)
+    overspeed=xp.maximum(bl_n-c(1.2),c(0.))
+    inv_sev=xp.maximum(c(1.)-clip01((head_z-root_z)/c(.12)),clip01(-up/c(.50)))
     regular=(
-        c(-.1)*l2(base_linear)
+        c(-.1)*bl_n
+        +c(-2.5)*(overspeed*overspeed)
         +c(-.1)*xp.sum(xp.square(base_angular),axis=-1)
         +c(-.001)*xp.sum(xp.square(qd),axis=-1)
         +c(-.1)*l2(action-last_action)
@@ -5295,23 +5307,28 @@ def humanup_m1_hf5_stage2_track_reward_and_delta(xp,*,weighted,q,qd,tau,limits,t
         +c(-5.)*xp.sum(excess[...,15:],axis=-1)
         +c(-5.)*xp.sum(tor[...,15:],axis=-1)
         +c(-.01)*l2(tau[...,ank])
-        +c(-.01)*l2(tau[...,15:]))
+        +c(-.01)*l2(tau[...,15:])
+        +c(-3.)*inv_sev)
     f_xy=feet_xyz[...,:2]
     dist=l2(f_xy[...,0,:]-f_xy[...,1,:])
     feet=c(.5)*(xp.exp(c(-100.)*xp.abs(xp.clip(dist-c(.25),c(-.5),c(0.))))
                 +xp.exp(c(-100.)*xp.abs(xp.clip(dist-c(1.),c(0.),c(1.)))))
-    g_stand=clip01((root_z-c(.35))/c(.25))*clip01((up-c(.30))/c(.40))*clip01((head_z-root_z-c(.10))/c(.15))*f_share
     f_up_xy=feet_gravity[...,:2]
     foot_tilt=l2(f_up_xy[...,0,:])+l2(f_up_xy[...,1,:])
-    foot_term=c(2.)*feet*g_stand-c(.5)*foot_tilt
-    r_stage2=c(.02)*(track+regular+foot_term)
+    foot_lift=(xp.maximum(feet_xyz[...,0,2]-c(.055),c(0.))
+               +xp.maximum(feet_xyz[...,1,2]-c(.055),c(0.)))
+    foot_term=c(2.5)*feet*g_stand*bilat_bal-c(.5)*foot_tilt-c(15.)*g_stand*foot_lift
+    foot_slip_pen=xp.minimum(weighted['foot_slip'],c(0.))
+    r_stage2=c(.02)*(track+regular+foot_term)+foot_slip_pen
     base_sum=sum(weighted[k] for k in tr.HUMANUP_M1_WEIGHTS)
     ord_m=xp.asarray(ordinary,bool)
     delta=xp.where(ord_m,r_stage2-base_sum,c(0.))
     return r_stage2,delta,dict(
-        track_score=eff_score,raw_joint_score=raw_score,joint_err2=err2,
-        height_gate=h_gate,phase_gate=phase_gate,
-        tracking_rew=c(.02)*track,regularization_rew=c(.02)*regular,foot_rew=c(.02)*foot_term)
+        track_score=eff_score,raw_joint_score=q_score,joint_err2=err2,
+        height_gate=h_prog*g_rise,phase_gate=pose_gate,
+        bilat_balance=bilat_bal,waist_score=waist_score,
+        tracking_rew=c(.02)*track,regularization_rew=c(.02)*regular,
+        foot_rew=c(.02)*foot_term+foot_slip_pen)
 
 
 def humanup_m1_hf5_loaded_lift_potential(xp,root_z,com_z,up,foot_load,other_load,*,scale=HUMANUP_M1_HF5_LLP_SCALE):
