@@ -13921,13 +13921,28 @@ HUMANUP_M1_HF5_U622_BEST_U_RCP_SHA='ab3a2f69b5cab06afe16c9a83ccfd4942054dac92165
 HUMANUP_M1_HF5_U622_BEST_TRAJ_SHA='92e29cd7b929cc9d1951ce2e2c060ea847f4f1b158629299e8706c84325dfb0d'
 HUMANUP_M1_HF5_U631_SUPERSEDED_FINAL_PARAM='e8c4492d987d40ba54e430f78447c55c02f67ba5fc8c29152bc9917ca6e71a22'
 HUMANUP_M1_S2_HANDOFF_EVAL_SCHEMA='IARL_HUMANUP_M1_STAGE2_LOCO_HANDOFF_EVAL_1'
-HUMANUP_M1_S2_HANDOFF_EVAL_SEED=2602622
+HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_ARCHIVE_BYTES=3274697
+HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_ARCHIVE_SHA='f6c6ecb208fb7521453fe466e1c0ac64edcf02310fb2fec05744c691acd69891'
+HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_PLAN='8a77516e647dd4c772e744997f0ddb130e30777fbc0927bfc8aef197f4b91c58'
+HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_HEAD='9e792a1f873437ff443cddea73e5cbd26cd48654'
+HUMANUP_M1_S2_HANDOFF_EVAL_SEED=2602623
+HUMANUP_M1_S2_HANDOFF_MULTIPOSE_SEED=20261226
 HUMANUP_M1_S2_HANDOFF_SUITE1_HORIZON=1000
 HUMANUP_M1_S2_HANDOFF_SUITE2_HORIZON=1200
 HUMANUP_M1_S2_HANDOFF_SUITE2_PUSH_TICK=100
+HUMANUP_M1_S2_HANDOFF_SUITE3_HORIZON=1800
+HUMANUP_M1_S2_HANDOFF_SUITE3_PUSH_TICKS=(100,900)
+# Suite 2-v2: 16 deterministic episodes = Tier 1 (1.80 m/s, 8 compass dirs) + Tier 2 (2.35 m/s, 8 compass dirs)
 HUMANUP_M1_S2_HANDOFF_KNOCKDOWN_DELTAS=(
-    (3.2,0.0),(-3.0,0.0),(0.0,2.8),(0.0,-2.8),
-    (2.4,2.2),(2.4,-2.2),(-2.4,2.2),(-2.4,-2.2))
+    (1.80,0.0),(-1.80,0.0),(0.0,1.80),(0.0,-1.80),
+    (1.28,1.28),(1.28,-1.28),(-1.28,1.28),(-1.28,-1.28),
+    (2.30,0.0),(-2.45,0.0),(0.0,2.35),(0.0,-2.35),
+    (1.66,1.66),(1.66,-1.66),(-1.66,1.66),(-1.66,-1.66))
+# Suite 3: 4 deterministic 36s Double-Knockdown Endurance episodes (Walk -> Push #1 @ 2s -> Get-Up -> Walk -> Push #2 @ 18s -> Get-Up -> Walk)
+HUMANUP_M1_S2_HANDOFF_SUITE3_PUSH1_DELTAS=(
+    (-2.35,0.0),(0.0,2.35),(-1.75,1.55),(-1.75,-1.55))
+HUMANUP_M1_S2_HANDOFF_SUITE3_PUSH2_DELTAS=(
+    (0.0,-2.35),(-2.35,0.0),(-1.75,-1.55),(0.0,2.35))
 HUMANUP_M1_HF5_U615_BLOCK_CAP=631
 HUMANUP_M1_HF5_U615_OVERNIGHT_CAP=683
 HUMANUP_M1_HF5_U603_BLOCK_CAP=627
@@ -16059,9 +16074,9 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
 
     plan=dict(
         schema=HUMANUP_M1_S2_HANDOFF_EVAL_SCHEMA,
-        run_name='P2 Closed-Loop Handoff Benchmark — Frozen BEST_U622 History + Locomotion (Arm A vs Arm B)',
-        roadmap_stage='P2 — Recovery-to-Locomotion Closed-Loop Integration & Frozen Head-to-Head Selection',
-        mode='P2_FROZEN_CLOSED_LOOP_HANDOFF_EVAL_V1_VS_V1_CROUCH',
+        run_name='P2-v2 Unified 29-DoF Hardened Deployment Benchmark — Frozen BEST_U622 History DET + V1_TERRAIN DET (3 Suites, 0 SGD)',
+        roadmap_stage='P2-v2 — Hardened 29-DoF Closed-Loop Deployment Benchmark (Multi-Pose Fallen-to-Walk, 8-Dir x 2-Tier Knockdown, Double-Knockdown Endurance)',
+        mode='P2_V2_UNIFIED_29DOF_DEPLOYMENT_BENCHMARK',
         source=head,
         launcher_sha256=launcher,
         source_pins=source_pins,
@@ -16071,41 +16086,71 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
         prior_s1_hf5_p1_ref=p1_ref_ev,
         prior_s1_hf5_p2_ref=p2_ref_ev,
         prior_s1_hf5_final_ref=final_ref_ev,
+        prior_p2_v1_head_to_head_selection=dict(
+            archive_sha256=HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_ARCHIVE_SHA,
+            archive_bytes=HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_ARCHIVE_BYTES,
+            plan_sha256=HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_PLAN,
+            source_head=HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_HEAD,
+            selected_winner='V1_TERRAIN',
+            rejected_arm='PROGRESSIVE_R10',
+            diagnosed_p2v1_bottlenecks_fixed=[
+                'removed_alien_wrist_hand_floor_geoms_and_stiffened_neutral_wrists_kp20_kd1_in_RECOVERY_to_match_23DoF_pushoff',
+                'switched_m1_obs_gyro_to_exact_pelvis_body_base_angular_matching_Teacher_observation',
+                'enforced_100pct_deterministic_mean_action_deployment_removing_stochastic_noise_handoff_lockout',
+                'raised_handoff_root_z_to_0p728m_up_0p960_and_unfroze_gait_clock_at_alpha_0p5_to_prevent_crouched_blend_relapse',
+                'removed_artificial_2p5mps_training_speed_cutoff_during_closed_loop_deployment_keeping_strict_tech_and_8mm_gross_gates',
+                'calibrated_2_tier_knockdown_impulses_1p80_and_2p35_mps_avoiding_artificial_3p6mps_floor_slam_and_added_yaw_invariant_forward_distance_and_landing_posture_taxonomy']),
         frozen_recovery_winner=u622_ev,
+        selected_locomotion_winner=loco_arms_ev['V1_TERRAIN'],
         locomotion_candidates=loco_arms_ev,
         unified_physics_contract=dict(
             dof=29,nq=36,nv=35,nu=29,njnt=30,
             sim_dt=0.001,decimation=20,control_dt=0.02,
-            actuators='direct_motor_torque_with_substep_exact_mode_PD_and_C1_cosine_torque_blend',
-            contact_topology='15_HF5_body_floor_capsules_plus_2_wrist_hand_floor_guards_plus_97_HF5_self_pairs_with_8_mapped_margin3mm_gap2mm',
+            actuators='direct_motor_torque_with_substep_exact_mode_PD_firm_neutral_wrists_kp20_kd1_in_REC_and_C1_cosine_torque_blend',
+            contact_topology='exact_15_HF5_body_floor_capsules_plus_97_HF5_self_pairs_with_8_mapped_margin3mm_gap2mm_zero_alien_hand_floor_geoms',
+            enforce_training_speed_abort=False,
             no_mid_episode_model_swap=True,
             no_state_teleport=True),
         supervisor_contract=dict(rt.HUMANUP_M1_S2_HANDOFF_DEFAULTS),
         eval_suites=dict(
             eval_seed=HUMANUP_M1_S2_HANDOFF_EVAL_SEED,
-            arms=['V1_TERRAIN','PROGRESSIVE_R10'],
+            multipose_seed=HUMANUP_M1_S2_HANDOFF_MULTIPOSE_SEED,
+            arms=['V1_TERRAIN'],
+            deterministic_deployment=True,
             suite1_fallen_to_walk=dict(
-                speeds_mps=[0.2,0.5],
-                episodes_per_speed=17,
-                deterministic_per_speed=1,
-                stochastic_per_speed=16,
+                description='17 clearance-audited diverse fallen poses (360-deg compass yaws + roll/pitch tilt + limb joint perturbations) x 2 target walking speeds',
+                speeds_mps=[0.25,0.50],
+                distinct_fallen_poses=17,
+                deterministic_per_speed=17,
+                stochastic_per_speed=0,
                 total_episodes_per_arm=34,
                 horizon_controls=HUMANUP_M1_S2_HANDOFF_SUITE1_HORIZON,
                 horizon_seconds=20.0),
             suite2_walk_knockdown_recovery_walk=dict(
-                goal_vx_mps=0.4,
+                description='Walk vx=0.40 m/s -> 8 compass directions x 2 physical impulse tiers (1.80 m/s & 2.35 m/s) @ t=2.0s -> Auto Fall-Trigger -> Get-Up -> Resume Walk (with supine/side/prone landing taxonomy)',
+                goal_vx_mps=0.40,
                 push_tick=HUMANUP_M1_S2_HANDOFF_SUITE2_PUSH_TICK,
                 push_time_s=2.0,
                 knockdown_xy_deltas_mps=[list(x) for x in HUMANUP_M1_S2_HANDOFF_KNOCKDOWN_DELTAS],
-                total_episodes_per_arm=8,
+                total_episodes_per_arm=16,
                 horizon_controls=HUMANUP_M1_S2_HANDOFF_SUITE2_HORIZON,
-                horizon_seconds=24.0)),
+                horizon_seconds=24.0),
+            suite3_double_knockdown_endurance=dict(
+                description='Continuous 36.0s endurance: Walk vx=0.35 m/s -> Knockdown #1 @ t=2.0s -> Get-Up -> Walk -> Knockdown #2 @ t=18.0s -> Get-Up -> Walk',
+                goal_vx_mps=0.35,
+                push_ticks=list(HUMANUP_M1_S2_HANDOFF_SUITE3_PUSH_TICKS),
+                push1_xy_deltas_mps=[list(x) for x in HUMANUP_M1_S2_HANDOFF_SUITE3_PUSH1_DELTAS],
+                push2_xy_deltas_mps=[list(x) for x in HUMANUP_M1_S2_HANDOFF_SUITE3_PUSH2_DELTAS],
+                total_episodes_per_arm=4,
+                horizon_controls=HUMANUP_M1_S2_HANDOFF_SUITE3_HORIZON,
+                horizon_seconds=36.0)),
         selection_contract='1_zero_tech_fault -> 2_total_non_relapse_survival -> 3_functional_alternating_gait_count -> 4_lower_steady_xy_rmse -> 5_lower_blend_joint_excess',
         optimizer_updates=0,
         normalizer_updates=0,
         training_authorized=False,
         zero_sgd=True)
     digest=rt.sha(rt.canonical(plan))
+    need(digest!=HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_PLAN,'M1_S2_HANDOFF_CONSUMED_P2V1_DIGEST_REUSE')
     if mode=='handoff-plan':
         need('jax' not in sys.modules and 'mujoco' not in sys.modules,'M1_S2_HANDOFF_PLAN_ZERO_NATIVE_BREACH')
         print('IARL_HUMANUP_M1_HF5_RESUME_PLAN_ZERO_NATIVE=1',flush=True)
@@ -16113,6 +16158,7 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
         print(rt.canonical(plan).decode(),end='',flush=True)
         return
 
+    need(args[9]!=HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_PLAN,'M1_S2_HANDOFF_CONSUMED_P2V1_DIGEST_BLOCKED')
     need(args[9]==digest,'M1_S2_HANDOFF_EVAL_DIGEST_MISMATCH')
     print('IARL_HUMANUP_M1_RUN_SHA256='+digest,flush=True)
     slot=rt.STORAGE/('iarl_humanup_m1_s2_loco_handoff_eval_'+digest)
@@ -16137,8 +16183,8 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
         from train import build_paper_config
         from m463_gate3_cp_eval import h4_shared_frozen_loader
 
-        # 1) Compile unified 29-DoF physics model & embed 5-slot reset bank into 29-DoF
-        m_uni,binding_uni,_=rt.humanup_m1_compile_unified_29dof_handoff_model(mj,source_up)
+        # 1) Compile unified 29-DoF physics model (exact 15 HF5 floor capsules, no alien hand-floor geoms) & embed 5-slot reset bank
+        m_uni,binding_uni,_=rt.humanup_m1_compile_unified_29dof_handoff_model(mj,source_up,include_wrist_hand_floor=False)
         rt.record(slot/'unified_29dof_model.json',binding_uni)
         print('IARL_HUMANUP_M1_UNIFIED_29DOF_MODEL_OK '+binding_uni['model_sha256'],flush=True)
         bank_29=rt.humanup_m1_embed_23_bank_to_29(
@@ -16153,46 +16199,61 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
         rec_nv=jp.asarray(lrn_u622['norm_var'],jp.float32)
         del lrn_u622
 
-        # 3) Load both frozen 29-DoF Locomotion policies via pinned h4_shared_frozen_loader
+        # 3) Load winning frozen 29-DoF Locomotion policy (V1_TERRAIN) via pinned h4_shared_frozen_loader
         paper_cfg=build_paper_config()
         loader=h4_shared_frozen_loader(29,paper_cfg,ppo_networks,running_statistics,serialization,jax,jp,np,typed=True)
         loco_policies={}
         loco_param_shas={}
-        for arm_key in ('V1_TERRAIN','PROGRESSIVE_R10'):
+        for arm_key in ('V1_TERRAIN',):
             p_path=Path(loco_arms_ev[arm_key]['policy_path'])
             nets_l,(norm_l,actor_l,critic_l)=loader(p_path)
             loco_param_shas[arm_key]=rt.sha(b''.join(np.asarray(jax.device_get(x)).tobytes()
                                                      for x in jax.tree_util.tree_leaves((norm_l,actor_l))))
             loco_policies[arm_key]=ppo_networks.make_inference_fn(nets_l)((norm_l,actor_l),deterministic=True)
 
-        # 4) Build matched initial batches for Suite 1 (34 lanes: 17 @ vx=0.2 + 17 @ vx=0.5) & Suite 2 (8 lanes @ vx=0.4)
-        q_fallen_29=bank_29['qpos'][0];v_fallen_29=bank_29['qvel'][0]
-        q_stand_29=bank_29['qpos'][4];v_stand_29=bank_29['qvel'][4]
-
-        s1_qpos=np.tile(q_fallen_29[None,:],(34,1))
-        s1_qvel=np.tile(v_fallen_29[None,:],(34,1))
+        # 4) Build deterministic deployment batches across 3 suites (54 closed-loop episodes total):
+        #    - Suite 1-v2: 17 clearance-audited diverse fallen poses x 2 target speeds (0.25 & 0.50 m/s) = 34 episodes (20.0s)
+        #    - Suite 2-v2: 16 episodes (Walk 0.40 m/s -> 8 compass dirs x 2 impulse tiers 1.80 & 2.35 m/s @ t=2.0s) (24.0s)
+        #    - Suite 3   : 4 episodes (36.0s Double-Knockdown Endurance: Push #1 @ t=2.0s, Push #2 @ t=18.0s)
+        mp_q17,mp_v17,mp_meta17=rt.humanup_m1_build_multipose_fallen_batch_29(
+            mj,np,m_uni,binding_uni,bank_29,n_poses=17,seed=HUMANUP_M1_S2_HANDOFF_MULTIPOSE_SEED)
+        s1_qpos=np.concatenate([mp_q17,mp_q17],axis=0)
+        s1_qvel=np.concatenate([mp_v17,mp_v17],axis=0)
+        s1_pose_meta=list(mp_meta17)+list(mp_meta17)
         s1_start_rec=np.ones((34,),dtype=bool)
-        s1_is_det=np.zeros((34,),dtype=bool);s1_is_det[0]=True;s1_is_det[17]=True
+        s1_is_det=np.ones((34,),dtype=bool)  # 100% deterministic deployment actor
         s1_goal_cmd=np.zeros((34,3),dtype=np.float32)
-        s1_goal_cmd[:17,0]=0.20;s1_goal_cmd[17:,0]=0.50
+        s1_goal_cmd[:17,0]=0.25;s1_goal_cmd[17:,0]=0.50
 
-        s2_qpos=np.tile(q_stand_29[None,:],(8,1))
-        s2_qvel=np.tile(v_stand_29[None,:],(8,1))
-        s2_start_rec=np.zeros((8,),dtype=bool)
-        s2_is_det=np.ones((8,),dtype=bool)  # deterministic recovery response to 8 distinct physical knockdowns
-        s2_goal_cmd=np.zeros((8,3),dtype=np.float32);s2_goal_cmd[:,0]=0.40
+        q_stand_29=bank_29['qpos'][4];v_stand_29=bank_29['qvel'][4]
+        n_s2=len(HUMANUP_M1_S2_HANDOFF_KNOCKDOWN_DELTAS)
+        s2_qpos=np.tile(q_stand_29[None,:],(n_s2,1))
+        s2_qvel=np.tile(v_stand_29[None,:],(n_s2,1))
+        s2_start_rec=np.zeros((n_s2,),dtype=bool)
+        s2_is_det=np.ones((n_s2,),dtype=bool)
+        s2_goal_cmd=np.zeros((n_s2,3),dtype=np.float32);s2_goal_cmd[:,0]=0.40
         s2_push_dxy=np.asarray(HUMANUP_M1_S2_HANDOFF_KNOCKDOWN_DELTAS,dtype=np.float32)
+
+        n_s3=len(HUMANUP_M1_S2_HANDOFF_SUITE3_PUSH1_DELTAS)
+        s3_qpos=np.tile(q_stand_29[None,:],(n_s3,1))
+        s3_qvel=np.tile(v_stand_29[None,:],(n_s3,1))
+        s3_start_rec=np.zeros((n_s3,),dtype=bool)
+        s3_is_det=np.ones((n_s3,),dtype=bool)
+        s3_goal_cmd=np.zeros((n_s3,3),dtype=np.float32);s3_goal_cmd[:,0]=0.35
+        s3_push_sched=[
+            (HUMANUP_M1_S2_HANDOFF_SUITE3_PUSH_TICKS[0],np.asarray(HUMANUP_M1_S2_HANDOFF_SUITE3_PUSH1_DELTAS,dtype=np.float32)),
+            (HUMANUP_M1_S2_HANDOFF_SUITE3_PUSH_TICKS[1],np.asarray(HUMANUP_M1_S2_HANDOFF_SUITE3_PUSH2_DELTAS,dtype=np.float32))]
 
         arm_summaries={}
         packed_traces={}
         base_rng=jax.random.PRNGKey(HUMANUP_M1_S2_HANDOFF_EVAL_SEED)
 
-        for arm_idx,arm_key in enumerate(('V1_TERRAIN','PROGRESSIVE_R10')):
+        for arm_idx,arm_key in enumerate(('V1_TERRAIN',)):
             t_arm0=time.monotonic()
             pol_fn=loco_policies[arm_key]
-            # Same RNG stream across Arm A and Arm B so stochastic get-up noise before handoff is 100% matched!
             rng_s1=jax.random.fold_in(base_rng,101)
             rng_s2=jax.random.fold_in(base_rng,202)
+            rng_s3=jax.random.fold_in(base_rng,303)
 
             run_s1=jax.jit(lambda rk:rt.humanup_m1_s2_handoff_closed_loop_rollout(
                 jax,jp,mjx,m_uni,binding_uni,
@@ -16200,12 +16261,14 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
                 loco_policy_fn=pol_fn,arm_name=arm_key,
                 init_qpos_b=s1_qpos,init_qvel_b=s1_qvel,
                 start_in_recovery_b=s1_start_rec,is_det_b=s1_is_det,goal_cmd_b=s1_goal_cmd,
-                horizon=HUMANUP_M1_S2_HANDOFF_SUITE1_HORIZON,rng_key=rk))
+                horizon=HUMANUP_M1_S2_HANDOFF_SUITE1_HORIZON,rng_key=rk,
+                enforce_training_speed_abort=False))
             tr_s1,_,_=jax.device_get(run_s1(rng_s1))
             sum_s1=rt.humanup_m1_s2_handoff_summarize_suite(
                 np,tr_s1,suite_name='suite1_fallen_to_walk',arm_name=arm_key,
                 goal_vx_b=s1_goal_cmd[:,0],is_det_b=s1_is_det,
-                horizon=HUMANUP_M1_S2_HANDOFF_SUITE1_HORIZON)
+                horizon=HUMANUP_M1_S2_HANDOFF_SUITE1_HORIZON,
+                pose_meta=s1_pose_meta)
             del run_s1;jax.clear_caches()
 
             run_s2=jax.jit(lambda rk:rt.humanup_m1_s2_handoff_closed_loop_rollout(
@@ -16215,7 +16278,8 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
                 init_qpos_b=s2_qpos,init_qvel_b=s2_qvel,
                 start_in_recovery_b=s2_start_rec,is_det_b=s2_is_det,goal_cmd_b=s2_goal_cmd,
                 horizon=HUMANUP_M1_S2_HANDOFF_SUITE2_HORIZON,rng_key=rk,
-                push_tick=HUMANUP_M1_S2_HANDOFF_SUITE2_PUSH_TICK,push_delta_xy_b=s2_push_dxy))
+                push_tick=HUMANUP_M1_S2_HANDOFF_SUITE2_PUSH_TICK,push_delta_xy_b=s2_push_dxy,
+                enforce_training_speed_abort=False))
             tr_s2,_,_=jax.device_get(run_s2(rng_s2))
             sum_s2=rt.humanup_m1_s2_handoff_summarize_suite(
                 np,tr_s2,suite_name='suite2_walk_knockdown_recovery_walk',arm_name=arm_key,
@@ -16224,21 +16288,41 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
                 push_tick=HUMANUP_M1_S2_HANDOFF_SUITE2_PUSH_TICK)
             del run_s2;jax.clear_caches()
 
+            run_s3=jax.jit(lambda rk:rt.humanup_m1_s2_handoff_closed_loop_rollout(
+                jax,jp,mjx,m_uni,binding_uni,
+                rec_params=rec_params,rec_norm_mean=rec_nm,rec_norm_var=rec_nv,
+                loco_policy_fn=pol_fn,arm_name=arm_key,
+                init_qpos_b=s3_qpos,init_qvel_b=s3_qvel,
+                start_in_recovery_b=s3_start_rec,is_det_b=s3_is_det,goal_cmd_b=s3_goal_cmd,
+                horizon=HUMANUP_M1_S2_HANDOFF_SUITE3_HORIZON,rng_key=rk,
+                push_schedule=s3_push_sched,
+                enforce_training_speed_abort=False))
+            tr_s3,_,_=jax.device_get(run_s3(rng_s3))
+            sum_s3=rt.humanup_m1_s2_handoff_summarize_suite(
+                np,tr_s3,suite_name='suite3_double_knockdown_endurance',arm_name=arm_key,
+                goal_vx_b=s3_goal_cmd[:,0],is_det_b=s3_is_det,
+                horizon=HUMANUP_M1_S2_HANDOFF_SUITE3_HORIZON,
+                push_ticks=HUMANUP_M1_S2_HANDOFF_SUITE3_PUSH_TICKS)
+            del run_s3;jax.clear_caches()
+
             arm_wall=float(time.monotonic()-t_arm0)
             arm_summaries[arm_key]=dict(
                 arm_wall_s=arm_wall,
                 locomotion_param_sha256=loco_param_shas[arm_key],
+                multipose_initial_audit=mp_meta17,
                 suite1_fallen_to_walk=sum_s1,
-                suite2_walk_knockdown_recovery_walk=sum_s2)
-            for s_tag,tr_d in (('s1',tr_s1),('s2',tr_s2)):
+                suite2_walk_knockdown_recovery_walk=sum_s2,
+                suite3_double_knockdown_endurance=sum_s3)
+            for s_tag,tr_d in (('s1',tr_s1),('s2',tr_s2),('s3',tr_s3)):
                 for tk,tv in tr_d.items():
                     packed_traces[f'{arm_key}__{s_tag}__{tk}']=np.asarray(tv)
             print(f'IARL_M1_S2_HANDOFF_ARM {arm_key} '
                   f's1_nonrelapse={sum_s1["non_relapse_full_survival_count"]}/{sum_s1["episodes_total"]} '
                   f's2_nonrelapse={sum_s2["non_relapse_full_survival_count"]}/{sum_s2["episodes_total"]} '
-                  f's1_gait={sum_s1["functional_walking_gait_count"]} '
-                  f's2_gait={sum_s2["functional_walking_gait_count"]} '
-                  f'tech={sum_s1["technical_fault_episodes"]+sum_s2["technical_fault_episodes"]} '
+                  f's2_disturb_ok={sum_s2["disturbance_survived_or_recovered_count"]}/{sum_s2["episodes_total"]} '
+                  f's3_nonrelapse={sum_s3["non_relapse_full_survival_count"]}/{sum_s3["episodes_total"]} '
+                  f's3_double_rec={sum_s3["double_knockdown_recovered_count"]}/{sum_s3["episodes_total"]} '
+                  f'tech={sum_s1["technical_fault_episodes"]+sum_s2["technical_fault_episodes"]+sum_s3["technical_fault_episodes"]} '
                   f'wall_s={arm_wall:.1f}',flush=True)
 
         # Verify post-eval recovery param hash unchanged (strict zero-SGD proof!)

@@ -13663,62 +13663,66 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
         self.assertAlmostEqual(float(tgt_b[0,0]),1.25,places=5)  # crouch-aware expanded authority during blend/ramp
         self.assertAlmostEqual(float(tgt_b[1,0]),0.5,places=5)   # exact 0.5 nominal once walking
 
-        # (4) 3-State Proprioceptive Supervisor lifecycle:
-        # Lane 0: starts in REC -> 15 calm bilateral controls -> BLEND (25) -> RAMP (25) -> LOCO
-        # Lane 1: starts in LOCO -> knocked down for 2 controls -> REC; also test 1-legged rejection & abort fuse!
-        sup=b.rt.humanup_m1_s2_handoff_supervisor_init(np,3,start_in_recovery=np.array([True,False,True]))
-        goal=np.array([[0.4,0.,0.],[0.4,0.,0.],[0.4,0.,0.]],np.float32)
-        act_m=np.ones((3,),bool)
-        # Step 1..2: Lane 1 falls (up=0.30 < 0.45), Lane 0 builds calm bilateral window, Lane 2 stands on 1 leg only!
-        for k in range(15):
-            rz=np.array([0.75, 0.35 if k<2 else 0.75, 0.75],np.float32)
-            up=np.array([0.97, 0.30 if k<2 else 0.97, 0.97],np.float32)
-            # Lane 0 alternates single-tick chatter yet both feet hit >=4 times; Lane 2 only left foot loaded!
-            ll=np.array([0.60 if k%2==0 else 0.0, 0.35, 0.70],np.float32)
-            rl=np.array([0.0 if k%2==0 else 0.60, 0.35, 0.00],np.float32)
+        # (4) 4-Phase Proprioceptive Supervisor lifecycle (P2-v2 hardened thresholds: W=12, Kb=20, rz>=0.728, up>=0.960):
+        # Lane 0: starts in REC -> 12 calm bilateral controls -> BLEND (20) -> RAMP (25) -> LOCO
+        # Lane 1: starts in LOCO -> knocked down for 2 controls -> REC; later enters BLEND and tests abort fuse
+        # Lane 2: 1-legged stance -> MUST NOT handoff
+        # Lane 3: crouched stance (rz=0.710 < 0.728, like P2-v1 S2 lane 0) -> MUST NOT prematurely handoff!
+        sup=b.rt.humanup_m1_s2_handoff_supervisor_init(np,4,start_in_recovery=np.array([True,False,True,True]))
+        goal=np.tile(np.array([[0.4,0.,0.]],np.float32),(4,1))
+        act_m=np.ones((4,),bool)
+        for k in range(12):
+            rz=np.array([0.75, 0.35 if k<2 else 0.75, 0.75, 0.710],np.float32)
+            up=np.array([0.975, 0.30 if k<2 else 0.975, 0.975, 0.965],np.float32)
+            ll=np.array([0.60 if k%2==0 else 0.0, 0.35, 0.70, 0.45],np.float32)
+            rl=np.array([0.0 if k%2==0 else 0.60, 0.35, 0.00, 0.45],np.float32)
             sup,ev=b.rt.humanup_m1_s2_handoff_supervisor_step(
                 np,sup,root_z=rz,up=up,left_load_bw=ll,right_load_bw=rl,
-                other_load_bw=np.zeros(3,np.float32),nonfoot_active=np.zeros(3,bool),
-                lin_speed=np.full(3,0.15,np.float32),ang_speed=np.full(3,0.25,np.float32),
+                other_load_bw=np.zeros(4,np.float32),nonfoot_active=np.zeros(4,bool),
+                lin_speed=np.full(4,0.15,np.float32),ang_speed=np.full(4,0.25,np.float32),
                 goal_cmd=goal,active_mask=act_m)
             if k==1:
                 self.assertTrue(bool(ev['trig_fall'][1]))
                 self.assertEqual(int(sup['mode'][1]),b.rt.HUMANUP_M1_S2_HANDOFF_MODE_REC)
-        # At k=14 (15th tick), Lane 0 triggers handoff -> BLEND; Lane 2 (1-legged) MUST stay in REC!
+        # At k=11 (12th tick), Lane 0 triggers handoff -> BLEND; Lane 2 (1-legged) & Lane 3 (crouched 0.710m) stay in REC!
         self.assertTrue(bool(ev['trig_handoff'][0]))
         self.assertEqual(int(sup['mode'][0]),b.rt.HUMANUP_M1_S2_HANDOFF_MODE_BLEND)
         self.assertEqual(int(sup['mode'][2]),b.rt.HUMANUP_M1_S2_HANDOFF_MODE_REC)
+        self.assertEqual(int(sup['mode'][3]),b.rt.HUMANUP_M1_S2_HANDOFF_MODE_REC)
         self.assertEqual(float(ev['effective_cmd'][0,0]),0.0)
         self.assertGreater(float(ev['alpha'][0]),0.0)
 
-        # Advance 25 BLEND ticks on Lane 0 -> enters RAMP; test abort fuse on Lane 1 if it sags during BLEND
-        for k in range(25):
+        # Advance 20 BLEND ticks on Lane 0 -> enters RAMP; Lane 1 also enters BLEND during those 20 ticks
+        for k in range(20):
             sup,ev=b.rt.humanup_m1_s2_handoff_supervisor_step(
-                np,sup,root_z=np.full(3,0.75,np.float32),up=np.full(3,0.97,np.float32),
-                left_load_bw=np.full(3,0.35,np.float32),right_load_bw=np.full(3,0.35,np.float32),
-                other_load_bw=np.zeros(3,np.float32),nonfoot_active=np.zeros(3,bool),
-                lin_speed=np.full(3,0.10,np.float32),ang_speed=np.full(3,0.20,np.float32),
+                np,sup,root_z=np.array([0.75,0.75,0.75,0.710],np.float32),
+                up=np.array([0.975,0.975,0.975,0.965],np.float32),
+                left_load_bw=np.array([0.35,0.35,0.70,0.45],np.float32),
+                right_load_bw=np.array([0.35,0.35,0.00,0.45],np.float32),
+                other_load_bw=np.zeros(4,np.float32),nonfoot_active=np.zeros(4,bool),
+                lin_speed=np.full(4,0.10,np.float32),ang_speed=np.full(4,0.20,np.float32),
                 goal_cmd=goal,active_mask=act_m)
         self.assertTrue(bool(ev['done_blend'][0]))
         self.assertEqual(int(sup['mode'][0]),b.rt.HUMANUP_M1_S2_HANDOFF_MODE_RAMP)
         self.assertAlmostEqual(float(ev['alpha'][0]),1.0,places=6)
         self.assertAlmostEqual(float(ev['effective_cmd'][0,0]),0.4/25.0,places=6)
 
-        # Lane 1 entered BLEND during those 25 ticks; now force Lane 1 sag (up=0.50 < 0.55) -> immediate ABORT to REC + relapse!
+        # Lane 1 entered BLEND during those 20 ticks; now force Lane 1 sag (up=0.50 < 0.55) -> immediate ABORT to REC + relapse!
         self.assertEqual(int(sup['mode'][1]),b.rt.HUMANUP_M1_S2_HANDOFF_MODE_BLEND)
         sup_ab,ev_ab=b.rt.humanup_m1_s2_handoff_supervisor_step(
-            np,sup,root_z=np.array([0.75,0.45,0.75],np.float32),up=np.array([0.97,0.50,0.97],np.float32),
-            left_load_bw=np.full(3,0.35,np.float32),right_load_bw=np.full(3,0.35,np.float32),
-            other_load_bw=np.zeros(3,np.float32),nonfoot_active=np.zeros(3,bool),
-            lin_speed=np.full(3,0.10,np.float32),ang_speed=np.full(3,0.20,np.float32),
+            np,sup,root_z=np.array([0.75,0.45,0.75,0.710],np.float32),up=np.array([0.97,0.50,0.97,0.965],np.float32),
+            left_load_bw=np.full(4,0.35,np.float32),right_load_bw=np.full(4,0.35,np.float32),
+            other_load_bw=np.zeros(4,np.float32),nonfoot_active=np.zeros(4,bool),
+            lin_speed=np.full(4,0.10,np.float32),ang_speed=np.full(4,0.20,np.float32),
             goal_cmd=goal,active_mask=act_m)
         self.assertTrue(bool(ev_ab['trig_abort'][1]))
         self.assertTrue(bool(ev_ab['relapsed'][1]))
         self.assertEqual(int(sup_ab['mode'][1]),b.rt.HUMANUP_M1_S2_HANDOFF_MODE_REC)
         self.assertEqual(int(sup_ab['relapse_count'][1]),1)
 
-        # (5) Suite scorer & winner selection rule
-        T_s,N_s=200,2
+        # (5) Suite scorer: yaw-invariant forward travel (yaw=180 deg -> root_x goes NEGATIVE, vx_local POSITIVE!),
+        #     landing posture taxonomy (supine vs prone), and Suite 3 double-knockdown endurance accounting!
+        T_s,N_s=400,2
         fake_tr=dict(
             active=np.ones((T_s,N_s),bool),alive_after=np.ones((T_s,N_s),bool),
             substeps=np.full((T_s,N_s),20,np.int8),tech_fault=np.zeros((T_s,N_s),bool),
@@ -13728,10 +13732,13 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
             trig_fall=np.zeros((T_s,N_s),bool),trig_handoff=np.zeros((T_s,N_s),bool),
             trig_abort=np.zeros((T_s,N_s),bool),done_blend=np.zeros((T_s,N_s),bool),
             done_ramp=np.zeros((T_s,N_s),bool),relapsed=np.zeros((T_s,N_s),bool),
-            root_x=np.linspace(0.,1.2,T_s,dtype=np.float32)[:,None]*np.ones((1,N_s),np.float32),
+            # Lane 0 walks in -X world (yaw=180 deg, dx=-2.4m) while vx_local=+0.40 m/s!
+            root_x=np.column_stack([np.linspace(0.,-2.4,T_s,dtype=np.float32),np.linspace(0.,2.4,T_s,dtype=np.float32)]),
             root_y=np.zeros((T_s,N_s),np.float32),root_z=np.full((T_s,N_s),0.75,np.float32),
             head_z=np.full((T_s,N_s),1.18,np.float32),up=np.full((T_s,N_s),0.98,np.float32),
             vx_local=np.full((T_s,N_s),0.40,np.float32),vy_local=np.zeros((T_s,N_s),np.float32),
+            grav_x=np.column_stack([np.full(T_s,-0.80,np.float32),np.full(T_s,+0.80,np.float32)]),
+            grav_y=np.zeros((T_s,N_s),np.float32),
             yaw_rate=np.zeros((T_s,N_s),np.float32),cmd_vx=np.full((T_s,N_s),0.40,np.float32),
             root_speed=np.full((T_s,N_s),0.40,np.float32),
             left_load_bw=np.where((np.arange(T_s)//10)%2==0,0.8,0.0)[:,None]*np.ones((1,N_s),np.float32),
@@ -13744,20 +13751,48 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
             min_ground_gap_m=np.full((T_s,N_s),-0.001,np.float32),
             min_ms_gap_m=np.full((T_s,N_s),0.02,np.float32))
         fake_tr['mode_pre'][:30,:]=1;fake_tr['trig_handoff'][29,:]=True
-        fake_tr['mode_pre'][30:55,:]=2;fake_tr['done_blend'][54,:]=True
-        fake_tr['mode_pre'][55:80,:]=3;fake_tr['done_ramp'][79,:]=True
+        fake_tr['mode_pre'][30:50,:]=2;fake_tr['done_blend'][49,:]=True
+        fake_tr['mode_pre'][50:75,:]=3;fake_tr['done_ramp'][74,:]=True
         s_clean=b.rt.humanup_m1_s2_handoff_summarize_suite(
-            np,fake_tr,suite_name='suite1_fallen_to_walk',arm_name='PROGRESSIVE_R10',
-            goal_vx_b=np.array([0.4,0.4],np.float32),is_det_b=np.array([True,False]),horizon=T_s)
+            np,fake_tr,suite_name='suite1_fallen_to_walk',arm_name='V1_TERRAIN',
+            goal_vx_b=np.array([0.4,0.4],np.float32),is_det_b=np.array([True,True]),horizon=T_s)
         self.assertEqual(s_clean['non_relapse_full_survival_count'],2)
+        # Yaw=180 deg lane 0 has negative world dx (-1.9m) yet positive body-frame forward dist (+2.6m) -> counts as functional gait!
+        self.assertLess(s_clean['episodes'][0]['post_handoff_dx_m'],0.0)
+        self.assertGreater(s_clean['episodes'][0]['post_handoff_forward_dist_m'],2.0)
         self.assertEqual(s_clean['functional_walking_gait_count'],2)
-        s_weaker=dict(s_clean,arm='V1_TERRAIN',non_relapse_full_survival_count=1,functional_walking_gait_count=1)
-        win=b.rt.humanup_m1_s2_handoff_select_winner(dict(
-            V1_TERRAIN=dict(suite1_fallen_to_walk=s_weaker,suite2_walk_knockdown_recovery_walk=s_weaker),
-            PROGRESSIVE_R10=dict(suite1_fallen_to_walk=s_clean,suite2_walk_knockdown_recovery_walk=s_clean)))
-        self.assertEqual(win['recommended_locomotion_arm'],'PROGRESSIVE_R10')
 
-        # (6) Authenticate real frozen BEST_U622 archive 0mVntVng.tar.gz + 23->29 bank embed + zero-native handoff-plan!
+        # Suite 3 double-knockdown endurance test (Push #1 @ 20, Push #2 @ 200 -> scheduled fall @ 210 is NOT unprovoked relapse!)
+        s3_tr={k:v.copy() for k,v in fake_tr.items()}
+        s3_tr['mode_pre'][:20,:]=0;s3_tr['trig_fall'][22,:]=True
+        s3_tr['mode_pre'][22:80,:]=1;s3_tr['trig_handoff'][79,:]=True
+        s3_tr['mode_pre'][80:100,:]=2;s3_tr['done_blend'][99,:]=True
+        s3_tr['mode_pre'][100:125,:]=3;s3_tr['done_ramp'][124,:]=True
+        s3_tr['mode_pre'][125:210,:]=0
+        # Scheduled push #2 @ 200 triggers fall @ 210 (relapsed=True in raw trace because ever_blend=True)
+        s3_tr['trig_fall'][210,:]=True;s3_tr['relapsed'][210,:]=True
+        s3_tr['mode_pre'][210:255,:]=1;s3_tr['trig_handoff'][254,:]=True
+        s3_tr['mode_pre'][255:275,:]=2;s3_tr['done_blend'][274,:]=True
+        s3_tr['mode_pre'][275:295,:]=3;s3_tr['done_ramp'][294,:]=True
+        s3_tr['mode_pre'][295:,:]=0  # 105 post-2nd-handoff LOCO controls >= 100!
+        s3_sum=b.rt.humanup_m1_s2_handoff_summarize_suite(
+            np,s3_tr,suite_name='suite3_double_knockdown_endurance',arm_name='V1_TERRAIN',
+            goal_vx_b=np.array([0.35,0.35],np.float32),is_det_b=np.array([True,True]),
+            horizon=T_s,push_ticks=(20,200))
+        self.assertEqual(s3_sum['double_knockdown_recovered_count'],2)
+        self.assertEqual(s3_sum['relapsed_episode_count'],0)
+        self.assertEqual(s3_sum['episodes'][0]['landing_posture'],'supine')
+        self.assertEqual(s3_sum['episodes'][1]['landing_posture'],'prone')
+
+        s_weaker=dict(s_clean,arm='PROGRESSIVE_R10',non_relapse_full_survival_count=0,functional_walking_gait_count=0)
+        win=b.rt.humanup_m1_s2_handoff_select_winner(dict(
+            V1_TERRAIN=dict(suite1_fallen_to_walk=s_clean,suite2_walk_knockdown_recovery_walk=s_clean,
+                            suite3_double_knockdown_endurance=s3_sum),
+            PROGRESSIVE_R10=dict(suite1_fallen_to_walk=s_weaker,suite2_walk_knockdown_recovery_walk=s_weaker)))
+        self.assertEqual(win['recommended_locomotion_arm'],'V1_TERRAIN')
+        self.assertEqual(win['arms']['V1_TERRAIN']['suite3_double_knockdown_recovered'],2)
+
+        # (6) Authenticate real frozen BEST_U622 archive 0mVntVng.tar.gz + 23->29 bank embed + zero-native P2-v2 handoff-plan!
         cands622=[os.environ.get('IARL_HUMANUP_M1_S2_HANDOFF_ARCHIVE',''),
                   str(b.rt.ROOT/'upload/iarl_humanup_m1_s1_hf5_ppo_resume_0mVntVng.tar.gz'),
                   str(Path.home()/'Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_0mVntVng.tar.gz')]
@@ -13806,7 +13841,14 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
                 self.assertTrue(out_lines[1].startswith('IARL_HUMANUP_M1_RUN_SHA256='))
                 hp_plan=json.loads(out_lines[2])
                 self.assertEqual(hp_plan['schema'],b.HUMANUP_M1_S2_HANDOFF_EVAL_SCHEMA)
+                self.assertEqual(hp_plan['mode'],'P2_V2_UNIFIED_29DOF_DEPLOYMENT_BENCHMARK')
+                self.assertEqual(hp_plan['eval_suites']['arms'],['V1_TERRAIN'])
+                self.assertEqual(hp_plan['eval_suites']['suite1_fallen_to_walk']['total_episodes_per_arm'],34)
+                self.assertEqual(hp_plan['eval_suites']['suite2_walk_knockdown_recovery_walk']['total_episodes_per_arm'],16)
+                self.assertEqual(hp_plan['eval_suites']['suite3_double_knockdown_endurance']['total_episodes_per_arm'],4)
                 self.assertTrue(hp_plan['zero_sgd'])
                 self.assertEqual(hp_plan['optimizer_updates'],0)
+                with self.assertRaisesRegex(RuntimeError,'M1_S2_HANDOFF_CONSUMED_P2V1_DIGEST_BLOCKED'):
+                    b.humanup_m1_stage2_loco_handoff_eval(hp_args+[b.HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_PLAN],mode='handoff-eval')
                 with self.assertRaisesRegex(RuntimeError,'M1_S2_HANDOFF_EVAL_DIGEST_MISMATCH'):
                     b.humanup_m1_stage2_loco_handoff_eval(hp_args+['0'*64],mode='handoff-eval')
