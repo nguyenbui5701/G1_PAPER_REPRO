@@ -4563,7 +4563,7 @@ def humanup_m1_condition_decoupled(xp,raw_obs,anchor,fallen_std_scale,standing_s
     return (1.-alpha_mean)*anchor,alpha_mean,alpha_std
 
 
-def humanup_m1_rma_losses(jax,jp,params,batch,counter,*,prior_head=None):
+def humanup_m1_rma_losses(jax,jp,params,batch,counter,*,prior_head=None,entropy_coef=.01):
     """Source PPORMA clipped surrogate/value/entropy/priv loss and separate
     history DAgger loss. Supports P1 (condition_alpha), P2 (condition_alpha_mean/std),
     P3 latent-z (full learnable mean residual + condition_sigma_scale), and
@@ -4604,7 +4604,7 @@ def humanup_m1_rma_losses(jax,jp,params,batch,counter,*,prior_head=None):
     kl=jp.sum(jp.log(std/batch['std']+1e-5)+(batch['std']**2+
                (batch['mean']-mean)**2)/(2*std**2)-.5,axis=-1)
     clip_hit=(jp.abs(ratio-1.)>.2).astype(jp.float32)
-    loss=avg(surrogate+value_loss-.01*entropy+coef*priv_loss)
+    loss=avg(surrogate+value_loss-jp.asarray(entropy_coef,jp.float32)*entropy+coef*priv_loss)
     parts=dict(surrogate=avg(surrogate),value=avg(value_loss),entropy=avg(entropy),
         priv=avg(priv_loss),hist=avg(hist_loss),kl=avg(kl),priv_coef=coef,clip_frac=avg(clip_hit))
     if 'fallen_mask' in batch:
@@ -5153,6 +5153,10 @@ HUMANUP_M1_HF5_STAGE1_STD_MIN=0.15
 HUMANUP_M1_HF5_STAGE1_STD_MAX=0.65
 HUMANUP_M1_HF5_STAGE2_STD_MIN=0.10
 HUMANUP_M1_HF5_STAGE2_STD_MAX=0.45
+HUMANUP_M1_HF5_STAGE2_V3_ENTROPY_COEF=0.001
+HUMANUP_M1_HF5_STAGE2_V3_STD_MIN=0.08
+HUMANUP_M1_HF5_STAGE2_V3_STD_MAX_VEC=tr.HUMANUP_M1_STD
+HUMANUP_M1_HF5_STAGE2_V3_DAGGER_FREQ=8
 HUMANUP_M1_HF5_STAGE2_SLOWDOWN=1.5
 HUMANUP_M1_HF5_STAGE2_RAW_RISE_TICKS=100
 HUMANUP_M1_HF5_STAGE2_SLOW_RISE_TICKS=150
@@ -5291,11 +5295,12 @@ def humanup_m1_hf5_stage2_track_reward_and_delta(xp,*,weighted,q,qd,tau,limits,t
     tor=xp.maximum(xp.abs(tau)/torque_limits-c(.95),c(0.))
     ank=xp.asarray([4,5,10,11],xp.int32)
     bl_n=l2(base_linear)
-    overspeed=xp.maximum(bl_n-c(1.2),c(0.))
+    overspeed=xp.maximum(bl_n-c(.95),c(0.))
     inv_sev=xp.maximum(c(1.)-clip01((head_z-root_z)/c(.12)),clip01(-up/c(.50)))
     regular=(
         c(-.1)*bl_n
-        +c(-2.5)*(overspeed*overspeed)
+        +c(-3.5)*(overspeed*overspeed)
+        +c(-1.5)*g_stand*xp.abs(q[...,14])
         +c(-.1)*xp.sum(xp.square(base_angular),axis=-1)
         +c(-.001)*xp.sum(xp.square(qd),axis=-1)
         +c(-.1)*l2(action-last_action)
@@ -7166,7 +7171,8 @@ def humanup_m1_kl_control(xp,kl_global,kl_fallen,kl_standing,*,stratum_kl_contro
 
 
 def humanup_m1_rma_minibatch_grad(jax,jp,params,flat_batch,indices,counter,*,mode='ppo',
-        microbatches=HUMANUP_M1_PPO_MICROBATCHES,prior_head=None,stratum_kl_control=False):
+        microbatches=HUMANUP_M1_PPO_MICROBATCHES,prior_head=None,stratum_kl_control=False,
+        entropy_coef=.01):
     """Exact minibatch loss/parts/grad via microbatch gradient accumulation (zero approximation).
     Cuts peak activation VRAM by `microbatches` while matching full-minibatch mean/KL/grad.
     """
@@ -7175,10 +7181,10 @@ def humanup_m1_rma_minibatch_grad(jax,jp,params,flat_batch,indices,counter,*,mod
     chunks=indices.reshape(microbatches,-1)
     def one_micro(p,idx):
         sub={k:v[idx] for k,v in flat_batch.items()}
-        if prior_head is not None:
-            loss,hist_loss,parts=humanup_m1_rma_losses(jax,jp,p,sub,counter,prior_head=prior_head)
-        else:
-            loss,hist_loss,parts=humanup_m1_rma_losses(jax,jp,p,sub,counter)
+        lkw={}
+        if prior_head is not None:lkw['prior_head']=prior_head
+        if entropy_coef!=.01:lkw['entropy_coef']=entropy_coef
+        loss,hist_loss,parts=humanup_m1_rma_losses(jax,jp,p,sub,counter,**lkw)
         return (loss if mode=='ppo' else hist_loss),parts
     val_and_grad=jax.value_and_grad(one_micro,has_aux=True)
     zero_g=jax.tree_util.tree_map(lambda x:jp.zeros_like(x),params)
@@ -7222,18 +7228,24 @@ def humanup_m1_ppo_update(jax,jp,params,ppo_opt,flat_batch,key,counter,*,
         epochs=HUMANUP_M1_PPO_EPOCHS,minibatches=HUMANUP_M1_PPO_MINIBATCHES,
         microbatches=HUMANUP_M1_PPO_MICROBATCHES,desired_kl=HUMANUP_M1_PPO_KL_TARGET,
         max_grad_norm=HUMANUP_M1_PPO_MAX_GRAD_NORM,prior_head=None,stratum_kl_control=False,
-        critic_only=False,std_bounds=None):
+        critic_only=False,std_bounds=None,entropy_coef=.01):
     """Default upstream PPORMA.update(): 5 epochs x 4 minibatches, adaptive KL LR,
     privileged actor/critic/priv/std Adam, counter += 1 once per iteration.
     When critic_only=True, updates strictly `critic` weights & Adam moments at fixed `opt['lr']`
     while preserving `actor`, `priv`, `std` weights & Adam moments bit-exact.
-    When std_bounds=(lo, hi) is set (and not critic_only), projects `std` into [lo, hi].
+    When std_bounds=(lo, hi) is set (and not critic_only), projects `std` into [lo, hi]
+    (supporting both scalar bounds and per-joint 23-element vectors).
     """
     n=flat_batch['obs'].shape[0]
     if n%(minibatches*microbatches)!=0:raise ValueError('M1_PPO_BATCH_DIV')
+    lo_s=hi_s=None
     if std_bounds is not None:
-        lo_s,hi_s=float(std_bounds[0]),float(std_bounds[1])
-        if not (0.<lo_s<=hi_s):raise ValueError('M1_PPO_STD_BOUNDS')
+        import numpy as _np
+        lo_s=_np.asarray(std_bounds[0],dtype=_np.float32)
+        hi_s=_np.asarray(std_bounds[1],dtype=_np.float32)
+        if not (bool(_np.isfinite(lo_s).all()) and bool(_np.isfinite(hi_s).all())
+                and bool(_np.all(lo_s>0.)) and bool(_np.all(lo_s<=hi_s))):
+            raise ValueError('M1_PPO_STD_BOUNDS')
     perm=jax.random.permutation(key,n).reshape(minibatches,-1)
     lr_before=ppo_opt['lr']
     has_strata='fallen_mask' in flat_batch
@@ -7245,6 +7257,7 @@ def humanup_m1_ppo_update(jax,jp,params,ppo_opt,flat_batch,key,counter,*,
         kw=dict(mode='ppo',microbatches=microbatches)
         if prior_head is not None:kw['prior_head']=prior_head
         if stratum_kl_control:kw['stratum_kl_control']=True
+        if entropy_coef!=.01:kw['entropy_coef']=entropy_coef
         loss,parts,grads=humanup_m1_rma_minibatch_grad(jax,jp,p,flat_batch,idx,counter,**kw)
         kl_control=humanup_m1_kl_control(jp,parts['kl'],parts.get('kl_fallen',z0),
             parts.get('kl_standing',z0),stratum_kl_control=stratum_kl_control)
