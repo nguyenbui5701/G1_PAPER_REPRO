@@ -13598,3 +13598,213 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
                     best_checkpoint=bcp10,best_vs_final_eval_comparison=cmp_d)))
                 r_sim10=subprocess.run([sys.executable,'-',str(sp10)],input=m_blk,capture_output=True,text=True)
                 self.assertEqual(r_sim10.returncode,0,msg=r_sim10.stderr)
+
+    def test_p2_stage2_loco_handoff_supervisor_torque_blend_and_u622_archive(self):
+        import io, json, subprocess, sys, tarfile
+        from unittest import mock
+
+        # (1) C^1 cosine blend alpha boundaries & monotonicity
+        a0=float(b.rt.humanup_m1_s2_handoff_cosine_alpha(np,0,25))
+        amid=float(b.rt.humanup_m1_s2_handoff_cosine_alpha(np,12.5,25))
+        a25=float(b.rt.humanup_m1_s2_handoff_cosine_alpha(np,25,25))
+        self.assertAlmostEqual(a0,0.0,places=6)
+        self.assertAlmostEqual(amid,0.5,places=6)
+        self.assertAlmostEqual(a25,1.0,places=6)
+        grid_a=b.rt.humanup_m1_s2_handoff_cosine_alpha(np,np.arange(26),25)
+        self.assertTrue(bool(np.all(np.diff(grid_a)>=0.0)))
+
+        # (2) Torque-level blend continuity at waist_pitch = -29 deg (-0.506 rad)
+        ids_23=np.array([i for i in range(29) if i not in (19,20,21,26,27,28)],dtype=np.int32)
+        wrists_6=np.array([19,20,21,26,27,28],dtype=np.int32)
+        q_29=np.zeros((29,),dtype=np.float32);q_29[14]=-0.5061455  # waist_pitch = -29 deg
+        q_29[19]=0.25  # non-zero wrist angle -> damped restoring torque in recovery
+        qd_29=np.zeros((29,),dtype=np.float32);qd_29[19]=0.10
+        rec_t_23=np.zeros((23,),dtype=np.float32);rec_t_23[14]=-0.75  # saturated -40 Nm waist pull
+        loco_t_29=np.zeros((29,),dtype=np.float32)  # locomotion wants waist_pitch = 0 deg (+50 Nm pull!)
+        kp_rec=np.full((23,),100.,np.float32);kp_rec[14]=200.
+        kd_rec=np.full((23,),5.,np.float32)
+        cap_rec=np.full((23,),70.4,np.float32);cap_rec[14]=40.
+        kp_loco=np.full((29,),100.,np.float32);kp_loco[14]=200.;kp_loco[wrists_6]=2.
+        kd_loco=np.full((29,),5.,np.float32);kd_loco[wrists_6]=0.1
+        cap_loco=np.full((29,),88.,np.float32);cap_loco[14]=50.;cap_loco[wrists_6]=5.
+
+        tb0,trec0,tloco0=b.rt.humanup_m1_s2_handoff_blended_torque(
+            np,alpha=0.0,q_29=q_29,qd_29=qd_29,rec_target_23=rec_t_23,loco_target_29=loco_t_29,
+            ids_23=ids_23,wrists_6=wrists_6,kp_rec_23=kp_rec,kd_rec_23=kd_rec,cap_rec_23=cap_rec,
+            kp_loco_29=kp_loco,kd_loco_29=kd_loco,cap_loco_29=cap_loco)
+        tb1,_,_=b.rt.humanup_m1_s2_handoff_blended_torque(
+            np,alpha=1.0,q_29=q_29,qd_29=qd_29,rec_target_23=rec_t_23,loco_target_29=loco_t_29,
+            ids_23=ids_23,wrists_6=wrists_6,kp_rec_23=kp_rec,kd_rec_23=kd_rec,cap_rec_23=cap_rec,
+            kp_loco_29=kp_loco,kd_loco_29=kd_loco,cap_loco_29=cap_loco)
+        tb_half,_,_=b.rt.humanup_m1_s2_handoff_blended_torque(
+            np,alpha=0.5,q_29=q_29,qd_29=qd_29,rec_target_23=rec_t_23,loco_target_29=loco_t_29,
+            ids_23=ids_23,wrists_6=wrists_6,kp_rec_23=kp_rec,kd_rec_23=kd_rec,cap_rec_23=cap_rec,
+            kp_loco_29=kp_loco,kd_loco_29=kd_loco,cap_loco_29=cap_loco)
+        # Zero discontinuity at alpha=0 (waist torque = -40 Nm) and alpha=1 (waist torque = +50 Nm), smooth midpoint +5 Nm!
+        np.testing.assert_allclose(tb0,trec0,atol=1e-6)
+        np.testing.assert_allclose(tb1,tloco0,atol=1e-6)
+        self.assertAlmostEqual(float(tb0[14]),-40.0,places=5)
+        self.assertAlmostEqual(float(tb1[14]),50.0,places=5)
+        self.assertAlmostEqual(float(tb_half[14]),5.0,places=5)
+        self.assertLess(float(tb0[19]),0.0)  # wrist damped restoring torque active in recovery
+
+        # (3) Arm A (V1_TERRAIN) vs Arm B (PROGRESSIVE_R10) target mapping
+        qdef_29=np.zeros((29,),np.float32)
+        jlim_29=np.tile(np.array([-2.0,2.0],np.float32),(29,1))
+        clim_29=jlim_29.copy()
+        ones_act=np.ones((2,29),np.float32)
+        tgt_a=b.rt.humanup_m1_s2_handoff_loco_target(
+            np,ones_act,qdef_29,jlim_29,clim_29,np.array([0.53,0.75],np.float32),np.array([0.70,0.98],np.float32),
+            arm='V1_TERRAIN',recovery_assist_active=np.array([True,False]))
+        tgt_b=b.rt.humanup_m1_s2_handoff_loco_target(
+            np,ones_act,qdef_29,jlim_29,clim_29,np.array([0.53,0.75],np.float32),np.array([0.70,0.98],np.float32),
+            arm='PROGRESSIVE_R10',recovery_assist_active=np.array([True,False]))
+        self.assertAlmostEqual(float(tgt_a[0,0]),0.5,places=5)
+        self.assertAlmostEqual(float(tgt_b[0,0]),1.25,places=5)  # crouch-aware expanded authority during blend/ramp
+        self.assertAlmostEqual(float(tgt_b[1,0]),0.5,places=5)   # exact 0.5 nominal once walking
+
+        # (4) 3-State Proprioceptive Supervisor lifecycle:
+        # Lane 0: starts in REC -> 15 calm bilateral controls -> BLEND (25) -> RAMP (25) -> LOCO
+        # Lane 1: starts in LOCO -> knocked down for 2 controls -> REC; also test 1-legged rejection & abort fuse!
+        sup=b.rt.humanup_m1_s2_handoff_supervisor_init(np,3,start_in_recovery=np.array([True,False,True]))
+        goal=np.array([[0.4,0.,0.],[0.4,0.,0.],[0.4,0.,0.]],np.float32)
+        act_m=np.ones((3,),bool)
+        # Step 1..2: Lane 1 falls (up=0.30 < 0.45), Lane 0 builds calm bilateral window, Lane 2 stands on 1 leg only!
+        for k in range(15):
+            rz=np.array([0.75, 0.35 if k<2 else 0.75, 0.75],np.float32)
+            up=np.array([0.97, 0.30 if k<2 else 0.97, 0.97],np.float32)
+            # Lane 0 alternates single-tick chatter yet both feet hit >=4 times; Lane 2 only left foot loaded!
+            ll=np.array([0.60 if k%2==0 else 0.0, 0.35, 0.70],np.float32)
+            rl=np.array([0.0 if k%2==0 else 0.60, 0.35, 0.00],np.float32)
+            sup,ev=b.rt.humanup_m1_s2_handoff_supervisor_step(
+                np,sup,root_z=rz,up=up,left_load_bw=ll,right_load_bw=rl,
+                other_load_bw=np.zeros(3,np.float32),nonfoot_active=np.zeros(3,bool),
+                lin_speed=np.full(3,0.15,np.float32),ang_speed=np.full(3,0.25,np.float32),
+                goal_cmd=goal,active_mask=act_m)
+            if k==1:
+                self.assertTrue(bool(ev['trig_fall'][1]))
+                self.assertEqual(int(sup['mode'][1]),b.rt.HUMANUP_M1_S2_HANDOFF_MODE_REC)
+        # At k=14 (15th tick), Lane 0 triggers handoff -> BLEND; Lane 2 (1-legged) MUST stay in REC!
+        self.assertTrue(bool(ev['trig_handoff'][0]))
+        self.assertEqual(int(sup['mode'][0]),b.rt.HUMANUP_M1_S2_HANDOFF_MODE_BLEND)
+        self.assertEqual(int(sup['mode'][2]),b.rt.HUMANUP_M1_S2_HANDOFF_MODE_REC)
+        self.assertEqual(float(ev['effective_cmd'][0,0]),0.0)
+        self.assertGreater(float(ev['alpha'][0]),0.0)
+
+        # Advance 25 BLEND ticks on Lane 0 -> enters RAMP; test abort fuse on Lane 1 if it sags during BLEND
+        for k in range(25):
+            sup,ev=b.rt.humanup_m1_s2_handoff_supervisor_step(
+                np,sup,root_z=np.full(3,0.75,np.float32),up=np.full(3,0.97,np.float32),
+                left_load_bw=np.full(3,0.35,np.float32),right_load_bw=np.full(3,0.35,np.float32),
+                other_load_bw=np.zeros(3,np.float32),nonfoot_active=np.zeros(3,bool),
+                lin_speed=np.full(3,0.10,np.float32),ang_speed=np.full(3,0.20,np.float32),
+                goal_cmd=goal,active_mask=act_m)
+        self.assertTrue(bool(ev['done_blend'][0]))
+        self.assertEqual(int(sup['mode'][0]),b.rt.HUMANUP_M1_S2_HANDOFF_MODE_RAMP)
+        self.assertAlmostEqual(float(ev['alpha'][0]),1.0,places=6)
+        self.assertAlmostEqual(float(ev['effective_cmd'][0,0]),0.4/25.0,places=6)
+
+        # Lane 1 entered BLEND during those 25 ticks; now force Lane 1 sag (up=0.50 < 0.55) -> immediate ABORT to REC + relapse!
+        self.assertEqual(int(sup['mode'][1]),b.rt.HUMANUP_M1_S2_HANDOFF_MODE_BLEND)
+        sup_ab,ev_ab=b.rt.humanup_m1_s2_handoff_supervisor_step(
+            np,sup,root_z=np.array([0.75,0.45,0.75],np.float32),up=np.array([0.97,0.50,0.97],np.float32),
+            left_load_bw=np.full(3,0.35,np.float32),right_load_bw=np.full(3,0.35,np.float32),
+            other_load_bw=np.zeros(3,np.float32),nonfoot_active=np.zeros(3,bool),
+            lin_speed=np.full(3,0.10,np.float32),ang_speed=np.full(3,0.20,np.float32),
+            goal_cmd=goal,active_mask=act_m)
+        self.assertTrue(bool(ev_ab['trig_abort'][1]))
+        self.assertTrue(bool(ev_ab['relapsed'][1]))
+        self.assertEqual(int(sup_ab['mode'][1]),b.rt.HUMANUP_M1_S2_HANDOFF_MODE_REC)
+        self.assertEqual(int(sup_ab['relapse_count'][1]),1)
+
+        # (5) Suite scorer & winner selection rule
+        T_s,N_s=200,2
+        fake_tr=dict(
+            active=np.ones((T_s,N_s),bool),alive_after=np.ones((T_s,N_s),bool),
+            substeps=np.full((T_s,N_s),20,np.int8),tech_fault=np.zeros((T_s,N_s),bool),
+            gross_fault=np.zeros((T_s,N_s),bool),fatal=np.zeros((T_s,N_s),bool),
+            pushed=np.zeros((T_s,N_s),bool),mode_pre=np.zeros((T_s,N_s),np.int8),
+            mode_post=np.zeros((T_s,N_s),np.int8),alpha=np.ones((T_s,N_s),np.float32),
+            trig_fall=np.zeros((T_s,N_s),bool),trig_handoff=np.zeros((T_s,N_s),bool),
+            trig_abort=np.zeros((T_s,N_s),bool),done_blend=np.zeros((T_s,N_s),bool),
+            done_ramp=np.zeros((T_s,N_s),bool),relapsed=np.zeros((T_s,N_s),bool),
+            root_x=np.linspace(0.,1.2,T_s,dtype=np.float32)[:,None]*np.ones((1,N_s),np.float32),
+            root_y=np.zeros((T_s,N_s),np.float32),root_z=np.full((T_s,N_s),0.75,np.float32),
+            head_z=np.full((T_s,N_s),1.18,np.float32),up=np.full((T_s,N_s),0.98,np.float32),
+            vx_local=np.full((T_s,N_s),0.40,np.float32),vy_local=np.zeros((T_s,N_s),np.float32),
+            yaw_rate=np.zeros((T_s,N_s),np.float32),cmd_vx=np.full((T_s,N_s),0.40,np.float32),
+            root_speed=np.full((T_s,N_s),0.40,np.float32),
+            left_load_bw=np.where((np.arange(T_s)//10)%2==0,0.8,0.0)[:,None]*np.ones((1,N_s),np.float32),
+            right_load_bw=np.where((np.arange(T_s)//10)%2==1,0.8,0.0)[:,None]*np.ones((1,N_s),np.float32),
+            other_load_bw=np.zeros((T_s,N_s),np.float32),nonfoot_active=np.zeros((T_s,N_s),bool),
+            slip=np.full((T_s,N_s),0.02,np.float32),waist_pitch_rad=np.zeros((T_s,N_s),np.float32),
+            waist_tau_nm=np.zeros((T_s,N_s),np.float32),peak_tau_nm=np.full((T_s,N_s),35.,np.float32),
+            tau_start_mismatch_nm=np.zeros((T_s,N_s),np.float32),
+            joint_excess_rad=np.zeros((T_s,N_s),np.float32),
+            min_ground_gap_m=np.full((T_s,N_s),-0.001,np.float32),
+            min_ms_gap_m=np.full((T_s,N_s),0.02,np.float32))
+        fake_tr['mode_pre'][:30,:]=1;fake_tr['trig_handoff'][29,:]=True
+        fake_tr['mode_pre'][30:55,:]=2;fake_tr['done_blend'][54,:]=True
+        fake_tr['mode_pre'][55:80,:]=3;fake_tr['done_ramp'][79,:]=True
+        s_clean=b.rt.humanup_m1_s2_handoff_summarize_suite(
+            np,fake_tr,suite_name='suite1_fallen_to_walk',arm_name='PROGRESSIVE_R10',
+            goal_vx_b=np.array([0.4,0.4],np.float32),is_det_b=np.array([True,False]),horizon=T_s)
+        self.assertEqual(s_clean['non_relapse_full_survival_count'],2)
+        self.assertEqual(s_clean['functional_walking_gait_count'],2)
+        s_weaker=dict(s_clean,arm='V1_TERRAIN',non_relapse_full_survival_count=1,functional_walking_gait_count=1)
+        win=b.rt.humanup_m1_s2_handoff_select_winner(dict(
+            V1_TERRAIN=dict(suite1_fallen_to_walk=s_weaker,suite2_walk_knockdown_recovery_walk=s_weaker),
+            PROGRESSIVE_R10=dict(suite1_fallen_to_walk=s_clean,suite2_walk_knockdown_recovery_walk=s_clean)))
+        self.assertEqual(win['recommended_locomotion_arm'],'PROGRESSIVE_R10')
+
+        # (6) Authenticate real frozen BEST_U622 archive 0mVntVng.tar.gz + 23->29 bank embed + zero-native handoff-plan!
+        cands622=[os.environ.get('IARL_HUMANUP_M1_S2_HANDOFF_ARCHIVE',''),
+                  str(b.rt.ROOT/'upload/iarl_humanup_m1_s1_hf5_ppo_resume_0mVntVng.tar.gz'),
+                  str(Path.home()/'Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_0mVntVng.tar.gz')]
+        u622_p=next((Path(p) for p in cands622 if p and Path(p).is_file()),None)
+        if u622_p is not None:
+            args622=(u622_p,b.HUMANUP_M1_HF5_U622_0MV_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+                     b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+            dry622=b.humanup_m1_hf5_u622_stage2_frozen_ref(*args622)
+            live622,lrn622,bank23,_,_=b.humanup_m1_hf5_u622_stage2_frozen_ref(*args622,load_arrays=True)
+            self.assertEqual(dry622,live622)
+            self.assertEqual(dry622['param_sha256'],b.HUMANUP_M1_HF5_U622_BEST_PARAM)
+            self.assertEqual(dry622['checkpoint'],'BEST_U622')
+            b29=b.rt.humanup_m1_embed_23_bank_to_29(np,bank23,ids_23,wrists_6,np.zeros(29,np.float32))
+            self.assertEqual((b29['qpos'].shape,b29['qvel'].shape),((5,36),(5,35)))
+            np.testing.assert_allclose(b29['qpos'][:,7+wrists_6],0.0,atol=1e-7)
+            np.testing.assert_allclose(b29['qpos'][:,7+ids_23],bank23['qpos'][:,7:],atol=1e-6)
+            del lrn622
+
+            buf_hp=io.StringIO()
+            fake_loco=dict(V1_TERRAIN=dict(policy_pin=dict(sha256='360cba6a'*8)),
+                           PROGRESSIVE_R10=dict(policy_pin=dict(sha256='35fe843b'*8)))
+            with mock.patch.object(b,'humanup_m1_ppo_p1_prior',return_value=(dict(archive=dict(sha256='r5')),dict(),b.rt.canonical(dict(s=1)),dict(),dict(),dict(),dict())), \
+                 mock.patch.object(b,'humanup_m1_m0_evidence',return_value=(dict(m0='ok'),None,dict())), \
+                 mock.patch.object(b,'humanup_r3_archive',return_value=(dict(cp3_pd=dict(),bootstrap='f'*64),)), \
+                 mock.patch.object(b,'humanup_m1_binding_source',return_value=dict(s=1)), \
+                 mock.patch.object(b,'humanup_m1_s1_hf5_p1_ref',return_value=(dict(ref='p1'),dict())), \
+                 mock.patch.object(b,'humanup_m1_s1_hf5_p2_ref',return_value=dict(ref='p2')), \
+                 mock.patch.object(b,'humanup_m1_s1_hf5_final_ref',return_value=dict(ref='final')), \
+                 mock.patch.object(b,'humanup_m1_hf5_u622_stage2_frozen_ref',return_value=dry622), \
+                 mock.patch.object(b,'humanup_m1_s2_handoff_authenticate_locomotion_arms',return_value=fake_loco), \
+                 mock.patch.object(b,'humanup_m1_hf5_historical_bootstrap_verify',return_value=dict(ok=True)), \
+                 mock.patch.object(b,'humanup_m1_native_import',side_effect=AssertionError('MUST_NOT_IMPORT_NATIVE')), \
+                 mock.patch.object(b.subprocess,'check_output',side_effect=lambda cmd,**kw:(
+                     '64092e0e2dfd7cfb594907dae0b4254fe1821f97\n' if any('terrain_recovery.py' in str(x) for x in cmd) else
+                     (b.HUMANUP_COMMIT+'\n').encode())), \
+                 mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_LAUNCHER_SHA256':'b'*64,
+                     'XLA_PYTHON_CLIENT_PREALLOCATE':'true','XLA_PYTHON_CLIENT_MEM_FRACTION':'0.85',
+                     'XLA_PYTHON_CLIENT_ALLOCATOR':'default'}), \
+                 mock.patch('sys.stdout',buf_hp):
+                hp_args=['r3','r2','.','r5','p1','p2','fin',str(u622_p),b.HUMANUP_M1_HF5_U622_0MV_SHA]
+                b.humanup_m1_stage2_loco_handoff_eval(hp_args,mode='handoff-plan')
+                out_lines=buf_hp.getvalue().strip().splitlines()
+                self.assertEqual(out_lines[0],'IARL_HUMANUP_M1_HF5_RESUME_PLAN_ZERO_NATIVE=1')
+                self.assertTrue(out_lines[1].startswith('IARL_HUMANUP_M1_RUN_SHA256='))
+                hp_plan=json.loads(out_lines[2])
+                self.assertEqual(hp_plan['schema'],b.HUMANUP_M1_S2_HANDOFF_EVAL_SCHEMA)
+                self.assertTrue(hp_plan['zero_sgd'])
+                self.assertEqual(hp_plan['optimizer_updates'],0)
+                with self.assertRaisesRegex(RuntimeError,'M1_S2_HANDOFF_EVAL_DIGEST_MISMATCH'):
+                    b.humanup_m1_stage2_loco_handoff_eval(hp_args+['0'*64],mode='handoff-eval')

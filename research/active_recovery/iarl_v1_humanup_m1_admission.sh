@@ -24,7 +24,9 @@ elif [[ $# == 2 && $1 == --resume-run && $2 =~ ^[0-9a-f]{64}$ ]]; then mode=resu
 elif [[ $# == 1 && $1 == --extend-plan ]]; then mode=extend-plan; digest=""
 elif [[ $# == 2 && $1 == --extend-check && $2 =~ ^[0-9a-f]{64}$ ]]; then mode=extend-check; digest="$2"
 elif [[ $# == 2 && $1 == --extend-run && $2 =~ ^[0-9a-f]{64}$ ]]; then mode=extend-run; digest="$2"
-else echo "Usage: $0 --extend-plan | --extend-check SHA256 | --extend-run SHA256 | --resume-plan | --resume-run SHA256 | --run-plan | --run SHA256 | --plan | --check SHA256" >&2; exit 64; fi
+elif [[ $# == 1 && $1 == --handoff-plan ]]; then mode=handoff-plan; digest=""
+elif [[ $# == 2 && $1 == --handoff-eval && $2 =~ ^[0-9a-f]{64}$ ]]; then mode=handoff-eval; digest="$2"
+else echo "Usage: $0 --handoff-plan | --handoff-eval SHA256 | --extend-plan | --extend-check SHA256 | --extend-run SHA256 | --resume-plan | --resume-run SHA256 | --run-plan | --run SHA256 | --plan | --check SHA256" >&2; exit 64; fi
 base="$HOME/nguyenbui/humanoid"
 root="${IARL_REPO:-$base/G1_PAPER_REPRO}"
 storage=/data/nguyenbui/iarl
@@ -53,6 +55,9 @@ if [[ -z "$extend_sha" ]]; then
     extend_sha=5e8d363b60f363289f2f772faaada793db27c4c88d3aa24776d73b59a2fc2b19
   fi
 fi
+handoff_arc="${IARL_HUMANUP_M1_S2_HANDOFF_ARCHIVE:-$storage/iarl_humanup_m1_s1_hf5_ppo_resume_0mVntVng.tar.gz}"
+if [[ ! -f "$handoff_arc" && -z ${IARL_HUMANUP_M1_S2_HANDOFF_ARCHIVE:-} ]]; then handoff_arc="$HOME/Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_0mVntVng.tar.gz"; fi
+handoff_sha="${IARL_HUMANUP_M1_S2_HANDOFF_SHA256:-3177d62142f5ef08c28d407aff1868d6551ba195a9428e999cd8266311f185d6}"
 upstream="${IARL_HUMANUP_CHECKOUT:-$base/HumanUP}"
 if [[ ! -d "$upstream" && -z ${IARL_HUMANUP_CHECKOUT:-} && -d "$base/humanup" ]]; then upstream="$base/humanup"; fi
 if [[ ! -d "$upstream" && -z ${IARL_HUMANUP_CHECKOUT:-} && -d "$storage/HumanUP_7516e0f" ]]; then upstream="$storage/HumanUP_7516e0f"; fi
@@ -66,6 +71,8 @@ elif [[ $mode == extend-check ]]; then
   work=$(mktemp -d "$storage/iarl_humanup_m1_s1_hf5_mapping_check_XXXXXXXX")
 elif [[ $mode == resume-run || $mode == extend-run ]]; then
   work=$(mktemp -d "$storage/iarl_humanup_m1_s1_hf5_ppo_resume_XXXXXXXX")
+elif [[ $mode == handoff-plan || $mode == handoff-eval ]]; then
+  work=$(mktemp -d "$storage/iarl_humanup_m1_s2_loco_${mode}_XXXXXXXX")
 else
   work=$(mktemp -d "$storage/iarl_humanup_m1_s1_hf5_final_${mode}_XXXXXXXX")
 fi
@@ -156,15 +163,15 @@ research/active_recovery/iarl_v1_humanup_m1_admission.sh
 research/active_recovery/stage_b_contact.py
 research/active_recovery/terrain_runtime.py
 research/active_recovery/test_stage_b_contact.py' ]] || fail UNREVIEWED_DIFF
-[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 361bbaa91add2967c35895baaa9aa4570270973b ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
-[[ $(git hash-object docs/research_rules/CHANGELOG.md) == 758f6cf471b861689a57885ebe650c4435097a5e ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
-[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 7a0bee2f7bbebbac0c3581691b0651185c2edcda ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
-[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 82531de5547b81f6c3107cd5c545daf67a093c17 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
-[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == ad3af8d8a1232c991a0f027e81b6b8c15990a8b8 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
-[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 66385127492e47acda5e7e44972481ecdb5ef83c ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
+[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 6022547c6a7154d98573d88b2a5cbb27dedccd8a ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
+[[ $(git hash-object docs/research_rules/CHANGELOG.md) == ccaa452bb6c41ab54dde45f3b3ec6b185dff1e8f ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
+[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 45136cafb08c8a4e2911bb458963c692a6c8a764 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
+[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 7345c0b293b437a6809ff5d859c8f324bebb6852 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
+[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == c3cb1c007ae776b63b2c1c48d12ff767e85ed343 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
+[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 480c05e5aff3aedd6b9a847b12e4e4b3185c1ab0 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
 [[ $(git hash-object research/active_recovery/terrain_recovery.py) == 64092e0e2dfd7cfb594907dae0b4254fe1821f97 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_recovery.py
-[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 2fcb6d828ea135319da1a9c78ae25ec622d2663b ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
-[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 412b0f42e5249831213ace1907c86457b69c757b ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
+[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 4946b9e84a599c249329f3d2d1efe445c4799d4c ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
+[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == b6efed066369ceeeb68ccf1debb53e863e478fb6 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
 [[ $(git hash-object "$launcher") == $(git rev-parse HEAD:research/active_recovery/iarl_v1_humanup_m1_admission.sh) ]] || fail LAUNCHER_BLOB_MISMATCH
 git rev-parse HEAD > "$work/source_head.txt"
 [[ -f "$r2" && ! -L "$r2" ]] || fail "R2 archive missing: $r2"
@@ -172,8 +179,12 @@ git rev-parse HEAD > "$work/source_head.txt"
 [[ -f "$prior_r5" && ! -L "$prior_r5" ]] || fail "M1-R5 consumed archive missing: $prior_r5"
 [[ -f "$prior_hf5_p1" && ! -L "$prior_hf5_p1" ]] || fail "Prior Stage I HF5 Phase 1 archive missing: $prior_hf5_p1 (set IARL_HUMANUP_M1_S1_HF5_P1_ARCHIVE)"
 [[ -f "$prior_hf5_p2" && ! -L "$prior_hf5_p2" ]] || fail "Prior Stage I HF5 Phase 2 population archive missing: $prior_hf5_p2 (set IARL_HUMANUP_M1_S1_HF5_P2_ARCHIVE)"
-if [[ $mode == run-plan || $mode == run || $mode == resume-plan || $mode == resume-run || $mode == extend-plan || $mode == extend-check || $mode == extend-run ]]; then
+if [[ $mode == run-plan || $mode == run || $mode == resume-plan || $mode == resume-run || $mode == extend-plan || $mode == extend-check || $mode == extend-run || $mode == handoff-plan || $mode == handoff-eval ]]; then
   [[ -f "$prior_hf5_final" && ! -L "$prior_hf5_final" ]] || fail "Admitted Stage I HF5 final check archive missing: $prior_hf5_final (set IARL_HUMANUP_M1_S1_HF5_FINAL_ARCHIVE)"
+fi
+if [[ $mode == handoff-plan || $mode == handoff-eval ]]; then
+  [[ -f "$handoff_arc" && ! -L "$handoff_arc" ]] || fail "Frozen Stage II BEST_U622 archive missing: $handoff_arc (set IARL_HUMANUP_M1_S2_HANDOFF_ARCHIVE)"
+  [[ $handoff_sha =~ ^[0-9a-f]{64}$ ]] || fail HANDOFF_PARENT_SHA_FORMAT
 fi
 if [[ $mode == resume-plan || $mode == resume-run ]]; then
   [[ -f "$resume_arc" && ! -L "$resume_arc" ]] || fail "Parent U4 PPO run archive missing: $resume_arc (set IARL_HUMANUP_M1_HF5_RESUME_ARCHIVE)"
@@ -223,7 +234,7 @@ python="$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/bin/python
 export PYTHONPATH="$base/G1_M3_11E_PPO_CLOUDPICKLE_OVERLAY_V1/overlays/cloudpickle_20261107_111524_3962615:$base/G1_M3_11D_PPO_GYM_ISOLATED_REPAIR_V1/overlays/wheels_20261107_111000_3952924:$base/G1_M3_11C_PPO_MANIFEST_REPAIR_V1/overlays/wheels_20261107_110316_3940764:$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/source/mujoco_playground_2025:$root"
 export JAX_PLATFORMS=cuda JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest XLA_PYTHON_CLIENT_PREALLOCATE=false PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 unset LD_LIBRARY_PATH PYTHONHOME PYTHONOPTIMIZE JAX_PLATFORM_NAME
-if [[ $mode == extend-plan || $mode == extend-check || $mode == extend-run ]]; then
+if [[ $mode == extend-plan || $mode == extend-check || $mode == extend-run || $mode == handoff-plan || $mode == handoff-eval ]]; then
   unset JAX_CUDA_CLIENT_MEM_FRACTION JAX_MEM_FRACTION TF_FORCE_GPU_ALLOW_GROWTH TF_GPU_ALLOCATOR XLA_PYTHON_CLIENT_MEM_FRACTION XLA_PYTHON_CLIENT_ALLOCATOR
   if [[ -n ${XLA_FLAGS:-} ]] && printf '%s\n' "$XLA_FLAGS" | grep -Eiq '(xla_gpu_memory_limit|xla_gpu_allocator|preallocate|mem_fraction)'; then
     fail EXTEND_CONFLICTING_XLA_FLAGS
@@ -259,6 +270,13 @@ elif [[ $mode == extend-check ]]; then
  slot="$storage/iarl_humanup_m1_s1_hf5_mapping_check_$digest"
  [[ ! -e "$slot" && ! -L "$slot" ]] || fail DIGEST_ALREADY_CONSUMED
  args=(--humanup-m1-s1-hf5-extend-check "$r3" "$r2" "$upstream" "$prior_r5" "$prior_hf5_p1" "$prior_hf5_p2" "$prior_hf5_final" "$extend_arc" "$extend_sha" "$digest")
+elif [[ $mode == handoff-plan ]]; then
+ args=(--humanup-m1-s2-loco-handoff-plan "$r3" "$r2" "$upstream" "$prior_r5" "$prior_hf5_p1" "$prior_hf5_p2" "$prior_hf5_final" "$handoff_arc" "$handoff_sha")
+elif [[ $mode == handoff-eval ]]; then
+ wall_limit=3600s
+ slot="$storage/iarl_humanup_m1_s2_loco_handoff_eval_$digest"
+ [[ ! -e "$slot" && ! -L "$slot" ]] || fail DIGEST_ALREADY_CONSUMED
+ args=(--humanup-m1-s2-loco-handoff-eval "$r3" "$r2" "$upstream" "$prior_r5" "$prior_hf5_p1" "$prior_hf5_p2" "$prior_hf5_final" "$handoff_arc" "$handoff_sha" "$digest")
 else
  wall_limit=7200s
  if [[ $extend_sha == 5f38e7e2a6b7801d399a6adb3493507b4286f4d648ded446e5ae1186d3a83302 ]]; then wall_limit=10800s; fi
@@ -298,7 +316,7 @@ check_resources(){
  (( used <= 11673 && used*100 < total*95 && free >= 4294967296 && avail >= 1048576 && size+slot_size <= 536870912 && log <= 16777216 ))
 }
 check_resources || fail RESOURCE_INITIAL_STOP
-if [[ $mode == extend-run || $mode == extend-check ]]; then
+if [[ $mode == extend-run || $mode == extend-check || $mode == handoff-eval ]]; then
   g_init=$(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits) || fail EXTEND_GPU_QUERY_FAIL
   read -r u_init t_init <<<"$(echo "$g_init" | tr ',' ' ')"
   [[ $u_init =~ ^[0-9]+$ && $t_init =~ ^[0-9]+$ ]] || fail EXTEND_GPU_QUERY_PARSE
@@ -309,7 +327,7 @@ fi
 touch "$work/runtime.log"
 setsid timeout --kill-after=15s "$wall_limit" "$python" -u -m research.active_recovery.stage_b_contact "${args[@]}" > "$work/runtime.log" 2>&1 &
 worker=$!
-if [[ $mode == check || $mode == run || $mode == resume-run || $mode == extend-run || $mode == extend-check ]]; then capture=1; fi
+if [[ $mode == check || $mode == run || $mode == resume-run || $mode == extend-run || $mode == extend-check || $mode == handoff-eval ]]; then capture=1; fi
 tail -n +1 -F --pid="$worker" "$work/runtime.log" &
 reader=$!
 while kill -0 "$worker" 2>/dev/null; do
@@ -334,9 +352,33 @@ if [[ $rc == 0 ]]; then
  elif [[ $mode == run-plan ]]; then
    grep -Eq '^IARL_HUMANUP_M1_RUN_SHA256=[0-9a-f]{64}$' "$work/runtime.log" || fail RUN_PLAN_RECEIPT_MISSING
    grep -Fxq 'IARL_HUMANUP_M1_HF5_RUN_PLAN_ZERO_NATIVE=1' "$work/runtime.log" || fail RUN_PLAN_ZERO_NATIVE_MISSING
- elif [[ $mode == resume-plan || $mode == extend-plan ]]; then
+ elif [[ $mode == resume-plan || $mode == extend-plan || $mode == handoff-plan ]]; then
    grep -Eq '^IARL_HUMANUP_M1_RUN_SHA256=[0-9a-f]{64}$' "$work/runtime.log" || fail RESUME_PLAN_RECEIPT_MISSING
    grep -Fxq 'IARL_HUMANUP_M1_HF5_RESUME_PLAN_ZERO_NATIVE=1' "$work/runtime.log" || fail RESUME_PLAN_ZERO_NATIVE_MISSING
+ elif [[ $mode == handoff-eval ]]; then
+   check_resources || fail RESOURCE_FINAL_STOP
+   grep -q '^IARL_HUMANUP_M1_NATIVE_IMPORT_OK ' "$work/runtime.log" || fail GPU_IMPORT_RECEIPT_MISSING
+   grep -Eq '^IARL_HUMANUP_M1_UNIFIED_29DOF_MODEL_OK [0-9a-f]{64}$' "$work/runtime.log" || fail UNIFIED_MODEL_RECEIPT_MISSING
+   grep -Fxq "IARL_HUMANUP_M1_RUN_SHA256=$digest" "$work/runtime.log" || fail RUN_DIGEST_RECEIPT_MISMATCH
+   [[ -f "$slot/plan.json" && -f "$slot/complete.json" && -f "$slot/unified_29dof_model.json" && -f "$slot/source_contract.json" && -f "$slot/handoff_eval_report.json" && -f "$slot/handoff_eval_trajectories.npz" ]] || fail HANDOFF_EVAL_RECEIPT_MISSING
+   emitted_status=$(grep -E '^IARL_HUMANUP_M1_STATUS=' "$work/runtime.log" | tail -n 1 | cut -d'=' -f2-)
+   "$python" -c '
+import hashlib,json,sys
+from pathlib import Path
+p=Path(sys.argv[1]); exp_status=sys.argv[2]
+plan=json.loads((p/"plan.json").read_bytes())
+comp=json.loads((p/"complete.json").read_bytes())
+rep=json.loads((p/"handoff_eval_report.json").read_bytes())
+assert plan["schema"]=="IARL_HUMANUP_M1_STAGE2_LOCO_HANDOFF_EVAL_1" and plan["zero_sgd"] is True
+assert comp["status"]==rep["status"]==exp_status
+assert exp_status in ("COMPLETE_HANDOFF_EVAL_REVIEW_SCIENCE","HOLD_HANDOFF_EVAL_TECHNICAL")
+assert comp["optimizer_updates"]==rep["optimizer_updates"]==0 and comp["normalizer_updates"]==rep["normalizer_updates"]==0
+assert comp["zero_sgd"] is True and rep["zero_sgd_verified"] is True and not comp["training_authorized"]
+assert comp["frozen_recovery_param_sha256"]==rep["frozen_recovery_param_sha256"]=="92d65ee01c916140ed8283297809024f1b989e2f6813a8f2e0d70cab34faf601"
+assert set(rep["arms"])=={"V1_TERRAIN","PROGRESSIVE_R10"}
+tr_bytes=(p/"handoff_eval_trajectories.npz").read_bytes()
+assert len(tr_bytes)==comp["trajectories_receipt"]["bytes"] and hashlib.sha256(tr_bytes).hexdigest()==comp["trajectories_receipt"]["sha256"]
+' "$slot" "$emitted_status" || fail HANDOFF_EVAL_ARTIFACT_VALIDATION_FAILED
  elif [[ $mode == extend-check ]]; then
     check_resources || fail RESOURCE_FINAL_STOP
     grep -q '^IARL_HUMANUP_M1_NATIVE_IMPORT_OK ' "$work/runtime.log" || fail GPU_IMPORT_RECEIPT_MISSING

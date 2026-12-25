@@ -13043,5 +13043,1078 @@ def humanup_m1_build_tech_fault_report(telem,tech_buf,*,unroll_idx,global_ctrl_s
     return humanup_m1_hf5_json_report_safe(report),wit_arrays
 
 
+# ==============================================================================
+# P2-HANDOFF-EVAL: Unified 29-DoF Closed-Loop Recovery + Locomotion Supervisor
+# Zero-SGD matched benchmark comparing Arm A (V1_TERRAIN) vs Arm B (PROGRESSIVE_R10)
+# paired with frozen HumanUP Stage II BEST_U622 History actor (terrain_recovery.py UNCHANGED).
+# ==============================================================================
+HUMANUP_M1_S2_HANDOFF_MODE_LOCO=0
+HUMANUP_M1_S2_HANDOFF_MODE_REC=1
+HUMANUP_M1_S2_HANDOFF_MODE_BLEND=2
+HUMANUP_M1_S2_HANDOFF_MODE_RAMP=3
+HUMANUP_M1_S2_HANDOFF_WRIST_KP=2.0
+HUMANUP_M1_S2_HANDOFF_WRIST_KD=0.25
+HUMANUP_M1_S2_HANDOFF_DEFAULTS=dict(
+    fall_up_threshold=0.45,
+    fall_root_z_m=0.42,
+    fall_dwell_controls=2,
+    abort_up_threshold=0.55,
+    abort_root_z_m=0.48,
+    handoff_root_z_m=0.70,
+    handoff_up_threshold=0.90,
+    handoff_total_foot_bw=0.50,
+    handoff_each_foot_bw=0.08,
+    handoff_each_foot_min_hits=4,
+    handoff_max_other_bw=0.01,
+    handoff_max_lin_speed_mps=0.55,
+    handoff_max_ang_speed_radps=1.20,
+    handoff_window_controls=15,
+    blend_controls=25,
+    ramp_controls=25,
+    wrist_kp=HUMANUP_M1_S2_HANDOFF_WRIST_KP,
+    wrist_kd=HUMANUP_M1_S2_HANDOFF_WRIST_KD)
+
+
+def humanup_m1_s2_handoff_cosine_alpha(xp,blend_tick,blend_controls=25):
+    """Exact C^1 cosine weight alpha(k) in [0, 1] with zero endpoint slope at k=0 and k=K."""
+    k=xp.clip(xp.asarray(blend_tick,xp.float32),0.,float(blend_controls))
+    denom=xp.maximum(xp.asarray(float(blend_controls),xp.float32),1.)
+    return (.5*(1.-xp.cos(math.pi*k/denom))).astype(xp.float32)
+
+
+def humanup_m1_s2_handoff_blended_torque(xp,*,alpha,q_29,qd_29,rec_target_23,loco_target_29,
+        ids_23,wrists_6,kp_rec_23,kd_rec_23,cap_rec_23,kp_loco_29,kd_loco_29,cap_loco_29,
+        wrist_kp=HUMANUP_M1_S2_HANDOFF_WRIST_KP,wrist_kd=HUMANUP_M1_S2_HANDOFF_WRIST_KD):
+    """Substep-exact 29-DoF torque unification across RECOVERY, C^1 BLEND, and LOCOMOTION:
+      - Recovery torque: exact HumanUP PD + isolated cap on 23 active joints; damped neutral q=0 on 6 wrists.
+      - Locomotion torque: exact G1Env position-actuator PD + force cap on all 29 joints.
+      - Blend torque: (1 - alpha) * tau_rec_29 + alpha * tau_loco_29, clamped to physical 29-DoF force envelope.
+    Guarantees zero torque discontinuity at k=0 even when waist_pitch = -29 deg @ -40 Nm."""
+    q=xp.asarray(q_29,xp.float32);qd=xp.asarray(qd_29,xp.float32)
+    ids=xp.asarray(ids_23,xp.int32);wr=xp.asarray(wrists_6,xp.int32)
+    a=xp.clip(xp.asarray(alpha,xp.float32),0.,1.)
+    if q.shape[-1]!=29 or qd.shape[-1]!=29 or ids.shape!=(23,) or wr.shape!=(6,):
+        raise ValueError('M1_S2_HANDOFF_TORQUE_ABI')
+    q_m1=q[...,ids];qd_m1=qd[...,ids]
+    raw_rec_23=kp_rec_23*(rec_target_23-q_m1)-kd_rec_23*qd_m1
+    tau_rec_23=xp.clip(raw_rec_23,-cap_rec_23,cap_rec_23)
+    q_wr=q[...,wr];qd_wr=qd[...,wr]
+    cap_wr=cap_loco_29[wr]
+    tau_wr_6=xp.clip(-xp.asarray(wrist_kp,xp.float32)*q_wr-xp.asarray(wrist_kd,xp.float32)*qd_wr,-cap_wr,cap_wr)
+    proj_23=(xp.arange(29,dtype=xp.int32)[:,None]==ids[None,:]).astype(xp.float32)
+    proj_6=(xp.arange(29,dtype=xp.int32)[:,None]==wr[None,:]).astype(xp.float32)
+    tau_rec_29=tau_rec_23@proj_23.T+tau_wr_6@proj_6.T
+    raw_loco_29=kp_loco_29*(loco_target_29-q)-kd_loco_29*qd
+    tau_loco_29=xp.clip(raw_loco_29,-cap_loco_29,cap_loco_29)
+    while a.ndim<tau_rec_29.ndim:
+        a=a[...,None]
+    tau_blend=xp.clip((1.-a)*tau_rec_29+a*tau_loco_29,-cap_loco_29,cap_loco_29)
+    return tau_blend.astype(xp.float32),tau_rec_29.astype(xp.float32),tau_loco_29.astype(xp.float32)
+
+
+def humanup_m1_s2_handoff_warm_last_act(xp,q_ref_29,default_pose_29,action_scale=.5):
+    """Map actual/target 29-DoF joint angles into bounded [-1, 1] locomotion last_act coordinates
+    during RECOVERY so obs['state'][70:99] has zero cold-start derivative jump at BLEND entry."""
+    scale=xp.maximum(xp.asarray(action_scale,xp.float32),1e-6)
+    return xp.clip((xp.asarray(q_ref_29,xp.float32)-xp.asarray(default_pose_29,xp.float32))/scale,-1.,1.).astype(xp.float32)
+
+
+def humanup_m1_s2_handoff_loco_target(xp,raw_loco_action_29,default_pose_29,jnt_range_29,ctrl_range_29,
+        height,up,*,arm,recovery_assist_active,action_scale=.5):
+    """Exact locomotion target mapping for Arm A (V1_TERRAIN nominal) vs Arm B (PROGRESSIVE_R10 crouch-aware):
+      - Arm A ('V1_TERRAIN' / 'M37'): nominal default_pose + 0.5 * tanh_action, bounded to physical ctrl/joint envelope.
+      - Arm B ('PROGRESSIVE_R10'): exact progressive_target (1.25 rad recovery authority tapering smoothly to
+        0.5 rad nominal as height->0.65m and up->0.90) during BLEND/RAMP, then bounded 0.5 nominal once walking."""
+    act=xp.clip(xp.asarray(raw_loco_action_29,xp.float32),-1.,1.)
+    qdef=xp.asarray(default_pose_29,xp.float32)
+    jlim=xp.asarray(jnt_range_29,xp.float32);clim=xp.asarray(ctrl_range_29,xp.float32)
+    lo=xp.maximum(jlim[:,0],clim[:,0]);hi=xp.minimum(jlim[:,1],clim[:,1])
+    if arm in ('V1_TERRAIN','M37'):
+        return xp.clip(qdef+act*xp.asarray(action_scale,xp.float32),lo,hi).astype(xp.float32)
+    if arm=='PROGRESSIVE_R10':
+        h_a=xp.asarray(height,xp.float32);u_a=xp.asarray(up,xp.float32)
+        m_a=xp.asarray(recovery_assist_active,bool)
+        while h_a.ndim<act.ndim:h_a=h_a[...,None]
+        while u_a.ndim<act.ndim:u_a=u_a[...,None]
+        while m_a.ndim<act.ndim:m_a=m_a[...,None]
+        prog=tr.progressive_target(xp,qdef,act,jlim,clim,h_a,u_a,m_a)
+        nom=tr.progressive_target(xp,qdef,act,jlim,clim,
+            xp.asarray(.65,xp.float32),xp.asarray(.90,xp.float32),xp.asarray(True))
+        return xp.where(m_a,prog,nom).astype(xp.float32)
+    raise ValueError(f'M1_S2_HANDOFF_UNKNOWN_LOCO_ARM:{arm}')
+
+
+def humanup_m1_s2_handoff_supervisor_init(xp,n_lanes,*,start_in_recovery,cfg=None):
+    """Initialize batched 100% proprioceptive 4-phase supervisor state:
+      mode 0 = LOCOMOTION, 1 = RECOVERY (BEST_U622 History), 2 = TRANSITION_BLEND (C^1 torque), 3 = COMMAND_RAMP."""
+    c=dict(HUMANUP_M1_S2_HANDOFF_DEFAULTS if cfg is None else {**HUMANUP_M1_S2_HANDOFF_DEFAULTS,**cfg})
+    W=int(c['handoff_window_controls'])
+    rec_b=xp.broadcast_to(xp.asarray(start_in_recovery,bool),(n_lanes,))
+    mode=xp.where(rec_b,HUMANUP_M1_S2_HANDOFF_MODE_REC,HUMANUP_M1_S2_HANDOFF_MODE_LOCO).astype(xp.int32)
+    zi=xp.zeros((n_lanes,),xp.int32);zb=xp.zeros((n_lanes,),bool)
+    return dict(
+        mode=mode,
+        mode_tick=zi,
+        rec_tick=zi,
+        fall_streak=zi,
+        qual_buf=xp.zeros((n_lanes,W),bool),
+        left_buf=xp.zeros((n_lanes,W),bool),
+        right_buf=xp.zeros((n_lanes,W),bool),
+        seen_recovery=rec_b.copy() if hasattr(rec_b,'copy') else rec_b,
+        handoff_count=zi,
+        relapse_count=zi,
+        fall_trigger_count=zi,
+        ever_blend=zb,
+        ever_loco_post_rec=zb)
+
+
+def humanup_m1_s2_handoff_supervisor_step(xp,sup,*,root_z,up,left_load_bw,right_load_bw,other_load_bw,
+        nonfoot_active,lin_speed,ang_speed,goal_cmd,active_mask,cfg=None):
+    """Advance proprioceptive supervisor by one 50 Hz control step.
+    Handles:
+      1) LOCO -> REC on sustained fall (up < 0.45 or root_z < 0.42 for >= 2 controls).
+      2) REC -> BLEND when trailing W=15 controls all satisfy upright calm total-foot support
+         AND both left and right feet bear >= 0.08 BW at least 4/15 controls (filtering single-tick
+         stochastic load chatter while rejecting true 1-legged stance).
+      3) BLEND (25 controls, cmd=[0,0,0], alpha: 0->1) -> RAMP (25 controls, alpha=1, cmd: 0->goal) -> LOCO.
+      4) BLEND/RAMP -> REC immediate abort fuse if up < 0.55 or root_z < 0.48 (zero reset, live recovery)."""
+    c=dict(HUMANUP_M1_S2_HANDOFF_DEFAULTS if cfg is None else {**HUMANUP_M1_S2_HANDOFF_DEFAULTS,**cfg})
+    W=int(c['handoff_window_controls']);Kb=int(c['blend_controls']);Kr=int(c['ramp_controls'])
+    act=xp.asarray(active_mask,bool)
+    mode=sup['mode'];mtick=sup['mode_tick'];rtick=sup['rec_tick']
+    rz=xp.asarray(root_z,xp.float32);up_v=xp.asarray(up,xp.float32)
+    ll=xp.asarray(left_load_bw,xp.float32);rl=xp.asarray(right_load_bw,xp.float32)
+    ol=xp.asarray(other_load_bw,xp.float32);nf=xp.asarray(nonfoot_active,bool)
+    v_s=xp.asarray(lin_speed,xp.float32);w_s=xp.asarray(ang_speed,xp.float32)
+    gcmd=xp.asarray(goal_cmd,xp.float32)
+
+    fall_cond=(up_v<float(c['fall_up_threshold']))|(rz<float(c['fall_root_z_m']))
+    f_streak=xp.where(mode==HUMANUP_M1_S2_HANDOFF_MODE_LOCO,
+                      xp.where(fall_cond,sup['fall_streak']+1,0),0).astype(xp.int32)
+    trig_fall=act&(mode==HUMANUP_M1_S2_HANDOFF_MODE_LOCO)&(f_streak>=int(c['fall_dwell_controls']))
+
+    abort_cond=(up_v<float(c['abort_up_threshold']))|(rz<float(c['abort_root_z_m']))
+    trig_abort=act&((mode==HUMANUP_M1_S2_HANDOFF_MODE_BLEND)|(mode==HUMANUP_M1_S2_HANDOFF_MODE_RAMP))&abort_cond
+
+    in_rec=(mode==HUMANUP_M1_S2_HANDOFF_MODE_REC)
+    qual_now=(in_rec&(rz>=float(c['handoff_root_z_m']))&(up_v>=float(c['handoff_up_threshold']))
+              &((ll+rl)>=float(c['handoff_total_foot_bw']))
+              &(ol<=float(c['handoff_max_other_bw']))&(~nf)
+              &(v_s<=float(c['handoff_max_lin_speed_mps']))
+              &(w_s<=float(c['handoff_max_ang_speed_radps'])))
+    l_hit=in_rec&(ll>=float(c['handoff_each_foot_bw']))
+    r_hit=in_rec&(rl>=float(c['handoff_each_foot_bw']))
+    q_buf=xp.where(in_rec[:,None],xp.concatenate([sup['qual_buf'][:,1:],qual_now[:,None]],axis=1),
+                   xp.zeros_like(sup['qual_buf']))
+    l_buf=xp.where(in_rec[:,None],xp.concatenate([sup['left_buf'][:,1:],l_hit[:,None]],axis=1),
+                   xp.zeros_like(sup['left_buf']))
+    r_buf=xp.where(in_rec[:,None],xp.concatenate([sup['right_buf'][:,1:],r_hit[:,None]],axis=1),
+                   xp.zeros_like(sup['right_buf']))
+    min_hits=int(c['handoff_each_foot_min_hits'])
+    trig_handoff=(act&in_rec&(rtick+1>=W)&xp.all(q_buf,axis=1)
+                  &(xp.sum(l_buf.astype(xp.int32),axis=1)>=min_hits)
+                  &(xp.sum(r_buf.astype(xp.int32),axis=1)>=min_hits))
+
+    next_mtick=mtick+1
+    done_blend=act&(mode==HUMANUP_M1_S2_HANDOFF_MODE_BLEND)&(~trig_abort)&(next_mtick>=Kb)
+    done_ramp=act&(mode==HUMANUP_M1_S2_HANDOFF_MODE_RAMP)&(~trig_abort)&(next_mtick>=Kr)
+
+    enter_rec=trig_fall|trig_abort
+    relapsed=enter_rec&sup['ever_blend']
+
+    n_mode=xp.where(~act,mode,
+        xp.where(enter_rec,HUMANUP_M1_S2_HANDOFF_MODE_REC,
+        xp.where(trig_handoff,HUMANUP_M1_S2_HANDOFF_MODE_BLEND,
+        xp.where(done_blend,HUMANUP_M1_S2_HANDOFF_MODE_RAMP,
+        xp.where(done_ramp,HUMANUP_M1_S2_HANDOFF_MODE_LOCO,mode))))).astype(xp.int32)
+    changed=(n_mode!=mode)&act
+    n_mtick=xp.where(~act,mtick,xp.where(changed,0,next_mtick)).astype(xp.int32)
+    n_rtick=xp.where(~act,rtick,
+        xp.where(enter_rec,0,
+        xp.where(n_mode==HUMANUP_M1_S2_HANDOFF_MODE_REC,rtick+1,0))).astype(xp.int32)
+    clear_buf=enter_rec|trig_handoff|(n_mode!=HUMANUP_M1_S2_HANDOFF_MODE_REC)
+    q_buf=xp.where(clear_buf[:,None],xp.zeros_like(q_buf),q_buf)
+    l_buf=xp.where(clear_buf[:,None],xp.zeros_like(l_buf),l_buf)
+    r_buf=xp.where(clear_buf[:,None],xp.zeros_like(r_buf),r_buf)
+
+    seen_rec=sup['seen_recovery']|(n_mode==HUMANUP_M1_S2_HANDOFF_MODE_REC)
+    ever_blend=sup['ever_blend']|trig_handoff
+    ever_loco=sup['ever_loco_post_rec']|(seen_rec&(n_mode==HUMANUP_M1_S2_HANDOFF_MODE_LOCO))
+
+    # Compute effective torque-blend alpha and effective command for the NEXT control step:
+    # - In REC: alpha = 0, cmd = [0, 0, 0]
+    # - In BLEND (tick k in 0..Kb-1): alpha = cosine((k+1)/Kb), cmd = [0, 0, 0]
+    # - In RAMP (tick k in 0..Kr-1): alpha = 1, cmd = ((k+1)/Kr) * goal_cmd
+    # - In LOCO: alpha = 1, cmd = goal_cmd
+    alpha_blend=humanup_m1_s2_handoff_cosine_alpha(xp,n_mtick+1,Kb)
+    alpha=xp.where(n_mode==HUMANUP_M1_S2_HANDOFF_MODE_REC,0.,
+          xp.where(n_mode==HUMANUP_M1_S2_HANDOFF_MODE_BLEND,alpha_blend,1.)).astype(xp.float32)
+    ramp_frac=xp.clip((n_mtick.astype(xp.float32)+1.)/float(max(1,Kr)),0.,1.)[:,None]
+    z_cmd=xp.zeros_like(gcmd)
+    eff_cmd=xp.where((n_mode==HUMANUP_M1_S2_HANDOFF_MODE_REC)[:,None]
+                     |(n_mode==HUMANUP_M1_S2_HANDOFF_MODE_BLEND)[:,None],z_cmd,
+            xp.where((n_mode==HUMANUP_M1_S2_HANDOFF_MODE_RAMP)[:,None],ramp_frac*gcmd,gcmd)).astype(xp.float32)
+
+    next_sup=dict(
+        mode=n_mode,
+        mode_tick=n_mtick,
+        rec_tick=n_rtick,
+        fall_streak=xp.where(enter_rec,0,f_streak).astype(xp.int32),
+        qual_buf=q_buf,
+        left_buf=l_buf,
+        right_buf=r_buf,
+        seen_recovery=seen_rec,
+        handoff_count=(sup['handoff_count']+trig_handoff.astype(xp.int32)).astype(xp.int32),
+        relapse_count=(sup['relapse_count']+relapsed.astype(xp.int32)).astype(xp.int32),
+        fall_trigger_count=(sup['fall_trigger_count']+enter_rec.astype(xp.int32)).astype(xp.int32),
+        ever_blend=ever_blend,
+        ever_loco_post_rec=ever_loco)
+    events=dict(
+        enter_rec=enter_rec,
+        trig_fall=trig_fall,
+        trig_abort=trig_abort,
+        trig_handoff=trig_handoff,
+        done_blend=done_blend,
+        done_ramp=done_ramp,
+        relapsed=relapsed,
+        alpha=alpha,
+        effective_cmd=eff_cmd)
+    return next_sup,events
+
+
+def humanup_m1_compile_unified_29dof_handoff_model(mj,source_spec):
+    """Compile an isolated in-memory 29-DoF G1 MuJoCo model (terrain_recovery.py UNTOUCHED)
+    that unifies:
+      (1) All 29 G1 joints (nq=36, nv=35, nu=29, njnt=30), all original sites & sensors
+          required by G1JoystickFlatTerrain _get_obs (103D state, 216D privileged_state),
+          plus the symmetric right_hip_roll range correction and HumanUP head/foot sites;
+      (2) Direct motor torque actuators (gear=1, biastype=NONE) bounded to G1 force limits
+          so the 1 ms substep loop drives exact HumanUP 23-DoF PD + damped neutral wrists
+          in RECOVERY, exact G1Env position-actuator PD in LOCOMOTION, and C^1 cosine
+          torque blend during TRANSITION_BLEND;
+      (3) Exact HF5 ('hf5_self_margin') 15 floor capsule pairs + 97 non-adjacent self-contact
+          pairs (including 8 mapped cross-side foot/shin pairs with margin=3mm, gap=2mm ->
+          includemargin=1mm) + 2 forearm/wrist floor safety capsules so wrists never sink
+          through the floor while lying supine, at sim_dt = 0.001 s (20 substeps = 50 Hz)."""
+    import xml.etree.ElementTree as ET
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+    from mujoco_playground import locomotion
+    from mujoco_playground._src.locomotion.g1 import base as g1_base
+
+    cfg=locomotion.get_default_config('G1JoystickFlatTerrain')
+    cfg.push_config.enable=False
+    base_env=locomotion.load('G1JoystickFlatTerrain',config=cfg)
+    orig=base_env.mj_model
+    need((orig.nq,orig.nv,orig.nu,orig.njnt)==(36,35,29,30) and abs(float(base_env.dt)-.02)<1e-9,
+         'M1_S2_HANDOFF_BASE_ENV_ABI')
+
+    joint_names=[mj.mj_id2name(orig,mj.mjtObj.mjOBJ_JOINT,j) for j in range(1,30)]
+    need(np.array_equal(orig.actuator_trnid[:,0],np.arange(1,30))
+         and np.array_equal(orig.jnt_qposadr[1:],np.arange(7,36))
+         and np.array_equal(orig.jnt_dofadr[1:],np.arange(6,35)),'M1_S2_HANDOFF_JOINT_ORDER')
+    ids_23=np.array([joint_names.index(n) for n in tr.HUMANUP_JOINTS],dtype=np.int32)
+    wrists_6=np.array([joint_names.index(n) for n in tr.HUMANUP_WRISTS],dtype=np.int32)
+    need(len(set(ids_23.tolist())|set(wrists_6.tolist()))==29,'M1_S2_HANDOFF_JOINT_PARTITION')
+
+    # Extract exact G1Env position-PD gains & physical force caps BEFORE converting XML actuators to motor!
+    kp_loco_29=np.asarray(orig.actuator_gainprm[:,0],dtype=np.float32).copy()
+    kd_loco_29=np.asarray(-orig.actuator_biasprm[:,2],dtype=np.float32).copy()
+    need(np.allclose(orig.actuator_biasprm[:,1],-kp_loco_29,atol=1e-6,rtol=0)
+         and np.all(kp_loco_29>0.) and np.all(kd_loco_29>=0.),'M1_S2_HANDOFF_LOCO_PD_ABI')
+    cap_loco_29=np.minimum(-orig.jnt_actfrcrange[1:,0],orig.jnt_actfrcrange[1:,1]).astype(np.float32)
+    need(np.all(cap_loco_29>0.),'M1_S2_HANDOFF_LOCO_CAPS')
+
+    jnt_range_29=np.asarray(orig.jnt_range[1:],dtype=np.float32).copy()
+    ctrl_range_29=np.asarray(orig.actuator_ctrlrange,dtype=np.float32).copy()
+    # Apply the standard right_hip_roll symmetric reflection (matching redesign_hip_roll_model)
+    l_hr=joint_names.index('left_hip_roll_joint');r_hr=joint_names.index('right_hip_roll_joint')
+    jnt_range_29[r_hr]=-jnt_range_29[l_hr,::-1]
+    ctrl_range_29[r_hr]=-ctrl_range_29[l_hr,::-1]
+
+    mech=source_spec['source_mechanical']
+    comp_rows={r['name']:r for r in source_spec['mechanical_comparison']['joints']}
+    hard_23=np.array([[mech['joints'][n]['limit'][k] for k in ('lower','upper')] for n in tr.HUMANUP_JOINTS],dtype=np.float32)
+    lim_23=np.stack((np.maximum.reduce([jnt_range_29[ids_23,0],ctrl_range_29[ids_23,0],hard_23[:,0]]),
+                     np.minimum.reduce([jnt_range_29[ids_23,1],ctrl_range_29[ids_23,1],hard_23[:,1]])),axis=1)
+    jnt_range_29[ids_23]=lim_23
+    kp_rec_23=np.array([float(comp_rows[n]['source_kp']) for n in tr.HUMANUP_JOINTS],dtype=np.float32)
+    kd_rec_23=np.array([float(comp_rows[n]['source_kd']) for n in tr.HUMANUP_JOINTS],dtype=np.float32)
+    cap_rec_23=np.array([float(comp_rows[n]['proposed_isolated_cap_nm']) for n in tr.HUMANUP_JOINTS],dtype=np.float32)
+    need(np.all(cap_rec_23>0.) and np.all(cap_rec_23<=cap_loco_29[ids_23]+1e-5),'M1_S2_HANDOFF_REC_CAPS')
+
+    scene_path=Path(base_env.xml_path)
+    assets=dict(g1_base.get_assets())
+    scene_raw=scene_path.read_bytes()
+    robot_raw=assets['g1_mjx_feetonly.xml']
+    tree=ET.fromstring(robot_raw)
+    scene=ET.fromstring(scene_raw)
+
+    def fmt(x):return ' '.join(format(float(v),'.17g') for v in np.ravel(x))
+    def vec(attrs,key,default):return np.array(list(map(float,attrs.get(key,default).split())))
+    def rot(attrs):return Rotation.from_euler('xyz',vec(attrs,'rpy','0 0 0')).as_matrix()
+    def quat(R):
+        q=Rotation.from_matrix(R).as_quat()
+        return np.r_[q[3],q[:3]]
+    def compose(parent,p,R):return parent[0]+parent[1]@p,parent[1]@R
+
+    identity=(np.zeros(3),np.eye(3));source_frames={'pelvis':identity};target_frames={}
+    pending=dict(mech['joints'])
+    while pending:
+        before=len(pending)
+        for name,j in list(pending.items()):
+            if j['parent'] in source_frames:
+                source_frames[j['child']]=compose(source_frames[j['parent']],vec(j['origin'],'xyz','0 0 0'),rot(j['origin']))
+                del pending[name]
+        need(len(pending)<before,'M1_S2_HANDOFF_SOURCE_TREE')
+
+    pelvis_node=tree.find(".//body[@name='pelvis']")
+    need(pelvis_node is not None,'M1_S2_HANDOFF_PELVIS')
+    bodies={};parents={}
+    def walk(node,parent):
+        nm=node.get('name');need(nm and nm not in bodies,'M1_S2_HANDOFF_BODY')
+        p=vec(node.attrib,'pos','0 0 0');q=vec(node.attrib,'quat','1 0 0 0')
+        R=Rotation.from_quat(np.r_[q[1:],q[0]]).as_matrix()
+        target_frames[nm]=identity if parent is None else compose(target_frames[parent],p,R)
+        bodies[nm]=node;parents[nm]=parent
+        for child in node.findall('body'):walk(child,nm)
+    walk(pelvis_node,None)
+    def map_frame(body,p,R):
+        sp,sr=source_frames[body];tp,tr_m=target_frames[body]
+        return tr_m.T@(sp+sr@p-tp),tr_m.T@sr@R
+
+    _,prof=tr.humanup_m1_resolve_hf_profile(True,'hf5_self_margin')
+    # Update all 29 hinge joint ranges, force limits, and HF5 joint solreflimit (keeping all 6 wrists active hinges!)
+    for idx29,jname in enumerate(joint_names):
+        jnodes=[x for x in tree.iter('joint') if x.get('name')==jname]
+        need(len(jnodes)==1,'M1_S2_HANDOFF_XML_JOINT:'+jname)
+        jn=jnodes[0]
+        jn.set('range',fmt(jnt_range_29[idx29]))
+        jn.set('actuatorfrcrange',fmt([-cap_loco_29[idx29],cap_loco_29[idx29]]))
+        jn.set('actuatorfrclimited','true')
+        if jname==tr.HUMANUP_M1_STAGE1_HF3_WAIST_JOINT:
+            jn.set('solreflimit',fmt(prof['waist_pitch_solreflimit']))
+            if float(prof['waist_pitch_margin_rad'])>0.:
+                jn.set('margin',fmt([prof['waist_pitch_margin_rad']]))
+        else:
+            jn.set('solreflimit',fmt(tr.HUMANUP_M1_STAGE1_HF_JOINT_SOLREF))
+
+    contact_sec=tree.find('contact');actuator_sec=tree.find('actuator')
+    need(contact_sec is not None and actuator_sec is not None,'M1_S2_HANDOFF_XML_SECTIONS')
+    for item in list(contact_sec):contact_sec.remove(item)
+    for item in list(actuator_sec):actuator_sec.remove(item)
+    for idx29,jname in enumerate(joint_names):
+        bound=fmt([-cap_loco_29[idx29],cap_loco_29[idx29]])
+        ET.SubElement(actuator_sec,'motor',name=jname,joint=jname,gear='1',
+                      ctrllimited='true',ctrlrange=bound,forcelimited='true',forcerange=bound)
+
+    floor_node=scene.find(".//geom[@name='floor']");need(floor_node is not None,'M1_S2_HANDOFF_FLOOR')
+    floor_node.set('contype','0');floor_node.set('conaffinity','0')
+    for g in tree.iter('geom'):
+        g.set('contype','0');g.set('conaffinity','0')
+
+    foot_set=set(tr.HUMANUP_M1_STAGE1_HF3_FOOT_PRIMS)
+    primitives=[]
+    for body,cols in mech['active_collision'].items():
+        for i,c in enumerate(cols):
+            radius=float(c['parameters']['radius']);half=float(c['parameters']['length'])/2.
+            p,R=map_frame(body,vec(c['origin'],'xyz','0 0 0'),rot(c['origin']))
+            gname='m1_'+body+'_'+str(i)
+            ET.SubElement(bodies[body],'geom',name=gname,type='capsule',pos=fmt(p),quat=fmt(quat(R)),
+                size=fmt([radius,half]),mass='0',contype='0',conaffinity='0',condim='3',group='3')
+            pair_kw=dict(name='m1_floor_'+gname,geom1=gname,geom2='floor',
+                         condim='3',friction='1 1',margin='0',gap='0')
+            if gname in foot_set:
+                pair_kw['solref']=fmt(prof['foot_floor_solref'])
+            elif gname in tr.HUMANUP_M1_STAGE1_HF4_UPPER_PRIMS:
+                pair_kw['solref']=fmt(prof['upper_floor_solref'])
+            else:
+                pair_kw['solref']=fmt(tr.HUMANUP_M1_STAGE1_HF_FLOOR_SOLREF)
+            ET.SubElement(contact_sec,'pair',**pair_kw)
+            primitives.append(dict(name=gname,body=body,radius_m=radius,cylinder_half_length_m=half,
+                target_local_pos=p.tolist(),target_local_quat=quat(R).tolist()))
+    need(len(primitives)==15,'M1_S2_HANDOFF_PRIM_COUNT')
+
+    # Retain floor contact on existing hand collision geoms so unlocked 6-DoF wrists cannot sink through floor
+    wrist_hand_floor_pairs=[]
+    for hgeom in ('left_hand_collision','right_hand_collision'):
+        if any(g.get('name')==hgeom for g in tree.iter('geom')):
+            pname='m1_floor_'+hgeom
+            ET.SubElement(contact_sec,'pair',name=pname,geom1=hgeom,geom2='floor',
+                          condim='3',friction='1 1',margin='0',gap='0',
+                          solref=fmt(tr.HUMANUP_M1_STAGE1_HF_FLOOR_SOLREF))
+            wrist_hand_floor_pairs.append(hgeom)
+
+    mapped_self_set={frozenset((ga,gb)) for _,_,_,eps in tr.HUMANUP_M1_STAGE1_HF_MAPPED_SELF_SPEC for ga,gb in eps}
+    self_pairs=[];mapped_self_names=[]
+    for i,a in enumerate(primitives):
+        for b in primitives[i+1:]:
+            ba,bb=a['body'],b['body']
+            if ba==bb or parents[ba]==bb or parents[bb]==ba:continue
+            sname='m1_self_'+str(len(self_pairs))
+            if frozenset((a['name'],b['name'])) in mapped_self_set:
+                mg_s=fmt([prof['mapped_self_margin_m']]);gp_s=fmt([prof['mapped_self_gap_m']])
+                mapped_self_names.append([a['name'],b['name']])
+            else:
+                mg_s='0';gp_s='0'
+            ET.SubElement(contact_sec,'pair',name=sname,geom1=a['name'],geom2=b['name'],
+                          condim='3',friction='1 1',margin=mg_s,gap=gp_s)
+            self_pairs.append([a['name'],b['name']])
+    need(len(self_pairs)==97 and len(mapped_self_names)==8,'M1_S2_HANDOFF_SELF_PAIRS')
+
+    hf=source_spec['head_frame']
+    hp=vec(hf['joint_origin'],'xyz','0 0 0');hR=rot(hf['joint_origin'])
+    hcom=hp+hR@vec(hf['inertial_origin'],'xyz','0 0 0')
+    for sname,xyz in (('m1_head_origin',hp),('m1_head_com',hcom)):
+        q_loc,_=map_frame('torso_link',xyz,np.eye(3))
+        ET.SubElement(bodies['torso_link'],'site',name=sname,pos=fmt(q_loc),size='.005')
+    for side in ('left','right'):
+        bname=side+'_ankle_roll_link';p_f,R_f=map_frame(bname,np.zeros(3),np.eye(3))
+        ET.SubElement(bodies[bname],'site',name='m1_'+side+'_foot_frame',pos=fmt(p_f),quat=fmt(quat(R_f)),size='.005')
+
+    robot_xml=ET.tostring(tree,encoding='utf-8')
+    scene_xml=ET.tostring(scene,encoding='utf-8')
+    assets['g1_mjx_feetonly.xml']=robot_xml
+    m=mj.MjModel.from_xml_string(scene_xml.decode(),assets=assets)
+    m.opt.timestep=float(tr.HUMANUP_M1_PHYSICS_DT)  # 0.001s x 20 substeps = 0.02s (50 Hz)
+    m.jnt_range[1:]=jnt_range_29
+    m.vis.global_.offwidth=orig.vis.global_.offwidth
+    m.vis.global_.offheight=orig.vis.global_.offheight
+
+    need((m.nq,m.nv,m.nu,m.njnt,m.nbody,m.nsensor,m.nsensordata)==
+         (36,35,29,30,orig.nbody,orig.nsensor,orig.nsensordata),'M1_S2_HANDOFF_COMPILED_DIMS')
+    for k in ('body_mass','body_inertia','body_ipos','body_iquat','body_pos','body_quat','body_parentid',
+              'dof_armature','dof_damping','dof_frictionloss','qpos0'):
+        need(np.array_equal(getattr(m,k),getattr(orig,k)),'M1_S2_HANDOFF_INVARIANT_'+k)
+
+    # Verify all mandatory G1Joystick sensors survived intact
+    sensor_adr={}
+    for sname in ('gyro_pelvis','local_linvel_pelvis','upvector_torso','accelerometer_pelvis','global_angvel_pelvis'):
+        sid=mj.mj_name2id(m,mj.mjtObj.mjOBJ_SENSOR,sname)
+        need(sid>=0,'M1_S2_HANDOFF_SENSOR:'+sname)
+        sensor_adr[sname]=(int(m.sensor_adr[sid]),int(m.sensor_dim[sid]))
+
+    default_pose_29=np.asarray(base_env._default_pose,dtype=np.float32).copy()
+    foot_vel_adr=np.asarray(base_env._foot_linvel_sensor_adr,dtype=np.int32).copy()
+    need(default_pose_29.shape==(29,) and foot_vel_adr.shape==(2,3),'M1_S2_HANDOFF_DEFAULT_POSE_ABI')
+
+    floor_id=int(m.geom('floor').id)
+    ground_15=np.array([int(m.geom(p['name']).id) for p in primitives],dtype=np.int32)
+    hand_ground=np.array([int(m.geom(g).id) for g in wrist_hand_floor_pairs],dtype=np.int32)
+    all_ground_ids=np.concatenate([ground_15,hand_ground]) if len(hand_ground) else ground_15
+    foot_prim_ids=np.array([int(m.geom(fn).id) for fn in tr.HUMANUP_M1_STAGE1_HF3_FOOT_PRIMS],dtype=np.int32)
+    left_foot_prims=np.array([int(m.geom('m1_left_ankle_roll_link_0').id),int(m.geom('m1_left_ankle_roll_link_1').id)],dtype=np.int32)
+    right_foot_prims=np.array([int(m.geom('m1_right_ankle_roll_link_0').id),int(m.geom('m1_right_ankle_roll_link_1').id)],dtype=np.int32)
+    mapped_self_ids=np.array([sorted([int(m.geom(a).id),int(m.geom(b).id)]) for a,b in mapped_self_names],dtype=np.int32)
+    foot_bodies=[int(m.body('left_ankle_roll_link').id),int(m.body('right_ankle_roll_link').id)]
+    head_sites=[int(m.site('m1_head_origin').id),int(m.site('m1_head_com').id)]
+    foot_sites=[int(m.site('m1_left_foot_frame').id),int(m.site('m1_right_foot_frame').id)]
+    pelvis_imu_site=int(m.site('imu_in_pelvis').id)
+    pelvis_body=int(m.body('pelvis').id)
+    bw=float(np.sum(m.body_mass)*abs(float(m.opt.gravity[2])))
+
+    binding=dict(
+        schema='IARL_HUMANUP_M1_S2_UNIFIED_29DOF_HANDOFF_MODEL_1',
+        sim_dt=float(m.opt.timestep),
+        decimation=int(tr.HUMANUP_M1_DECIMATION),
+        control_dt=float(tr.HUMANUP_M1_CONTROL_DT),
+        nq=int(m.nq),nv=int(m.nv),nu=int(m.nu),njnt=int(m.njnt),nbody=int(m.nbody),npair=int(m.npair),
+        joint_names=joint_names,
+        ids_23=ids_23.tolist(),
+        wrists_6=wrists_6.tolist(),
+        default_pose_29=default_pose_29.tolist(),
+        m1_default_23=list(tr.HUMANUP_M1_DEFAULT),
+        jnt_range_29=jnt_range_29.tolist(),
+        ctrl_range_29=ctrl_range_29.tolist(),
+        limits_23=lim_23.tolist(),
+        kp_rec_23=kp_rec_23.tolist(),
+        kd_rec_23=kd_rec_23.tolist(),
+        cap_rec_23=cap_rec_23.tolist(),
+        kp_loco_29=kp_loco_29.tolist(),
+        kd_loco_29=kd_loco_29.tolist(),
+        cap_loco_29=cap_loco_29.tolist(),
+        floor_id=floor_id,
+        ground_15_ids=ground_15.tolist(),
+        all_ground_ids=all_ground_ids.tolist(),
+        wrist_hand_floor_geoms=wrist_hand_floor_pairs,
+        foot_prim_ids=foot_prim_ids.tolist(),
+        left_foot_prims=left_foot_prims.tolist(),
+        right_foot_prims=right_foot_prims.tolist(),
+        mapped_self_ids=mapped_self_ids.tolist(),
+        mapped_self_pairs=mapped_self_names,
+        self_pairs=self_pairs,
+        primitives=primitives,
+        foot_bodies=foot_bodies,
+        head_sites=head_sites,
+        foot_sites=foot_sites,
+        pelvis_imu_site=pelvis_imu_site,
+        pelvis_body=pelvis_body,
+        sensor_adr=sensor_adr,
+        foot_linvel_sensor_adr=foot_vel_adr.tolist(),
+        phase_dt_default=float(2.*math.pi*float(tr.HUMANUP_M1_CONTROL_DT)*float(cfg.gait_freq)) if hasattr(cfg,'gait_freq') else float(2.*math.pi*.02*1.5),
+        action_scale=float(cfg.action_scale),
+        bodyweight_n=bw,
+        robot_xml_sha256=sha(robot_xml),
+        scene_xml_sha256=sha(scene_xml))
+    binding['model_sha256']=sha(canonical(binding))
+    return m,binding,base_env
+
+
+def humanup_m1_embed_23_bank_to_29(np,bank_23,ids_23,wrists_6,default_pose_29):
+    """Losslessly embed the 5-slot 23-DoF teacher_reset_bank (qpos 30, qvel 29, ctrl 23)
+    into the unified 29-DoF G1 state space (qpos 36, qvel 35) with wrists at neutral q=0, qd=0."""
+    qb=np.asarray(bank_23['qpos'],dtype=np.float32)
+    vb=np.asarray(bank_23['qvel'],dtype=np.float32)
+    ids=np.asarray(ids_23,dtype=np.int32);wr=np.asarray(wrists_6,dtype=np.int32)
+    qdef=np.asarray(default_pose_29,dtype=np.float32)
+    need(qb.shape==(5,30) and vb.shape==(5,29) and ids.shape==(23,) and wr.shape==(6,),'M1_S2_EMBED_BANK_ABI')
+    q29=np.zeros((5,36),dtype=np.float32)
+    v29=np.zeros((5,35),dtype=np.float32)
+    q29[:,:7]=qb[:,:7]
+    q29[:,7+ids]=qb[:,7:]
+    q29[:,7+wr]=qdef[wr]  # neutral 0.0 for all 6 wrists in G1 default_pose
+    v29[:,:6]=vb[:,:6]
+    v29[:,6+ids]=vb[:,6:]
+    v29[:,6+wr]=0.0
+    return dict(qpos=q29,qvel=v29)
+
+
+def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
+        rec_params,rec_norm_mean,rec_norm_var,loco_policy_fn,arm_name,
+        init_qpos_b,init_qvel_b,start_in_recovery_b,is_det_b,goal_cmd_b,
+        horizon,rng_key,push_tick=None,push_delta_xy_b=None,sup_cfg=None,
+        ground_gross_m=.008):
+    """Batched 50 Hz (20 x 1 ms substeps) closed-loop unified 29-DoF MJX scan for a single
+    locomotion arm ('V1_TERRAIN' or 'PROGRESSIVE_R10') paired with frozen BEST_U622 History actor.
+    Zero SGD, zero AutoReset, exact same-state physics/contact/supervisor telemetry."""
+    from mujoco_playground._src import mjx_env
+    n_lanes=int(init_qpos_b.shape[0])
+    decim=int(binding['decimation'])
+    dt_ctrl=float(binding['control_dt'])
+    mm=mjx.put_model(model)
+
+    ids_23=jp.asarray(binding['ids_23'],jp.int32)
+    wrists_6=jp.asarray(binding['wrists_6'],jp.int32)
+    qdef_29=jp.asarray(binding['default_pose_29'],jp.float32)
+    m1_def_29=jp.zeros((29,),jp.float32).at[ids_23].set(jp.asarray(binding['m1_default_23'],jp.float32))
+    jlim_29=jp.asarray(binding['jnt_range_29'],jp.float32)
+    clim_29=jp.asarray(binding['ctrl_range_29'],jp.float32)
+    kp_rec_23=jp.asarray(binding['kp_rec_23'],jp.float32)
+    kd_rec_23=jp.asarray(binding['kd_rec_23'],jp.float32)
+    cap_rec_23=jp.asarray(binding['cap_rec_23'],jp.float32)
+    kp_loco_29=jp.asarray(binding['kp_loco_29'],jp.float32)
+    kd_loco_29=jp.asarray(binding['kd_loco_29'],jp.float32)
+    cap_loco_29=jp.asarray(binding['cap_loco_29'],jp.float32)
+    act_scale=float(binding['action_scale'])
+
+    floor_id=int(binding['floor_id'])
+    ground_15=jp.asarray(binding['ground_15_ids'],jp.int32)
+    all_ground=jp.asarray(binding['all_ground_ids'],jp.int32)
+    l_foot_prims=jp.asarray(binding['left_foot_prims'],jp.int32)
+    r_foot_prims=jp.asarray(binding['right_foot_prims'],jp.int32)
+    foot_prims=jp.asarray(binding['foot_prim_ids'],jp.int32)
+    mapped_self=jp.asarray(binding['mapped_self_ids'],jp.int32)
+    pelvis_imu_site=int(binding['pelvis_imu_site'])
+    pelvis_body=int(binding['pelvis_body'])
+    head_com_site=int(binding['head_sites'][1])
+    bw=jp.asarray(float(binding['bodyweight_n']),jp.float32)
+    root_ids=jp.asarray(model.body_rootid,jp.int32)
+    geom_bodies=jp.asarray(model.geom_bodyid,jp.int32)
+
+    s_adr=binding['sensor_adr']
+    adr_gyro,dim_gyro=s_adr['gyro_pelvis']
+    adr_linv,dim_linv=s_adr['local_linvel_pelvis']
+    adr_acc,dim_acc=s_adr['accelerometer_pelvis']
+    adr_gang,dim_gang=s_adr['global_angvel_pelvis']
+    foot_vel_adr=jp.asarray(binding['foot_linvel_sensor_adr'],jp.int32)
+
+    nm_rec=jp.asarray(rec_norm_mean,jp.float32)
+    nv_rec=jp.asarray(rec_norm_var,jp.float32)
+    c_sup=dict(HUMANUP_M1_S2_HANDOFF_DEFAULTS if sup_cfg is None else {**HUMANUP_M1_S2_HANDOFF_DEFAULTS,**sup_cfg})
+    w_kp=float(c_sup['wrist_kp']);w_kd=float(c_sup['wrist_kd'])
+
+    def _measure_single(d):
+        c=d.contact;geom=jp.asarray(c.geom,jp.int32)
+        adr=jp.asarray(c.efc_address,jp.int32);dim=jp.asarray(c.dim,jp.int32)
+        n_efc=int(d.efc_force.shape[0])
+        ix=jp.clip(adr[:,None]+jp.arange(4,dtype=jp.int32)[None,:],0,max(0,n_efc-1))
+        edges=d.efc_force[ix]
+        valid_c=jp.all(geom>=0,axis=-1)&(adr>=0)&(dim==3)&(adr<=n_efc-4)&(c.dist<c.includemargin)
+        normal=jp.where(valid_c,jp.sum(edges,axis=1),0.)
+        good_f=jp.all((~valid_c)|jp.all(jp.isfinite(edges)&(edges>=0.),axis=1))
+        fl_pair=valid_c&((geom[:,0]==floor_id)|(geom[:,1]==floor_id))
+        other_g=jp.where(geom[:,0]==floor_id,geom[:,1],geom[:,0])
+        is_lf=fl_pair&jp.any(other_g[:,None]==l_foot_prims[None,:],axis=1)
+        is_rf=fl_pair&jp.any(other_g[:,None]==r_foot_prims[None,:],axis=1)
+        is_any_foot=is_lf|is_rf
+        l_load=jp.sum(jp.where(is_lf,normal,0.))
+        r_load=jp.sum(jp.where(is_rf,normal,0.))
+        other_load=jp.sum(jp.where(fl_pair&(~is_any_foot),normal,0.))
+        nonfoot_act=jp.any(fl_pair&(~is_any_foot))
+        l_contact=jp.any(is_lf);r_contact=jp.any(is_rf)
+
+        # Analytic capsule-plane gap on the 15 HF5 body/limb primitives
+        ax15=d.geom_xmat[ground_15].reshape(-1,3,3)[:,2,2]
+        sz15=mm.geom_size[ground_15]
+        gap15=d.geom_xpos[ground_15,2]-mm.geom_pos[floor_id,2]-sz15[:,0]-sz15[:,1]*jp.abs(ax15)
+        min_ground_gap=jp.min(gap15)
+        ms_agap,ms_avec=tr.humanup_m1_analytic_capsule_capsule_gap(jp,d.geom_xpos,d.geom_xmat,mm.geom_size,mapped_self)
+
+        # Check all active contacts belong to known pairs (floor or 97 self pairs)
+        g_sort=jp.sort(geom,axis=1)
+        ms_hit=jp.any(jp.all(g_sort[:,None,:]==mapped_self[None,:,:],axis=2),axis=1)&valid_c
+        ms_dist_min=jp.min(jp.where(ms_hit,c.dist,jp.asarray(1.,jp.float32)))
+
+        q29=d.qpos[7:];qd29=d.qvel[6:];frc29=d.qfrc_actuator[6:]
+        j_exc_29=jp.maximum(jp.maximum(jlim_29[:,0]-q29,q29-jlim_29[:,1]),0.)
+        j_exc_max=jp.max(j_exc_29)
+        f_exc_max=jp.max(jp.maximum(jp.abs(frc29)-cap_loco_29,0.))
+        c_exc_max=jp.max(jp.maximum(jp.abs(d.ctrl)-cap_loco_29,0.))
+
+        imu_R=d.site_xmat[pelvis_imu_site].reshape(3,3)
+        grav_local=imu_R.T@jp.asarray([0.,0.,-1.],jp.float32)
+        up_cos=jp.clip(-grav_local[2],-1.,1.)
+        gyro=d.sensordata[adr_gyro:adr_gyro+dim_gyro]
+        linvel=d.sensordata[adr_linv:adr_linv+dim_linv]
+        accel=d.sensordata[adr_acc:adr_acc+dim_acc]
+        gang=d.sensordata[adr_gang:adr_gang+dim_gang]
+        f_vel=d.sensordata[foot_vel_adr]  # (2, 3)
+        slip=(jp.where(l_contact,jp.linalg.norm(f_vel[0,:2]),0.)
+              +jp.where(r_contact,jp.linalg.norm(f_vel[1,:2]),0.))
+
+        twist=d.cvel[pelvis_body]
+        root_p=d.xpos[pelvis_body]
+        root_v=twist[3:]+jp.cross(twist[:3],root_p-d.subtree_com[root_ids[pelvis_body]])
+        root_speed=jp.linalg.norm(root_v)
+        ang_speed=jp.linalg.norm(gyro)
+        root_z=d.qpos[2]-mm.geom_pos[floor_id,2]
+        head_z=d.site_xpos[head_com_site,2]-mm.geom_pos[floor_id,2]
+
+        fin=(jp.all(jp.isfinite(d.qpos))&jp.all(jp.isfinite(d.qvel))&jp.all(jp.isfinite(d.qacc))
+             &jp.all(jp.isfinite(d.ctrl))&jp.all(jp.isfinite(frc29))&jp.all(jp.isfinite(d.efc_force))
+             &jp.all(jp.isfinite(gap15))&jp.isfinite(ms_agap)&jp.isfinite(root_speed)
+             &jp.all(jp.isfinite(gyro))&jp.all(jp.isfinite(linvel))&good_f)
+        tech_fault=(~fin)|(f_exc_max>1e-3)|(c_exc_max>1e-3)
+        gross_ground=(min_ground_gap<-float(ground_gross_m))
+        gross_joint=(j_exc_max>float(HUMANUP_M1_HF5_JOINT_EMERGENCY_RAD))
+        gross_root=(root_speed>10.)|(root_z<-.25)|(root_z>3.0)
+        gross_fault=gross_ground|gross_joint|gross_root
+        return dict(
+            finite=fin,tech_fault=tech_fault,gross_fault=gross_fault,
+            gross_ground=gross_ground,gross_joint=gross_joint,gross_root=gross_root,
+            min_ground_gap=min_ground_gap.astype(jp.float32),
+            ms_analytic_gap=ms_agap.astype(jp.float32),
+            ms_dist_min=ms_dist_min.astype(jp.float32),
+            joint_excess_max=j_exc_max.astype(jp.float32),
+            force_excess_max=f_exc_max.astype(jp.float32),
+            left_load=l_load.astype(jp.float32),right_load=r_load.astype(jp.float32),
+            other_load=other_load.astype(jp.float32),nonfoot_active=nonfoot_act,
+            left_contact=l_contact,right_contact=r_contact,
+            grav_local=grav_local.astype(jp.float32),up=up_cos.astype(jp.float32),
+            gyro=gyro.astype(jp.float32),linvel=linvel.astype(jp.float32),
+            accel=accel.astype(jp.float32),global_angvel=gang.astype(jp.float32),
+            feet_vel=f_vel.astype(jp.float32),slip=slip.astype(jp.float32),
+            root_v=root_v.astype(jp.float32),root_speed=root_speed.astype(jp.float32),
+            ang_speed=ang_speed.astype(jp.float32),
+            root_z=root_z.astype(jp.float32),head_z=head_z.astype(jp.float32))
+
+    measure_b=jax.vmap(_measure_single)
+
+    def _build_loco_obs_single(d,w,cmd_3,last_act_29,phase_2,feet_air_2):
+        q29=d.qpos[7:];qd29=d.qvel[6:]
+        ph_cs=jp.concatenate([jp.cos(phase_2),jp.sin(phase_2)])
+        st=jp.concatenate([
+            w['linvel'],w['gyro'],w['grav_local'],cmd_3,
+            q29-qdef_29,qd29,last_act_29,ph_cs]).astype(jp.float32)
+        contact_f=jp.stack([w['left_contact'],w['right_contact']]).astype(jp.float32)
+        priv=jp.concatenate([
+            st,w['gyro'],w['accel'],w['grav_local'],w['linvel'],w['global_angvel'],
+            q29-qdef_29,qd29,jp.reshape(d.qpos[2],(1,)),d.qfrc_actuator[6:],
+            contact_f,w['feet_vel'].reshape((6,)),feet_air_2]).astype(jp.float32)
+        return dict(state=st,privileged_state=priv)
+
+    build_loco_obs_b=jax.vmap(_build_loco_obs_single)
+
+    def _build_m1_obs_single(d,w,raw_act_23,hist_10x74,rec_tick):
+        return tr.humanup_m1_observation(
+            jp,gyro=w['gyro'],quaternion_wxyz=d.qpos[3:7],
+            q=d.qpos[7:],qd=d.qvel[6:],default=m1_def_29,ids=ids_23,
+            raw_action=raw_act_23,history=hist_10x74,tick=rec_tick)
+
+    build_m1_obs_b=jax.vmap(_build_m1_obs_single)
+
+    # Initialize batched MjData
+    init_Single=lambda qp,qv:mjx.forward(mm,mjx_env.init(mm,qpos=qp,qvel=qv,ctrl=jp.zeros((29,),jp.float32)))
+    d0=jax.vmap(init_Single)(jp.asarray(init_qpos_b,jp.float32),jp.asarray(init_qvel_b,jp.float32))
+    w0=measure_b(d0)
+
+    start_rec=jp.asarray(start_in_recovery_b,bool)
+    is_det=jp.asarray(is_det_b,bool)
+    goal_cmd=jp.asarray(goal_cmd_b,jp.float32)
+    sup0=humanup_m1_s2_handoff_supervisor_init(jp,n_lanes,start_in_recovery=start_rec,cfg=c_sup)
+
+    # Initial locomotion observation state (phase = [0, pi] matching G1Joystick alternating gait phase!)
+    phase0=jp.broadcast_to(jp.asarray([0.,math.pi],jp.float32),(n_lanes,2))
+    phase_dt=jp.full((n_lanes,2),float(binding['phase_dt_default']),jp.float32)
+    feet_air0=jp.zeros((n_lanes,2),jp.float32)
+    last_act_loco0=humanup_m1_s2_handoff_warm_last_act(jp,d0.qpos[:,7:],qdef_29,act_scale)
+    eff_cmd0=jp.where(start_rec[:,None],jp.zeros_like(goal_cmd),goal_cmd)
+    alpha0=jp.where(start_rec,0.,1.).astype(jp.float32)
+    loco_obs0=build_loco_obs_b(d0,w0,eff_cmd0,last_act_loco0,phase0,feet_air0)
+
+    raw_m1_0=jp.zeros((n_lanes,23),jp.float32)
+    m1_obs0,m1_hist0=build_m1_obs_b(d0,w0,raw_m1_0,jp.zeros((n_lanes,10,74),jp.float32),jp.zeros((n_lanes,),jp.int32))
+    alive0=(~w0['tech_fault'])&(~w0['gross_fault'])
+    has_push=(push_tick is not None and push_delta_xy_b is not None)
+    p_tick_i=(int(push_tick) if has_push else -1)
+    p_dxy=(jp.asarray(push_delta_xy_b,jp.float32) if has_push else jp.zeros((n_lanes,2),jp.float32))
+
+    def _step_physics_20(d_in,alive_in,alpha_in,rec_tgt_23,loco_tgt_29):
+        def _sub_body(carry,_):
+            d_c,stop_c,sub_cnt,tf_any,gf_any,gg_min,ms_min,je_max,tau_max,last_tau=carry
+            def _lane_step(d_l,st_l,sc_l,tfa_l,gfa_l,ggm_l,msm_l,jem_l,tmx_l,ltau_l,alp_l,rt_l,lt_l):
+                def _adv_l(_):
+                    tb,_,_=humanup_m1_s2_handoff_blended_torque(
+                        jp,alpha=alp_l,q_29=d_l.qpos[7:],qd_29=d_l.qvel[6:],
+                        rec_target_23=rt_l,loco_target_29=lt_l,
+                        ids_23=ids_23,wrists_6=wrists_6,
+                        kp_rec_23=kp_rec_23,kd_rec_23=kd_rec_23,cap_rec_23=cap_rec_23,
+                        kp_loco_29=kp_loco_29,kd_loco_29=kd_loco_29,cap_loco_29=cap_loco_29,
+                        wrist_kp=w_kp,wrist_kd=w_kd)
+                    nd=mjx.forward(mm,mjx.step(mm,d_l.replace(ctrl=tb)))
+                    mw=_measure_single(nd)
+                    bad=mw['tech_fault']|mw['gross_fault']
+                    return (nd,bad,sc_l+jp.asarray(1,jp.int32),tfa_l|mw['tech_fault'],gfa_l|mw['gross_fault'],
+                            jp.minimum(ggm_l,mw['min_ground_gap']),jp.minimum(msm_l,mw['ms_analytic_gap']),
+                            jp.maximum(jem_l,mw['joint_excess_max']),jp.maximum(tmx_l,jp.max(jp.abs(tb))),tb)
+                return jax.lax.cond(st_l,lambda _:(d_l,st_l,sc_l,tfa_l,gfa_l,ggm_l,msm_l,jem_l,tmx_l,ltau_l),_adv_l,None)
+            return jax.vmap(_lane_step)(d_c,stop_c,sub_cnt,tf_any,gf_any,gg_min,ms_min,je_max,tau_max,last_tau,
+                                        alpha_in,rec_tgt_23,loco_tgt_29),None
+
+        init_sub=(d_in,~alive_in,jp.zeros((n_lanes,),jp.int32),
+                  jp.zeros((n_lanes,),bool),jp.zeros((n_lanes,),bool),
+                  jp.full((n_lanes,),1.,jp.float32),jp.full((n_lanes,),1.,jp.float32),
+                  jp.zeros((n_lanes,),jp.float32),jp.zeros((n_lanes,),jp.float32),
+                  jp.zeros((n_lanes,29),jp.float32))
+        fin_sub,_=jax.lax.scan(_sub_body,init_sub,None,length=decim)
+        return fin_sub
+
+    def _ctrl_scan(carry,tick_idx):
+        (d_c,alive_c,sup_c,alpha_c,eff_cmd_c,m1_obs_c,m1_hist_c,
+         loco_obs_c,last_act_loco_c,phase_c,feet_air_c,w_prev,rng_c)=carry
+
+        # Optional deterministic knockdown impulse at tick_idx == p_tick_i (in world XY velocity qvel[:, :2])
+        do_push=alive_c&(tick_idx==p_tick_i)
+        qvel_pushed=d_c.qvel.at[:,:2].add(jp.where(do_push[:,None],p_dxy,0.))
+        d_pre=jax.vmap(lambda d_l,qv_l,p_l:jax.lax.cond(
+            p_l,lambda _:mjx.forward(mm,d_l.replace(qvel=qv_l)),lambda _:d_l,None))(d_c,qvel_pushed,do_push)
+
+        # 1) Query frozen BEST_U622 History actor (100% proprioceptive, history=True)
+        obs_n_rec=tr.humanup_m1_normalize(jp,m1_obs_c,nm_rec,nv_rec)
+        rec_mean,_,_,_=humanup_m1_rma_apply(jax,jp,rec_params,obs_n_rec,history=True)
+        rng_c,sk_rec,sk_loco=jax.random.split(rng_c,3)
+        eps_rec=jp.where(is_det[:,None],0.,jax.random.normal(sk_rec,rec_mean.shape,dtype=jp.float32))
+        rec_std=jp.broadcast_to(rec_params['std'],rec_mean.shape)
+        raw_rec_23=rec_mean+rec_std*eps_rec
+        rec_clipped_23=jp.clip(raw_rec_23,-10.,10.)
+        # HF5 U33+ source_target mapping: default_23 + 0.5 * clip(raw, -10, 10)
+        rec_target_23=jp.asarray(binding['m1_default_23'],jp.float32)[None,:]+.5*rec_clipped_23
+
+        # 2) Query frozen Locomotion actor (deterministic Brax tanh policy on 103D state obs)
+        loco_act_29,_=loco_policy_fn(loco_obs_c,sk_loco)
+        loco_act_29=jp.clip(loco_act_29,-1.,1.)
+        rec_assist=(sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_BLEND)|(sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_RAMP)
+        loco_target_29=humanup_m1_s2_handoff_loco_target(
+            jp,loco_act_29,qdef_29,jlim_29,clim_29,w_prev['root_z'],w_prev['up'],
+            arm=arm_name,recovery_assist_active=rec_assist,action_scale=act_scale)
+
+        # Measure instantaneous torque jump at start of control step vs previous applied torque
+        tau_start_b,tau_rec_start,tau_loco_start=humanup_m1_s2_handoff_blended_torque(
+            jp,alpha=alpha_c,q_29=d_pre.qpos[:,7:],qd_29=d_pre.qvel[:,6:],
+            rec_target_23=rec_target_23,loco_target_29=loco_target_29,
+            ids_23=ids_23,wrists_6=wrists_6,
+            kp_rec_23=kp_rec_23,kd_rec_23=kd_rec_23,cap_rec_23=cap_rec_23,
+            kp_loco_29=kp_loco_29,kd_loco_29=kd_loco_29,cap_loco_29=cap_loco_29,
+            wrist_kp=w_kp,wrist_kd=w_kd)
+
+        # 3) Advance 20 x 1 ms unified 29-DoF physics substeps
+        (d_next,sub_stopped,sub_cnt,tf_any,gf_any,gg_min,ms_min,je_max,tau_peak,last_tau)=_step_physics_20(
+            d_pre,alive_c,alpha_c,rec_target_23,loco_target_29)
+        w_next=measure_b(d_next)
+        step_tech=alive_c&(tf_any|w_next['tech_fault'])
+        step_gross=alive_c&(gf_any|w_next['gross_fault'])
+
+        # Source task envelope check while in RECOVERY (with 0.5s knockdown-tumble grace after external push)
+        in_rec_now=(sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_REC)
+        rec_spd_lim=jp.where(jp.asarray(has_push,bool)&(sup_c['rec_tick']<25),6.0,2.5)
+        rec_env_fault=alive_c&in_rec_now&((w_next['root_speed']>rec_spd_lim)|(w_next['root_z']<0.)|(w_next['root_z']>1.30))
+        loco_env_fault=alive_c&(~in_rec_now)&((w_next['root_z']<0.)|(w_next['root_z']>1.35)|(w_next['root_speed']>8.0))
+        step_fatal=step_tech|step_gross|rec_env_fault|loco_env_fault
+        alive_next=alive_c&(~step_fatal)
+
+        # 4) Advance 3-state proprioceptive supervisor
+        sup_next,sup_ev=humanup_m1_s2_handoff_supervisor_step(
+            jp,sup_c,root_z=w_next['root_z'],up=w_next['up'],
+            left_load_bw=w_next['left_load']/bw,right_load_bw=w_next['right_load']/bw,
+            other_load_bw=w_next['other_load']/bw,nonfoot_active=w_next['nonfoot_active'],
+            lin_speed=w_next['root_speed'],ang_speed=w_next['ang_speed'],
+            goal_cmd=goal_cmd,active_mask=alive_next,cfg=c_sup)
+        alpha_next=sup_ev['alpha']
+        eff_cmd_next=sup_ev['effective_cmd']
+
+        # 5) Update BOTH observation buffers cleanly without cold-start discontinuity!
+        # (a) Recovery 10x74 FIFO: when entering RECOVERY from LOCO/ABORT, zero stale history and re-seed FIFO (rec_tick==0)!
+        raw_for_m1=jp.where((sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_REC)[:,None],raw_rec_23,jp.zeros_like(raw_rec_23))
+        hist_in_m1=jp.where(sup_ev['enter_rec'][:,None,None],jp.zeros_like(m1_hist_c),m1_hist_c)
+        m1_obs_next,m1_hist_next=build_m1_obs_b(d_next,w_next,raw_for_m1,hist_in_m1,sup_next['rec_tick'])
+
+        # (b) Locomotion 103D obs + gait phase + warm last_act:
+        # While in RECOVERY or entering BLEND (alpha < 1), keep phase held at [0, pi] until cmd != 0 or alpha >= 0.5,
+        # and interpolate last_act smoothly from warm posture during BLEND so obs['state'][70:99] never jumps!
+        warm_act=humanup_m1_s2_handoff_warm_last_act(jp,d_next.qpos[:,7:],qdef_29,act_scale)
+        in_rec_next=(sup_next['mode']==HUMANUP_M1_S2_HANDOFF_MODE_REC)
+        in_blend_next=(sup_next['mode']==HUMANUP_M1_S2_HANDOFF_MODE_BLEND)
+        next_last_act_loco=jp.where(in_rec_next[:,None],warm_act,
+            jp.where(in_blend_next[:,None],((1.-alpha_next[:,None])*warm_act+alpha_next[:,None]*loco_act_29),
+            loco_act_29)).astype(jp.float32)
+        hold_gait_clock=in_rec_next|in_blend_next
+        contact_b=jp.stack([w_next['left_contact'],w_next['right_contact']],axis=-1)
+        feet_air_pre=(feet_air_c+dt_ctrl)
+        loco_obs_next=build_loco_obs_b(d_next,w_next,eff_cmd_next,next_last_act_loco,
+            jp.where(hold_gait_clock[:,None],phase0,phase_c),
+            jp.where(in_rec_next[:,None],jp.zeros_like(feet_air_pre),feet_air_pre))
+        p_adv=jp.fmod(phase_c+phase_dt+math.pi,2.*math.pi)-math.pi
+        phase_next=jp.where(hold_gait_clock[:,None],phase0,p_adv)
+        feet_air_next=jp.where(in_rec_next[:,None],jp.zeros_like(feet_air_c),feet_air_pre*(~contact_b).astype(jp.float32))
+
+        waist_idx=int(binding['joint_names'].index('waist_pitch_joint'))
+        trace_row=dict(
+            active=alive_c,
+            alive_after=alive_next,
+            substeps=sub_cnt.astype(jp.int8),
+            tech_fault=step_tech,
+            gross_fault=step_gross,
+            fatal=step_fatal,
+            pushed=do_push,
+            mode_pre=sup_c['mode'].astype(jp.int8),
+            mode_post=sup_next['mode'].astype(jp.int8),
+            alpha=alpha_c.astype(jp.float32),
+            trig_fall=sup_ev['trig_fall'],
+            trig_handoff=sup_ev['trig_handoff'],
+            trig_abort=sup_ev['trig_abort'],
+            done_blend=sup_ev['done_blend'],
+            done_ramp=sup_ev['done_ramp'],
+            relapsed=sup_ev['relapsed'],
+            root_x=d_next.qpos[:,0].astype(jp.float32),
+            root_y=d_next.qpos[:,1].astype(jp.float32),
+            root_z=w_next['root_z'].astype(jp.float32),
+            head_z=w_next['head_z'].astype(jp.float32),
+            up=w_next['up'].astype(jp.float32),
+            vx_local=w_next['linvel'][:,0].astype(jp.float32),
+            vy_local=w_next['linvel'][:,1].astype(jp.float32),
+            yaw_rate=w_next['gyro'][:,2].astype(jp.float32),
+            cmd_vx=eff_cmd_c[:,0].astype(jp.float32),
+            root_speed=w_next['root_speed'].astype(jp.float32),
+            left_load_bw=(w_next['left_load']/bw).astype(jp.float32),
+            right_load_bw=(w_next['right_load']/bw).astype(jp.float32),
+            other_load_bw=(w_next['other_load']/bw).astype(jp.float32),
+            nonfoot_active=w_next['nonfoot_active'],
+            slip=w_next['slip'].astype(jp.float32),
+            waist_pitch_rad=d_next.qpos[:,7+waist_idx].astype(jp.float32),
+            waist_tau_nm=last_tau[:,waist_idx].astype(jp.float32),
+            peak_tau_nm=tau_peak.astype(jp.float32),
+            tau_start_mismatch_nm=jp.max(jp.abs(tau_rec_start-tau_loco_start),axis=-1).astype(jp.float32),
+            joint_excess_rad=je_max.astype(jp.float32),
+            min_ground_gap_m=gg_min.astype(jp.float32),
+            min_ms_gap_m=ms_min.astype(jp.float32))
+        next_carry=(d_next,alive_next,sup_next,alpha_next,eff_cmd_next,m1_obs_next,m1_hist_next,
+                    loco_obs_next,next_last_act_loco,phase_next,feet_air_next,w_next,rng_c)
+        return next_carry,trace_row
+
+    init_carry=(d0,alive0,sup0,alpha0,eff_cmd0,m1_obs0,m1_hist0,
+                loco_obs0,last_act_loco0,phase0,feet_air0,w0,rng_key)
+    final_carry,traces=jax.lax.scan(_ctrl_scan,init_carry,jp.arange(int(horizon),dtype=jp.int32))
+    return traces,final_carry[2],w0
+
+
+def humanup_m1_s2_handoff_summarize_suite(np,traces,*,suite_name,arm_name,goal_vx_b,is_det_b,horizon,push_tick=None):
+    """Score closed-loop unified 29-DoF episodes with strict fail-closed technical & physical accounting."""
+    tr_np={k:np.asarray(v) for k,v in traces.items()}
+    T,N=tr_np['active'].shape
+    need(T==int(horizon),'M1_S2_HANDOFF_HORIZON_DRIFT')
+    episodes=[]
+    for i in range(N):
+        act=tr_np['active'][:,i].astype(bool)
+        alive_end=bool(tr_np['alive_after'][-1,i]) if T>0 else False
+        surv=int(np.sum(act))
+        tech=bool(np.any(tr_np['tech_fault'][:,i]))
+        gross=bool(np.any(tr_np['gross_fault'][:,i]))
+        fatal=bool(np.any(tr_np['fatal'][:,i]))
+        trig_f_ticks=np.flatnonzero(act&tr_np['trig_fall'][:,i]).tolist()
+        trig_h_ticks=np.flatnonzero(act&tr_np['trig_handoff'][:,i]).tolist()
+        done_b_ticks=np.flatnonzero(act&tr_np['done_blend'][:,i]).tolist()
+        done_r_ticks=np.flatnonzero(act&tr_np['done_ramp'][:,i]).tolist()
+        relapse_ticks=np.flatnonzero(act&tr_np['relapsed'][:,i]).tolist()
+        handoff_hit=(len(trig_h_ticks)>0)
+        first_h=(int(trig_h_ticks[0]) if handoff_hit else None)
+        loco_post_mask=act&(tr_np['mode_pre'][:,i]==HUMANUP_M1_S2_HANDOFF_MODE_LOCO)
+        if push_tick is not None:
+            loco_post_mask=loco_post_mask&(np.arange(T)>int(push_tick)+10)
+        if first_h is not None:
+            loco_post_mask=act&(np.arange(T)>first_h)&(tr_np['mode_pre'][:,i]==HUMANUP_M1_S2_HANDOFF_MODE_LOCO)
+        loco_post_ctrls=int(np.sum(loco_post_mask))
+
+        # Blend transient metrics (first 50 controls = 1.0s after first handoff)
+        blend_win_mask=(act&(np.arange(T)>=first_h)&(np.arange(T)<min(T,first_h+50))) if first_h is not None else np.zeros(T,bool)
+        peak_blend_tau=(float(np.max(tr_np['peak_tau_nm'][blend_win_mask,i])) if np.any(blend_win_mask) else None)
+        peak_blend_jexc=(float(np.max(tr_np['joint_excess_rad'][blend_win_mask,i])) if np.any(blend_win_mask) else None)
+        wp_at_handoff=(float(np.degrees(tr_np['waist_pitch_rad'][first_h,i])) if first_h is not None else None)
+        wp_after_blend=(float(np.degrees(tr_np['waist_pitch_rad'][done_b_ticks[0],i])) if len(done_b_ticks)>0 else None)
+
+        # Steady-state locomotion tracking over post-ramp LOCO controls
+        g_vx=float(goal_vx_b[i])
+        if loco_post_ctrls>=25:
+            vx_s=tr_np['vx_local'][loco_post_mask,i]
+            vy_s=tr_np['vy_local'][loco_post_mask,i]
+            yr_s=tr_np['yaw_rate'][loco_post_mask,i]
+            vx_rmse=float(np.sqrt(np.mean((vx_s-g_vx)**2)))
+            xy_rmse=float(np.sqrt(np.mean((vx_s-g_vx)**2+vy_s**2)))
+            yaw_rmse=float(np.sqrt(np.mean(yr_s**2)))
+            mean_vx=float(np.mean(vx_s))
+            mean_slip=float(np.mean(tr_np['slip'][loco_post_mask,i]))
+            idx_post=np.flatnonzero(loco_post_mask)
+            dx_post=float(tr_np['root_x'][idx_post[-1],i]-tr_np['root_x'][idx_post[0],i])
+            # Count alternating single-foot support switches during post-recovery walking
+            ll=tr_np['left_load_bw'][loco_post_mask,i]>.10
+            rl=tr_np['right_load_bw'][loco_post_mask,i]>.10
+            excl=np.where(ll&(~rl),1,np.where(rl&(~ll),2,0))
+            nz=excl[excl>0]
+            foot_switches=int(np.sum(nz[1:]!=nz[:-1])) if len(nz)>1 else 0
+        else:
+            vx_rmse=None;xy_rmse=None;yaw_rmse=None;mean_vx=None;mean_slip=None;dx_post=0.0;foot_switches=0
+
+        wp_end_loco=(float(np.degrees(np.mean(tr_np['waist_pitch_rad'][loco_post_mask,i][-50:])))
+                     if loco_post_ctrls>=10 else None)
+        non_relapse_full_survival=bool(not tech and not fatal and alive_end and surv==T
+                                       and handoff_hit and len(relapse_ticks)==0 and loco_post_ctrls>=100)
+        if push_tick is not None:
+            non_relapse_full_survival=bool(non_relapse_full_survival and len(trig_f_ticks)>0)
+
+        episodes.append(dict(
+            lane=i,
+            deterministic=bool(is_det_b[i]),
+            goal_vx_mps=g_vx,
+            survival_controls=surv,
+            survived_full_horizon=bool(alive_end and surv==T and not tech and not fatal),
+            technical_fault=tech,
+            gross_fault=gross,
+            fatal=fatal,
+            fall_triggered=(len(trig_f_ticks)>0),
+            first_fall_trigger_tick=(int(trig_f_ticks[0]) if len(trig_f_ticks)>0 else None),
+            handoff_triggered=handoff_hit,
+            first_handoff_tick=first_h,
+            blend_completed=(len(done_b_ticks)>0),
+            ramp_completed=(len(done_r_ticks)>0),
+            relapse_count=len(relapse_ticks),
+            post_handoff_loco_controls=loco_post_ctrls,
+            non_relapse_full_survival=non_relapse_full_survival,
+            waist_pitch_at_handoff_deg=wp_at_handoff,
+            waist_pitch_after_blend_deg=wp_after_blend,
+            waist_pitch_steady_loco_deg=wp_end_loco,
+            peak_blend_tau_nm=peak_blend_tau,
+            peak_blend_joint_excess_rad=peak_blend_jexc,
+            max_joint_excess_rad=(float(np.max(tr_np['joint_excess_rad'][act,i])) if surv>0 else 0.0),
+            min_ground_gap_mm=(float(1000.*np.min(tr_np['min_ground_gap_m'][act,i])) if surv>0 else 0.0),
+            min_mapped_self_gap_mm=(float(1000.*np.min(tr_np['min_ms_gap_m'][act,i])) if surv>0 else 0.0),
+            steady_mean_vx_mps=mean_vx,
+            steady_vx_rmse_mps=vx_rmse,
+            steady_xy_rmse_mps=xy_rmse,
+            steady_yaw_rmse_radps=yaw_rmse,
+            steady_mean_slip_mps=mean_slip,
+            post_handoff_dx_m=dx_post,
+            post_handoff_foot_switches=foot_switches))
+
+    def _avg(vals):
+        v=[float(x) for x in vals if x is not None and np.isfinite(x)]
+        return float(sum(v)/len(v)) if v else None
+
+    n_ep=len(episodes)
+    summary=dict(
+        suite=suite_name,
+        arm=arm_name,
+        episodes_total=n_ep,
+        technical_fault_episodes=sum(1 for e in episodes if e['technical_fault']),
+        gross_fault_episodes=sum(1 for e in episodes if e['gross_fault']),
+        survived_full_horizon_count=sum(1 for e in episodes if e['survived_full_horizon']),
+        fall_triggered_count=sum(1 for e in episodes if e['fall_triggered']),
+        handoff_triggered_count=sum(1 for e in episodes if e['handoff_triggered']),
+        blend_completed_count=sum(1 for e in episodes if e['blend_completed']),
+        relapsed_episode_count=sum(1 for e in episodes if e['relapse_count']>0),
+        non_relapse_full_survival_count=sum(1 for e in episodes if e['non_relapse_full_survival']),
+        non_relapse_full_survival_rate=float(sum(1 for e in episodes if e['non_relapse_full_survival'])/max(1,n_ep)),
+        functional_walking_gait_count=sum(1 for e in episodes if e['non_relapse_full_survival'] and e['post_handoff_foot_switches']>=4 and e['post_handoff_dx_m']>=0.50),
+        mean_first_handoff_tick=_avg([e['first_handoff_tick'] for e in episodes]),
+        mean_waist_pitch_at_handoff_deg=_avg([e['waist_pitch_at_handoff_deg'] for e in episodes]),
+        mean_waist_pitch_after_blend_deg=_avg([e['waist_pitch_after_blend_deg'] for e in episodes]),
+        mean_waist_pitch_steady_loco_deg=_avg([e['waist_pitch_steady_loco_deg'] for e in episodes]),
+        max_blend_tau_nm=(max([e['peak_blend_tau_nm'] for e in episodes if e['peak_blend_tau_nm'] is not None],default=None)),
+        max_blend_joint_excess_rad=(max([e['peak_blend_joint_excess_rad'] for e in episodes if e['peak_blend_joint_excess_rad'] is not None],default=None)),
+        max_joint_excess_rad=max((e['max_joint_excess_rad'] for e in episodes),default=0.0),
+        worst_ground_gap_mm=min((e['min_ground_gap_mm'] for e in episodes),default=0.0),
+        worst_mapped_self_gap_mm=min((e['min_mapped_self_gap_mm'] for e in episodes),default=0.0),
+        mean_steady_vx_mps=_avg([e['steady_mean_vx_mps'] for e in episodes if e['non_relapse_full_survival']]),
+        mean_steady_xy_rmse_mps=_avg([e['steady_xy_rmse_mps'] for e in episodes if e['non_relapse_full_survival']]),
+        mean_steady_yaw_rmse_radps=_avg([e['steady_yaw_rmse_radps'] for e in episodes if e['non_relapse_full_survival']]),
+        mean_post_handoff_dx_m=_avg([e['post_handoff_dx_m'] for e in episodes if e['non_relapse_full_survival']]),
+        mean_post_handoff_foot_switches=_avg([e['post_handoff_foot_switches'] for e in episodes if e['non_relapse_full_survival']]),
+        episodes=episodes)
+    return summary
+
+
+def humanup_m1_s2_handoff_select_winner(arm_summaries):
+    """Predeclared lexicographic scientific winner selection between Arm A (V1_TERRAIN) and Arm B (PROGRESSIVE_R10):
+      1. Zero technical faults across both suites (mandatory qualification);
+      2. Higher total non-relapse full-horizon survival count (Suite 1 + Suite 2);
+      3. Higher functional alternating-foot walking gait count (>=4 foot switches & >=0.50m forward progress);
+      4. Lower mean steady-state XY velocity tracking RMSE (within 1 count tie, or exact tie-breaker);
+      5. Lower peak blend joint excess."""
+    qualified=[]
+    table={}
+    for arm,suites in arm_summaries.items():
+        s1=suites['suite1_fallen_to_walk'];s2=suites['suite2_walk_knockdown_recovery_walk']
+        tech_total=int(s1['technical_fault_episodes']+s2['technical_fault_episodes'])
+        tot_ep=int(s1['episodes_total']+s2['episodes_total'])
+        non_relapse=int(s1['non_relapse_full_survival_count']+s2['non_relapse_full_survival_count'])
+        func_gait=int(s1['functional_walking_gait_count']+s2['functional_walking_gait_count'])
+        rmses=[x for x in (s1['mean_steady_xy_rmse_mps'],s2['mean_steady_xy_rmse_mps']) if x is not None]
+        mean_rmse=(float(sum(rmses)/len(rmses)) if rmses else 999.0)
+        jex=[x for x in (s1['max_blend_joint_excess_rad'],s2['max_blend_joint_excess_rad']) if x is not None]
+        max_blend_jex=(float(max(jex)) if jex else 999.0)
+        rec=dict(
+            arm=arm,
+            technical_ok=(tech_total==0),
+            technical_fault_episodes=tech_total,
+            total_episodes=tot_ep,
+            non_relapse_full_survival_total=non_relapse,
+            non_relapse_full_survival_rate=float(non_relapse/max(1,tot_ep)),
+            functional_walking_gait_total=func_gait,
+            suite1_non_relapse=int(s1['non_relapse_full_survival_count']),
+            suite1_total=int(s1['episodes_total']),
+            suite2_non_relapse=int(s2['non_relapse_full_survival_count']),
+            suite2_total=int(s2['episodes_total']),
+            mean_steady_xy_rmse_mps=(None if mean_rmse>=998. else mean_rmse),
+            max_blend_joint_excess_rad=(None if max_blend_jex>=998. else max_blend_jex))
+        table[arm]=rec
+        if tech_total==0 and non_relapse>0:
+            qualified.append((non_relapse,func_gait,-round(mean_rmse,4),-round(max_blend_jex,4),arm))
+    qualified.sort(reverse=True)
+    winner=(qualified[0][-1] if qualified else None)
+    return dict(
+        recommended_locomotion_arm=winner,
+        selection_rule='1_zero_tech_fault -> 2_total_non_relapse_survival -> 3_functional_alternating_gait_count -> 4_lower_steady_xy_rmse -> 5_lower_blend_joint_excess',
+        all_arms_technical_clean=all(v['technical_ok'] for v in table.values()),
+        arms=table)
+
+
 if __name__=='__main__':
     main()

@@ -13907,6 +13907,27 @@ HUMANUP_M1_HF5_U615_BEST_RCP_SHA='aa7cf828bf63c62d6553df39194559dd233dcd7ada911d
 HUMANUP_M1_HF5_U615_BEST_U_RCP_SHA='75dff02c67dad0941c2f020c15d96becda56ae4dd6d559edc4245bc0ed8f6e5a'
 HUMANUP_M1_HF5_U615_BEST_TRAJ_SHA='bc3f499f69309e9641d076603dfd8f39e03df05708ba77c8989c6349ab637090'
 HUMANUP_M1_HF5_U627_SUPERSEDED_FINAL_PARAM='0718e2670d2bbbe2688c7fd55b41b316a2be2d38f861d3b7f9ddd18dbbadca9c'
+# Officially frozen HumanUP Stage II winner BEST_U622 inside 0mVntVng.tar.gz (Stage II-v5, HEAD abff7855).
+HUMANUP_M1_HF5_U622_0MV_ARCHIVE='iarl_humanup_m1_s1_hf5_ppo_resume_0mVntVng.tar.gz'
+HUMANUP_M1_HF5_U622_0MV_SHA='3177d62142f5ef08c28d407aff1868d6551ba195a9428e999cd8266311f185d6'
+HUMANUP_M1_HF5_U622_0MV_BYTES=137582092
+HUMANUP_M1_HF5_U622_0MV_PLAN='6e45897d614936164584d40ccb9833d04ca1ee3b67f950031adaca187db9582f'
+HUMANUP_M1_HF5_U622_0MV_HEAD='abff785520e266aeb6d95516dc082497a73d9e46'
+HUMANUP_M1_HF5_U622_BEST_PARAM='92d65ee01c916140ed8283297809024f1b989e2f6813a8f2e0d70cab34faf601'
+HUMANUP_M1_HF5_U622_BEST_LRN_SHA='9695bf38b5e4815ffa48c604df82e7d53799000974c6e17f79834621dd238c12'
+HUMANUP_M1_HF5_U622_BEST_COL_SHA='7aabb11bfa90700ebeb7337cf784485de918211e9e1e893ad0081de5b0d56e03'
+HUMANUP_M1_HF5_U622_BEST_RCP_SHA='3c7deff889d63afc09475063d05ddf09473539ea5e8681d0c8f84b62b58c3fd2'
+HUMANUP_M1_HF5_U622_BEST_U_RCP_SHA='ab3a2f69b5cab06afe16c9a83ccfd4942054dac92165f658d55dcc9906059b67'
+HUMANUP_M1_HF5_U622_BEST_TRAJ_SHA='92e29cd7b929cc9d1951ce2e2c060ea847f4f1b158629299e8706c84325dfb0d'
+HUMANUP_M1_HF5_U631_SUPERSEDED_FINAL_PARAM='e8c4492d987d40ba54e430f78447c55c02f67ba5fc8c29152bc9917ca6e71a22'
+HUMANUP_M1_S2_HANDOFF_EVAL_SCHEMA='IARL_HUMANUP_M1_STAGE2_LOCO_HANDOFF_EVAL_1'
+HUMANUP_M1_S2_HANDOFF_EVAL_SEED=2602622
+HUMANUP_M1_S2_HANDOFF_SUITE1_HORIZON=1000
+HUMANUP_M1_S2_HANDOFF_SUITE2_HORIZON=1200
+HUMANUP_M1_S2_HANDOFF_SUITE2_PUSH_TICK=100
+HUMANUP_M1_S2_HANDOFF_KNOCKDOWN_DELTAS=(
+    (3.2,0.0),(-3.0,0.0),(0.0,2.8),(0.0,-2.8),
+    (2.4,2.2),(2.4,-2.2),(-2.4,2.2),(-2.4,-2.2))
 HUMANUP_M1_HF5_U615_BLOCK_CAP=631
 HUMANUP_M1_HF5_U615_OVERNIGHT_CAP=683
 HUMANUP_M1_HF5_U603_BLOCK_CAP=627
@@ -15803,6 +15824,475 @@ def humanup_m1_hf5_u615_stage2_v5_ref(path,archive_sha,expected_model_sha,expect
         reviewed_u615_stage2_v5_best=True,resume_kind='REVIEWED_STAGE2_V4_BEST_CHECKPOINT')
     parent_hist=[dict(unroll=1,self_event_monitor=dict(lanes_near_rsum_unresolved_term_or_end=1))]+prefix_hist[-2:]
     return (ev,lrn,col,parent_hist,s2_ref) if load_arrays else ev
+
+
+def humanup_m1_hf5_u622_stage2_frozen_ref(path,archive_sha,expected_model_sha,expected_parent_f_sha,expected_source_sha,*,load_arrays=False):
+    """Authenticate exact completed Stage II-v5 archive 0mVntVng.tar.gz (U616..U631, HEAD abff7855)
+    and extract its officially frozen HumanUP Stage II winner BEST_U622 paired checkpoint
+    (cp_best_u622_19904_163053568.npz + cp_best_u622_19904_163053568_collector.npz, param 92d65ee0...)
+    plus teacher_reset_bank.npz for P2 Closed-Loop Recovery + Locomotion Handoff Evaluation."""
+    path=Path(path)
+    need(path.is_file() and not path.is_symlink() and not path.name.endswith('.review.tar.gz')
+         and path.stat().st_size==HUMANUP_M1_HF5_U622_0MV_BYTES
+         and archive_sha==HUMANUP_M1_HF5_U622_0MV_SHA,'M1_HF5_U622_FROZEN_PIN')
+    raw=path.read_bytes()
+    need(rt.sha(raw)==archive_sha,'M1_HF5_U622_FROZEN_HASH')
+    digest=HUMANUP_M1_HF5_U622_0MV_PLAN;head=HUMANUP_M1_HF5_U622_0MV_HEAD
+    slot='iarl_humanup_m1_s1_hf5_ppo_resume_'+digest
+    logs='iarl_humanup_m1_s1_hf5_ppo_resume_0mVntVng'
+    files={};total=0
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        for m in tf:
+            if m.isdir():
+                need(m.name in (slot,logs),'M1_HF5_U622_FROZEN_DIR');continue
+            parts=m.name.split('/')
+            need(m.isfile() and len(parts)==2 and parts[0] in (slot,logs)
+                 and parts[1] not in ('','.','..') and m.name not in files
+                 and 0<=m.size<=64*1024**2,'M1_HF5_U622_FROZEN_MEMBER')
+            total+=m.size;need(total<=512*1024**2 and len(files)<64,'M1_HF5_U622_FROZEN_SIZE')
+            files[m.name]=tf.extractfile(m).read()
+    get=lambda n:files[slot+'/'+n]
+    lg=lambda n:files[logs+'/'+n]
+    manifest=json.loads(lg('review_manifest.json'));entries=manifest['members']
+    need(len(entries)==31 and len(entries)==len(files)-1
+         and {e['path'] for e in entries}==set(files)-{logs+'/review_manifest.json'}
+         and all(e['bytes']==len(files[e['path']]) and e['sha256']==rt.sha(files[e['path']]) for e in entries),
+         'M1_HF5_U622_FROZEN_MANIFEST')
+    plan=json.loads(get('plan.json'))
+    need(rt.sha(get('plan.json'))==digest and plan['source']==head
+         and lg('source_head.txt').decode().strip()==head
+         and lg('status.txt').decode().splitlines()==['EXIT_CODE=0','MODE=extend-run','DIGEST='+digest]
+         and plan['mode']=='P1_STAGE2_V5_HF5_U616_U631_POSITIVE_DEADZONE_REFINEMENT'
+         and plan['budget']['start_unroll']==615 and plan['budget']['max_unrolls']==631
+         and plan['parent_resume_ref']['param_sha256']==HUMANUP_M1_HF5_U615_BEST_PARAM,
+         'M1_HF5_U622_FROZEN_PLAN')
+    need(subprocess.run(['git','merge-base','--is-ancestor',head,rt.git('rev-parse','HEAD')],cwd=rt.ROOT).returncode==0,
+         'M1_HF5_U622_FROZEN_ANCESTRY')
+    for rel,receipt in plan['source_pins'].items():
+        blob=subprocess.check_output(['git','show',head+':'+rel],cwd=rt.ROOT)
+        need(pin(blob)==receipt,'M1_HF5_U622_FROZEN_HIST_SOURCE:'+rel)
+        if rel.endswith('terrain_recovery.py'):
+            need(pin((rt.ROOT/rel).read_bytes())==receipt,'M1_HF5_U622_FROZEN_RECOVERY_DRIFT:'+rel)
+    launcher_blob=subprocess.check_output(['git','show',head+':research/active_recovery/iarl_v1_humanup_m1_admission.sh'],cwd=rt.ROOT)
+    need(rt.sha(launcher_blob)==plan['launcher_sha256'],'M1_HF5_U622_FROZEN_LAUNCHER')
+    need(rt.sha(get('model.json'))==expected_model_sha and rt.sha(get('parent_f_model.json'))==expected_parent_f_sha
+         and rt.sha(get('source_contract.json'))==expected_source_sha
+         and rt.sha(get('teacher_reset_bank.npz'))==HUMANUP_M1_S1_HF4_REF_BANK_SHA
+         and rt.sha(get('control_treatment.json'))==HUMANUP_M1_S1_HF5_FINAL_REF_PINS['control_treatment.json']
+         and rt.sha(get('model_diff_vs_f.json'))==HUMANUP_M1_S1_HF5_FINAL_REF_PINS['model_diff_vs_f.json'],
+         'M1_HF5_U622_FROZEN_MODEL_BANK')
+    complete=json.loads(get('complete.json'));metrics=json.loads(get('training_metrics.json'))
+    er=json.loads(get('eval_report.json'));ber=json.loads(get('best_checkpoint_eval_report.json'))
+    bcp_ptr=json.loads(get('cp_best_receipt.json'));bcp_u=json.loads(get('cp_best_u622_receipt.json'))
+    need(complete['status']==metrics['status']=='RUN_COMPLETE_REVIEW_SCIENCE'
+         and complete['plan_sha256']==metrics['plan_sha256']==digest
+         and complete['completed_unrolls']==631 and complete['run_completed_unrolls']==16
+         and complete['final_param_sha256']==metrics['final_param_sha256']==HUMANUP_M1_HF5_U631_SUPERSEDED_FINAL_PARAM
+         and er['stage2_track_review']['ok'] and ber['stage2_track_review']['ok']
+         and bool(ber['history']['decision_gates']['first_actual_getup_met'])
+         and not bool(ber['history']['decision_gates']['any_technical_fault'])
+         and int(ber['history']['fallen_det']['survival_controls'])==500
+         and int(ber['history']['standing_det']['survival_controls'])==500
+         and rt.sha(get('best_checkpoint_eval_trajectories.npz'))==HUMANUP_M1_HF5_U622_BEST_TRAJ_SHA==ber['eval_trajectories_receipt']['sha256']
+         and complete['best_vs_final_eval_comparison']['recommended_continuation_parent']=='best_training_checkpoint'
+         and bcp_ptr==complete['best_checkpoint']==metrics['best_checkpoint']
+         and rt.sha(get('cp_best_receipt.json'))==HUMANUP_M1_HF5_U622_BEST_RCP_SHA
+         and rt.sha(get('cp_best_u622_receipt.json'))==HUMANUP_M1_HF5_U622_BEST_U_RCP_SHA==bcp_ptr['receipt_sha256']
+         and bcp_ptr['checkpoint']==bcp_u['checkpoint']=='BEST_U622'
+         and bcp_ptr['unroll']==bcp_u['unroll']==622
+         and bcp_ptr['param_sha256']==bcp_u['param_sha256']==HUMANUP_M1_HF5_U622_BEST_PARAM,
+         'M1_HF5_U622_FROZEN_RECEIPT')
+    ln,cn=bcp_ptr['file'],bcp_ptr['collector_file']
+    need(ln=='cp_best_u622_19904_163053568.npz' and cn=='cp_best_u622_19904_163053568_collector.npz'
+         and pin(get(ln))==bcp_ptr['receipt']==dict(bytes=10096018,sha256=HUMANUP_M1_HF5_U622_BEST_LRN_SHA)
+         and all(pin(get(cn))[k]==bcp_ptr['collector_receipt'][k] for k in ('bytes','sha256'))
+         and bcp_ptr['collector_receipt']['sha256']==HUMANUP_M1_HF5_U622_BEST_COL_SHA
+         and bcp_ptr['collector_receipt']['obs_oldest_old_history_saved'],
+         'M1_HF5_U622_FROZEN_PAIR')
+    with np.load(io.BytesIO(get(ln)),allow_pickle=False) as a:
+        need(len(a.files)==104 and len(set(a.files))==104,'M1_HF5_U622_FROZEN_LRN_KEYS')
+        lrn={k:a[k].copy() for k in a.files}
+    with np.load(io.BytesIO(get(cn)),allow_pickle=False) as a:
+        need(len(a.files)==79 and set(a.files)==HUMANUP_M1_S1_HF5_U4_COL_EXPECTED_KEYS|{'obs_oldest_old_history'},
+             'M1_HF5_U622_FROZEN_COL_KEYS')
+        col={k:a[k].copy() for k in a.files}
+    with np.load(io.BytesIO(get('teacher_reset_bank.npz')),allow_pickle=False) as b_npz:
+        bank_23={k:b_npz[k].copy() for k in ('qpos','qvel','ctrl')}
+    for arrays in (lrn,col,bank_23):
+        need(all(a.dtype.kind in 'biuf' and np.isfinite(a).all() for a in arrays.values()),'M1_HF5_U622_FROZEN_FINITE')
+    for k in ('norm_mean','norm_var','norm_count','reg_scale','term_heights','control_counter','rng_key','opt_key'):
+        need(np.array_equal(lrn[k],col[k]) and lrn[k].dtype==col[k].dtype,'M1_HF5_U622_FROZEN_PAIR:'+k)
+    for k,v in dict(unroll=622,control_counter=19904,ppo_updates=12440,hist_updates=680,rma_counter=656,
+                    norm_updates=19905,norm_count=163061760.).items():
+        need(lrn[k].ndim==0 and lrn[k].item()==v,'M1_HF5_U622_FROZEN_COUNTER:'+k)
+    need(int(lrn['ppo_opt__step'])==12440 and int(lrn['hist_opt__step'])==680
+         and np.all((lrn['params__std']>=0.08-1e-6)&(lrn['params__std']<=np.asarray(tr.HUMANUP_M1_STD,np.float32)+1e-6))
+         and np.all(lrn['norm_var']>=0)
+         and rt.sha(b''.join(lrn[k].tobytes() for k in sorted(lrn) if k.startswith('params__')))==HUMANUP_M1_HF5_U622_BEST_PARAM,
+         'M1_HF5_U622_FROZEN_STATE')
+    ev=dict(
+        archive=pin(raw),source=head,plan_sha256=digest,
+        checkpoint='BEST_U622',actor_branch='History_100pct_proprioceptive',
+        checkpoint_receipt_sha256=HUMANUP_M1_HF5_U622_BEST_RCP_SHA,
+        complete_sha256=rt.sha(get('complete.json')),
+        best_eval_report_sha256=rt.sha(get('best_checkpoint_eval_report.json')),
+        best_eval_trajectories_sha256=HUMANUP_M1_HF5_U622_BEST_TRAJ_SHA,
+        learner=dict(file=ln,**pin(get(ln))),
+        collector=dict(file=cn,**pin(get(cn))),
+        param_sha256=HUMANUP_M1_HF5_U622_BEST_PARAM,
+        teacher_reset_bank_sha256=HUMANUP_M1_S1_HF4_REF_BANK_SHA,
+        state=dict(unroll=622,control_counter=19904,committed_ppo_rows=163053568,
+            ppo_updates=12440,history_updates=680,rma_counter=656,
+            normalizer_updates=19905,normalizer_count=163061760.,
+            standing_lanes=int(np.sum(col['m1_index']==4))),
+        stage2_status='OFFICIALLY_FROZEN_OWNER_FINALIZED')
+    return (ev,lrn,bank_23,json.loads(get('source_contract.json')),json.loads(get('model.json'))) if load_arrays else ev
+
+
+def humanup_m1_s2_handoff_authenticate_locomotion_arms(*,storage=None,root=None):
+    """Authenticate both candidate frozen 29-DoF Brax PPO locomotion checkpoints on disk (ZERO native import):
+      - Arm A ('V1_TERRAIN'): iarl_v1_terrain_once_70cebd8b.../policy_009961472.msgpack (SHA 360cba6a...)
+      - Arm B ('PROGRESSIVE_R10'): iarl_v1_terrain_once_52c89a83.../policy_002621440.msgpack (SHA 35fe843b...)
+      - Plus baseline M37 anchor verification in repo (SHA 1a24ea02...)."""
+    st=Path(rt.STORAGE if storage is None else storage)
+    rt_root=Path(rt.ROOT if root is None else root)
+    # 1) Arm A: V1_TERRAIN (trained nominal slope/flat locomotion)
+    slot_a=st/('iarl_v1_terrain_once_'+rt.TRAINED_PARENT_PLAN)
+    cp_a_meta=json.loads(rt.read_pinned(slot_a/'checkpoint_009961472.json',
+        dict(bytes=rt.TRAINED_RECEIPTS['checkpoint_009961472.json'][0],
+             sha256=rt.TRAINED_RECEIPTS['checkpoint_009961472.json'][1])))
+    pol_a_pin=cp_a_meta['policy']
+    need(cp_a_meta['steps']==9961472 and cp_a_meta['adam']==1520
+         and pol_a_pin['name']=='policy_009961472.msgpack'
+         and pol_a_pin['sha256']=='360cba6a3db68c785f453091aa6d0d0a901a8d8cd27b1b71639874dbc3bde2f4',
+         'M1_S2_HANDOFF_ARM_A_PIN')
+    rt.read_pinned(slot_a/pol_a_pin['name'],pol_a_pin)
+
+    # 2) Arm B: PROGRESSIVE_R10 (IARL V1 + Crouch progressive recovery/locomotion)
+    slot_b=st/('iarl_v1_terrain_once_'+rt.A2_PRIOR_PLAN)
+    cp_b_meta=json.loads(rt.read_pinned(slot_b/'checkpoint_002621440.json',
+        dict(bytes=470,sha256='a16d2440efe557414551c75759d7f31d8d705f398d46caccf181328616c401bf')))
+    pol_b_pin=cp_b_meta['policy']
+    need(cp_b_meta['steps']==2621440 and cp_b_meta['adam']==400
+         and pol_b_pin['name']=='policy_002621440.msgpack'
+         and pol_b_pin['sha256']=='35fe843b6a2f4438ec000f883f20ce8b0726f4ab88f26429645f75ae7661a76d',
+         'M1_S2_HANDOFF_ARM_B_PIN')
+    rt.read_pinned(slot_b/pol_b_pin['name'],pol_b_pin)
+
+    # 3) M37 repository base anchor check
+    m37_path=rt_root/rt.h.PARENT/rt.h.POLICY
+    rt.h.pin(m37_path,rt.h.PINS[rt.h.POLICY])
+
+    return dict(
+        V1_TERRAIN=dict(
+            arm_label='Arm_A_IARL_V1_Nominal',
+            slot=str(slot_a),
+            plan_sha256=rt.TRAINED_PARENT_PLAN,
+            policy_path=str(slot_a/pol_a_pin['name']),
+            policy_pin=pol_a_pin,
+            steps=int(cp_a_meta['steps']),
+            adam=int(cp_a_meta['adam']),
+            normalizer_count=float(cp_a_meta['normalizer_count']),
+            target_mapping='nominal_default_plus_0p5_tanh_clamped'),
+        PROGRESSIVE_R10=dict(
+            arm_label='Arm_B_IARL_V1_Plus_Crouch_Progressive',
+            slot=str(slot_b),
+            plan_sha256=rt.A2_PRIOR_PLAN,
+            policy_path=str(slot_b/pol_b_pin['name']),
+            policy_pin=pol_b_pin,
+            steps=int(cp_b_meta['steps']),
+            adam=int(cp_b_meta['adam']),
+            normalizer_count=float(cp_b_meta['normalizer_count']),
+            target_mapping='progressive_1p25_to_0p5_during_blend_ramp_then_bounded_0p5_nominal'),
+        m37_anchor=dict(
+            policy_path=str(m37_path),
+            sha256=rt.h.PINS[rt.h.POLICY]))
+
+
+def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
+    """P2 Closed-Loop Recovery (BEST_U622 History) + Locomotion Handoff Benchmark (ZERO SGD):
+      --humanup-m1-s2-loco-handoff-plan : strictly zero-native / zero-GPU host preflight & plan digest
+      --humanup-m1-s2-loco-handoff-eval : matched closed-loop evaluation of Arm A (V1_TERRAIN) vs Arm B (PROGRESSIVE_R10)
+        on Suite 1 (Fallen-to-Walk @ vx=0.2 & 0.5 m/s, 17x2=34 episodes/arm, 1000 controls = 20.0s)
+        and Suite 2 (Walk vx=0.4 m/s -> 8-direction Knockdown Push @ t=2.0s -> Auto Fall-Trigger ->
+        BEST_U622 Get-Up -> C^1 Torque Blend -> Resume Walk, 8 episodes/arm, 1200 controls = 24.0s)."""
+    need(mode in ('handoff-plan','handoff-eval'),'M1_S2_HANDOFF_MODE')
+    need(len(args)==(9 if mode=='handoff-plan' else 10),
+         'M1_S2_HANDOFF_USAGE: R3 R2 UPSTREAM R5 HF5_P1 HF5_P2 HF5_FINAL U622_ARCHIVE U622_SHA [DIGEST]')
+    r3_p,r2_p,up_p,r5_p,p1_p,p2_p,fin_p,u622_p,u622_sha=args[:9]
+
+    alloc_ok,alloc_errs=humanup_m1_hf5_allocator_env_check()
+    need(alloc_ok,'M1_S2_HANDOFF_ALLOCATOR_ENV:'+','.join(alloc_errs))
+
+    r5_ev,_,r5_src_raw,_,_,source,r5_plan=humanup_m1_ppo_p1_prior(r5_p)
+    evidence,_,old_model=humanup_m1_m0_evidence(r3_p,r2_p)
+    old=humanup_r3_archive(r3_p)[0]
+    checkout=Path(up_p).resolve()
+    def git_up(*a):return subprocess.check_output(['git','-C',str(checkout),*a],timeout=30)
+    need(git_up('rev-parse',HUMANUP_COMMIT+'^{commit}').decode().strip()==HUMANUP_COMMIT,'M1_S2_HANDOFF_UPSTREAM_COMMIT')
+    source_up=humanup_m1_binding_source(lambda p:git_up('show',HUMANUP_COMMIT+':'+p),old_model)
+    source_raw=rt.canonical(source_up)
+    need(source_raw==r5_src_raw,'M1_S2_HANDOFF_SOURCE_CONTRACT_DRIFT')
+
+    p1_ref_ev,_=humanup_m1_s1_hf5_p1_ref(p1_p,HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw))
+    p2_ref_ev=humanup_m1_s1_hf5_p2_ref(p2_p,HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw))
+    final_ref_ev=humanup_m1_s1_hf5_final_ref(fin_p,HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw))
+    u622_ev=humanup_m1_hf5_u622_stage2_frozen_ref(
+        u622_p,u622_sha,HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+        HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw),load_arrays=False)
+    loco_arms_ev=humanup_m1_s2_handoff_authenticate_locomotion_arms()
+    plan_boot_rec=humanup_m1_hf5_historical_bootstrap_verify(rt.ROOT,old['bootstrap'])
+
+    launcher=os.environ.get('IARL_HUMANUP_M1_LAUNCHER_SHA256','')
+    need(len(launcher)==64 and all(c in '0123456789abcdef' for c in launcher),'M1_S2_HANDOFF_LAUNCHER_PIN')
+    head=rt.git('rev-parse','HEAD')
+    tr_blob=subprocess.check_output(['git','hash-object','research/active_recovery/terrain_recovery.py'],cwd=rt.ROOT,text=True).strip()
+    need(tr_blob=='64092e0e2dfd7cfb594907dae0b4254fe1821f97','M1_S2_HANDOFF_TERRAIN_RECOVERY_SACRED_DRIFT')
+    source_files=('research/active_recovery/stage_b_contact.py','research/active_recovery/terrain_recovery.py',
+                  'research/active_recovery/terrain_runtime.py','research/active_recovery/test_stage_b_contact.py')
+    source_pins={f:pin((rt.ROOT/f).read_bytes()) for f in source_files}
+
+    plan=dict(
+        schema=HUMANUP_M1_S2_HANDOFF_EVAL_SCHEMA,
+        run_name='P2 Closed-Loop Handoff Benchmark — Frozen BEST_U622 History + Locomotion (Arm A vs Arm B)',
+        roadmap_stage='P2 — Recovery-to-Locomotion Closed-Loop Integration & Frozen Head-to-Head Selection',
+        mode='P2_FROZEN_CLOSED_LOOP_HANDOFF_EVAL_V1_VS_V1_CROUCH',
+        source=head,
+        launcher_sha256=launcher,
+        source_pins=source_pins,
+        terrain_recovery_git_blob=tr_blob,
+        historical_bootstrap_verification=plan_boot_rec,
+        prior_m1_r5=r5_ev,
+        prior_s1_hf5_p1_ref=p1_ref_ev,
+        prior_s1_hf5_p2_ref=p2_ref_ev,
+        prior_s1_hf5_final_ref=final_ref_ev,
+        frozen_recovery_winner=u622_ev,
+        locomotion_candidates=loco_arms_ev,
+        unified_physics_contract=dict(
+            dof=29,nq=36,nv=35,nu=29,njnt=30,
+            sim_dt=0.001,decimation=20,control_dt=0.02,
+            actuators='direct_motor_torque_with_substep_exact_mode_PD_and_C1_cosine_torque_blend',
+            contact_topology='15_HF5_body_floor_capsules_plus_2_wrist_hand_floor_guards_plus_97_HF5_self_pairs_with_8_mapped_margin3mm_gap2mm',
+            no_mid_episode_model_swap=True,
+            no_state_teleport=True),
+        supervisor_contract=dict(rt.HUMANUP_M1_S2_HANDOFF_DEFAULTS),
+        eval_suites=dict(
+            eval_seed=HUMANUP_M1_S2_HANDOFF_EVAL_SEED,
+            arms=['V1_TERRAIN','PROGRESSIVE_R10'],
+            suite1_fallen_to_walk=dict(
+                speeds_mps=[0.2,0.5],
+                episodes_per_speed=17,
+                deterministic_per_speed=1,
+                stochastic_per_speed=16,
+                total_episodes_per_arm=34,
+                horizon_controls=HUMANUP_M1_S2_HANDOFF_SUITE1_HORIZON,
+                horizon_seconds=20.0),
+            suite2_walk_knockdown_recovery_walk=dict(
+                goal_vx_mps=0.4,
+                push_tick=HUMANUP_M1_S2_HANDOFF_SUITE2_PUSH_TICK,
+                push_time_s=2.0,
+                knockdown_xy_deltas_mps=[list(x) for x in HUMANUP_M1_S2_HANDOFF_KNOCKDOWN_DELTAS],
+                total_episodes_per_arm=8,
+                horizon_controls=HUMANUP_M1_S2_HANDOFF_SUITE2_HORIZON,
+                horizon_seconds=24.0)),
+        selection_contract='1_zero_tech_fault -> 2_total_non_relapse_survival -> 3_functional_alternating_gait_count -> 4_lower_steady_xy_rmse -> 5_lower_blend_joint_excess',
+        optimizer_updates=0,
+        normalizer_updates=0,
+        training_authorized=False,
+        zero_sgd=True)
+    digest=rt.sha(rt.canonical(plan))
+    if mode=='handoff-plan':
+        need('jax' not in sys.modules and 'mujoco' not in sys.modules,'M1_S2_HANDOFF_PLAN_ZERO_NATIVE_BREACH')
+        print('IARL_HUMANUP_M1_HF5_RESUME_PLAN_ZERO_NATIVE=1',flush=True)
+        print('IARL_HUMANUP_M1_RUN_SHA256='+digest,flush=True)
+        print(rt.canonical(plan).decode(),end='',flush=True)
+        return
+
+    need(args[9]==digest,'M1_S2_HANDOFF_EVAL_DIGEST_MISMATCH')
+    print('IARL_HUMANUP_M1_RUN_SHA256='+digest,flush=True)
+    slot=rt.STORAGE/('iarl_humanup_m1_s2_loco_handoff_eval_'+digest)
+    slot.mkdir(mode=0o700)
+    rt.record(slot/'plan.json',plan)
+    rt.write(slot/'source_contract.json',source_raw)
+
+    t_all0=time.monotonic()
+    status='HOLD_HANDOFF_EVAL_TECHNICAL'
+    try:
+        _,lrn_u622,bank_23,_,_=humanup_m1_hf5_u622_stage2_frozen_ref(
+            u622_p,u622_sha,HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+            HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw),load_arrays=True)
+        runtime_boot_rec={}
+        native,jax,jp,mjx,_,_=humanup_m1_native_import(
+            old,extend_allocator_adapter=True,bootstrap_receipt_out=runtime_boot_rec)
+        import mujoco as mj
+        from flax import serialization
+        from brax.training.acme import running_statistics
+        from brax.training.agents.ppo import networks as ppo_networks
+        from train import build_paper_config
+        from m463_gate3_cp_eval import h4_shared_frozen_loader
+
+        # 1) Compile unified 29-DoF physics model & embed 5-slot reset bank into 29-DoF
+        m_uni,binding_uni,_=rt.humanup_m1_compile_unified_29dof_handoff_model(mj,source_up)
+        rt.record(slot/'unified_29dof_model.json',binding_uni)
+        print('IARL_HUMANUP_M1_UNIFIED_29DOF_MODEL_OK '+binding_uni['model_sha256'],flush=True)
+        bank_29=rt.humanup_m1_embed_23_bank_to_29(
+            np,bank_23,binding_uni['ids_23'],binding_uni['wrists_6'],binding_uni['default_pose_29'])
+
+        # 2) Restore frozen BEST_U622 History actor & normalizer stats (verify exact param SHA256!)
+        tmpl_params=rt.humanup_m1_rma_init(jax,jp,jax.random.PRNGKey(0))
+        rec_params=humanup_m1_unflatten_pytree('params',tmpl_params,lrn_u622,xp=jp)
+        rec_psha=rt.sha(b''.join(np.asarray(jax.device_get(x)).tobytes() for x in jax.tree_util.tree_leaves(rec_params)))
+        need(rec_psha==HUMANUP_M1_HF5_U622_BEST_PARAM,'M1_S2_HANDOFF_REC_PARAM_SHA_DRIFT')
+        rec_nm=jp.asarray(lrn_u622['norm_mean'],jp.float32)
+        rec_nv=jp.asarray(lrn_u622['norm_var'],jp.float32)
+        del lrn_u622
+
+        # 3) Load both frozen 29-DoF Locomotion policies via pinned h4_shared_frozen_loader
+        paper_cfg=build_paper_config()
+        loader=h4_shared_frozen_loader(29,paper_cfg,ppo_networks,running_statistics,serialization,jax,jp,np,typed=True)
+        loco_policies={}
+        loco_param_shas={}
+        for arm_key in ('V1_TERRAIN','PROGRESSIVE_R10'):
+            p_path=Path(loco_arms_ev[arm_key]['policy_path'])
+            nets_l,(norm_l,actor_l,critic_l)=loader(p_path)
+            loco_param_shas[arm_key]=rt.sha(b''.join(np.asarray(jax.device_get(x)).tobytes()
+                                                     for x in jax.tree_util.tree_leaves((norm_l,actor_l))))
+            loco_policies[arm_key]=ppo_networks.make_inference_fn(nets_l)((norm_l,actor_l),deterministic=True)
+
+        # 4) Build matched initial batches for Suite 1 (34 lanes: 17 @ vx=0.2 + 17 @ vx=0.5) & Suite 2 (8 lanes @ vx=0.4)
+        q_fallen_29=bank_29['qpos'][0];v_fallen_29=bank_29['qvel'][0]
+        q_stand_29=bank_29['qpos'][4];v_stand_29=bank_29['qvel'][4]
+
+        s1_qpos=np.tile(q_fallen_29[None,:],(34,1))
+        s1_qvel=np.tile(v_fallen_29[None,:],(34,1))
+        s1_start_rec=np.ones((34,),dtype=bool)
+        s1_is_det=np.zeros((34,),dtype=bool);s1_is_det[0]=True;s1_is_det[17]=True
+        s1_goal_cmd=np.zeros((34,3),dtype=np.float32)
+        s1_goal_cmd[:17,0]=0.20;s1_goal_cmd[17:,0]=0.50
+
+        s2_qpos=np.tile(q_stand_29[None,:],(8,1))
+        s2_qvel=np.tile(v_stand_29[None,:],(8,1))
+        s2_start_rec=np.zeros((8,),dtype=bool)
+        s2_is_det=np.ones((8,),dtype=bool)  # deterministic recovery response to 8 distinct physical knockdowns
+        s2_goal_cmd=np.zeros((8,3),dtype=np.float32);s2_goal_cmd[:,0]=0.40
+        s2_push_dxy=np.asarray(HUMANUP_M1_S2_HANDOFF_KNOCKDOWN_DELTAS,dtype=np.float32)
+
+        arm_summaries={}
+        packed_traces={}
+        base_rng=jax.random.PRNGKey(HUMANUP_M1_S2_HANDOFF_EVAL_SEED)
+
+        for arm_idx,arm_key in enumerate(('V1_TERRAIN','PROGRESSIVE_R10')):
+            t_arm0=time.monotonic()
+            pol_fn=loco_policies[arm_key]
+            # Same RNG stream across Arm A and Arm B so stochastic get-up noise before handoff is 100% matched!
+            rng_s1=jax.random.fold_in(base_rng,101)
+            rng_s2=jax.random.fold_in(base_rng,202)
+
+            run_s1=jax.jit(lambda rk:rt.humanup_m1_s2_handoff_closed_loop_rollout(
+                jax,jp,mjx,m_uni,binding_uni,
+                rec_params=rec_params,rec_norm_mean=rec_nm,rec_norm_var=rec_nv,
+                loco_policy_fn=pol_fn,arm_name=arm_key,
+                init_qpos_b=s1_qpos,init_qvel_b=s1_qvel,
+                start_in_recovery_b=s1_start_rec,is_det_b=s1_is_det,goal_cmd_b=s1_goal_cmd,
+                horizon=HUMANUP_M1_S2_HANDOFF_SUITE1_HORIZON,rng_key=rk))
+            tr_s1,_,_=jax.device_get(run_s1(rng_s1))
+            sum_s1=rt.humanup_m1_s2_handoff_summarize_suite(
+                np,tr_s1,suite_name='suite1_fallen_to_walk',arm_name=arm_key,
+                goal_vx_b=s1_goal_cmd[:,0],is_det_b=s1_is_det,
+                horizon=HUMANUP_M1_S2_HANDOFF_SUITE1_HORIZON)
+            del run_s1;jax.clear_caches()
+
+            run_s2=jax.jit(lambda rk:rt.humanup_m1_s2_handoff_closed_loop_rollout(
+                jax,jp,mjx,m_uni,binding_uni,
+                rec_params=rec_params,rec_norm_mean=rec_nm,rec_norm_var=rec_nv,
+                loco_policy_fn=pol_fn,arm_name=arm_key,
+                init_qpos_b=s2_qpos,init_qvel_b=s2_qvel,
+                start_in_recovery_b=s2_start_rec,is_det_b=s2_is_det,goal_cmd_b=s2_goal_cmd,
+                horizon=HUMANUP_M1_S2_HANDOFF_SUITE2_HORIZON,rng_key=rk,
+                push_tick=HUMANUP_M1_S2_HANDOFF_SUITE2_PUSH_TICK,push_delta_xy_b=s2_push_dxy))
+            tr_s2,_,_=jax.device_get(run_s2(rng_s2))
+            sum_s2=rt.humanup_m1_s2_handoff_summarize_suite(
+                np,tr_s2,suite_name='suite2_walk_knockdown_recovery_walk',arm_name=arm_key,
+                goal_vx_b=s2_goal_cmd[:,0],is_det_b=s2_is_det,
+                horizon=HUMANUP_M1_S2_HANDOFF_SUITE2_HORIZON,
+                push_tick=HUMANUP_M1_S2_HANDOFF_SUITE2_PUSH_TICK)
+            del run_s2;jax.clear_caches()
+
+            arm_wall=float(time.monotonic()-t_arm0)
+            arm_summaries[arm_key]=dict(
+                arm_wall_s=arm_wall,
+                locomotion_param_sha256=loco_param_shas[arm_key],
+                suite1_fallen_to_walk=sum_s1,
+                suite2_walk_knockdown_recovery_walk=sum_s2)
+            for s_tag,tr_d in (('s1',tr_s1),('s2',tr_s2)):
+                for tk,tv in tr_d.items():
+                    packed_traces[f'{arm_key}__{s_tag}__{tk}']=np.asarray(tv)
+            print(f'IARL_M1_S2_HANDOFF_ARM {arm_key} '
+                  f's1_nonrelapse={sum_s1["non_relapse_full_survival_count"]}/{sum_s1["episodes_total"]} '
+                  f's2_nonrelapse={sum_s2["non_relapse_full_survival_count"]}/{sum_s2["episodes_total"]} '
+                  f's1_gait={sum_s1["functional_walking_gait_count"]} '
+                  f's2_gait={sum_s2["functional_walking_gait_count"]} '
+                  f'tech={sum_s1["technical_fault_episodes"]+sum_s2["technical_fault_episodes"]} '
+                  f'wall_s={arm_wall:.1f}',flush=True)
+
+        # Verify post-eval recovery param hash unchanged (strict zero-SGD proof!)
+        rec_psha_after=rt.sha(b''.join(np.asarray(jax.device_get(x)).tobytes() for x in jax.tree_util.tree_leaves(rec_params)))
+        need(rec_psha_after==HUMANUP_M1_HF5_U622_BEST_PARAM,'M1_S2_HANDOFF_ZERO_SGD_BREACH')
+
+        selection=rt.humanup_m1_s2_handoff_select_winner(arm_summaries)
+        traces_receipt=humanup_m1_save_checkpoint(slot,'handoff_eval_trajectories.npz',packed_traces,compressed=True)
+        del packed_traces
+        total_wall=float(time.monotonic()-t_all0)
+        status=('COMPLETE_HANDOFF_EVAL_REVIEW_SCIENCE'
+                if selection['all_arms_technical_clean'] else 'HOLD_HANDOFF_EVAL_TECHNICAL')
+
+        eval_report=dict(
+            schema='IARL_HUMANUP_M1_STAGE2_LOCO_HANDOFF_REPORT_1',
+            status=status,
+            plan_sha256=digest,
+            unified_model_sha256=binding_uni['model_sha256'],
+            frozen_recovery_checkpoint='BEST_U622',
+            frozen_recovery_param_sha256=HUMANUP_M1_HF5_U622_BEST_PARAM,
+            zero_sgd_verified=True,
+            optimizer_updates=0,
+            normalizer_updates=0,
+            winner_selection=selection,
+            arms=arm_summaries,
+            trajectories_receipt=traces_receipt,
+            wall_s=total_wall)
+        rt.record(slot/'handoff_eval_report.json',eval_report)
+        rt.record(slot/'complete.json',dict(
+            status=status,
+            run_name=plan['run_name'],
+            roadmap_stage=plan['roadmap_stage'],
+            plan_sha256=digest,
+            unified_model_sha256=binding_uni['model_sha256'],
+            frozen_recovery_param_sha256=HUMANUP_M1_HF5_U622_BEST_PARAM,
+            historical_bootstrap_verification=(runtime_boot_rec or plan_boot_rec),
+            recommended_locomotion_arm=selection['recommended_locomotion_arm'],
+            winner_selection=selection,
+            trajectories_receipt=traces_receipt,
+            optimizer_updates=0,
+            normalizer_updates=0,
+            training_authorized=False,
+            zero_sgd=True,
+            wall_s=total_wall))
+        print(f'IARL_M1_S2_HANDOFF_WINNER recommended={selection["recommended_locomotion_arm"]}',flush=True)
+        print('IARL_HUMANUP_M1_STATUS='+status,flush=True)
+    except Exception as exc:
+        total_wall=float(time.monotonic()-t_all0)
+        if not (slot/'complete.json').exists():
+            rt.record(slot/'complete.json',dict(
+                status='HOLD_HANDOFF_EVAL_TECHNICAL',
+                error=type(exc).__name__,
+                detail=str(exc)[:512],
+                plan_sha256=digest,
+                optimizer_updates=0,
+                normalizer_updates=0,
+                training_authorized=False,
+                zero_sgd=True,
+                wall_s=total_wall))
+        raise
 
 
 def humanup_m1_hf5_extend_resume_ref(path,archive_sha,expected_model_sha,expected_parent_f_sha,expected_source_sha,*,load_arrays=False,allow_u160_frozen=False,allow_u176_frozen=False,allow_u192_reviewed=False,allow_u208_reviewed=False,allow_u224_reviewed=False):
@@ -19510,6 +20000,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
 
 if __name__=='__main__':
     if len(sys.argv)>1 and sys.argv[1]=='--humanup-m1-review':humanup_m1_review(sys.argv[2:])
+    elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-s2-loco-handoff-plan','--humanup-m1-s2-loco-handoff-eval'):
+        humanup_m1_stage2_loco_handoff_eval(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-s2-loco-',''))
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-s1-hf5-run-plan','--humanup-m1-s1-hf5-run','--humanup-m1-s1-hf5-resume-plan','--humanup-m1-s1-hf5-resume-run','--humanup-m1-s1-hf5-extend-plan','--humanup-m1-s1-hf5-extend-check','--humanup-m1-s1-hf5-extend-run'):
         humanup_m1_stage1_hf5_ppo(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-s1-hf5-',''))
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-s1-hf5-final-plan','--humanup-m1-s1-hf5-final-check'):
