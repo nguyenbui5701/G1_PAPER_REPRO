@@ -13955,6 +13955,21 @@ HUMANUP_M1_S2_HANDOFF_SUITE3_PUSH2_DELTAS=(
     (0.0,-2.35),(-2.35,0.0),(-1.75,-1.55),(0.0,2.35))
 HUMANUP_M1_HF5_U622_PRONE_BLOCK_CAP=638
 HUMANUP_M1_HF5_U622_PRONE_OVERNIGHT_CAP=766
+HUMANUP_M1_HF5_U631_PRONE_CC3_ARCHIVE='iarl_humanup_m1_s1_hf5_ppo_resume_cc3UB786.tar.gz'
+HUMANUP_M1_HF5_U631_PRONE_CC3_SHA='e513d01e532ee7c1c88bb2d20d781a930ba838ed0f748da3a945d1d496077990'
+HUMANUP_M1_HF5_U631_PRONE_CC3_BYTES=90840985
+HUMANUP_M1_HF5_U631_PRONE_CC3_PLAN='3fcd5875da24aee0ce9980116692accebce7a86aecea69d090960e05a50f96d8'
+HUMANUP_M1_HF5_U631_PRONE_CC3_HEAD='e1b299bfb843e3243bdc55bd464e61e287132f9e'
+HUMANUP_M1_HF5_U631_PRONE_BEST_PARAM='d2863b9f9dbaf4355c5e060f31f5dfe49dc049d76b921031fbbda76fefb17b2d'
+HUMANUP_M1_HF5_U631_PRONE_BEST_LRN_SHA='d6e5d3c2220cedcd34b26423f8119f9fbb1eddbcb63aefc78140af3296a5d6e2'
+HUMANUP_M1_HF5_U631_PRONE_BEST_COL_SHA='5b224dbcda7cc8e5b3f3f97fc8e8f6838aef880d76c317632ed5b5fee2b0e24b'
+HUMANUP_M1_HF5_U631_PRONE_BEST_RCP_SHA='5c3a2b5c443e468adb67639f4405e75738a9001ddd1a69fdc01db0c4cae7381c'
+HUMANUP_M1_HF5_U631_PRONE_BEST_U_RCP_SHA='ee076ce16aeb311faf42349d5940319accb8a7f199ca25b37135d3803ac59a61'
+HUMANUP_M1_HF5_U631_PRONE_BEST_TRAJ_SHA='e4db8cab8dc15d7afca0b92ddf533f3dccc2324d24342d6dcc65caab2fd301c7'
+HUMANUP_M1_HF5_U631_PRONE_FINAL_PARAM='acf1564387b3e7fedc92f53c6cb35f6a971f0066e4bb7b562e6ec62c4408f53e'
+HUMANUP_M1_HF5_U631_PRONE_BANK_SHA='92bee4cb2088c33e3ab2a98cb53d8ccac548c5dbfd17776dafcaea268f91ba8b'
+HUMANUP_M1_HF5_U631_PRONE_BLOCK_CAP=647
+HUMANUP_M1_HF5_U631_PRONE_OVERNIGHT_CAP=775
 HUMANUP_M1_HF5_U615_BLOCK_CAP=631
 HUMANUP_M1_HF5_U615_OVERNIGHT_CAP=683
 HUMANUP_M1_HF5_U603_BLOCK_CAP=627
@@ -16119,6 +16134,172 @@ def humanup_m1_hf5_u622_prone_stage1_ref(path,archive_sha,expected_model_sha,exp
     return ev,lrn,col,parent_hist
 
 
+def humanup_m1_hf5_u631_prone_v2_treatment(*,cap_unroll=HUMANUP_M1_HF5_U631_PRONE_BLOCK_CAP,is_overnight=False):
+    """P2 Option 2A-v2 — Prone-Recovery Specialist Per-Joint Noise Stabilization from authenticated
+    BEST_U631 inside cc3UB786.tar.gz (param d2863b9f..., where History FALLEN_DET already stood up
+    from face-down Prone to pk_rz=0.758 m, pk_hz=1.160 m, up=+1.000 and 5/16 STOCH hit bilateral):
+      - Fixes the single diagnosed bottleneck of cc3UB786 (uniform std=0.35 on waist/ankles causing
+        +/-35 Nm shocks that knocked STAND_STOC to 0/16 and caused U632..U638 regression) by enforcing
+        per-joint std_bounds=[0.08, HUMANUP_M1_STD] (waist<=0.10, ankles/arms<=0.20, hips<=0.30,
+        knees<=0.40) and entropy_coef=0.002 with 0 Critic warmup (Critic already adapted to Prone)."""
+    cap_u=int(cap_unroll)
+    exp_tag=('U631_U775_OVERNIGHT_PRONE_V2_PERJOINT_STD' if is_overnight else f'U631_U{cap_u}_PRONE_V2_PERJOINT_STD')
+    scope_tag=(f'U632_through_U{cap_u}_cap' if is_overnight else f'U632_through_U{cap_u}')
+    kl=dict(
+        experiment=exp_tag,scope=scope_tag,
+        learner_change='adaptive_lr_input_only_max_valid_stratum_mean_kl',
+        kl_target=float(rt.HUMANUP_M1_PPO_KL_TARGET),
+        per_stratum_gae_advantage_normalization=True,
+        resume_from_exact_best_u631_prone_v2=True)
+    return dict(
+        enabled=True,
+        stage='P2_OPTION_2A_V2_PRONE_SPECIALIST_PERJOINT_STD',
+        experiment=exp_tag,scope=scope_tag,
+        resume_from_exact_best_u631_prone_v2=True,
+        supine_specialist_best_u622_immutable=True,
+        parent_best_checkpoint=dict(
+            archive=HUMANUP_M1_HF5_U631_PRONE_CC3_ARCHIVE,
+            sha256=HUMANUP_M1_HF5_U631_PRONE_CC3_SHA,
+            bytes=HUMANUP_M1_HF5_U631_PRONE_CC3_BYTES,
+            plan_sha256=HUMANUP_M1_HF5_U631_PRONE_CC3_PLAN,
+            source_head=HUMANUP_M1_HF5_U631_PRONE_CC3_HEAD,
+            selected_checkpoint='BEST_U631',
+            selected_unroll=631,
+            param_sha256=HUMANUP_M1_HF5_U631_PRONE_BEST_PARAM,
+            superseded_final_param_sha256=HUMANUP_M1_HF5_U631_PRONE_FINAL_PARAM),
+        fallen_reset_bank='audited_face_down_prone_pitch_88p5deg_grav_x_0p9997',
+        zeroes_soft_symmetry_body=True,zeroes_soft_symmetry_waist=True,
+        prone_stage1_liftoff_gate_and_pbrs=True,
+        additive_terms=list(rt.HUMANUP_M1_HF5_STAGE1_NOSYM_TERMS)+list(rt.HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS),
+        std_bounds_min=0.08,
+        std_bounds_max_vec=[float(x) for x in tr.HUMANUP_M1_STD],
+        entropy_coef=0.002,
+        history_dagger_every=int(rt.HUMANUP_M1_HF5_PRONE_STAGE1_DAGGER_FREQ),
+        history_dagger_endpoint_sync=True,
+        hist_offpolicy_actor_frozen=True,
+        lr_reset=float(HUMANUP_M1_HF5_U370_LR_RESET),
+        critic_warmup_unrolls=0,
+        actor_discovery_unrolls=int(cap_u-631),
+        per_stratum_gae_advantage_normalization=True,
+        early_stop_on_stable_getup=dict(
+            enabled=True,consecutive_unrolls=int(HUMANUP_M1_HF5_EARLY_STOP_STREAK),
+            thresholds=dict(fallen_mean_root_z=0.55,fallen_mean_head_z=1.00,fallen_up_090_rate=0.50,
+                            fallen_bilat_rate=0.40,standing_up_090_rate=0.95,fallen_survive_all_steps_rate=0.98),
+            triggers_dual_matched_evaluation=True),
+        bounded_exact_negative_unroll_retry=dict(
+            enabled=True,max_retries_per_unroll=int(HUMANUP_M1_HF5_EXACT_NEG_MAX_RETRIES_PER_UNROLL),
+            max_retries_per_run=int(HUMANUP_M1_HF5_EXACT_NEG_MAX_RETRIES_PER_RUN),
+            allowed_categories=['other_self','mapped_self'],allowed_reason='exact_negative',
+            require_all_rows_within_tau32=True,max_tau32=float(rt.HUMANUP_M1_HF5_FLOOR_RESIDUAL_CAP),
+            require_zero_cat_a_and_zero_row_violations_and_zero_overflow=True,
+            rollback_semantics='restore_exact_pre_unroll_host_collector_and_normalizer_then_fold_in_fresh_rng_key'),
+        dual_matched_evaluation=dict(
+            enabled=True,episodes_each=68,
+            final_report_file='eval_report.json',final_traces_file='eval_trajectories.npz',
+            best_checkpoint_pointer='cp_best_receipt.json',
+            best_report_file='best_checkpoint_eval_report.json',
+            best_traces_file='best_checkpoint_eval_trajectories.npz',
+            selection_fn='humanup_m1_hf5_stage1_best_unroll_score'),
+        unchanged_controls='terrain_recovery.py_physics,PD,torque_caps,model,prone_reset_bank,gates,24_base_reward_accounting,stratum_aware_kl',
+        kl_treatment=kl)
+
+
+def humanup_m1_hf5_u631_prone_v2_ref(path,archive_sha,expected_model_sha,expected_parent_f_sha,expected_source_sha,*,load_arrays=False):
+    """Authenticate exact completed Option 2A Prone archive cc3UB786.tar.gz (U623..U638, HEAD e1b299bf)
+    and extract BEST_U631 paired learner + collector + prefix accounting (U623..U631)."""
+    path=Path(path)
+    need(path.is_file() and not path.is_symlink() and not path.name.endswith('.review.tar.gz')
+         and path.stat().st_size==HUMANUP_M1_HF5_U631_PRONE_CC3_BYTES
+         and archive_sha==HUMANUP_M1_HF5_U631_PRONE_CC3_SHA,'M1_HF5_U631_PRONE_PIN')
+    raw=path.read_bytes()
+    need(rt.sha(raw)==archive_sha,'M1_HF5_U631_PRONE_HASH')
+    digest=HUMANUP_M1_HF5_U631_PRONE_CC3_PLAN;head=HUMANUP_M1_HF5_U631_PRONE_CC3_HEAD
+    slot='iarl_humanup_m1_s1_hf5_ppo_resume_'+digest
+    logs='iarl_humanup_m1_s1_hf5_ppo_resume_cc3UB786'
+    files={};total=0
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        for m in tf:
+            if m.isdir():
+                need(m.name in (slot,logs),'M1_HF5_U631_PRONE_DIR');continue
+            parts=m.name.split('/')
+            need(m.isfile() and len(parts)==2 and parts[0] in (slot,logs)
+                 and parts[1] not in ('','.','..') and m.name not in files
+                 and 0<=m.size<=64*1024**2,'M1_HF5_U631_PRONE_MEMBER')
+            total+=m.size;need(total<=512*1024**2 and len(files)<64,'M1_HF5_U631_PRONE_SIZE')
+            files[m.name]=tf.extractfile(m).read()
+    get=lambda n:files[slot+'/'+n]
+    lg=lambda n:files[logs+'/'+n]
+    manifest=json.loads(lg('review_manifest.json'));entries=manifest['members']
+    need(len(entries)==28 and len(entries)==len(files)-1
+         and {e['path'] for e in entries}==set(files)-{logs+'/review_manifest.json'}
+         and all(e['bytes']==len(files[e['path']]) and e['sha256']==rt.sha(files[e['path']]) for e in entries),
+         'M1_HF5_U631_PRONE_MANIFEST')
+    plan=json.loads(get('plan.json'))
+    need(rt.sha(get('plan.json'))==digest and plan['source']==head
+         and lg('source_head.txt').decode().strip()==head
+         and lg('status.txt').decode().splitlines()==['EXIT_CODE=0','MODE=extend-run','DIGEST='+digest]
+         and plan['mode']=='P2_2A_PRONE_STAGE1_HF5_U623_U638_LIFTOFF_DISCOVERY'
+         and plan['budget']['start_unroll']==622 and plan['budget']['max_unrolls']==638,
+         'M1_HF5_U631_PRONE_PLAN')
+    need(rt.sha(get('model.json'))==expected_model_sha and rt.sha(get('parent_f_model.json'))==expected_parent_f_sha
+         and rt.sha(get('source_contract.json'))==expected_source_sha
+         and rt.sha(get('teacher_reset_bank.npz'))==HUMANUP_M1_HF5_U631_PRONE_BANK_SHA
+         and rt.sha(get('parent_supine_teacher_reset_bank.npz'))==HUMANUP_M1_S1_HF4_REF_BANK_SHA,
+         'M1_HF5_U631_PRONE_MODEL_BANK')
+    complete=json.loads(get('complete.json'));metrics=json.loads(get('training_metrics.json'))
+    bcp_ptr=json.loads(get('cp_best_receipt.json'));bcp_u=json.loads(get('cp_best_u631_receipt.json'))
+    need(complete['status']==metrics['status']=='RUN_COMPLETE_REVIEW_SCIENCE'
+         and complete['completed_unrolls']==638 and complete['run_completed_unrolls']==16
+         and complete['final_param_sha256']==HUMANUP_M1_HF5_U631_PRONE_FINAL_PARAM
+         and complete['best_vs_final_eval_comparison']['recommended_continuation_parent']=='best_training_checkpoint'
+         and bcp_ptr==complete['best_checkpoint']==metrics['best_checkpoint']
+         and rt.sha(get('cp_best_receipt.json'))==HUMANUP_M1_HF5_U631_PRONE_BEST_RCP_SHA
+         and rt.sha(get('cp_best_u631_receipt.json'))==HUMANUP_M1_HF5_U631_PRONE_BEST_U_RCP_SHA==bcp_ptr['receipt_sha256']
+         and bcp_ptr['checkpoint']==bcp_u['checkpoint']=='BEST_U631'
+         and bcp_ptr['unroll']==bcp_u['unroll']==631
+         and bcp_ptr['param_sha256']==bcp_u['param_sha256']==HUMANUP_M1_HF5_U631_PRONE_BEST_PARAM,
+         'M1_HF5_U631_PRONE_RECEIPT')
+    ln,cn=bcp_ptr['file'],bcp_ptr['collector_file']
+    need(ln=='cp_best_u631_20192_165412864.npz' and cn=='cp_best_u631_20192_165412864_collector.npz'
+         and pin(get(ln))==bcp_ptr['receipt']==dict(bytes=10096018,sha256=HUMANUP_M1_HF5_U631_PRONE_BEST_LRN_SHA)
+         and bcp_ptr['collector_receipt']['sha256']==HUMANUP_M1_HF5_U631_PRONE_BEST_COL_SHA
+         and all(pin(get(cn))[k]==bcp_ptr['collector_receipt'][k] for k in ('bytes','sha256'))
+         and bcp_ptr['collector_receipt']['obs_oldest_old_history_saved'],
+         'M1_HF5_U631_PRONE_PAIR')
+    all_hist=metrics['unrolls']
+    need([x['unroll'] for x in all_hist]==list(range(623,639)) and len(complete['unroll_retry_ledger'])==0,'M1_HF5_U631_PRONE_HISTORY')
+    prefix_hist=all_hist[:9]
+    need([x['unroll'] for x in prefix_hist]==list(range(623,632))
+         and prefix_hist[-1]['param_sha256']==HUMANUP_M1_HF5_U631_PRONE_BEST_PARAM,'M1_HF5_U631_PRONE_PREFIX')
+    ev=dict(
+        archive=pin(raw),source=head,plan_sha256=digest,
+        checkpoint='BEST_U631',checkpoint_receipt_sha256=HUMANUP_M1_HF5_U631_PRONE_BEST_RCP_SHA,
+        complete_sha256=rt.sha(get('complete.json')),training_metrics_sha256=rt.sha(get('training_metrics.json')),
+        best_eval_trajectories_sha256=HUMANUP_M1_HF5_U631_PRONE_BEST_TRAJ_SHA,
+        learner=dict(file=ln,**pin(get(ln))),collector=dict(file=cn,**pin(get(cn))),
+        param_sha256=HUMANUP_M1_HF5_U631_PRONE_BEST_PARAM,
+        prone_reset_bank_sha256=HUMANUP_M1_HF5_U631_PRONE_BANK_SHA,
+        state=dict(unroll=631,control_counter=20192,committed_ppo_rows=165412864,
+            ppo_updates=12620,history_updates=700,rma_counter=666,
+            normalizer_updates=20193,normalizer_count=165421056.),
+        parent_accounting=dict(
+            parent_ppo_updates=12620,parent_history_updates=700,parent_rma_counter=666,
+            parent_normalizer_updates=20193,parent_committed_ppo_trained_rows=165412864,
+            parent_physical_dispatched_controls=165937152,parent_physical_actual_substeps=3318025957,
+            parent_collected_unrolls=633,parent_completed_unrolls=631,parent_discarded_u5_rows=262144),
+        supine_specialist_frozen_immutable=True,
+        reviewed_u631_prone_v2_parent=True,
+        resume_kind='REVIEWED_BEST_U631_PRONE_V2_PERJOINT_STD')
+    if not load_arrays:
+        return ev
+    with np.load(io.BytesIO(get(ln)),allow_pickle=False) as a:
+        lrn={k:a[k].copy() for k in a.files}
+    with np.load(io.BytesIO(get(cn)),allow_pickle=False) as a:
+        col={k:a[k].copy() for k in a.files}
+    parent_hist=[dict(unroll=1,self_event_monitor=dict(lanes_near_rsum_unresolved_term_or_end=1))]+prefix_hist[-2:]
+    return ev,lrn,col,parent_hist
+
+
 def humanup_m1_s2_handoff_authenticate_prone_specialist(path,archive_sha,*,load_arrays=False):
     """Authenticate an optional completed Option 2A Prone-Recovery Specialist archive for P2-v4
     Dual-Specialist IMU-Routed Deployment Benchmark (grav_x > 0.15 -> Prone Specialist, <= 0.15 -> BEST_U622)."""
@@ -18088,6 +18269,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     need(not u615_stage2_v5_parent or mode in ('extend-plan','extend-run'),'M1_HF5_U615_STAGE2_V5_RUN_ONLY')
     u622_prone_parent=bool(is_extend and args[8]==HUMANUP_M1_HF5_U622_0MV_SHA)
     need(not u622_prone_parent or mode in ('extend-plan','extend-run'),'M1_HF5_U622_PRONE_STAGE1_RUN_ONLY')
+    u631_prone_v2_parent=bool(is_extend and args[8]==HUMANUP_M1_HF5_U631_PRONE_CC3_SHA)
+    need(not u631_prone_v2_parent or mode in ('extend-plan','extend-run'),'M1_HF5_U631_PRONE_V2_RUN_ONLY')
     deadline_raw=os.environ.get('IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH','')
     overnight_u232=bool(u232_parent and deadline_raw and mode in ('extend-plan','extend-run'))
     overnight_u370=bool(u370_parent and deadline_raw and mode in ('extend-plan','extend-run'))
@@ -18098,15 +18281,16 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     overnight_u603=bool(u603_stage2_v3_parent and deadline_raw and mode in ('extend-plan','extend-run'))
     overnight_u615=bool(u615_stage2_v5_parent and deadline_raw and mode in ('extend-plan','extend-run'))
     overnight_u622=bool(u622_prone_parent and deadline_raw and mode in ('extend-plan','extend-run'))
-    overnight=bool(overnight_u232 or overnight_u370 or overnight_u382 or overnight_u425 or overnight_u430 or overnight_u571 or overnight_u603 or overnight_u615 or overnight_u622)
+    overnight_u631=bool(u631_prone_v2_parent and deadline_raw and mode in ('extend-plan','extend-run'))
+    overnight=bool(overnight_u232 or overnight_u370 or overnight_u382 or overnight_u425 or overnight_u430 or overnight_u571 or overnight_u603 or overnight_u615 or overnight_u622 or overnight_u631)
     need(not deadline_raw or overnight,'M1_HF5_OVERNIGHT_SCOPE')
     deadline_epoch=0
-    overnight_reserve_s=(HUMANUP_M1_HF5_U370_FINISH_RESERVE_S if (overnight_u370 or overnight_u382 or overnight_u425 or overnight_u430 or overnight_u571 or overnight_u603 or overnight_u615 or overnight_u622) else 600)
+    overnight_reserve_s=(HUMANUP_M1_HF5_U370_FINISH_RESERVE_S if (overnight_u370 or overnight_u382 or overnight_u425 or overnight_u430 or overnight_u571 or overnight_u603 or overnight_u615 or overnight_u622 or overnight_u631) else 600)
     if overnight:
         need(deadline_raw.isdecimal(),'M1_HF5_OVERNIGHT_DEADLINE_FORMAT')
         deadline_epoch=int(deadline_raw)
-        min_rem=(1200 if (overnight_u370 or overnight_u382 or overnight_u425 or overnight_u430 or overnight_u571 or overnight_u603 or overnight_u615 or overnight_u622) else 900)
-        max_rem=(46800 if (overnight_u430 or overnight_u571 or overnight_u603 or overnight_u615 or overnight_u622) else (36000 if (overnight_u370 or overnight_u382 or overnight_u425) else 32400))
+        min_rem=(1200 if (overnight_u370 or overnight_u382 or overnight_u425 or overnight_u430 or overnight_u571 or overnight_u603 or overnight_u615 or overnight_u622 or overnight_u631) else 900)
+        max_rem=(46800 if (overnight_u430 or overnight_u571 or overnight_u603 or overnight_u615 or overnight_u622 or overnight_u631) else (36000 if (overnight_u370 or overnight_u382 or overnight_u425) else 32400))
         need(min_rem<=deadline_epoch-time.time()<=max_rem,'M1_HF5_OVERNIGHT_DEADLINE_RANGE')
     u232_eval=u232_parent and not overnight_u232
     u240_b_hold=bool(is_extend and args[8]==HUMANUP_M1_HF5_U240_B_HOLD_SHA)
@@ -18119,18 +18303,18 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     need(not u320_parent or mode in ('extend-plan','extend-run'),'M1_HF5_U320_RUN_ONLY')
     u352_parent=bool(is_extend and args[8]==HUMANUP_M1_HF5_U352_SHA)
     need(not u352_parent or mode in ('extend-plan','extend-run'),'M1_HF5_U352_RUN_ONLY')
-    kl_treatment_on=coord_u224 or overnight or u240_b_hold or u256_parent or u280_parent or u320_parent or u352_parent or u370_parent or u382_parent or u425_parent or u430_parent or u571_stage2_parent or u603_stage2_v3_parent or u615_stage2_v5_parent or u622_prone_parent
+    kl_treatment_on=coord_u224 or overnight or u240_b_hold or u256_parent or u280_parent or u320_parent or u352_parent or u370_parent or u382_parent or u425_parent or u430_parent or u571_stage2_parent or u603_stage2_v3_parent or u615_stage2_v5_parent or u622_prone_parent or u631_prone_v2_parent
     llp_active=bool(u320_parent)
-    prone_stage1_active=bool(u622_prone_parent)
-    nosym_active=bool(u352_parent or u370_parent or u382_parent or u425_parent or u430_parent or u622_prone_parent)
-    liftoff_active=bool(u352_parent or u370_parent or u382_parent or u425_parent or u430_parent or u622_prone_parent)
+    prone_stage1_active=bool(u622_prone_parent or u631_prone_v2_parent)
+    nosym_active=bool(u352_parent or u370_parent or u382_parent or u425_parent or u430_parent or prone_stage1_active)
+    liftoff_active=bool(u352_parent or u370_parent or u382_parent or u425_parent or u430_parent or prone_stage1_active)
     stage2_active=bool(u571_stage2_parent or u603_stage2_v3_parent or u615_stage2_v5_parent)
     stage2_v3_active=bool(u603_stage2_v3_parent or u615_stage2_v5_parent)
     stage2_v5_active=bool(u615_stage2_v5_parent)
-    per_stratum_gae_active=bool(u370_parent or u382_parent or u425_parent or u430_parent or u571_stage2_parent or u603_stage2_v3_parent or u615_stage2_v5_parent or u622_prone_parent)
-    exact_neg_retry_active=bool(u370_parent or u382_parent or u425_parent or u430_parent or u571_stage2_parent or u603_stage2_v3_parent or u615_stage2_v5_parent or u622_prone_parent)
-    dual_best_eval_active=bool(u370_parent or u382_parent or u425_parent or u430_parent or u571_stage2_parent or u603_stage2_v3_parent or u615_stage2_v5_parent or u622_prone_parent)
-    early_stop_active=bool(u430_parent or overnight_u571 or overnight_u603 or overnight_u615 or u622_prone_parent)
+    per_stratum_gae_active=bool(u370_parent or u382_parent or u425_parent or u430_parent or u571_stage2_parent or u603_stage2_v3_parent or u615_stage2_v5_parent or prone_stage1_active)
+    exact_neg_retry_active=bool(u370_parent or u382_parent or u425_parent or u430_parent or u571_stage2_parent or u603_stage2_v3_parent or u615_stage2_v5_parent or prone_stage1_active)
+    dual_best_eval_active=bool(u370_parent or u382_parent or u425_parent or u430_parent or u571_stage2_parent or u603_stage2_v3_parent or u615_stage2_v5_parent or prone_stage1_active)
+    early_stop_active=bool(u430_parent or overnight_u571 or overnight_u603 or overnight_u615 or prone_stage1_active)
     need(not u232_eval or mode in ('extend-plan','extend-check'),'M1_HF5_U232_EVAL_ONLY')
     coord_u220=bool(is_extend and args[8]==HUMANUP_M1_HF5_U220_SHA)
     coord_u208=bool(is_extend and args[8]==HUMANUP_M1_HF5_U208_SHA)
@@ -18165,7 +18349,10 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     u4_ref_ev=None;u4_lrn_arr=None;u4_col_arr=None;parent_u1_u4_hist=[];stage2_ref_run=None
     if is_extend:
         args_ref=(args[7],args[8],HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw))
-        if u622_prone_parent:
+        if u631_prone_v2_parent:
+            if is_plan:u4_ref_ev=humanup_m1_hf5_u631_prone_v2_ref(*args_ref)
+            else:u4_ref_ev,u4_lrn_arr,u4_col_arr,parent_u1_u4_hist=humanup_m1_hf5_u631_prone_v2_ref(*args_ref,load_arrays=True)
+        elif u622_prone_parent:
             if is_plan:u4_ref_ev=humanup_m1_hf5_u622_prone_stage1_ref(*args_ref)
             else:u4_ref_ev,u4_lrn_arr,u4_col_arr,parent_u1_u4_hist=humanup_m1_hf5_u622_prone_stage1_ref(*args_ref,load_arrays=True)
         elif u615_stage2_v5_parent:
@@ -18239,7 +18426,11 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     transfer_probe=False  # historical frozen probe consumed; do not repeat.
     transfer_active=bool(is_extend and start_u==160 and u4_ref_ev.get('reviewed_u160_frozen_transfer') is True)
     transfer_admission=None
-    if u622_prone_parent:
+    if u631_prone_v2_parent:
+        need(start_u==631 and u4_ref_ev['reviewed_u631_prone_v2_parent'],'M1_HF5_U631_PRONE_V2_PARENT')
+        max_u=(HUMANUP_M1_HF5_U631_PRONE_OVERNIGHT_CAP if overnight_u631 else HUMANUP_M1_HF5_U631_PRONE_BLOCK_CAP)
+        sched_cps=tuple(range(start_u+16,max_u+1,16))
+    elif u622_prone_parent:
         need(start_u==622 and u4_ref_ev['reviewed_u622_prone_stage1_parent'],'M1_HF5_U622_PRONE_STAGE1_PARENT')
         max_u=(HUMANUP_M1_HF5_U622_PRONE_OVERNIGHT_CAP if overnight_u622 else HUMANUP_M1_HF5_U622_PRONE_BLOCK_CAP)
         sched_cps=tuple(range(start_u+16,max_u+1,16))
@@ -18591,7 +18782,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             normalizer='float32_eps1e-5_clip5_running_moments_enabled',
             gamma=0.99,gae_lambda=0.95,clip_eps=0.2,
             entropy_coef=(float(rt.HUMANUP_M1_HF5_STAGE2_V5_ENTROPY_COEF) if stage2_v5_active else
-                          (float(rt.HUMANUP_M1_HF5_STAGE2_V3_ENTROPY_COEF) if stage2_v3_active else 0.01)),
+                          (0.002 if u631_prone_v2_parent else
+                           (float(rt.HUMANUP_M1_HF5_STAGE2_V3_ENTROPY_COEF) if stage2_v3_active else 0.01))),
             value_loss_coef=1.0,
             lr_init=float(rt.HUMANUP_M1_PPO_LR),desired_kl=float(rt.HUMANUP_M1_PPO_KL_TARGET),
             lr_min=1e-5,lr_max=1e-2,max_grad_norm=float(rt.HUMANUP_M1_PPO_MAX_GRAD_NORM),
@@ -18700,6 +18892,31 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             best_eval_report_file='best_checkpoint_eval_report.json',
             best_eval_trace_file='best_checkpoint_eval_trajectories.npz')
         plan['resource_contract']['watchdog_s']=(48000 if overnight_u615 else 10800)
+    if u631_prone_v2_parent:
+        s1_631=humanup_m1_hf5_u631_prone_v2_treatment(cap_unroll=max_u,is_overnight=overnight_u631)
+        plan['mode']=('P2_2A_V2_PRONE_STAGE1_HF5_U632_U775_OVERNIGHT_PERJOINT_STD'
+                      if overnight_u631 else f'P2_2A_V2_PRONE_STAGE1_HF5_U632_U{max_u}_PERJOINT_STD')
+        plan['run_name']='P2 Option 2A-v2 — Prone-Recovery Specialist Per-Joint Noise Stabilization (BEST_U631 -> U647, Supine BEST_U622 Frozen)'
+        plan['roadmap_stage']='P2 Option 2A-v2 — Prone-Recovery Specialist Per-Joint Noise Stabilization'
+        plan['roadmap_boundaries']=dict(p0='DONE',p1_stage1_motion_discovery='DONE',p1_stage2_refinement='DONE_FROZEN_BEST_U622',
+            p2_v3_supine_loco_handoff='DONE_FROZEN_OBuUSUCW',p2_option_2a_prone_specialist='ACTIVE')
+        plan['expected_bank_file_sha256']='DERIVED_AUDITED_PRONE_RESET_BANK_23_FROM_HF4_STANDING_SLOT4'
+        plan['parent_supine_bank_file_sha256']=HUMANUP_M1_S1_HF4_REF_BANK_SHA
+        plan['env_contract']['reset_bank_unmodified']=False
+        plan['env_contract']['prone_fallen_reset_bank']=True
+        plan['stage1_liftoff_treatment']=s1_631
+        plan['u240_b_kl_treatment']=s1_631['kl_treatment']
+        if overnight_u631:
+            plan['overnight_contract']=dict(
+                deadline_epoch=deadline_epoch,finish_reserve_s=int(HUMANUP_M1_HF5_U370_FINISH_RESERVE_S),
+                max_unroll=int(HUMANUP_M1_HF5_U631_PRONE_OVERNIGHT_CAP),checkpoint_every_unrolls=16,
+                stop_only_after_committed_unroll=True,early_stop_on_stable_getup=True,
+                dual_matched_evaluation=['final_checkpoint','best_training_checkpoint'])
+        plan['eval_contract'].update(
+            dual_matched_evaluation=True,best_checkpoint_pointer='cp_best_receipt.json',
+            best_eval_report_file='best_checkpoint_eval_report.json',
+            best_eval_trace_file='best_checkpoint_eval_trajectories.npz')
+        plan['resource_contract']['watchdog_s']=(48000 if overnight_u631 else 10800)
     if u622_prone_parent:
         s1_622=humanup_m1_hf5_u622_prone_stage1_treatment(cap_unroll=max_u,is_overnight=overnight_u622)
         plan['mode']=('P2_2A_PRONE_STAGE1_HF5_U623_U766_OVERNIGHT_LIFTOFF_DISCOVERY'
@@ -18916,6 +19133,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     need(digest!=HUMANUP_M1_HF5_U603_ASC_PLAN,'M1_S1_HF5_PPO_STALE_U603_ASC_DIGEST')
     need(digest!=HUMANUP_M1_HF5_STAGE2_V3_ATU_PLAN,'M1_S1_HF5_PPO_STALE_STAGE2_V3_ATU_DIGEST')
     need(digest!=HUMANUP_M1_HF5_U622_0MV_PLAN,'M1_S1_HF5_PPO_STALE_U622_0MV_DIGEST')
+    need(digest!=HUMANUP_M1_HF5_U631_PRONE_CC3_PLAN,'M1_S1_HF5_PPO_STALE_U631_PRONE_CC3_DIGEST')
     need(digest!='1a33cfd7f57c1af1475d817f8798201880d49dfc3c4d22ecf61fb67aec3cc798','M1_S1_HF5_PPO_STALE_U48_HOLD_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_LOW_HEAD_U48_PLAN,'M1_S1_HF5_PPO_STALE_U48_COMPLETE_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_WHOLE_BODY_U128_PLAN,'M1_S1_HF5_PPO_STALE_U128_COMPLETE_DIGEST')
@@ -19523,14 +19741,14 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             post_proj_param_sha=None
             ppo_lr_reset_val=None
             if liftoff_active or stage2_active:
-                ppo_lr_reset_val=float(HUMANUP_M1_HF5_U370_LR_RESET if (u370_parent or u382_parent or u425_parent or u430_parent or u571_stage2_parent or u603_stage2_v3_parent or u615_stage2_v5_parent or u622_prone_parent) else rt.HUMANUP_M1_PPO_LR)
-                s_min=(rt.HUMANUP_M1_HF5_STAGE2_V5_STD_MIN if stage2_v5_active else
+                ppo_lr_reset_val=float(HUMANUP_M1_HF5_U370_LR_RESET if (u370_parent or u382_parent or u425_parent or u430_parent or u571_stage2_parent or u603_stage2_v3_parent or u615_stage2_v5_parent or u622_prone_parent or u631_prone_v2_parent) else rt.HUMANUP_M1_PPO_LR)
+                s_min=(0.08 if (stage2_v5_active or u631_prone_v2_parent) else
                        (rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MIN if stage2_v3_active else
                         (rt.HUMANUP_M1_HF5_STAGE2_STD_MIN if stage2_active else rt.HUMANUP_M1_HF5_STAGE1_STD_MIN)))
-                s_max=(rt.HUMANUP_M1_HF5_STAGE2_V5_STD_MAX_VEC if stage2_v5_active else
+                s_max=(rt.HUMANUP_M1_HF5_STAGE2_V5_STD_MAX_VEC if (stage2_v5_active or u631_prone_v2_parent) else
                        (rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MAX if stage2_v3_active else
                         (rt.HUMANUP_M1_HF5_STAGE2_STD_MAX if stage2_active else rt.HUMANUP_M1_HF5_STAGE1_STD_MAX)))
-                if prone_stage1_active:
+                if u622_prone_parent:
                     params={**params,'std':jp.clip(
                         jp.maximum(params['std'],jp.asarray(rt.HUMANUP_M1_HF5_PRONE_STAGE1_STD_REINFLATE_FLOOR,jp.float32)),
                         jp.asarray(s_min,jp.float32),jp.asarray(s_max,jp.float32))}
@@ -19544,7 +19762,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             nc=jp.asarray(u4_lrn_arr['norm_count'],jp.float32)
             need(abs(float(np.asarray(nc))-humanup_m1_hf5_norm_count(n_envs,r_len*start_u))<0.5,'M1_S1_HF5_RESUME_NORM_COUNT')
             cstate,(prop_err,resume_obs_audit)=_restore_cstate_from_host(u4_col_arr)
-            if prone_stage1_active:
+            if u622_prone_parent:
                 # Re-initialize ONLY the 6,554 fallen lanes to canonical Prone slot 0 while preserving
                 # the 1,638 standing lanes, normalizer stats, control_counter, reg_scale, and rng_key!
                 is_stand_c=(cstate['env_state'].info['m1_index']==4)
@@ -19564,7 +19782,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                     'episode_ticks':jp.where(is_fall_c,jp.zeros((n_envs,),jp.int32),cstate['episode_ticks']),
                     'bilat_dwell':jp.where(is_fall_c,jp.zeros((n_envs,),jp.int32),cstate['bilat_dwell'])}
             if exact_neg_retry_active:
-                last_committed_col_host=(_snapshot_collector_host(cstate,opt_key) if prone_stage1_active
+                last_committed_col_host=(_snapshot_collector_host(cstate,opt_key) if u622_prone_parent
                                          else {k:np.asarray(v).copy() for k,v in u4_col_arr.items()})
                 last_committed_norm_updates=int(norm_updates_int)
             resume_restore_audit=dict(
@@ -19610,13 +19828,14 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             hf5_self_shadow_only=True,continuous_hf5_monitor=True,
             hf5_prone_stage1=prone_stage1_active)
         entropy_coef_run=(float(rt.HUMANUP_M1_HF5_STAGE2_V5_ENTROPY_COEF) if stage2_v5_active else
-                          (float(rt.HUMANUP_M1_HF5_STAGE2_V3_ENTROPY_COEF) if stage2_v3_active else 0.01))
-        std_bounds_run=((rt.HUMANUP_M1_HF5_STAGE2_V5_STD_MIN,rt.HUMANUP_M1_HF5_STAGE2_V5_STD_MAX_VEC) if stage2_v5_active else
+                          (0.002 if u631_prone_v2_parent else
+                           (float(rt.HUMANUP_M1_HF5_STAGE2_V3_ENTROPY_COEF) if stage2_v3_active else 0.01)))
+        std_bounds_run=((rt.HUMANUP_M1_HF5_STAGE2_V5_STD_MIN,rt.HUMANUP_M1_HF5_STAGE2_V5_STD_MAX_VEC) if (stage2_v5_active or u631_prone_v2_parent) else
                         ((rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MIN,rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MAX) if stage2_v3_active else
                          ((rt.HUMANUP_M1_HF5_STAGE2_STD_MIN,rt.HUMANUP_M1_HF5_STAGE2_STD_MAX) if stage2_active else
                           ((rt.HUMANUP_M1_HF5_STAGE1_STD_MIN,rt.HUMANUP_M1_HF5_STAGE1_STD_MAX) if liftoff_active else None))))
         critic_warmup_unrolls=(int(HUMANUP_M1_HF5_STAGE2_CRITIC_WARMUP_UNROLLS) if stage2_active else
-                               (0 if (u370_parent or u382_parent or u425_parent or u430_parent) else
+                               (0 if (u370_parent or u382_parent or u425_parent or u430_parent or u631_prone_v2_parent) else
                                 (int(HUMANUP_M1_HF5_STAGE1_CRITIC_WARMUP_UNROLLS) if liftoff_active else 0)))
         ppo_warmup_jit=(jax.jit(lambda p,o,fb,k,c:rt.humanup_m1_ppo_update(
             jax,jp,p,o,fb,k,c,stratum_kl_control=True,critic_only=True,entropy_coef=entropy_coef_run))
