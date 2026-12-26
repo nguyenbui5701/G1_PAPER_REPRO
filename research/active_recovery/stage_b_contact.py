@@ -19607,7 +19607,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             jax,jp,task_prod,f_tpl_prod,s_tpl_prod,None,gates_run,
             num_envs=n_envs,rollout_len=r_len,direct_gaussian=True,stage1_hf5=True,
             freeze_normalizer=False,return_hf5_lane_trace=True,
-            hf5_self_shadow_only=True,continuous_hf5_monitor=True)
+            hf5_self_shadow_only=True,continuous_hf5_monitor=True,
+            hf5_prone_stage1=prone_stage1_active)
         entropy_coef_run=(float(rt.HUMANUP_M1_HF5_STAGE2_V5_ENTROPY_COEF) if stage2_v5_active else
                           (float(rt.HUMANUP_M1_HF5_STAGE2_V3_ENTROPY_COEF) if stage2_v3_active else 0.01))
         std_bounds_run=((rt.HUMANUP_M1_HF5_STAGE2_V5_STD_MIN,rt.HUMANUP_M1_HF5_STAGE2_V5_STD_MAX_VEC) if stage2_v5_active else
@@ -20179,7 +20180,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                     expected_ms_im=(known_pairs_run['expected_ms_im'] if known_pairs_run is not None else 0.001),
                     cone=int(getattr(m_run.opt,'cone',0)),geom_names=geom_names_list,
                     allow_prior_floor_engineering=True,hf5_joint_continuation=joint_continuation_enabled,
-                    hf5_transfer_probe=transfer_active or coord_active or liftoff_active or stage2_active)
+                    hf5_transfer_probe=transfer_active or coord_active or liftoff_active or stage2_active,
+                    hf5_prone_stage1=prone_stage1_active)
             t_ev=float(time.monotonic()-t_ev0)
             record_warnings('final_eval',cw)
             if transfer_active or coord_active:
@@ -20229,7 +20231,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
                         expected_ms_im=(known_pairs_run['expected_ms_im'] if known_pairs_run is not None else 0.001),
                         cone=int(getattr(m_run.opt,'cone',0)),geom_names=geom_names_list,
                         allow_prior_floor_engineering=True,hf5_joint_continuation=joint_continuation_enabled,
-                        hf5_transfer_probe=transfer_active or coord_active or liftoff_active or stage2_active)
+                        hf5_transfer_probe=transfer_active or coord_active or liftoff_active or stage2_active,
+                        hf5_prone_stage1=prone_stage1_active)
                 best_eval_wall_s=float(time.monotonic()-t_bev0)
                 record_warnings('best_checkpoint_eval',bcw)
                 if liftoff_active:

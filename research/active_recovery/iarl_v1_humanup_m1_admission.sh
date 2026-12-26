@@ -170,9 +170,9 @@ research/active_recovery/test_stage_b_contact.py' ]] || fail UNREVIEWED_DIFF
 [[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 9f61dbe6d9e0e31749bdd6c435097f98fa14bd54 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
 [[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 06662bdd4f114d1e1fd1882fcdea3d9b532d6299 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
 [[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == 97bc3dbca066a68f7a7a01850a06ede0ad788db5 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
-[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 059cd94cfb20417020f5cdc2865922faab333cbb ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
+[[ $(git hash-object research/active_recovery/stage_b_contact.py) == c596518c482e23770da638059dff7a2abe0b474d ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
 [[ $(git hash-object research/active_recovery/terrain_recovery.py) == 64092e0e2dfd7cfb594907dae0b4254fe1821f97 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_recovery.py
-[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 98512c2ed45067c5c1937669bd3173db8fd558af ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
+[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 521c53baecba6f9ea6f9e5cf1a256a2ec6b10cc5 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
 [[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == ef7f4b3055229882080e2225a62ecaef0ac3e648 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
 [[ $(git hash-object "$launcher") == $(git rev-parse HEAD:research/active_recovery/iarl_v1_humanup_m1_admission.sh) ]] || fail LAUNCHER_BLOB_MISMATCH
 git rev-parse HEAD > "$work/source_head.txt"

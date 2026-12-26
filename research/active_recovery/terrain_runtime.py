@@ -7605,7 +7605,8 @@ def humanup_m1_reconstruct_obs_from_saved_history(saved_new_history,ticks,m1_ind
 
 def humanup_m1_hf5_row_conservation_check(jp,*,substeps,tech_b,gross_b,phys_b,src_b,fatal_b,
         done_b,timeout_b,ord_b,emg_b,gross_self_b,reward,raw_rew_dict=None,wgt_rew_dict=None,
-        hf5_self_shadow_only=True,active_mask=None,transfer_witness=None,transfer_regularization=None):
+        hf5_self_shadow_only=True,active_mask=None,transfer_witness=None,transfer_regularization=None,
+        hf5_prone_stage1=False):
     """Shared per-row HF5 PPO control/reward conservation guard (collector & evaluator).
     Enforces exact native HF5 step semantics (terrain_runtime.py L5427-5470):
       - substeps in [1, 20]; Cat A tech_b fails closed.
@@ -7677,7 +7678,9 @@ def humanup_m1_hf5_row_conservation_check(jp,*,substeps,tech_b,gross_b,phys_b,sr
                     raise ValueError('M1_HF5_STAGE1_LIFTOFF_WITNESS_REQUIRED')
                 v_lg=wgt_rew_dict[HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS[0]]
                 v_cp=wgt_rew_dict[HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS[1]]
-                exp_lg=humanup_m1_hf5_stage1_liftoff_gate_delta(
+                lg_fn=(humanup_m1_hf5_prone_stage1_liftoff_gate_delta if hf5_prone_stage1
+                       else humanup_m1_hf5_stage1_liftoff_gate_delta)
+                exp_lg=lg_fn(
                     jp,base_any,transfer_witness['root_height'],transfer_witness['com_z'],
                     transfer_witness['head'][...,1],transfer_witness['up'],
                     transfer_witness['foot_load'],transfer_witness['other_load'],
@@ -7716,7 +7719,7 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
         num_envs=HUMANUP_M1_PPO_ENVS,rollout_len=HUMANUP_M1_PPO_ROLLOUT,decoupled=False,
         p3_arm=None,limits=None,prior_head=None,direct_gaussian=False,stage1_hf5=False,
         freeze_normalizer=False,return_hf5_lane_trace=False,hf5_self_shadow_only=False,
-        continuous_hf5_monitor=False):
+        continuous_hf5_monitor=False,hf5_prone_stage1=False):
     """Build one JIT-scanned continuous collector for 8192x32 PPORMA.
     No blanket unroll-boundary reset; per-lane reset on done only; no duplicate raw_obs storage;
     stratum-split streaming telemetry and fail-closed technical fault detection.
@@ -7857,7 +7860,8 @@ def humanup_m1_production_collector(jax,jp,task,fallen_tpl,standing_tpl,anchor,g
                         raw_rew_dict=delivered.info['m1_raw_reward'],
                         wgt_rew_dict=delivered.info['m1_weighted_reward'],
                         transfer_witness=w,transfer_regularization=delivered.info.get('m1_regularization'),
-                        hf5_self_shadow_only=bool(hf5_self_shadow_only))
+                        hf5_self_shadow_only=bool(hf5_self_shadow_only),
+                        hf5_prone_stage1=bool(hf5_prone_stage1))
                     technical=technical|(~jp.all(row_ok_hf5))
                     # Per-lane collector tech bits (captured BEFORE AutoReset!)
                     lane_rew_fin=(jp.all(jp.stack([jp.isfinite(v) for v in delivered.info['m1_weighted_reward'].values()],axis=0),axis=0)
@@ -8532,7 +8536,7 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
         fallen_std_scale=None,standing_std_scale=None,p3_arm=None,limits=None,prior_head=None,
         capture_traces=False,direct_gaussian=False,stage1_hf5=False,hf5_self_shadow_only=False,
         known_pairs=None,expected_ms_im=0.001,cone=0,geom_names=None,allow_prior_floor_engineering=True,
-        hf5_joint_continuation=False,hf5_transfer_probe=False,hf5_root_cause=False):
+        hf5_joint_continuation=False,hf5_transfer_probe=False,hf5_root_cause=False,hf5_prone_stage1=False):
     """Independent post-pilot evaluation: deterministic mean + stochastic K=16 on both
     fallen and standing resets, for BOTH privileged and history actors.
     Zero optimizer, zero hold-action, zero reset assistance, no AutoReset.
@@ -8664,7 +8668,8 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
                         raw_rew_dict=ns.info.get('m1_raw_reward'),
                         wgt_rew_dict=ns.info.get('m1_weighted_reward'),
                         transfer_witness=w,transfer_regularization=ns.info.get('m1_regularization'),
-                        hf5_self_shadow_only=True,active_mask=(~was_done))
+                        hf5_self_shadow_only=True,active_mask=(~was_done),
+                        hf5_prone_stage1=bool(hf5_prone_stage1))
                     clk_ok_e=(timeout_b==((step_idx==horizon)&(~fatal_b)))
                     if 'm1_tick' in ns.info:clk_ok_e=clk_ok_e&(ns.info['m1_tick']==step_idx)
                     if 'steps' in ns.info:clk_ok_e=clk_ok_e&(ns.info['steps']==step_idx)
