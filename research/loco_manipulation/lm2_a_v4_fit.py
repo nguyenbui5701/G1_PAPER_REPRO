@@ -257,10 +257,18 @@ def reset(api,k,key):
     abi.check_observation(h(state.obs),np.asarray(h(state.info["command"])))
     return state
 
+def fit_authority(plan,expected):
+    # The worker loads plan.json, in which every tuple is a JSON list. Exact
+    # canonical bytes preserve all signed contract values without Python
+    # container-type artifacts. No gate is weakened or skipped.
+    need(rt.NATIVE_AUTHORIZED is True
+         and terrain.canonical(plan["training"])==terrain.canonical(expected)
+         and plan["training_authorized"] is True and plan["runtime_authorized"] is True
+         and plan["matched_eval_authorized"] is False,"V4_FIT_AUTH")
+
 def fit(api,plan,slot,ledger):
     from . import lm2_a_v4_run as route
-    need(rt.NATIVE_AUTHORIZED and plan["training"]==route.contract() and plan["training_authorized"]
-         and plan["runtime_authorized"] and not plan["matched_eval_authorized"],"V4_FIT_AUTH")
+    fit_authority(plan,route.contract())
     jax,jp,ox=api["jax"],api["jp"],api["optax"];host=jax.device_get
     nets,(norm,actor,critic)=pre.typed_parent(api,plan)
     params=api["losses"].PPONetworkParams(policy=actor,value=critic)

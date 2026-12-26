@@ -3,6 +3,7 @@ import tempfile
 import unittest
 import json
 import os
+import shutil
 from pathlib import Path
 from unittest.mock import patch
 import numpy as np
@@ -122,6 +123,61 @@ class RunTests(unittest.TestCase):
             checkpoint_validation=previous["checkpoint_validation"],status="HOST_V4_DESIGN_PLAN_COMPLETE",
             native_controls=0,optimizer_updates=0)
         self.assertEqual(terrain.sha(terrain.canonical(held)),r.HELD_SHA)
+    def test_fit_authority_json_roundtrip(self):
+        plan=dict(training=json.loads(terrain.canonical(r.contract())),
+                  training_authorized=True,runtime_authorized=True,matched_eval_authorized=False)
+        self.assertNotEqual(plan["training"],r.contract())
+        with patch.object(f.rt,"NATIVE_AUTHORIZED",True):
+            f.fit_authority(plan,r.contract())
+            for key,value in (("training_authorized",False),("runtime_authorized",False),
+                              ("matched_eval_authorized",True),("training_authorized",1)):
+                with self.assertRaisesRegex(RuntimeError,"V4_FIT_AUTH"):
+                    f.fit_authority(dict(plan,**{key:value}),r.contract())
+            plan["training"]["curriculum"][0]["probabilities"][0]=.99
+            with self.assertRaisesRegex(RuntimeError,"V4_FIT_AUTH"):f.fit_authority(plan,r.contract())
+        with patch.object(f.rt,"NATIVE_AUTHORIZED",False):
+            with self.assertRaisesRegex(RuntimeError,"V4_FIT_AUTH"):
+                f.fit_authority(dict(plan,training=r.contract()),r.contract())
+
+    @unittest.skipUnless(os.environ.get("LM2_V4_FAILED_FIXTURE"),"retained failure optional")
+    def test_actual_failed_plan_reaches_typed_restore(self):
+        slot=Path(os.environ["LM2_V4_FAILED_FIXTURE"]).resolve()
+        raw,evidence=r.retained_failure(slot);plan=json.loads(raw)
+        self.assertEqual(evidence["ledger"]["charged_controls"],0)
+        self.assertEqual(evidence["ledger"]["optimizer_updates"],0)
+        # Enter the real fit function, stop before any native work.
+        with patch.object(f.rt,"NATIVE_AUTHORIZED",True),patch.object(f.pre,"typed_parent",side_effect=RuntimeError("TYPED_RESTORE_REACHED")):
+            fake={"jax":type("J",(),{"device_get":None})(),"jp":None,"optax":None}
+            with self.assertRaisesRegex(RuntimeError,"TYPED_RESTORE_REACHED"):f.fit(fake,plan,slot,None)
+        with tempfile.TemporaryDirectory() as d:
+            copy=Path(d,"failed");shutil.copytree(slot,copy)
+            (copy/"worker.log").write_bytes(b"tampered")
+            with self.assertRaisesRegex(RuntimeError,"V4_R1_RETAINED_MANIFEST"):r.retained_failure(copy)
+        self.assertNotEqual(r.SLOT,r.FAILED_SLOT)
+
+    @unittest.skipUnless(os.environ.get("LM2_V4_FAILED_FIXTURE") and os.environ.get("LM2_V4_EVAL_FIXTURE"),
+                         "retained failure and eval optional")
+    def test_retry_admission_reconstructs_original_plan(self):
+        slot=Path(os.environ["LM2_V4_FAILED_FIXTURE"]).resolve()
+        old_raw,evidence=r.retained_failure(slot);prior=json.loads(old_raw)
+        previous,ev=v.retained_eval(Path(os.environ["LM2_V4_EVAL_FIXTURE"]).resolve())
+        held=dict(source=dict(head=r.PARENT,tree=r.TREE),contract=v.contract(),prior_evaluation=ev,
+            arm_target_action=v.obj.target_action(previous["geometry"]).tolist(),
+            collector_sha256=prior["collector_sha256"],checkpoint_validation=previous["checkpoint_validation"],
+            status="HOST_V4_DESIGN_PLAN_COMPLETE",native_controls=0,optimizer_updates=0)
+        def held_stub(path,head):return held
+        source=dict(head="new",tree="newtree")
+        with patch.object(r,"source_check",return_value=source),patch.object(r,"FAILED_SLOT",slot), \
+             patch.object(v,"admission",held_stub),patch.object(v,"retained_eval",return_value=(previous,ev)), \
+             patch.object(r.old,"retained_r1",return_value=({},prior)), \
+             patch.object(r.old,"historical_r1",return_value=(b"host",{},{})):
+            plan,_,_,_=r.admission(Path("host"),source["head"])
+            self.assertEqual(plan.pop("prior_zero_charge_failure"),evidence)
+            self.assertEqual(terrain.canonical(dict(plan,source=r.FAILED_SOURCE)),old_raw)
+            prior["ctrl_dt"]=.03
+            with self.assertRaisesRegex(RuntimeError,"V4_R1_FAILED_PLAN_REPLAY"):
+                r.admission(Path("host"),source["head"])
+
     def test_v4_projection_held_source_not_mutated(self):
         self.assertFalse(v.NATIVE_GO)
         self.assertEqual(v.stage("C1")["horizon"],64)
