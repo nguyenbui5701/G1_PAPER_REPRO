@@ -1,6 +1,6 @@
 """V4.2 diagnostics: shared one-use D0 feasibility / D1 graduated assistance, no learning.
 Historical D0/D1 remain reproducible from exact Git commits.
-Coordinated residual kernels and host-only admission are held; no PPO caller.
+Historical coordinated host plan stays held. New coord_train route is conditional on native preflight.
 """
 from __future__ import annotations
 import argparse
@@ -426,9 +426,9 @@ def admission(host_path,head,phase="d0"):
 
 
 def source_check(head,phase="d0"):
-    need(phase in ("d0","d1","coord"),"COORD_PHASE")
+    need(phase in ("d0","d1","coord","coord_train"),"COORD_PHASE")
     root=rt.ROOT
-    parent,tree={"d0":(PARENT,TREE),"d1":(D0_HEAD,D0_TREE),"coord":(D1_HEAD,D1_TREE)}[phase]
+    parent,tree={"d0":(PARENT,TREE),"d1":(D0_HEAD,D0_TREE),"coord":(D1_HEAD,D1_TREE),"coord_train":(COORD_HEAD,COORD_TREE)}[phase]
     need(rt.git(root,"symbolic-ref","--short","HEAD")==rt.BRANCH
          and rt.git(root,"rev-parse","HEAD")==head
          and rt.git(root,"rev-list","--parents","-n","1",head).split()==[head,parent]
@@ -919,20 +919,882 @@ def supervise(host_path,head,phase="d0"):
     print(terrain.canonical({k:report[k] for k in ("tracking","screens","physical_only_screens","descriptors","retention_envelope","envelope_review_modes") if k in report}).decode(),flush=True)
 
 
+
+# V4.2 COORD: new owner-authorized *conditional* PPO route in this shared module.
+# Historical coord remains host-only; d0/d1 dispatch/replay semantics unchanged.
+from . import lm2_a_ppo as cp_ppo, lm2_a_v3_r1_control as cp_kl
+from . import lm2_a_v3_fit as cp_archive, lm2_checkpoints as cp_checkpoints
+from . import lm2_a_v4_fit as cp_v4
+
+COORD_HEAD="e77759c9b03efb1f43b92a9fa057513d830eae02"
+COORD_TREE="b4af6eaef0403600bdc208ed13ae57e2cd5addba"
+COORD_PLAN_SHA="8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c4318632417ae1fe"
+COORD_RUN_SCHEMA="IARL_LM2_A_V42_COORD_PREFLIGHT_PPO_MATCHED_ONCE_1"
+COORD_SLOT=terrain.STORAGE/("iarl_lm2-a_v42_coord_once_"+a.LM2_HOST_SHA256)
+COORD_PREFLIGHT=262400
+COORD_PHYSICAL=1322240 # preflight + four collections + val4 + matched reserve
+COORD_ATTEMPTS=96
+COORD_WATCHDOG=3600 # full preflight + PPO + five paired evaluations; same VRAM/log/disk caps
+COORD_VAL_SEEDS=tuple(range(26021501,26021517))
+COORD_TEST_SEEDS=tuple(range(26021601,26021617))
+COORD_NATIVE_FIELDS=("coord_force","coord_target","coord_current","coord_previous",
+                     "coord_torso_vz","coord_torso_wxy2","coord_foot_z")
+COORD_SCALARS=tuple(pre.MASKS)+("clock","previous_streak","streak","error_l","error_r","tilt_l","tilt_r",
+    "tracking_x2","tracking_y2","tracking_yaw2","native_reward","reward","torso_vz","torso_wxy2",
+    "foot_dvz_l","foot_dvz_r","joint_excess","ctrl_excess","map_excess_increase","target_error",
+    "history_error","base_identity_error","residual_cap_excess","residual_mse","rate_sum",
+    "reserve_mse","target_excess_sum","log_prob","valid_boundary","base_action_max","residual_action_max"
+    )+tuple("part_"+k for k in COORD_WEIGHTS)
+COORD_GROUPS=tuple(COORD_SCALARS[i:i+8] for i in range(0,len(COORD_SCALARS),8))
+
+
+def coord_run_contract():
+    c=coordinated_contract()
+    c.update(schema=COORD_RUN_SCHEMA, runtime_authorized=True,training_authorized=True,
+             matched_eval_authorized=True,native_controls_authorized=COORD_PHYSICAL,
+             optimizer_updates_authorized=COORD_ATTEMPTS,training_conditional_on="verified_native_preflight",
+             prospective_preflight=dict(c["prospective_preflight"],authorized=True),
+             prospective_pilot=dict(c["prospective_pilot"],authorized=True),
+             architecture=dict(actor=[103,128,64,29],critic=[216,128,64,1],
+                  hidden="tanh",zero_output_heads=True,normalizer="frozen_R38_no_updates",
+                  value_loss_coefficient=.25,policy_clip=.2,gamma=.98,gae_lambda=.95,
+                  reward_scaling=.1,entropy_cost=0.,max_grad_norm=1.),
+             evaluation_charge="reserve_3072_once_unique_policies_actual_controls_reported",
+             seeds=dict(preflight_and_init=26021421,pilot=a.TRAIN_SEED),
+             evaluation_profile="physical_C1_deterministic_V2_reward_telemetry_only",
+             watchdog_seconds=COORD_WATCHDOG,
+             gpu_cap_mib=rt.GPU_CAP,output_cap=terrain.OUTPUT_CAP,log_cap=rt.LOG_CAP,
+             free_reserve=rt.FREE_RESERVE,gpu_scheduling="owner_manual_no_process_probe")
+    return c
+
+
+def coord_admission(host_path,head):
+    current=source_check(head,"coord_train")
+    # Rebuild exact previously owner-returned host plan, NOT reinterpret its
+    # runtime_authorized=false as GO. New authority belongs only to this child.
+    oldsource=dict(head=COORD_HEAD,tree=COORD_TREE)
+    held,raw,files,env=v.clone(admission,dict(vars(sys.modules[__name__]),
+                source_check=lambda h,p:oldsource if h==COORD_HEAD and p=="coord" else None))(
+                    host_path,COORD_HEAD,"coord")
+    need(terrain.sha(terrain.canonical(held))==COORD_PLAN_SHA,"COORD_HELD_PLAN_PIN")
+    plan=dict(held,source=current,schema=COORD_RUN_SCHEMA,held_plan_sha256=COORD_PLAN_SHA,
+              training=coord_run_contract(),runtime_authorized=True,training_authorized=True,
+              matched_eval_authorized=True,continuation_authorized=False,
+              scientific_acceptance=False,parent_selected=None,optimizer_updates=0,training_transitions=0)
+    return plan,raw,files,env
+
+
+def coord_schedule():
+    def row(kind,r,controls=0,p=None,m=None):
+        return dict(kind=kind,rollout=r,physical_controls=controls,optimizer_attempts=int(kind=="sgd"),
+                    pass_id=p,minibatch=m)
+    rows=[row("lifecycle",0,256),row("preflight",0,262144)]
+    for r in range(1,5):
+        rows.append(row("collect",r,262144))
+        rows.extend(row("sgd",r,p=p,m=m) for p in range(3) for m in range(8))
+        rows.append(row("validation",r,2048))
+    rows.append(row("matched",4,3072))
+    return [dict(index=i,**row) for i,row in enumerate(rows)]
+
+
+def coord_decision(m,gn,finite,lr):
+    need(cp_kl.valid_lr(lr),"COORD_LR_DOMAIN")
+    ok=(finite is True and isinstance(gn,(int,float)) and math.isfinite(gn) and gn>=0
+        and set(m)=={"loss","policy_loss","value_loss","diagnostic_approx_kl","diagnostic_clip_fraction",
+                     "log_std_min","log_std_max"}
+        and all(isinstance(x,(float,int)) and math.isfinite(x) for x in m.values()))
+    if not ok:return "HARD_INVALID",lr
+    if not (m["value_loss"]>=0 and m["diagnostic_approx_kl"]>=-1e-6
+            and 0<=m["diagnostic_clip_fraction"]<=1
+            and math.log(.05)-1e-6<=m["log_std_min"]<=m["log_std_max"]<=math.log(.5)+1e-6
+            and math.isclose(m["loss"],m["policy_loss"]+m["value_loss"],abs_tol=2e-6,rel_tol=2e-6)):
+        return "HARD_INVALID",lr
+    q=m["diagnostic_approx_kl"]
+    if q>cp_kl.HARD_KL:return "HARD_KL",lr
+    nxt=max(cp_kl.MIN_LR,lr*.5) if q>cp_kl.REDUCE_KL else lr
+    return ("SOFT_STOP" if q>=cp_kl.SOFT_KL else "UPDATE"),nxt
+
+
+_cp_ns=dict(vars(cp_kl),schedule=coord_schedule,decision=coord_decision,
+            PHYSICAL=COORD_PHYSICAL,ATTEMPTS=COORD_ATTEMPTS)
+_cp_ns["stop_record"]=v.clone(cp_kl.stop_record,_cp_ns)
+class CoordLedger(train.Ledger):
+    def __init__(self,slot):
+        super().__init__(slot,coord_schedule())
+        need(not cp_kl.hard_path(slot).exists(),"COORD_LEDGER_EXISTS")
+    soft_stop=v.clone(cp_kl.Ledger.soft_stop,_cp_ns)
+    hard_stop=v.clone(cp_kl.Ledger.hard_stop,_cp_ns)
+
+
+def coord_net(xp,layers,x):
+    for i in range(3):
+        k=layers[str(i)]
+        x=x@k["w"]+k["b"]
+        if i<2:x=xp.tanh(x)
+    return x
+
+
+def coord_init(jax,xp,key):
+    def build(key,widths):
+        keys=jax.random.split(key,3)
+        return {str(i):dict(w=(xp.zeros((n,m),xp.float32) if i==2 else
+            jax.random.normal(keys[i],(n,m),xp.float32)/math.sqrt(n)),b=xp.zeros((m,),xp.float32))
+            for i,(n,m) in enumerate(zip(widths,widths[1:]))}
+    x,y=jax.random.split(key)
+    return dict(policy=dict(layers=build(x,(103,128,64,29)),log_std=xp.full((29,),math.log(.15),xp.float32)),
+                value=build(y,(216,128,64,1)))
+
+
+def coord_actor(xp,p,obs,norm):
+    x=(obs["state"]-norm.mean["state"])/norm.std["state"]
+    mu=coord_net(xp,p["layers"],x)
+    return mu,xp.broadcast_to(xp.clip(p["log_std"],math.log(.05),math.log(.5)),mu.shape)
+
+
+def coord_critic(xp,p,obs,norm):
+    x=(obs["privileged_state"]-norm.mean["privileged_state"])/norm.std["privileged_state"]
+    return coord_net(xp,p,x)[...,0]
+
+
+def coord_native_fields(jax,xp,e,state,action=None,command=None,source_step=None,source_clock=None):
+    # Called on physical state BEFORE full-episode autoreset. Read actual
+    # sensor data, actuator forces and original history, not synthetic proxies.
+    post=b.fields(jax,xp,e,state,action,command,source_step,source_clock)
+    d=post.data;i=post.info
+    values=dict(coord_force=d.qfrc_actuator[6:35],coord_target=d.ctrl,
+        coord_current=i["last_act"],coord_previous=i["last_last_act"],
+        coord_torso_vz=e.get_global_linvel(d,"torso")[2],
+        coord_torso_wxy2=xp.sum(e.get_gyro(d,"torso")[:2]**2),
+        coord_foot_z=d.sensordata[e._foot_linvel_sensor_adr][:,2])
+    need(values["coord_foot_z"].shape==(2,),"COORD_FEET_ABI")
+    f=b.finite_tree(jax,xp,values)
+    values.update(lm2_valid=i["lm2_valid"]*f,lm2_finite=i["lm2_finite"]*f)
+    return post.replace(info={**i,**values},metrics={**post.metrics,
+                         "lm2_valid":values["lm2_valid"],"lm2_finite":values["lm2_finite"]})
+
+
+def coord_environment(api,plan):
+    need(rt.NATIVE_AUTHORIZED,"COORD_NATIVE")
+    cfg=api["locomotion"].get_default_config(api["ENV"])
+    need(cfg.reward_config.to_dict()==plan["checkpoints"]["parent_reward"] and cfg.push_config.enable
+         and float(cfg.action_scale)==.5 and int(cfg.episode_length)==1000,"COORD_CONFIG")
+    cfg.push_config.enable=False
+    ns=dict(vars(b),fields=coord_native_fields)
+    build=v.clone(b.build,ns);build.__kwdefaults__=b.build.__kwdefaults__
+    native=build(rt.ROOT,cfg,plan["geometry"],fixed_command=(0.,0.,0.),reward_profile=a.REWARD_PROFILE_HELD)
+    stage=v.stage("C1")
+    proxy=SimpleNamespace(**vars(a));proxy.HORIZON=64
+    proxy.episode_masks=lambda xp,term,clock:v.masks(stage,xp,term,clock)
+    wrap_ns=dict(vars(b),a=proxy,TERMINAL_FIELDS=b.TERMINAL_FIELDS|frozenset(COORD_NATIVE_FIELDS))
+    wrap_ns["wrapper_type"]=v.clone(b.wrapper_type,wrap_ns)
+    wrap=v.clone(b.wrap_environment,wrap_ns);wrap.__kwdefaults__=b.wrap_environment.__kwdefaults__
+    env=wrap(api["jax"],api["jp"],native,episode_length=64)
+    return native,env,wrap_ns
+
+
+def coord_kernels(api,native,env,wrap_ns,nets,base_parts,lo,hi):
+    jax,xp,ox=api["jax"],api["jp"],api["optax"]
+    norm,base_actor,_=base_parts
+    default=xp.asarray(native._default_pose)
+    caps=xp.max(xp.abs(native._lm2_caps),axis=-1)
+    dist=nets.parametric_action_distribution
+    # Frozen reference evaluated on each genuine prestate. No optimizer or
+    # statistics update has access to the parent tensors.
+    def base(obs):
+        return jax.lax.stop_gradient(dist.mode(nets.policy_network.apply(norm,base_actor,obs)))
+    l,h=xp.asarray(lo),xp.asarray(hi)
+    cap=xp.asarray(COORD_CAP_RAD,xp.float32)
+    boundary=v.clone(cp_ppo.boundary_audit,dict(vars(cp_ppo),b=SimpleNamespace(
+        CACHE=b.CACHE,TERMINAL_FIELDS=wrap_ns["TERMINAL_FIELDS"])))
+    tx=ox.chain(ox.clip_by_global_norm(1.),ox.scale_by_adam())
+    def collector(n,t,lifecycle=False):
+        @jax.jit
+        def collect(params,state,streak,key):
+            def tick(carry,_):
+                s,old_streak,k=carry;k,sub=jax.random.split(k)
+                prev_done=s.done!=0
+                clock=xp.where(prev_done,0,s.info["steps"]).astype(xp.float32)
+                old_streak=xp.where(prev_done,0,old_streak)
+                prev=s.info["last_act"];old_foot=s.data.sensordata[:,native._foot_linvel_sensor_adr][:,:,2]
+                ba=base(s.obs);mu,ls=coord_actor(xp,params["policy"],s.obs,norm)
+                z=mu if lifecycle else mu+xp.exp(ls)*jax.random.normal(sub,mu.shape,mu.dtype)
+                lp=residual_log_prob(xp,z,mu,ls)
+                act=coordinated_action(xp,ba,xp.tanh(z),l,h)
+                post=env.step(s,act);i=post.info
+                err=xp.stack([i["lm2_left_error"],i["lm2_right_error"]],-1)
+                tilt=xp.stack([i["lm2_left_tilt"],i["lm2_right_tilt"]],-1)
+                tr=xp.stack([post.metrics["terrain_tracking_"+k+"2"] for k in ("x","y","yaw")],-1)
+                valid=(i["lm2_valid"]==1)&(i["terrain_valid"]==1)
+                term=i["lm2_terminal"]==1
+                force=i["coord_force"]
+                parts,st=coordinated_reward(xp,err,tilt,tr,ba,act,prev,force,caps,l,h,old_streak,clock,valid,term)
+                reward=i["lm2_native_reward"]+sum(parts.values())
+                excess=lambda u:xp.maximum(xp.maximum(l-u,u-h),0.)
+                rate=xp.where((clock==0)[:,None],0.,.5*(act-prev))
+                m={k:(1-post.done if k=="discount" else i[k]) for k in pre.MASKS}
+                m.update(clock=clock,previous_streak=old_streak,streak=st,error_l=err[:,0],error_r=err[:,1],
+                    tilt_l=tilt[:,0],tilt_r=tilt[:,1],tracking_x2=tr[:,0],tracking_y2=tr[:,1],tracking_yaw2=tr[:,2],
+                    native_reward=i["lm2_native_reward"],reward=reward,torso_vz=i["coord_torso_vz"],
+                    torso_wxy2=i["coord_torso_wxy2"],foot_dvz_l=i["coord_foot_z"][:,0]-old_foot[:,0],
+                    foot_dvz_r=i["coord_foot_z"][:,1]-old_foot[:,1],
+                    joint_excess=post.metrics["terrain_joint_excess"],ctrl_excess=post.metrics["terrain_ctrl_excess"],
+                    map_excess_increase=xp.max(xp.maximum(excess(act)-excess(ba),0.),-1),
+                    target_error=xp.max(xp.abs(i["coord_target"]-(default+.5*act)),-1),
+                    history_error=xp.maximum(xp.max(xp.abs(i["coord_current"]-act),-1),
+                                            xp.max(xp.abs(i["coord_previous"]-prev),-1)),
+                    base_identity_error=xp.max(xp.abs(coordinated_action(xp,ba,xp.zeros_like(ba),l,h)-ba),-1),
+                    residual_cap_excess=xp.max(xp.maximum(xp.abs(.5*(act-ba))-cap,0.),-1),
+                    residual_mse=xp.mean((.5*(act-ba))**2,-1),rate_sum=xp.sum(rate**2,-1),
+                    reserve_mse=xp.mean(xp.maximum(xp.abs(force)/caps-.8,0.)**2,-1),
+                    target_excess_sum=xp.sum(excess(act)**2,-1),log_prob=lp,
+                    valid_boundary=boundary(jax,xp,s,post) if lifecycle else xp.ones_like(reward),
+                    base_action_max=xp.max(xp.abs(ba),-1),residual_action_max=xp.max(xp.abs(act),-1))
+                m.update({"part_"+k:x for k,x in parts.items()})
+                m={k:xp.asarray(x,xp.float32) for k,x in m.items()}
+                # Stored latent sample is the PPO action. The physical target
+                # is separate and never fed back into Gaussian likelihood.
+                row=dict(obs=s.obs,next_obs=post.obs,z=z,old_lp=lp,m=m,
+                         sample=dict(base=ba[:16],effective=act[:16],previous=prev[:16],force=force[:16],
+                                     mu=mu[:16],log_std=ls[:16],z=z[:16]))
+                return (post,st,k),row
+            (state,streak,_),trace=jax.lax.scan(tick,(state,streak,key),None,length=t)
+            return state,streak,jax.tree_util.tree_map(lambda x:xp.swapaxes(x,0,1),trace)
+        return collect
+    @jax.jit
+    def lp_check(params,data):
+        mu,ls=coord_actor(xp,params["policy"],data["obs"],norm)
+        lp=residual_log_prob(xp,data["z"],mu,ls)
+        return xp.max(xp.abs(lp-data["old_lp"])),b.finite_tree(jax,xp,(data,lp))
+    def objective(params,batch):
+        # Batch-major storage, stock pinned GAE is time-major. Preserve the
+        # already validated Brax timeout masking instead of treating timeout
+        # as true fall. No differentiation through returns/advantages.
+        baseline=coord_critic(xp,params["value"],batch["obs"],norm)
+        bootstrap=coord_critic(xp,params["value"],{k:x[:,-1] for k,x in batch["next_obs"].items()},norm)
+        tr=batch["truncation"];term=(1-batch["discount"])*(1-tr)
+        vs,adv=api["losses"].compute_gae(truncation=tr.T,termination=term.T,
+            rewards=(.1*batch["reward"]).T,values=baseline.T,bootstrap_value=bootstrap,lambda_=.95,discount=.98)
+        vs=jax.lax.stop_gradient(vs.T);adv=jax.lax.stop_gradient(adv.T)
+        adv=(adv-xp.mean(adv))/(xp.std(adv)+1e-8)
+        mu,ls=coord_actor(xp,params["policy"],batch["obs"],norm)
+        lp=residual_log_prob(xp,batch["z"],mu,ls)
+        logratio=lp-batch["old_lp"];ratio=xp.exp(logratio)
+        pl=-xp.mean(xp.minimum(ratio*adv,xp.clip(ratio,.8,1.2)*adv))
+        vl=.25*xp.mean((baseline-vs)**2)
+        return pl+vl,dict(loss=pl+vl,policy_loss=pl,value_loss=vl,
+            diagnostic_approx_kl=xp.mean(xp.expm1(logratio)-logratio),
+            diagnostic_clip_fraction=xp.mean(xp.abs(ratio-1.)>.2),
+            log_std_min=xp.min(ls),log_std_max=xp.max(ls))
+    @jax.jit
+    def gradient(params,batch):
+        (loss,m),grads=jax.value_and_grad(objective,has_aux=True)(params,batch)
+        gn=ox.global_norm(grads)
+        head=grads["policy"]["layers"]["2"]
+        channels=xp.sqrt(xp.sum(head["w"]**2,axis=0)+head["b"]**2)
+        return grads,m,gn,b.finite_tree(jax,xp,(loss,m,grads,gn)),channels
+    @jax.jit
+    def update(params,opt,grads,lr):
+        delta,nxt=tx.update(grads,opt)
+        delta=jax.tree_util.tree_map(lambda x:-lr*x,delta)
+        p=ox.apply_updates(params,delta)
+        p=dict(p,policy=dict(p["policy"],log_std=xp.clip(p["policy"]["log_std"],math.log(.05),math.log(.5))))
+        return p,nxt,cp_ppo.adam_counter(api,nxt),b.finite_tree(jax,xp,(delta,p,nxt))
+    return dict(base=base,reset=jax.jit(env.reset),collect=collector(8192,32),
+                lifecycle=collector(4,64,True),tx=tx,gradient=gradient,update=update,lp_check=lp_check)
+
+
+def coord_loss_data(data):
+    return {**{k:data[k] for k in ("obs","next_obs","z","old_lp")},
+            **{k:data["m"][k] for k in ("reward","discount","truncation")}}
+
+
+def coord_reduce(m,n,t):
+    need(set(m)==set(COORD_SCALARS) and all(x.shape==(n,t) and x.dtype==np.float32 and np.isfinite(x).all()
+                for x in m.values()),"COORD_TRACE_SCHEMA")
+    summary=cp_ppo.mask_summary({k:m[k] for k in pre.MASKS},n,t)
+    clock=m["clock"];st=m["streak"];prior=m["previous_streak"]
+    term=m["lm2_terminal"]==1;valid=m["lm2_valid"]==1
+    err=np.stack([m["error_l"],m["error_r"]],-1);tilt=np.stack([m["tilt_l"],m["tilt_r"]],-1)
+    tracking=np.stack([m["tracking_x2"],m["tracking_y2"],m["tracking_yaw2"]],-1)
+    p=1/(1+(err/.15)**2);q=1/(1+(tilt/math.radians(30.))**2)
+    quality=.25*p+.25*q+.5*p*q
+    track=np.exp(-np.mean(tracking/np.asarray(COORD_TRACK_SIGMA,np.float32)**2,axis=-1))
+    gate=np.all((err<=.15)&(tilt<=math.radians(30.)),axis=-1)
+    want=np.where(valid&~term&gate,np.where(clock==0,0,prior)+1,0)
+    raw=dict(bilateral=(.5*np.mean(quality,-1)+.5*np.min(quality,-1))*track,
+        hold=np.clip((want-4)/21.,0.,1.)*track,residual=m["residual_mse"],target_rate=m["rate_sum"],
+        torque_reserve=m["reserve_mse"],target_excess=m["target_excess_sum"])
+    ok=summary["all_valid"] and np.all(m["lm2_command_id"]==0) and np.all(m["valid_boundary"]==1)
+    ok &= bool(np.all((clock>=0)&(clock<64)&(clock==np.floor(clock))) and np.all((prior>=0)&(prior<=clock))
+        and np.all(st==want) and np.all((clock!=0)|(prior==0)) and np.all((clock!=0)|(m["rate_sum"]==0))
+        and np.all(err>=0) and np.all((tilt>=0)&(tilt<=math.pi+1e-6)) and np.all(tracking>=0))
+    if t>1:
+        done=m["discount"][:,:-1]==0
+        ok &= bool(np.all(clock[:,1:]==np.where(done,0,clock[:,:-1]+1))
+                   and np.all(prior[:,1:]==np.where(done,0,st[:,:-1])))
+    expected={k:np.where(valid&(~term if w>0 else True),a.DT*w*raw[k],0.) for k,w in COORD_WEIGHTS.items()}
+    ok &= all(np.all(raw[k]>=0) and np.allclose(m["part_"+k],x,rtol=0,atol=2e-6) for k,x in expected.items())
+    pos=sum(m["part_"+k] for k,w in COORD_WEIGHTS.items() if w>0)
+    ok &= bool(np.all(pos<=.060001) and np.allclose(m["reward"],m["native_reward"]+sum(m["part_"+k] for k in COORD_WEIGHTS),rtol=0,atol=2e-6))
+    ok &= all(np.all((m[k]>=0)&(m[k]<=2e-6)) for k in ("map_excess_increase","target_error","history_error",
+                                                       "base_identity_error","residual_cap_excess"))
+    ok &= bool(np.all(m["base_identity_error"]==0) and np.all(m["base_action_max"]<=1.000001)
+               and np.all(m["residual_action_max"]<=1.000001) and np.all(m["torso_wxy2"]>=0))
+    stats=dict(bilateral_gate_controls=int((gate&valid&~term).sum()),
+               settled_gate_controls=int((gate&valid&~term&(clock>=32)).sum()),
+               max_streak=int(st.max()),mean_reward=float(np.mean(m["reward"],dtype=np.float64)),
+               mean_torso_vz2=float(np.mean(m["torso_vz"].astype(np.float64)**2)),
+               mean_torso_wxy2=float(np.mean(m["torso_wxy2"],dtype=np.float64)),
+               mean_foot_dvz2=[float(np.mean(m[k].astype(np.float64)**2)) for k in ("foot_dvz_l","foot_dvz_r")],
+               max_target_excess=float(m["ctrl_excess"].max()),max_actual_joint_excess=float(m["joint_excess"].max()))
+    return bool(ok),summary,stats
+
+
+def coord_sample_ok(sample,m,lo,hi,caps):
+    n=min(16,m["clock"].shape[0]);t=m["clock"].shape[1]
+    need(set(sample)=={"base","effective","previous","force","mu","log_std","z"} and
+         all(x.shape==(n,t,29) and x.dtype==np.float32 and np.isfinite(x).all() for x in sample.values()),"COORD_SAMPLE")
+    b0=sample["base"];act=sample["effective"];z=sample["z"]
+    if not np.all((sample["log_std"]>=math.log(.05)-1e-6)&(sample["log_std"]<=math.log(.5)+1e-6)):return False
+    if not np.allclose(coordinated_action(np,b0,np.tanh(z),lo,hi),act,atol=2e-6,rtol=0):return False
+    lp=residual_log_prob(np,z,sample["mu"],sample["log_std"])
+    if not np.allclose(lp,m["log_prob"][:n],atol=2e-4,rtol=0):return False
+    parts,st=coordinated_reward(np,np.stack([m["error_l"][:n],m["error_r"][:n]],-1),
+        np.stack([m["tilt_l"][:n],m["tilt_r"][:n]],-1),
+        np.stack([m["tracking_x2"][:n],m["tracking_y2"][:n],m["tracking_yaw2"][:n]],-1),
+        b0,act,sample["previous"],sample["force"],caps,lo,hi,m["previous_streak"][:n],
+        m["clock"][:n],m["lm2_valid"][:n]==1,m["lm2_terminal"][:n]==1)
+    return bool(np.array_equal(st,m["streak"][:n]) and all(np.allclose(x,m["part_"+k][:n],atol=2e-6,rtol=0) for k,x in parts.items()))
+
+
+def coord_collection_replay(slot,row,report):
+    if row["kind"] in ("validation","matched"):return coord_eval_replay(slot,row,report)
+    n,t=(4,64) if row["kind"]=="lifecycle" else (8192,32)
+    m={}
+    need(len(report["pins"])==len(COORD_GROUPS),"COORD_TRACE_GROUPS")
+    for j,(keys,pin) in enumerate(zip(COORD_GROUPS,report["pins"])):
+        name=f"coord_{row['index']:04d}_{j:02d}.npz"
+        need(pin["name"]==name,"COORD_TRACE_NAME")
+        x=load_npz(slot/name,pin);need(set(x)==set(keys),"COORD_TRACE_KEYS");m.update(x)
+    name=f"coord_sample_{row['index']:04d}.npz";pin=report["sample"]
+    need(pin["name"]==name,"COORD_SAMPLE_NAME")
+    sample=load_npz(slot/name,pin)
+    plan=json.loads((slot/"plan.json").read_bytes());lo,hi=coordinated_bounds(plan)
+    caps=np.max(np.abs(read_constants(slot,plan)[1]),axis=-1)
+    ok,summary,stats=coord_reduce(m,n,t)
+    need(summary==report["summary"] and stats==report["physical"],"COORD_TRACE_REPLAY")
+    ok &= coord_sample_ok(sample,m,lo,hi,caps)
+    ok &= bool(report["finite"] is True and math.isfinite(report["lp_error"]) and report["lp_error"]<=2e-4)
+    if row["kind"]=="lifecycle":
+        ok &= bool(np.any((m["truncation"]==1)&(m["clock"]==63)) and
+                   np.all(sample["z"]==0) and np.all(sample["base"]==sample["effective"]))
+    if row["kind"]=="preflight":
+        p=report["probe"];ch=np.asarray(p["channels"])
+        ok &= bool(np.all(sample["mu"]==0) and np.allclose(sample["log_std"],math.log(.15),atol=1e-6,rtol=0))
+        ok &= bool(p["adam"]==0 and p["normalizer_count"]==a.R38_NORMALIZER_COUNT
+                   and p["finite"] is True and len(p["gradient_lanes"])==1024 and len(set(p["gradient_lanes"]))==1024
+                   and all(type(i)==int and 0<=i<8192 for i in p["gradient_lanes"])
+                   and ch.shape==(29,) and np.isfinite(ch).all() and np.all(ch>1e-10)
+                   and coord_decision(p["metrics"],p["grad_norm"],p["finite"],cp_kl.INITIAL_LR)[0]=="UPDATE"
+                   and p["metrics"]["diagnostic_approx_kl"]<=.005 and cp_v4.gae_ok(p["gae"]))
+    else:need("probe" not in report,"COORD_UNEXPECTED_PROBE")
+    return bool(ok)
+
+
+def coord_archive_collection(api,k,params,slot,idx,kind,data,probe=None):
+    n,t=(4,64) if kind=="lifecycle" else (8192,32)
+    lp,finite=api["jax"].device_get(k["lp_check"](params,data))
+    m={key:np.asarray(x,np.float32) for key,x in data["m"].items()}
+    _,summary,stats=coord_reduce(m,n,t)
+    pins=[cp_archive.archive(slot,f"coord_{idx:04d}_{j:02d}.npz",**{key:m[key] for key in keys})
+          for j,keys in enumerate(COORD_GROUPS)]
+    pin=cp_archive.archive(slot,f"coord_sample_{idx:04d}.npz",**{key:np.asarray(x,np.float32)
+                                                             for key,x in data["sample"].items()})
+    report=dict(pins=pins,sample=pin,summary=summary,physical=stats,finite=bool(finite),lp_error=float(lp))
+    if probe is not None:report["probe"]=probe
+    row=coord_schedule()[idx]
+    return coord_collection_replay(slot,row,report),report
+
+
+def coord_eval_jobs(row,modes):
+    seeds=COORD_VAL_SEEDS if row["kind"]=="validation" else COORD_TEST_SEEDS
+    need(modes[0]=="R38" and len(modes) in (2,3) and len(set(modes))==len(modes),"COORD_EVAL_MODES")
+    jobs=[]
+    for g,kind in enumerate(("pose","nominal")):
+        conditions=[dict(condition=g*8+i,command_id=0,command=[0.,0.,0.],reset_kind=kind,
+                         seed=seeds[g*8+i],lane=i,settle_controls=32,horizon=64) for i in range(8)]
+        # Same initial state per mode. Alternate order by cohort.
+        for mode in modes[g:]+modes[:g]:
+            jobs.append(dict(index=len(jobs),group=g,mode=mode,command_id=0,reset_kind=kind,command=[0.,0.,0.],
+                            conditions=conditions,charged_controls=512))
+    return jobs
+
+
+def coord_review(rows,modes):
+    lookup={(r["mode"],r["condition"]):r for r in rows}
+    need(len(lookup)==len(rows)==len(modes)*16 and set(lookup)=={(m,i) for m in modes for i in range(16)},"COORD_EVAL_ROWS")
+    by={}
+    for m in modes:
+        pairs=[]
+        for i in range(16):
+            r=lookup[m,i];ref=lookup["R38",i]
+            need(all(r[k]==ref[k] for k in ("seed","reset_kind","condition","lane")),"COORD_EVAL_PAIR")
+            ret=bool(r["survived"] and ref["survived"] and a.tracking_retained(np,
+                           np.asarray(ref["metrics"]["tracking_rmse"]),np.asarray(r["metrics"]["tracking_rmse"])))
+            pairs.append(dict(r,tracking_pass=ret))
+        by[m]=pairs
+    physical={}
+    for kind in ("pose","nominal"):
+        # Only common surviving conditions enter descriptive comparisons; the
+        # survival/retention and occupancy counts still include every episode.
+        shared=[i for i in range(16) if lookup["R38",i]["reset_kind"]==kind
+                   and all(lookup[m,i]["survived"] for m in modes)]
+        physical[kind]=dict(paired_survivors=len(shared),by_mode={})
+        for m in modes:
+            use=[lookup[m,i] for i in shared]
+            physical[kind]["by_mode"][m]=(dict(
+                holder_rmse_m=np.mean([r["metrics"]["holder_rmse_m"] for r in use],axis=0).tolist(),
+                world_tilt_p95_deg=np.mean([r["metrics"]["world_tilt_p95_deg"] for r in use],axis=0).tolist(),
+                tracking_rmse=np.mean([r["metrics"]["tracking_rmse"] for r in use],axis=0).tolist(),
+                target_tracking_rmse_rad=np.mean([r["arm_target_tracking_rmse_rad"] for r in use],axis=0).tolist(),
+                settled_gate_controls=sum(r["c1_settled_controls"] for r in use),
+                max_streak=max(r["c1_settled_streak"] for r in use)) if use else None)
+    return dict(rows=by,tracking={m:sum(r["tracking_pass"] for r in rs) for m,rs in by.items()},
+                physical=physical,c1={m:v.occupancy_review(v.stage("C1"),rs) for m,rs in by.items()},
+                all_technical=not any(r["first_fault"] is not None for r in rows),
+                reference_survived=sum(r["survived"] for r in by["R38"]),
+                actual_active_controls=sum(r["active_controls"] for r in rows),
+                actual_valid_controls=sum(r["valid_controls"] for r in rows),
+                scientific_acceptance=False,continuation_authorized=False)
+
+
+def coord_eval_replay(slot,row,report):
+    modes=report["modes"]
+    need(modes==(["R38","CANDIDATE"] if row["kind"]=="validation" else
+                 ["R38"]+list(dict.fromkeys(report["roles"].values()))),"COORD_EVAL_ORDER")
+    if row["kind"]=="matched":
+        roles=json.loads((slot/"best_final.json").read_bytes())
+        need(report["roles"]==roles["roles"] and report["policy_pins"]==roles["policy_pins"],"COORD_EVAL_ROLE_PIN")
+    jobs=coord_eval_jobs(row,modes);plan=json.loads((slot/"plan.json").read_bytes())
+    need(set(report["policy_pins"])==set(modes) and report["policy_pins"]["R38"]==a.R38_POLICY_SHA256
+         and all(isinstance(x,str) and len(x)==64 for x in report["policy_pins"].values()),"COORD_EVAL_PIN")
+    need(len(report["traces"])==len(jobs) and len(report["resets"])==2,"COORD_EVAL_TRACES")
+    rows=[];idx=row["index"]
+    for job,rec in zip(jobs,report["traces"]):
+        g=job["group"];rr=report["resets"][g]
+        name=f"coord_eval_{idx:04d}_reset_{g}.npz";need(rr["name"]==name,"COORD_EVAL_RESET_NAME")
+        w=load_npz(slot/name,rr);validate_reset(w,job,plan["geometry"]["pose_target"])
+        need(prior.digest_reset(w)==rr["digests"] and len(rr["full_sha256"])==64
+             and rec["reset_full_sha256"]==rr["full_sha256"],"COORD_EVAL_RESET_PIN")
+        name=f"coord_eval_{idx:04d}_trace_{job['index']:02d}.npz"
+        need(rec["name"]==name,"COORD_EVAL_TRACE_NAME")
+        trace=load_npz(slot/name,rec)
+        rows.extend(previous_eval.reduce_trace(trace,job,*read_constants(slot,plan)))
+    review=coord_review(rows,modes)
+    need(review==report["review"] and report["actual_dispatched_controls"]==512*len(jobs)
+         and report["actual_dispatched_controls"]<=row["physical_controls"],"COORD_EVAL_REPLAY")
+    return bool(review["all_technical"] and review["reference_survived"]==16)
+
+
+def coord_eval_api(api,plan,nets,base_parts,lo,hi):
+    """Two fixed reset cohorts; cached same executable per cohort for all modes."""
+    from brax.envs.wrappers.training import EpisodeWrapper
+    jax,xp=api["jax"],api["jp"];norm,actor,_=base_parts
+    def inference(p,deterministic=True):
+        need(deterministic,"COORD_EVAL_DETERMINISTIC")
+        learner,enabled=p
+        def act(obs,key):
+            ba=nets.parametric_action_distribution.mode(nets.policy_network.apply(norm,actor,obs))
+            mu,_=coord_actor(xp,learner,obs,norm)
+            corrected=coordinated_action(xp,ba,xp.tanh(mu),xp.asarray(lo),xp.asarray(hi))
+            return xp.where(enabled,corrected,ba),{}
+        return act
+    cache=[]
+    for g,kind in enumerate(("pose","nominal")):
+        cfg=api["locomotion"].get_default_config(api["ENV"])
+        need(cfg.reward_config.to_dict()==plan["checkpoints"]["parent_reward"] and cfg.push_config.enable
+             and float(cfg.action_scale)==.5,"COORD_EVAL_CONFIG")
+        cfg.push_config.enable=False
+        native=b.build(rt.ROOT,cfg,plan["geometry"],reset_kind=kind,fixed_command=(0.,0.,0.),
+                       reward_profile=a.REWARD_PROFILE_HELD)
+        inv=abi.compiled_inventory(native.mj_model,plan["mechanics"])
+        need(terrain.sha(terrain.canonical(inv))==INV_SHA,"COORD_EVAL_INVENTORY")
+        env=EpisodeWrapper(native,episode_length=a.HORIZON,action_repeat=1)
+        job=coord_eval_jobs(next(row for row in coord_schedule() if row["kind"]=="validation"),["R38","CANDIDATE"])[g*2]
+        default,caps,acaps,alim=map(xp.asarray,(native._default_pose,native._lm2_caps,native._lm2_act_caps,native._lm2_act_limited))
+        def make(env,job,default,caps,acaps,alim):
+            def run(p,s):
+                return previous_eval.native_run(jax,xp,env,inference,p,s,job,default,caps,acaps,alim)
+            return jax.jit(jax.vmap(env.reset)),jax.jit(run)
+        cache.append(make(env,job,default,caps,acaps,alim))
+    return cache
+
+
+def coord_run_eval(api,slot,ledger,row,modes,policy_actors,policy_pins,eval_api,roles=None):
+    jax,xp=api["jax"],api["jp"]
+    idx=ledger.begin(row["kind"],row["rollout"])
+    need(idx==row["index"],"COORD_EVAL_INDEX")
+    jobs=coord_eval_jobs(row,modes);traces=[];resets=[];rows=[]
+    plan=json.loads((slot/"plan.json").read_bytes())
+    for g in range(2):
+        group=[j for j in jobs if j["group"]==g];job=group[0];reset,run=eval_api[g]
+        init=reset(xp.stack([jax.random.PRNGKey(c["seed"]) for c in job["conditions"]]))
+        jax.block_until_ready(init)
+        witness=dict(prior.reset_witness(init),phase_dt=np.asarray(init.info["phase_dt"]),phase=np.asarray(init.info["phase"]))
+        validate_reset(witness,job,plan["geometry"]["pose_target"])
+        need(np.all(np.asarray(init.done)==0) and np.all(np.asarray(init.info["steps"])==0)
+             and np.all(np.asarray(init.info["last_act"])==0) and np.all(np.asarray(init.info["last_last_act"])==0)
+             and all(np.all(np.asarray(init.info[k])==1) for k in pre.GATES),"COORD_EVAL_RESET_GATE")
+        digest=full_digest(jax,init)
+        name=f"coord_eval_{idx:04d}_reset_{g}.npz";resets.append(dict(name=name,**save_npz(slot/name,witness),
+                         full_sha256=digest,digests=prior.digest_reset(witness)))
+        for j in group:
+            need(full_digest(jax,init)==digest,"COORD_EVAL_SHARED_RESET")
+            m=j["mode"];p=policy_actors[m]
+            data=run((p,xp.asarray(m!="R38")),init);jax.block_until_ready(data)
+            trace={k:np.asarray(x) for k,x in data.items()}
+            name=f"coord_eval_{idx:04d}_trace_{j['index']:02d}.npz"
+            traces.append(dict(name=name,**save_npz(slot/name,trace),reset_full_sha256=digest))
+            reduced=previous_eval.reduce_trace(trace,j,*read_constants(slot,plan))
+            rows.extend(reduced)
+            # An invalid physical row is a hard fault, never evaluate another mode.
+            need(not any(r["first_fault"] is not None for r in reduced),"COORD_EVAL_PHYSICAL_FAULT")
+    review=coord_review(rows,modes)
+    report=dict(modes=modes,policy_pins=policy_pins,resets=resets,traces=traces,review=review,
+                actual_dispatched_controls=512*len(jobs))
+    if roles is not None:report["roles"]=roles
+    good=coord_eval_replay(slot,row,report)
+    ledger.end(idx,good,report);need(good,"COORD_EVAL_GATE")
+    return review
+
+
+def coord_actor_bytes(api,p):
+    return api["serialization"].to_bytes(p)
+
+
+def coord_write_snapshot(api,slot,rollout,params,opt,adam,lr,key):
+    jax,ser=api["jax"],api["serialization"]
+    need(int(jax.device_get(cp_ppo.adam_counter(api,opt)))==adam and 0<adam<=rollout*24,"COORD_SNAPSHOT_ADAM")
+    tag=f"COORD_{rollout}";pol=coord_actor_bytes(api,params["policy"])
+    state=dict(params=params,optimizer_state=opt,key=key,adam=adam,rollout=rollout,
+               training_transitions=rollout*cp_ppo.CAP,normalizer_count=a.R38_NORMALIZER_COUNT,learning_rate=lr)
+    full=ser.to_bytes(state)
+    need(max(len(pol),len(full))<=rt.LOG_CAP,"COORD_SNAPSHOT_CAP")
+    pn=f"policy_{tag}.msgpack";fn=f"fullstate_{tag}.msgpack"
+    p=dict(name=pn,**terrain.write(slot/pn,pol));f=dict(name=fn,**terrain.write(slot/fn,full))
+    terrain.exact(jax,np,params["policy"],ser.from_bytes(params["policy"],terrain.read_pinned(slot/pn,p)),"COORD_POLICY_TYPED")
+    terrain.exact(jax,np,state,ser.from_bytes(state,terrain.read_pinned(slot/fn,f)),"COORD_FULL_TYPED")
+    return dict(label=tag,rollout=rollout,policy=p,fullstate=f,adam=adam,training_transitions=rollout*cp_ppo.CAP,
+                normalizer_count=a.R38_NORMALIZER_COUNT,parent_policy_sha256=a.R38_POLICY_SHA256,
+                learning_rate=lr,resume_authorized=False,format="R38_frozen_plus_residual_actor")
+
+
+def coord_snapshot_verify(slot,cp,ledger_adam,lr):
+    rr=cp["rollout"];need(rr in (1,2,3,4) and cp["label"]==f"COORD_{rr}"
+         and cp["policy"]["name"]==f"policy_COORD_{rr}.msgpack" and cp["fullstate"]["name"]==f"fullstate_COORD_{rr}.msgpack"
+         and cp["training_transitions"]==rr*cp_ppo.CAP
+         and cp["adam"]==ledger_adam and cp["learning_rate"]==lr and not cp["resume_authorized"]
+         and cp["normalizer_count"]==a.R38_NORMALIZER_COUNT and cp["parent_policy_sha256"]==a.R38_POLICY_SHA256
+         and cp["format"]=="R38_frozen_plus_residual_actor","COORD_SNAPSHOT_RECEIPT")
+    pol,full=(rt._unpack(terrain.read_pinned(slot/cp[k]["name"],cp[k])) for k in ("policy","fullstate"))
+    def layers(x,widths):
+        need(set(x)=={"0","1","2"},"COORD_SNAPSHOT_LAYERS")
+        for i,(n,m) in enumerate(zip(widths,widths[1:])):
+            z=x[str(i)];need(set(z)=={"w","b"},"COORD_SNAPSHOT_LAYER")
+            rt._f32(z["w"],(n,m),"COORD_W");rt._f32(z["b"],(m,),"COORD_B")
+    need(set(pol)=={"layers","log_std"},"COORD_SNAPSHOT_ACTOR")
+    layers(pol["layers"],(103,128,64,29));ls=rt._f32(pol["log_std"],(29,),"COORD_STD")
+    need(np.all((ls>=math.log(.05)-1e-6)&(ls<=math.log(.5)+1e-6)),"COORD_SNAPSHOT_STD")
+    need(set(full)=={"params","optimizer_state","key","adam","rollout","training_transitions",
+                    "normalizer_count","learning_rate"} and int(full["adam"])==ledger_adam
+         and full["rollout"]==rr and full["training_transitions"]==rr*cp_ppo.CAP
+         and full["normalizer_count"]==a.R38_NORMALIZER_COUNT and full["learning_rate"]==lr,"COORD_FULLSTATE")
+    rt.tree_exact(pol,full["params"]["policy"],"COORD_POLICY_FULL")
+    layers(full["params"]["value"],(216,128,64,1))
+    need(set(full["params"])=={"policy","value"} and np.asarray(full["key"]).shape==(2,)
+         and np.asarray(full["key"]).dtype==np.uint32,"COORD_FULL_KEY")
+    def adam_states(x):
+        if not isinstance(x,dict):return []
+        if set(x)=={"count","mu","nu"}:return [x]
+        return [c for y in x.values() for c in adam_states(y)]
+    states=adam_states(full["optimizer_state"])
+    need(len(states)==1 and int(np.asarray(states[0]["count"]))==ledger_adam,"COORD_FULL_ADAM")
+    def moments(x,y):
+        if isinstance(y,dict):
+            need(isinstance(x,dict) and set(x)==set(y),"COORD_MOMENT_TREE")
+            for k in y:moments(x[k],y[k])
+        else:rt._f32(x,np.asarray(y).shape,"COORD_MOMENT")
+    for moment in ("mu","nu"):moments(states[0][moment],full["params"])
+    return cp
+
+
+_coord_replay=v.clone(cp_kl.replay,_cp_ns)
+def coord_ledger_replay(slot):
+    ledger,detail=_coord_replay(slot,collection_replay=coord_collection_replay)
+    if train.evpath(slot,2,"dispatch").exists():
+        p=json.loads((slot/"preflight_pass.json").read_bytes())
+        need(p==dict(status="PASS",controls=262400,optimizer_updates=0,
+                  receipts=[terrain.receipt(train.evpath(slot,i,"result")) for i in range(2)],
+                  typed_restore=terrain.receipt(slot/"typed_restore.json")),"COORD_PREFLIGHT_RECEIPT")
+    return ledger,detail
+
+
+def coord_replay_ledger(slot):
+    return coord_ledger_replay(slot)[0]
+
+
+def coord_best_final(slot,detail):
+    best=final=None;rank=None
+    val=[x for x in detail["collections"] if x["row"]["kind"]=="validation"]
+    for info in val:
+        r=info["row"]["rollout"];report=info["report"]
+        rows=report["review"]["rows"]["CANDIDATE"];newrank=cp_checkpoints.score(rows)
+        improved=rank is None or newrank>rank
+        path=slot/f"snapshot_{r:04d}.json"
+        if improved or r==4:
+            saved=json.loads(path.read_bytes());cp=saved["checkpoint"]
+            sgd=[x["report"] for x in detail["sgd"] if x["row"]["rollout"]<=r]
+            adam=len(sgd)
+            # LR may change on a soft stop after the last applied Adam.
+            soft=[x for x in detail["soft"] if x["row"]["rollout"]<=r]
+            latest_sgd=max([x for x in detail["sgd"] if x["row"]["rollout"]<=r],key=lambda z:z["row"]["index"],default=None)
+            latest_soft=max(soft,key=lambda z:z["row"]["index"],default=None)
+            lr=(latest_soft["next_learning_rate"] if latest_soft and (not latest_sgd or
+                  latest_soft["row"]["index"]>latest_sgd["row"]["index"]) else
+                  latest_sgd["report"]["next_learning_rate"] if latest_sgd else cp_kl.INITIAL_LR)
+            need(saved["rank"]==list(newrank) and cp["policy"]["sha256"]==report["policy_pins"]["CANDIDATE"],
+                 "COORD_SNAPSHOT_RANK")
+            coord_snapshot_verify(slot,cp,adam,lr)
+            if improved:rank,best=newrank,cp
+            if r==4:final=cp
+        else:need(not path.exists(),"COORD_UNEXPECTED_SNAPSHOT")
+    return best,final
+
+
+def coord_checkpoints(slot):
+    ledger,detail=coord_ledger_replay(slot);need(ledger["complete"],"COORD_CHECKPOINT_LEDGER")
+    best,final=coord_best_final(slot,detail);need(best is not None and final is not None,"COORD_MISSING_SNAPSHOT")
+    roles=json.loads((slot/"best_final.json").read_bytes())
+    need(roles==coord_selected_roles(best,final),"COORD_ROLE_REPLAY")
+    prefix=dict(ledger,charged_controls=ledger["charged_controls"]-3072,
+                dispatched_events=ledger["dispatched_events"]-1,completed_events=ledger["completed_events"]-1,complete=False)
+    need(json.loads((slot/"core_complete.json").read_bytes())==dict(status="PPO_CORE_COMPLETE",
+         ledger=prefix,checkpoints=[best,final],continuation_authorized=False),"COORD_CORE_RECEIPT")
+    return [best,final]
+
+
+def coord_selected_roles(best,final):
+    # Dedup by policy bytes, not by label or validation rank.
+    by={};roles={}
+    for role,cp in (("BEST",best),("FINAL",final)):
+        digest=cp["policy"]["sha256"]
+        if digest not in by:by[digest]=cp["label"]
+        roles[role]=by[digest]
+    pins=dict(R38=a.R38_POLICY_SHA256,**{label:digest for digest,label in by.items()})
+    return dict(roles=roles,policy_pins=pins,matched_seeds=list(COORD_TEST_SEEDS),
+                continuation_authorized=False)
+
+
+def coord_review_summary(slot):
+    ledger,detail=coord_ledger_replay(slot);need(ledger["complete"],"COORD_REVIEW_INCOMPLETE")
+    matched=[x["report"] for x in detail["collections"] if x["row"]["kind"]=="matched"]
+    need(len(matched)==1,"COORD_MATCHED_COUNT")
+    r=matched[0]
+    return dict(roles=r["roles"],tracking=r["review"]["tracking"],c1=r["review"]["c1"],physical=r["review"]["physical"],
+                actual_matched_dispatch_controls=r["actual_dispatched_controls"],
+                actual_matched_active_controls=r["review"]["actual_active_controls"],
+                actual_matched_valid_controls=r["review"]["actual_valid_controls"],
+                disposition="C1_PASS_REVIEW" if any(r["review"]["c1"][m]["review_ready"] for m in r["modes"] if m!="R38") else "HOLD_C1",
+                scientific_acceptance=False,continuation_authorized=False)
+
+
+def coord_fit(api,plan,slot,ledger):
+    import inspect
+    from brax.training import distribution
+    need(rt.NATIVE_AUTHORIZED and plan["schema"]==COORD_RUN_SCHEMA and plan["training_authorized"]
+         and plan["runtime_authorized"] and plan["matched_eval_authorized"]
+         and terrain.canonical(plan["training"])==terrain.canonical(coord_run_contract()),"COORD_FIT_AUTH")
+    jax,xp,ser=api["jax"],api["jp"],api["serialization"];host=jax.device_get
+    cp_ppo.verify_stock(api["ppo_raw"])
+    for rel,mod in (("training/distribution.py",distribution),("training/agents/ppo/networks.py",api["networks"])):
+        path=Path(inspect.getfile(mod)).resolve();pin=plan["distribution_sources"][rel]
+        need(str(path)==pin["path"] and terrain.receipt(path)=={k:pin[k] for k in ("bytes","sha256")},"COORD_DEP_PIN")
+    nets,base_parts=pre.typed_parent(api,plan);norm=base_parts[0]
+    frozen=terrain.sha(ser.to_bytes(base_parts))
+    native,env,ns=coord_environment(api,plan)
+    inv=abi.compiled_inventory(native.mj_model,plan["mechanics"])
+    need(terrain.sha(terrain.canonical(inv))==INV_SHA and int(native._config.episode_length)==1000,"COORD_INVENTORY")
+    terrain.record(slot/"compiled_inventory.json",inv)
+    terrain.record(slot/"constants.json",dict(default=np.asarray(native._default_pose).tolist(),caps=np.asarray(native._lm2_caps).tolist(),
+                    acaps=np.asarray(native._lm2_act_caps).tolist(),alim=np.asarray(native._lm2_act_limited).tolist()))
+    lo,hi=coordinated_bounds(plan)
+    need(plan["action_bounds"]==dict(lower=lo.tolist(),upper=hi.tolist()),"COORD_BOUNDS_PIN")
+    k=coord_kernels(api,native,env,ns,nets,base_parts,lo,hi)
+    initkey=jax.random.PRNGKey(26021421);key,sub=jax.random.split(initkey)
+    params=coord_init(jax,xp,sub);opt=k["tx"].init(params)
+    need(int(host(cp_ppo.adam_counter(api,opt)))==0,"COORD_FRESH_ADAM")
+    terrain.record(slot/"typed_restore.json",dict(verified=True,base_policy_sha256=a.R38_POLICY_SHA256,
+        base_fullstate_sha256=a.R38_FULLSTATE_SHA256,normalizer_count=a.R38_NORMALIZER_COUNT,
+        parent_typed_digest=frozen,adam=0,optimizer_updates=0))
+    def reset(n,key):
+        s=k["reset"](jax.random.split(key,n))
+        need(np.all(host(s.info["lm2_valid"])==1) and np.all(host(s.info["steps"])==0)
+             and np.all(host(s.info["lm2_command_id"])==0) and np.all(host(s.info["last_act"])==0)
+             and np.all(host(s.info["last_last_act"])==0)
+             and all(np.all(host(s.info[g])==1) for g in pre.GATES),"COORD_RESET")
+        abi.check_observation(host(s.obs),np.asarray(host(s.info["command"])))
+        if n==8192:
+            pose=np.asarray(host(s.info["lm2_pose_seed"]))
+            need(0<pose.sum()<8192,"COORD_RESET_EXPOSURE")
+        return s,xp.zeros((n,),xp.float32)
+    def first_prestate(s,data):
+        terrain.exact(jax,np,s.obs,{k:x[:,0] for k,x in data["obs"].items()},"COORD_ACTUAL_PRESTATE")
+    def gradients(p,batch):
+        g,m,gn,finite,ch=k["gradient"](p,batch)
+        return g,{key_:float(x) for key_,x in host(m).items()},float(host(gn)),bool(host(finite)),np.asarray(host(ch))
+    # Lifecycle identity, actual wrapper time limit + restoration and 0 Adam.
+    key,rk,ck=jax.random.split(key,3);state,st=reset(4,rk)
+    idx=ledger.begin("lifecycle",0);_,_,data=k["lifecycle"](params,state,st,ck)
+    first_prestate(state,data)
+    good,rec=coord_archive_collection(api,k,params,slot,idx,"lifecycle",data)
+    ledger.end(idx,good,rec);need(good,"COORD_LIFECYCLE_GATE")
+    del data,state,st
+    key,rk,ck,pk=jax.random.split(key,4);state,st=reset(8192,rk)
+    idx=ledger.begin("preflight",0);_,_,data=k["collect"](params,state,st,ck)
+    # Recompute transition gates/reward and likelihood BEFORE any gradient.
+    first_prestate(state,data)
+    m={key_:np.asarray(x,np.float32) for key_,x in data["m"].items()}
+    lp,finite=host(k["lp_check"](params,data))
+    need(coord_reduce(m,8192,32)[0] and bool(finite) and float(lp)<=2e-4,"COORD_PREFLIGHT_TRANSITION")
+    ids=jax.random.permutation(pk,xp.arange(8192))[:1024]
+    slim=coord_loss_data(data);batch=jax.tree_util.tree_map(lambda x:x[ids],slim)
+    grads,metrics,gn,finite,channels=gradients(params,batch)
+    probe=dict(metrics=metrics,grad_norm=gn,finite=finite,channels=channels.tolist(),adam=int(host(cp_ppo.adam_counter(api,opt))),
+               normalizer_count=int(host(norm.count)),gae=cp_v4.gae_probe(api),
+               gradient_lanes=np.asarray(host(ids)).tolist())
+    good,rec=coord_archive_collection(api,k,params,slot,idx,"preflight",data,probe)
+    ledger.end(idx,good,rec);need(good,"COORD_PREFLIGHT_GRADIENT")
+    need(terrain.sha(ser.to_bytes(base_parts))==frozen and int(host(cp_ppo.adam_counter(api,opt)))==0,
+         "COORD_PREFLIGHT_FROZEN")
+    for i in range(2):
+        row=coord_schedule()[i];res=json.loads(train.evpath(slot,i,"result").read_bytes())
+        need(res["ok"] and res["dispatch"]==terrain.receipt(train.evpath(slot,i,"dispatch"))
+             and coord_collection_replay(slot,row,res["report"]),"COORD_PREFLIGHT_REPLAY")
+    terrain.record(slot/"preflight_pass.json",dict(status="PASS",controls=262400,optimizer_updates=0,
+                  receipts=[terrain.receipt(train.evpath(slot,i,"result")) for i in range(2)],
+                  typed_restore=terrain.receipt(slot/"typed_restore.json")))
+    print("LM2_COORD_PREFLIGHT_PASS",flush=True)
+    del data,slim,batch,grads,state,st,m
+    # Fresh independent pilot stream. Preflight samples cannot enter Adam.
+    key,rk=jax.random.split(jax.random.PRNGKey(a.TRAIN_SEED));state,st=reset(8192,rk)
+    adam=0;lr=cp_kl.INITIAL_LR;selector=cp_checkpoints.BestFinal(slot,COORD_VAL_SEEDS,COORD_TEST_SEEDS,4)
+    eval_api=coord_eval_api(api,plan,nets,base_parts,lo,hi)
+    for rollout in range(1,5):
+        key,ck=jax.random.split(key)
+        idx=ledger.begin("collect",rollout);prestate=state;state,st,data=k["collect"](params,state,st,ck)
+        first_prestate(prestate,data);del prestate
+        good,rec=coord_archive_collection(api,k,params,slot,idx,"collect",data)
+        ledger.end(idx,good,rec);need(good,"COORD_COLLECTION")
+        slim=coord_loss_data(data);del data
+        for p in range(3):
+            key,pk=jax.random.split(key)
+            ids=jax.random.permutation(pk,xp.arange(8192,dtype=xp.int32)).reshape(8,1024)
+            need(cp_archive.permutation_ok(np.asarray(host(ids))),"COORD_PERMUTATION")
+            vals=[];soft=False
+            for minibatch in range(8):
+                batch=jax.tree_util.tree_map(lambda x:x[ids[minibatch]],slim)
+                grads,m,gn,finite,_=gradients(params,batch)
+                action,used=coord_decision(m,gn,finite,lr)
+                if action.startswith("HARD"):
+                    ledger.hard_stop(m,gn,finite,lr);raise RuntimeError("COORD_"+action)
+                if action=="SOFT_STOP":
+                    lr=ledger.soft_stop(m,gn,finite,lr);soft=True;break
+                vals.append(m["diagnostic_approx_kl"]);nxt,mean=cp_kl.after_update(used,vals,minibatch==7)
+                idx=ledger.begin("sgd",rollout,p,minibatch)
+                p_next,opt_next,count,ok=k["update"](params,opt,grads,xp.asarray(used,xp.float32))
+                count=int(host(count));good=bool(host(ok)) and count==adam+1
+                ledger.end(idx,good,dict(adam=count,grad_norm=gn,loss=m,gradient_finite=finite,
+                    learning_rate_before=lr,learning_rate=used,next_learning_rate=nxt,pass_mean_kl=mean))
+                need(good,"COORD_ADAM");params,opt,adam,lr=p_next,opt_next,count,nxt
+            if soft:break
+        del slim,batch,grads
+        need(adam>0 and terrain.sha(ser.to_bytes(base_parts))==frozen and int(host(norm.count))==a.R38_NORMALIZER_COUNT,
+             "COORD_FROZEN_AFTER_ROLLOUT")
+        row=coord_schedule()[ledger.index]
+        digest=terrain.sha(coord_actor_bytes(api,params["policy"]))
+        review=coord_run_eval(api,slot,ledger,row,["R38","CANDIDATE"],
+                    dict(R38=params["policy"],CANDIDATE=params["policy"]),
+                    dict(R38=a.R38_POLICY_SHA256,CANDIDATE=digest),eval_api)
+        selector.observe(rollout,review["rows"]["CANDIDATE"],
+                         lambda r:coord_write_snapshot(api,slot,r,params,opt,adam,lr,key))
+        print("LM2_COORD_ROLLOUT",rollout,"/4","adam",adam,"lr",lr,flush=True)
+    del state,st
+    # Exact pre-matched ledger: all PPO and validation completed; verify actual
+    # best/final typed receipts before permitting *any* final evaluation.
+    led,detail=coord_ledger_replay(slot)
+    need(ledger.index==len(coord_schedule())-1 and led["accounting_verified"] and
+         led["charged_controls"]==COORD_PHYSICAL-3072 and led["training_transitions"]==1048576 and
+         led["optimizer_updates"]==adam and led["skipped_optimizer_slots"]+adam==96,"COORD_CORE_COMPLETE")
+    best,final=coord_best_final(slot,detail)
+    need(best==selector.best and final==selector.final and best is not None and final is not None,"COORD_BEST_FINAL")
+    roles=coord_selected_roles(best,final)
+    terrain.record(slot/"core_complete.json",dict(status="PPO_CORE_COMPLETE",ledger=led,checkpoints=[best,final],
+                   continuation_authorized=False))
+    terrain.record(slot/"best_final.json",roles)
+    modes=["R38"]+list(dict.fromkeys(roles["roles"].values()))
+    actors={"R38":params["policy"]}
+    for cp in (best,final):
+        if cp["label"] in modes:
+            raw=terrain.read_pinned(slot/cp["policy"]["name"],cp["policy"])
+            actors[cp["label"]]=ser.from_bytes(params["policy"],raw)
+            need(terrain.sha(coord_actor_bytes(api,actors[cp["label"]]))==cp["policy"]["sha256"],"COORD_EVAL_TYPED_READ")
+    coord_run_eval(api,slot,ledger,coord_schedule()[ledger.index],modes,actors,roles["policy_pins"],eval_api,roles["roles"])
+    need(terrain.sha(ser.to_bytes(base_parts))==frozen,"COORD_FINAL_FROZEN")
+    return [best,final]
+
+
+def coord_route():
+    return SimpleNamespace(RUNTIME_GO=True,SLOT=COORD_SLOT,PHYSICAL=COORD_PHYSICAL,ATTEMPTS=COORD_ATTEMPTS,
+        WATCHDOG=COORD_WATCHDOG,WORKER_MODULE="research.loco_manipulation.lm2_a_v42_d0",
+        admission=coord_admission,Ledger=CoordLedger,replay_ledger=coord_replay_ledger,
+        checkpoints=coord_checkpoints,review_summary=coord_review_summary)
+
+
+def coord_worker(slot,token):
+    # Exact existing worker claim/bootstrap/dep and final gates; only the
+    # admitted training function is replaced in a private namespace.
+    ns=dict(vars(train),ppo=SimpleNamespace(**{**vars(cp_ppo),"train":coord_fit}))
+    return v.clone(train.worker,ns)(slot,token,route=coord_route())
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     group=parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--plan",action="store_true")
     group.add_argument("--run-eval",action="store_true")
+    group.add_argument("--run-training",action="store_true")
     group.add_argument("--worker",type=Path,help=argparse.SUPPRESS)
     parser.add_argument("--host-plan",type=Path);parser.add_argument("--expected-head")
     parser.add_argument("--token",help=argparse.SUPPRESS)
-    parser.add_argument("--phase",choices=("d0","d1","coord"),default="d0")
+    parser.add_argument("--phase",choices=("d0","d1","coord","coord_train"),default="d0")
     args=parser.parse_args(argv)
     rt.assert_host()
     need(args.phase!="coord" or args.plan,"COORD_HOST_ONLY_NO_NATIVE")
     if args.worker:
-        need(args.token is not None,"EVAL_TOKEN");return worker(args.worker,args.token,args.phase)
+        need(args.token is not None,"EVAL_TOKEN")
+        if args.worker==COORD_SLOT:return coord_worker(args.worker,args.token)
+        return worker(args.worker,args.token,args.phase)
+    if args.phase=="coord_train":
+        need(args.host_plan is not None and args.expected_head is not None,"COORD_RUN_ARGS")
+        if args.plan:
+            plan,_,_,_=coord_admission(args.host_plan,args.expected_head)
+            print(terrain.canonical(dict(status="HOST_V42_COORD_CONDITIONAL_PPO_PLAN_COMPLETE",
+                source=plan["source"],plan_sha256=terrain.sha(terrain.canonical(plan)),
+                contract=plan["training"],native_controls=0,optimizer_updates=0,training_transitions=0)).decode(),end="")
+            return
+        need(args.run_training,"COORD_RUN_MODE")
+        return train.supervise(args.host_plan,args.expected_head,route=coord_route())
+    need(not args.run_training,"COORD_ONLY_TRAIN")
     need(args.host_plan is not None and args.expected_head is not None,"EVAL_ARGS")
     if args.plan:
         plan,_,_,_=admission(args.host_plan,args.expected_head,args.phase)

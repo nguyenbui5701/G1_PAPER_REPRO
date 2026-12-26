@@ -372,4 +372,147 @@ class CoordinatedTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"COORD_HISTORICAL_PLAN"):
                 d.admission(Path("host.json"),current["head"],"coord")
 
+class CoordPPOTests(unittest.TestCase):
+    def test_exact_schedule_and_split(self):
+        rows=d.coord_schedule();c=d.coord_run_contract()
+        self.assertEqual(sum(r["physical_controls"] for r in rows),1322240)
+        self.assertEqual(sum(r["optimizer_attempts"] for r in rows),96)
+        self.assertEqual(sum(r["physical_controls"] for r in rows if r["kind"]=="collect"),1048576)
+        self.assertEqual([r["kind"] for r in rows[:3]],["lifecycle","preflight","collect"])
+        self.assertEqual(len([r for r in rows if r["kind"]=="validation"]),4)
+        self.assertEqual(rows[-1]["kind"],"matched")
+        self.assertEqual(c["native_controls_authorized"],1322240)
+        self.assertEqual(c["optimizer_updates_authorized"],96)
+        self.assertFalse(c["continuation_authorized"])
+        self.assertEqual(c["training_conditional_on"],"verified_native_preflight")
+        self.assertFalse(d.coordinated_contract()["training_authorized"])
+        self.assertTrue(set(d.COORD_VAL_SEEDS).isdisjoint(d.COORD_TEST_SEEDS))
+
+    def test_decision_and_no_retry(self):
+        m=dict(loss=.2,policy_loss=.1,value_loss=.1,diagnostic_approx_kl=0.,
+               diagnostic_clip_fraction=0.,log_std_min=-2.,log_std_max=-1.)
+        lr=d.cp_kl.INITIAL_LR
+        self.assertEqual(d.coord_decision(m,1.,True,lr),("UPDATE",lr))
+        self.assertEqual(d.coord_decision(dict(m,diagnostic_approx_kl=.015),1.,True,lr),("UPDATE",lr/2))
+        self.assertEqual(d.coord_decision(dict(m,diagnostic_approx_kl=.02),1.,True,lr),("SOFT_STOP",lr/2))
+        self.assertEqual(d.coord_decision(dict(m,diagnostic_approx_kl=.031),1.,True,lr),("HARD_KL",lr))
+        self.assertEqual(d.coord_decision(m,1.,False,lr),("HARD_INVALID",lr))
+        with TemporaryDirectory() as tmp:
+            slot=Path(tmp);ledger=d.CoordLedger(slot)
+            with self.assertRaises(RuntimeError):ledger.begin("collect",1)
+            for kind in ("lifecycle","preflight"):
+                i=ledger.begin(kind,0);ledger.end(i,True,{})
+            i=ledger.begin("collect",1);ledger.end(i,True,{})
+            with patch.object(d,"coord_collection_replay",return_value=True):
+                with self.assertRaises(FileNotFoundError):d.coord_ledger_replay(slot)
+                d.terrain.record(slot/"typed_restore.json",{"verified":True})
+                d.terrain.record(slot/"preflight_pass.json",dict(status="PASS",controls=262400,optimizer_updates=0,
+                    receipts=[d.terrain.receipt(d.train.evpath(slot,i,"result")) for i in range(2)],
+                    typed_restore=d.terrain.receipt(slot/"typed_restore.json")))
+                ledger.soft_stop(dict(m,diagnostic_approx_kl=.02),1.,True,lr)
+                summary,_=d.coord_ledger_replay(slot)
+                self.assertEqual(summary["skipped_optimizer_slots"],24)
+                self.assertEqual(summary["optimizer_updates"],0)
+                self.assertEqual(ledger.rows[ledger.index]["kind"],"validation")
+                self.assertFalse(summary["complete"])
+                with self.assertRaises(RuntimeError):ledger.begin("sgd",1,0,0)
+
+    def test_scalar_and_sample_replay(self):
+        n,t=4,64
+        m={k:np.zeros((n,t),np.float32) for k in d.COORD_SCALARS}
+        for k in d.pre.GATES+("terrain_valid","discount","valid_boundary"):m[k].fill(1)
+        m["truncation"][:,-1]=1;m["discount"][:,-1]=0
+        m["clock"][:]=np.arange(t);m["previous_streak"][:]=np.arange(t)
+        m["streak"][:]=np.arange(1,t+1)
+        sh=(n,t,29);base=np.zeros(sh,np.float32);ls=np.full(sh,np.log(.15),np.float32)
+        sample=dict(base=base,effective=base,previous=base,force=base,mu=base,log_std=ls,z=base)
+        lo=-np.ones(29,np.float32);hi=-lo
+        er=np.zeros((n,t,2),np.float32);tr=np.zeros((n,t,3),np.float32)
+        parts,_=d.coordinated_reward(np,er,er,tr,base,base,base,base,hi,lo,hi,
+                        m["previous_streak"],m["clock"],m["lm2_valid"]==1,m["lm2_terminal"]==1)
+        for k,x in parts.items():m["part_"+k]=x.astype(np.float32)
+        m["reward"]=sum(parts.values()).astype(np.float32)
+        m["log_prob"]=d.residual_log_prob(np,base,base,ls)
+        ok,summary,stats=d.coord_reduce(m,n,t)
+        self.assertTrue(ok);self.assertEqual(summary["truncations"],4)
+        self.assertEqual(stats["max_streak"],64)
+        self.assertTrue(d.coord_sample_ok(sample,m,lo,hi,hi))
+        changed=dict(m,reward=m["reward"]+.01)
+        self.assertFalse(d.coord_reduce(changed,n,t)[0])
+        changed=dict(m,map_excess_increase=np.full((n,t),.01,np.float32))
+        self.assertFalse(d.coord_reduce(changed,n,t)[0])
+        sample=dict(sample,z=np.ones(sh,np.float32))
+        self.assertFalse(d.coord_sample_ok(sample,m,lo,hi,hi))
+
+    def test_validation_and_dedup(self):
+        best=dict(label="COORD_1",policy=dict(sha256="1"*64))
+        final=dict(label="COORD_4",policy=dict(sha256="2"*64))
+        row=d.coord_schedule()[-1]
+        roles=d.coord_selected_roles(best,final)
+        self.assertEqual(roles["roles"],{"BEST":"COORD_1","FINAL":"COORD_4"})
+        jobs=d.coord_eval_jobs(row,["R38","COORD_1","COORD_4"])
+        self.assertEqual(sum(j["charged_controls"] for j in jobs),3072)
+        self.assertEqual({c["seed"] for j in jobs for c in j["conditions"]},set(d.COORD_TEST_SEEDS))
+        final["policy"]["sha256"]="1"*64
+        self.assertEqual(d.coord_selected_roles(best,final)["roles"],{"BEST":"COORD_1","FINAL":"COORD_1"})
+        self.assertEqual(sum(j["charged_controls"] for j in d.coord_eval_jobs(row,["R38","COORD_1"])),2048)
+
+    def test_matched_trace_replay_and_shared_reset_pin(self):
+        plan,c=fixture()
+        row=next(x for x in d.coord_schedule() if x["kind"]=="validation")
+        modes=["R38","CANDIDATE"];idx=row["index"]
+        with TemporaryDirectory() as tmp:
+            slot=Path(tmp);d.terrain.record(slot/"plan.json",plan)
+            resets=[];traces=[];rows=[]
+            for job in d.coord_eval_jobs(row,modes):
+                g=job["group"]
+                if len(resets)==g:
+                    w=witness(job,plan)
+                    name=f"coord_eval_{idx:04d}_reset_{g}.npz"
+                    resets.append(dict(name=name,**d.save_npz(slot/name,w),full_sha256=str(g)*64,
+                                       digests=d.prior.digest_reset(w)))
+                t={k:x[:,:64].copy() for k,x in trace(job,error=.25 if job["mode"]=="R38" else .04).items()}
+                t["ctrl"][:]=t["target"][:]=c[0]
+                t["qpos"][...,7:]=c[0]
+                name=f"coord_eval_{idx:04d}_trace_{job['index']:02d}.npz"
+                traces.append(dict(name=name,**d.save_npz(slot/name,t),reset_full_sha256=resets[g]["full_sha256"]))
+                rows.extend(d.previous_eval.reduce_trace(t,job,*c))
+            review=d.coord_review(rows,modes)
+            report=dict(modes=modes,policy_pins=dict(R38=d.a.R38_POLICY_SHA256,CANDIDATE="a"*64),
+                        traces=traces,resets=resets,review=review,actual_dispatched_controls=2048)
+            with patch.object(d,"read_constants",return_value=c):
+                self.assertTrue(d.coord_eval_replay(slot,row,report))
+                self.assertTrue(review["c1"]["CANDIDATE"]["review_ready"])
+                self.assertFalse(review["c1"]["R38"]["review_ready"])
+                traces[0]["reset_full_sha256"]="a"*64
+                with self.assertRaisesRegex(RuntimeError,"COORD_EVAL_RESET_PIN"):
+                    d.coord_eval_replay(slot,row,report)
+
+    def test_consumed_coord_slot_blocks_gpu(self):
+        with TemporaryDirectory() as tmp:
+            slot=Path(tmp).resolve()
+            with patch.object(d,"COORD_SLOT",slot),patch.object(d.terrain,"STORAGE",slot),                 patch.object(d.rt,"FREE_RESERVE",0),patch.object(d,"coord_admission",return_value=({},b"",{},{})),                 patch.object(d.rt,"gpu_sample") as gpu:
+                with self.assertRaisesRegex(RuntimeError,"PPO_SLOT_CONSUMED"):
+                    d.train.supervise(Path("x"),"h",route=d.coord_route())
+                gpu.assert_not_called()
+
+    @unittest.skipUnless(os.getenv("LM42_D1_EVAL"),"exact consumed D1 archive")
+    def test_held_plan_recreated_before_new_authority(self):
+        slot=Path(os.environ["LM42_D1_EVAL"]).resolve();_,raw=d.retained_d1(slot)
+        old=json.loads(raw);current=dict(head="c"*40,tree="d"*40)
+        with patch.object(d,"D1_SLOT",slot),patch.object(d,"_d1_admission",return_value=(old,b"host",{},{})),             patch.object(d.rt,"assert_host"),patch.object(d,"source_check",return_value=current):
+            held,_,_,_=d.admission(Path("x"),"h","coord")
+            held["source"]=dict(head=d.COORD_HEAD,tree=d.COORD_TREE)
+            # Actual D1 archive exactly reproduces the Owner's returned SHA.
+            digest=d.terrain.sha(d.terrain.canonical(held))
+            self.assertEqual(digest,d.COORD_PLAN_SHA)
+            plan,_,_,_=d.coord_admission(Path("x"),"h")
+            self.assertEqual(plan["held_plan_sha256"],digest)
+            self.assertTrue(plan["training_authorized"])
+            self.assertFalse(plan["contract"]["training_authorized"])
+            self.assertEqual(plan["source"],current)
+            with patch.object(d,"COORD_PLAN_SHA","0"*64):
+                with self.assertRaisesRegex(RuntimeError,"COORD_HELD_PLAN_PIN"):
+                    d.coord_admission(Path("x"),"h")
+
 if __name__=="__main__":unittest.main()
