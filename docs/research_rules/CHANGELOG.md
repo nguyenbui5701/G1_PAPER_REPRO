@@ -2258,3 +2258,8 @@ See ACTIVE_EXPERIMENT.md U280 HOLD review. Archive a0a3baf292029d49b74892c0a36c0
 - `terrain_runtime.py`: opt-in `full_body_floor` model option, `humanup_m1_s2_protect_*`, `lay_down` in `humanup_m1_s2_recenter_step`, `humanup_m1_s2_fall_metrics`; earlier modes unchanged.
 - `stage_b_contact.py`: `IARL_HUMANUP_M1_S2_RECENTER=3` selects `P2_V7_PROTECTIVE_FALL_DEPLOYMENT_BENCHMARK`; new Suite 5 directional push; `IARL_M1_S2_V7_FALLS` and `IARL_M1_S2_V7_PUSH` summary lines.
 - Launcher validation, tests and blob pins updated.
+
+## 2026-12-26 — P2-v8 realistic actuators, hand-body contact, no-rise watchdog (0 SGD)
+- `terrain_runtime.py`: `HUMANUP_M1_S2_REV10_ACTUATORS`, `humanup_m1_s2_rev10_actuators`, `humanup_m1_s2_limit_torque`, opt-in `actuator_limits` in the rollout, opt-in `hand_self` in the model compiler, `no_rise_controls` in `humanup_m1_s2_recenter_step`; earlier modes unchanged.
+- `stage_b_contact.py`: `IARL_HUMANUP_M1_S2_RECENTER=4` selects `P2_V8_REALISTIC_ACTUATORS_DEPLOYMENT_BENCHMARK`; arm A runs on the exact P2-v7 model, recorded in `unified_29dof_model_arm_a.json`.
+- Launcher validation, tests and blob pins updated.

@@ -11534,6 +11534,28 @@ class HumanUPM1S2RecenterTest(unittest.TestCase):
             root_z=f(.15),root_speed=f(.1),q_23=np.zeros((1,23),np.float32),lay_down=one)
         self.assertTrue(rc['active'][0] and rc['reset'][0])                # uncurl before BEST_U622
 
+    def test_v8_actuator_limits(self):
+        rt=b.rt;names=[s+n+'_joint' for s in ('left_','right_') for n in ('hip_pitch','hip_roll','hip_yaw','knee','ankle_pitch','ankle_roll',
+            'shoulder_pitch','shoulder_roll','shoulder_yaw','elbow','wrist_roll','wrist_pitch','wrist_yaw')]+['waist_yaw_joint','waist_roll_joint','waist_pitch_joint']
+        lim=rt.humanup_m1_s2_rev10_actuators(names);cap=dict(zip(names,lim[0]));self.assertEqual(np.shape(lim),(3,29))
+        self.assertEqual([cap[n] for n in ('waist_pitch_joint','left_ankle_roll_joint','right_knee_joint','left_hip_yaw_joint','waist_yaw_joint','left_wrist_yaw_joint')],[35.,35.,139.,88.,88.,5.])
+        with self.assertRaisesRegex(RuntimeError,'M1_S2_REV10_ACTUATOR'):rt.humanup_m1_s2_rev10_actuators(['neck_joint'])
+        k=((139.,),(14.5,),(22.7,));f=lambda t,v:float(rt.humanup_m1_s2_limit_torque(np,np.array([t],np.float32),np.array([v],np.float32),k)[0])
+        self.assertAlmostEqual(f(200.,0.),139.,4);self.assertAlmostEqual(f(200.,14.),139.,4);self.assertAlmostEqual(f(-200.,-18.6),-69.5,2)
+        self.assertEqual(f(200.,30.),0.);self.assertAlmostEqual(f(-200.,30.),-139.,4);self.assertAlmostEqual(f(20.,3.),20.,4)
+
+    def test_v8_no_rise_watchdog(self):
+        rt=b.rt;one=np.ones(1,bool);f=lambda v:np.full(1,v,np.float32)
+        def run(cfg,z=.16):
+            st=rt.humanup_m1_s2_recenter_init(np,1)
+            for k in range(1,301):   # trembling on its back at 0.4 m/s: the speed-based stall check never fires
+                st=rt.humanup_m1_s2_recenter_step(np,st,enter_rec=~one,in_rec=one,enable=one,grav_x=f(-.6),grav_y=f(0.),up=f(-.5),
+                    root_z=f(z),root_speed=f(.4),q_23=np.zeros((1,23),np.float32),cfg=cfg)
+                if st['active'][0]:return k,bool(st['reset'][0])
+            return None
+        self.assertIsNone(run(rt.HUMANUP_M1_S2_V7_RECENTER_CFG));self.assertIsNone(run(rt.HUMANUP_M1_S2_V8_RECENTER_CFG,z=.40))
+        self.assertEqual(run(rt.HUMANUP_M1_S2_V8_RECENTER_CFG),(200,True))
+
     def test_v7_fall_metrics_count_every_fall(self):
         T=400;z=np.full((T,2),.77,np.float32);up=np.ones((T,2),np.float32);z[100:180,1]=.1;up[100:180,1]=0.
         tr=dict(root_z=z,up=up,head_z=z+.45,alive_after=np.ones((T,2),bool),

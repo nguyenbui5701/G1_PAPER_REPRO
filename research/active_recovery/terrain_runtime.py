@@ -13589,7 +13589,12 @@ HUMANUP_M1_S2_FULL_BODY_FLOOR_GEOMS=(  # name, body, capsule end points (m), rad
     ('m1_right_hand_floor','right_wrist_yaw_link',(0.040,0.,0.),(0.135,0.008,0.005),0.035))
 
 
-def humanup_m1_compile_unified_29dof_handoff_model(mj,source_spec,*,include_wrist_hand_floor=False,full_body_floor=False):
+HUMANUP_M1_S2_HAND_SELF_TARGETS=('m1_torso_link_0','m1_pelvis_floor','m1_left_hip_yaw_link_0','m1_right_hip_yaw_link_0',
+    'm1_left_knee_link_0','m1_right_knee_link_0','m1_left_ankle_roll_link_0','m1_left_ankle_roll_link_1',
+    'm1_right_ankle_roll_link_0','m1_right_ankle_roll_link_1')  # what each hand can no longer pass through (P2-v8)
+
+
+def humanup_m1_compile_unified_29dof_handoff_model(mj,source_spec,*,include_wrist_hand_floor=False,full_body_floor=False,hand_self=False):
     """Compile an isolated in-memory 29-DoF G1 MuJoCo model (terrain_recovery.py UNTOUCHED)
     that unifies:
       (1) All 29 G1 joints (nq=36, nv=35, nu=29, njnt=30), all original sites & sensors
@@ -13792,6 +13797,16 @@ def humanup_m1_compile_unified_29dof_handoff_model(mj,source_spec,*,include_wris
         bname=side+'_ankle_roll_link';p_f,R_f=map_frame(bname,np.zeros(3),np.eye(3))
         ET.SubElement(bodies[bname],'site',name='m1_'+side+'_foot_frame',pos=fmt(p_f),quat=fmt(quat(R_f)),size='.005')
 
+    # Opt-in contact of both hands with the body and with each other (needs the full-body-floor hand capsules).
+    hand_self_pairs=[]
+    if hand_self:
+        need(full_body_floor,'M1_S2_HAND_SELF_NEEDS_FULL_BODY_FLOOR')
+        hands=('m1_left_hand_floor','m1_right_hand_floor')
+        for ga,gb in [(h,t) for h in hands for t in HUMANUP_M1_S2_HAND_SELF_TARGETS]+[hands]:
+            ET.SubElement(contact_sec,'pair',name='m1_hand_self_'+str(len(hand_self_pairs)),geom1=ga,geom2=gb,
+                          condim='3',friction='1 1',margin='0',gap='0')
+            hand_self_pairs.append([ga,gb])
+
     robot_xml=ET.tostring(tree,encoding='utf-8')
     scene_xml=ET.tostring(scene,encoding='utf-8')
     assets['g1_mjx_feetonly.xml']=robot_xml
@@ -13880,6 +13895,7 @@ def humanup_m1_compile_unified_29dof_handoff_model(mj,source_spec,*,include_wris
         gid=lambda n:int(m.geom(n).id)
         binding['full_body_floor_ids']=dict(head=gid('m1_head_floor'),pelvis=gid('m1_pelvis_floor'),
             hands=[gid('m1_left_hand_floor'),gid('m1_right_hand_floor')])
+    if hand_self:binding['hand_self_pairs']=hand_self_pairs
     binding['model_sha256']=sha(canonical(binding))
     return m,binding,base_env
 
@@ -14019,7 +14035,7 @@ HUMANUP_M1_S2_RECENTER_CFG=dict(
     entry_grav_x=0.15,settle_up=0.50,settle_root_z_m=0.30,settle_max_controls=25,
     recapture_grav_x=0.50,recapture_up=0.35,recapture_controls=25,
     release_grav_x=-0.50,release_speed_mps=0.80,release_controls=5,
-    stall_speed_mps=0.10,stall_root_z_m=0.65,stall_controls=0,reset_move_controls=40,reset_total_controls=50)
+    stall_speed_mps=0.10,stall_root_z_m=0.65,stall_controls=0,no_rise_root_z_m=0.30,no_rise_controls=0,reset_move_controls=40,reset_total_controls=50)
 # P2-v6: stall watchdog on, short handoff window, near-instant blend, and a zero-goal 'catch' command that
 # follows the measured forward velocity so V1_TERRAIN steps under a body still moving forward.
 HUMANUP_M1_S2_V6_RECENTER_CFG=dict(stall_controls=50)
@@ -14045,7 +14061,7 @@ def humanup_m1_s2_recenter_mirror(xp,q_23):
 
 def humanup_m1_s2_recenter_init(xp,n_lanes):
     zb=xp.zeros((n_lanes,),bool);zi=xp.zeros((n_lanes,),xp.int32)
-    return dict(active=zb,pending=zb,wait=zi,capture=zi,release=zi,tick=zi,mirror=zb,stall=zi,reset=zb,stall_resets=zi,
+    return dict(active=zb,pending=zb,wait=zi,capture=zi,release=zi,tick=zi,mirror=zb,stall=zi,low=zi,reset=zb,stall_resets=zi,
                 q0=xp.zeros((n_lanes,23),xp.float32),entries=zi,releases=zi)
 
 
@@ -14079,6 +14095,9 @@ def humanup_m1_s2_recenter_step(xp,st,*,enter_rec,in_rec,enable,grav_x,grav_y,up
     still=(root_speed<c['stall_speed_mps'])&(root_z<c['stall_root_z_m'])
     stl=xp.where(rec&(~act)&(~pend)&still,st['stall']+1,0).astype(i32)
     stalled=(stl>=max(1,int(c['stall_controls'])))&(int(c['stall_controls'])>0)
+    # P2-v8: the body can also keep trembling on its back without ever rising; 0 disables this check.
+    lown=xp.where(rec&(~act)&(~pend)&(root_z<c['no_rise_root_z_m']),st['low']+1,0).astype(i32)
+    stalled=stalled|((lown>=max(1,int(c['no_rise_controls'])))&(int(c['no_rise_controls'])>0))
     if lay_down is not None:stalled=stalled|(xp.asarray(lay_down,bool)&rec)  # after a protective fall: uncurl first
     start_reset=stalled&(grav_x<=c['entry_grav_x'])
     start=(decide&(grav_x>c['entry_grav_x']))|(cap>=int(c['recapture_controls']))|redo|stalled
@@ -14095,6 +14114,7 @@ def humanup_m1_s2_recenter_step(xp,st,*,enter_rec,in_rec,enable,grav_x,grav_y,up
         mirror=xp.where(start,mir_now,st['mirror']),
         q0=xp.where(start[:,None],q_can,st['q0']),
         stall=xp.where(start,0,stl).astype(i32),
+        low=xp.where(start,0,lown).astype(i32),
         reset=xp.where(start,start_reset,rst&(~release)),
         stall_resets=(st['stall_resets']+stalled).astype(i32),
         entries=(st['entries']+start).astype(i32),
@@ -14118,6 +14138,7 @@ def humanup_m1_s2_recenter_target(xp,st):
 
 
 HUMANUP_M1_S2_V7_RECENTER_CFG=dict(stall_controls=50,stall_root_z_m=0.30)
+HUMANUP_M1_S2_V8_RECENTER_CFG=dict(HUMANUP_M1_S2_V7_RECENTER_CFG,no_rise_controls=200)
 # P2-v7 protective fall. Rows: front, back, side (body leaning to grav_y >= 0; the other side is mirrored).
 # Joint order = unified 29-DoF model. KP is a scale on the locomotion position gains; torque caps are unchanged.
 HUMANUP_M1_S2_PROTECT_CFG=dict(
@@ -14131,6 +14152,33 @@ HUMANUP_M1_S2_PROTECT_KP_SCALE=(
     (0.525,0.525,0.525,0.525,0.525,0.525,0.525,0.525,0.525,0.525,0.525,0.525,0.525,0.525,0.525,0.479,0.479,0.479,0.479,0.479,0.479,0.479,0.479,0.479,0.479,0.479,0.479,0.479,0.479),
     (0.462,0.462,0.462,0.462,0.462,0.462,0.462,0.462,0.462,0.462,0.462,0.462,0.462,0.462,0.462,0.284,0.284,0.284,0.284,0.284,0.284,0.284,0.284,0.284,0.284,0.284,0.284,0.284,0.284),
     (0.686,0.686,0.686,0.686,0.686,0.686,0.686,0.686,0.686,0.686,0.686,0.686,0.686,0.686,0.686,0.552,0.552,0.552,0.552,0.552,0.552,0.552,0.552,0.552,0.552,0.552,0.552,0.552,0.552))
+
+
+# P2-v8 actuator limits of the G1 29-DoF rev 1.0: peak torque from Unitree's URDF, speed limits from Unitree's
+# published torque-speed tests. Rows: joint name fragments, peak torque (Nm), full-torque speed, no-load speed (rad/s).
+HUMANUP_M1_S2_REV10_ACTUATORS=(
+    (('hip_pitch','hip_yaw','waist_yaw'),88.,22.63,35.52),
+    (('hip_roll','knee'),139.,14.5,22.7),
+    (('ankle','waist_roll','waist_pitch'),35.,30.86,40.13),
+    (('shoulder','elbow','wrist_roll'),25.,30.86,40.13),
+    (('wrist_pitch','wrist_yaw'),5.,15.3,24.76))
+
+
+def humanup_m1_s2_rev10_actuators(joint_names):
+    """Per-joint (peak torque, full-torque speed, no-load speed); every joint must match exactly one row."""
+    out=[]
+    for n in joint_names:
+        r=[x[1:] for x in HUMANUP_M1_S2_REV10_ACTUATORS if any(k in n for k in x[0])]
+        need(len(r)==1,'M1_S2_REV10_ACTUATOR:'+n);out.append(r[0])
+    return tuple(tuple(c) for c in zip(*out))
+
+
+def humanup_m1_s2_limit_torque(xp,tau,qd,limits):
+    """Clip to the motor torque-speed curve. Braking (torque against motion) keeps the full peak torque."""
+    peak,v_full,v_free=(xp.asarray(x,xp.float32) for x in limits)
+    drive=peak*xp.clip((v_free-xp.abs(qd))/(v_free-v_full),0.,1.)
+    cap=xp.where(tau*qd>0.,drive,peak)
+    return xp.clip(tau,-cap,cap)
 
 
 def humanup_m1_s2_mirror_maps_29(joint_names):
@@ -14267,7 +14315,8 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         horizon,rng_key,push_tick=None,push_delta_xy_b=None,push_schedule=None,sup_cfg=None,
         ground_gross_m=.008,enforce_training_speed_abort=False,
         prone_rec_params=None,prone_rec_norm_mean=None,prone_rec_norm_var=None,
-        prone_grav_x_threshold=HUMANUP_M1_S2_HANDOFF_PRONE_GRAV_X_THRESHOLD,recenter_enable_b=None,recenter_cfg=None,protect_enable_b=None):
+        prone_grav_x_threshold=HUMANUP_M1_S2_HANDOFF_PRONE_GRAV_X_THRESHOLD,recenter_enable_b=None,recenter_cfg=None,protect_enable_b=None,
+        actuator_limits=None):
     """Batched 50 Hz (20 x 1 ms substeps) closed-loop unified 29-DoF MJX scan for a single
     locomotion arm ('V1_TERRAIN' or 'PROGRESSIVE_R10') paired with frozen BEST_U622 History actor.
     Zero SGD, zero AutoReset, exact same-state physics/contact/supervisor telemetry."""
@@ -14516,6 +14565,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
                         kp_rec_23=kp_rec_23,kd_rec_23=kd_rec_23,cap_rec_23=cap_rec_23,
                         kp_loco_29=kpl_l,kd_loco_29=kd_loco_29,cap_loco_29=cap_loco_29,
                         wrist_kp=w_kp,wrist_kd=w_kd)
+                    if actuator_limits is not None:tb=humanup_m1_s2_limit_torque(jp,tb,d_l.qvel[6:],actuator_limits)
                     nd=mjx.forward(mm,mjx.step(mm,d_l.replace(ctrl=tb)))
                     mw=_measure_single(nd)
                     bad=mw['tech_fault']|mw['gross_fault']
