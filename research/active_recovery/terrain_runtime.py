@@ -5153,6 +5153,20 @@ HUMANUP_M1_HF5_STAGE1_STD_MIN=0.15
 HUMANUP_M1_HF5_STAGE1_STD_MAX=0.65
 HUMANUP_M1_HF5_PRONE_STAGE1_STD_REINFLATE_FLOOR=0.35
 HUMANUP_M1_HF5_PRONE_STAGE1_DAGGER_FREQ=8
+HUMANUP_M1_HF5_PRONE_V3_ENTROPY_COEF=0.002
+HUMANUP_M1_HF5_PRONE_V3_STD_MIN=0.08
+HUMANUP_M1_HF5_PRONE_V3_STD_INIT_VEC=(
+    0.26,0.26,0.24,0.30, 0.16,0.16,
+    0.26,0.26,0.24,0.30, 0.16,0.16,
+    0.09,0.09,0.09,
+    0.28,0.28,0.24,0.28,
+    0.28,0.28,0.24,0.28)
+HUMANUP_M1_HF5_PRONE_V3_STD_MAX_VEC=(
+    0.30,0.30,0.28,0.34, 0.16,0.16,
+    0.30,0.30,0.28,0.34, 0.16,0.16,
+    0.10,0.10,0.10,
+    0.32,0.32,0.28,0.32,
+    0.32,0.32,0.28,0.32)
 HUMANUP_M1_S2_HANDOFF_PRONE_GRAV_X_THRESHOLD=0.15
 HUMANUP_M1_HF5_PRONE_CANONICAL_JOINTS=dict(
     left_hip_pitch_joint=-0.08,left_hip_roll_joint=0.08,left_hip_yaw_joint=0.0,
@@ -5462,66 +5476,119 @@ def humanup_m1_hf5_stage1_clean_pbrs_delta(xp,weighted,prev_root_z,prev_com_z,pr
 
 
 def humanup_m1_hf5_prone_stage1_liftoff_gate_delta(xp,weighted,root_z,com_z,head_z,up,foot_load,other_load,
-        regularization,ordinary):
-    """Option 2A Prone-Recovery Specialist Stage I Liftoff gate + true-headstand-only separation:
-    - Quadruped/push-up/pike-compatible upright & head-off-floor gate
-      g_up_prone = clip((up + 0.05)/0.30, 0, 1) * clip((head_z - 0.16)/0.14, 0, 1)
-      equals 1.0 as soon as up >= 0.25 and head_z >= 0.30 m (permitting natural prone quadruped/pike
-      hip-hikes where pelvis temporarily rises above head while hands support the chest off the floor,
-      AND roll-to-supine get-ups), while remaining 0.0 when inverted (up <= -0.05) or head-pinned
-      on the floor (head_z <= 0.16 m).
-    - Foot-support share f_share = clip((fl_l + fl_r) / max(fl_l + fl_r + other_load, 30 N), 0, 1)
-      and height gate g_h = min(clip((root_z - 0.20)/0.25, 0, 1), clip((com_z - 0.20)/0.22, 0, 1))
-      keep flat prone lying strictly unprofitable (~ -0.040/step, zero belly-camping subsidy) while
-      recovering exact g_lift == 1.0 (0.0 delta = 100% pure HumanUP Stage I parity) on upright
-      foot-supported standing (rz>=0.45, cz>=0.42, up>=0.25, hz>=0.30, other_load=0, foot_load>=30 N).
-    - True-headstand-only penalty inv_sev_prone = max(clip((-up - 0.15)/0.45, 0, 1),
-      clip((root_z - 0.22)/0.12, 0, 1) * clip((0.14 - head_z)/0.08, 0, 1)) penalizes inverted tripod
-      headstands (~ -0.084/step, V_inf ~ -8.4 > -10.0 so zero suicide incentive) WITHOUT falsely
-      penalizing horizontal prone lying (up ~ +0.026, rz ~ 0.126 m) or quadruped hip-hike."""
+        regularization,ordinary,*,grav_x=None,root_speed=None,base_angular=None):
+    """Option 2A-v3 Unified Prone Liftoff + Stage II Overspeed Brake & Quiet-Standing Guard:
+    Closes all 3 failure mechanisms diagnosed in Option 2A-v1 (cc3UB786) and Option 2A-v2 (u23tQI8W):
+    1) Stage II 0.95 m/s Overspeed Brake & Quiet Bilateral Standing Guard:
+       - Restores Stage II's smooth velocity brake (-0.07 * max(root_speed - 0.95, 0)^2) across the full
+         episode so rising/standing motions decelerate before the 2.50 m/s (-10.0) source_fault cliff
+         (eliminating the f_src=429 and s_src=289 fatal explosions of pure Stage I).
+       - At high upright posture (g_stand: rz >= 0.48 m, up >= 0.55, hz - rz >= 0.12 m), enforces
+         bilateral load balance bilat_bal = 4*F_L*F_R/max(F_L+F_R, 30)^2, calm linear speed (<= 0.50 m/s),
+         and calm angular rate (+0.06*bilat_bal*calm_align - 0.14*(1-bilat_bal) - 0.08*excess_v^2),
+         preserving BEST_U622's 500/500 calm standing and locking in two-footed landings after get-up.
+    2) Anti-Prone-Belly-Camping & Roll/Push-Up Transition Bridge:
+       - Penalizes limp face-down belly-camping (-0.036*reg when rz < 0.18 m, hz < 0.19 m, grav_x > 0.25,
+         f_share < 0.30; keeping passive belly-camp ~ -0.078/step => V_inf > -10.0, zero suicide incentive)
+         while rewarding active shoulder-roll out of face-down (grav_x < 0.70) or cobra chest push-up
+         (hz > 0.17 m, up > -0.05) and forgiving torso orientation during non-headstand transitions.
+    3) True-Headstand-Only Separation:
+       - Penalizes elevated-pelvis headstands (-0.08*reg when rz > 0.22 m & hz < 0.14 m, or rz > 0.24 m &
+         up < -0.45) WITHOUT falsely penalizing horizontal prone rest or quadruped hip-hike (hz=0.28 < rz=0.34)."""
     dtype=root_z.dtype
     c=lambda x:xp.asarray(x,dtype=dtype)
     clip01=lambda x:xp.clip(x,c(0.),c(1.))
-    g_up_p=clip01((up+c(.05))/c(.30))*clip01((head_z-c(.16))/c(.14))
-    ft=xp.sum(xp.maximum(foot_load,c(0.)),axis=-1)
+    gx=(xp.zeros_like(root_z) if grav_x is None else xp.asarray(grav_x,dtype=dtype))
+    spd=(xp.zeros_like(root_z) if root_speed is None else xp.asarray(root_speed,dtype=dtype))
+    if base_angular is None:
+        ang_norm2=xp.zeros_like(root_z)
+    else:
+        ba=xp.asarray(base_angular,dtype=dtype)
+        ang_norm2=xp.sum(ba*ba,axis=-1)
+
+    fl_l=xp.maximum(foot_load[...,0],c(0.))
+    fl_r=xp.maximum(foot_load[...,1],c(0.))
+    ft=fl_l+fl_r
     ot=xp.maximum(other_load,c(0.))
     f_share=clip01(ft/xp.maximum(ft+ot,c(HUMANUP_M1_HF5_STAGE1_FOOT_SHARE_FLOOR_N)))
-    g_h=xp.minimum(clip01((root_z-c(.20))/c(.25)),clip01((com_z-c(.20))/c(.22)))
-    g_lift=g_h*g_up_p*f_share
+    ft_den=xp.maximum(ft,c(HUMANUP_M1_HF5_STAGE1_FOOT_SHARE_FLOOR_N))
+    bilat_bal=clip01(c(4.)*fl_l*fl_r/(ft_den*ft_den))
+
+    g_up_p=clip01((up+c(.10))/c(.35))*clip01((head_z-c(.14))/c(.16))
+    g_h=xp.minimum(clip01((root_z-c(.16))/c(.26)),clip01((com_z-c(.17))/c(.23)))
+    trans_supp=clip01(f_share+c(.25)*(c(1.)-f_share)*clip01((c(.45)-root_z)/c(.15))*clip01((root_z-c(.14))/c(.10)))
+    g_lift=g_h*g_up_p*trans_supp
     farm_sum=sum(weighted[k] for k in HUMANUP_M1_HF5_STAGE1_SITTING_FARM_TERMS)
     reg=xp.asarray(regularization,dtype=dtype)
-    inv_orient_fix=xp.where(up<c(0.),c(-.02)*reg*(up*up),c(0.))
-    inv_sev_p=xp.maximum(clip01((-up-c(.15))/c(.45)),
-                         clip01((root_z-c(.22))/c(.12))*clip01((c(.14)-head_z)/c(.08)))
-    anti_headstand=c(-HUMANUP_M1_HF5_STAGE1_ANTI_HEADSTAND_PENALTY)*reg*inv_sev_p
-    fwd_forgive=(c(1.)-g_lift)*g_up_p*(-weighted['orientation'])
-    return xp.where(ordinary,(g_lift-c(1.))*farm_sum+inv_orient_fix+anti_headstand+fwd_forgive,c(0.))
+
+    headstand_sev=xp.maximum(
+        clip01((root_z-c(.22))/c(.10))*clip01((c(.14)-head_z)/c(.06)),
+        clip01((root_z-c(.24))/c(.12))*clip01((-up-c(.45))/c(.35)))
+    anti_headstand=c(-.08)*reg*headstand_sev
+
+    roll_escape=clip01((c(.70)-gx)/c(1.00))
+    chest_push=clip01((head_z-c(.17))/c(.16))*clip01((up+c(.05))/c(.30))
+    escape_active=clip01(xp.maximum(roll_escape,chest_push))*(c(1.)-headstand_sev)
+    fwd_forgive=(c(1.)-g_lift)*xp.maximum(g_up_p,c(.85)*escape_active)*(-weighted['orientation'])
+
+    belly_camp=(clip01((c(.18)-root_z)/c(.06))
+                *clip01((c(.19)-head_z)/c(.06))
+                *clip01((gx-c(.25))/c(.45))
+                *clip01((c(.30)-f_share)/c(.30)))
+    belly_pen=c(-.036)*reg*belly_camp
+
+    g_stand=(clip01((root_z-c(.48))/c(.20))
+             *clip01((up-c(.55))/c(.35))
+             *clip01((head_z-root_z-c(.12))/c(.15))
+             *f_share)
+    escape_bonus=c(.045)*(c(.55)*roll_escape+c(.45)*chest_push)*(c(1.)-g_stand)*(c(1.)-headstand_sev)
+
+    overspeed=xp.maximum(spd-c(.95),c(0.))
+    overspeed_pen=c(-.07)*(overspeed*overspeed)
+    calm_align=clip01((up-c(.85))/c(.13))*xp.exp(c(-.5)*ang_norm2)
+    stand_v_exc=xp.maximum(spd-c(.50),c(0.))
+    stand_s2_term=g_stand*(c(.06)*bilat_bal*calm_align
+                           -c(.14)*(c(1.)-bilat_bal)
+                           -c(.08)*(stand_v_exc*stand_v_exc)
+                           -c(.015)*xp.maximum(ang_norm2-c(1.0),c(0.)))
+    delta=((g_lift-c(1.))*farm_sum+anti_headstand+fwd_forgive
+           +belly_pen+escape_bonus+overspeed_pen+stand_s2_term)
+    return xp.where(ordinary,delta,c(0.))
 
 
-def humanup_m1_hf5_prone_stage1_clean_potential(xp,root_z,com_z,head_z,up,*,scale=HUMANUP_M1_HF5_LLP_SCALE):
-    """Contact-chatter-free Prone-to-Standing liftoff potential Phi_prone(s) in [0, scale].
-    Rewards chest push-up, quadruped hip-hike / knee-tuck, OR log-roll-to-stand smoothly from
-    prone rest (rz=0.13 m, cz=0.14 m, hz=0.15 m) all the way to upright standing (rz=0.728 m),
-    while zeroing inverted headstands (up <= -0.20 or head_z <= 0.13 m)."""
+def humanup_m1_hf5_prone_stage1_clean_potential(xp,root_z,com_z,head_z,up,*,
+        grav_x=None,scale=HUMANUP_M1_HF5_LLP_SCALE):
+    """Zero-deadzone Prone-to-Standing liftoff potential Phi_prone_v3(s) in [0, scale].
+    Lowers height floors to (rz=0.05 m, cz=0.06 m, hz=0.05 m, up=-0.45) and adds continuous
+    face-down roll-escape progress clip((0.999 - grav_x)/1.25, 0, 1) so even limp sagging
+    face-down states (rz~0.096 m, hz~0.124 m, up~-0.27, grav_x~+0.81) have strictly positive
+    upward & roll gradient nabla Phi > 0, while vetoing elevated-pelvis headstands to 0.0."""
     dtype=root_z.dtype
     c=lambda x:xp.asarray(x,dtype=dtype)
     clip01=lambda x:xp.clip(x,c(0.),c(1.))
-    h_p=(c(.45)*clip01((root_z-c(.13))/c(.598))
-         +c(.40)*clip01((com_z-c(.14))/c(.560))
-         +c(.15)*clip01((head_z-c(.15))/c(1.05)))
-    u_g=clip01((up+c(.20))/c(.50))*clip01((head_z-c(.13))/c(.13))
-    return c(scale)*h_p*u_g
+    gx=(xp.zeros_like(root_z) if grav_x is None else xp.asarray(grav_x,dtype=dtype))
+    r_esc=clip01((c(.999)-gx)/c(1.25))
+    h_p=(c(.45)*clip01((root_z-c(.05))/c(.678))
+         +c(.40)*clip01((com_z-c(.06))/c(.640))
+         +c(.15)*clip01((head_z-c(.05))/c(1.130)))
+    u_prog=clip01((up+c(.45))/c(1.35))
+    hs_veto=c(1.)-xp.maximum(
+        clip01((root_z-c(.22))/c(.10))*clip01((c(.14)-head_z)/c(.06)),
+        clip01((root_z-c(.24))/c(.12))*clip01((-up-c(.45))/c(.35)))
+    return c(scale)*(c(.18)*r_esc+c(.82)*h_p*(c(.30)+c(.70)*u_prog))*hs_veto
 
 
 def humanup_m1_hf5_prone_stage1_clean_pbrs_delta(xp,weighted,prev_root_z,prev_com_z,prev_head_z,prev_up,
-        root_z,com_z,head_z,up,ordinary,*,gamma=HUMANUP_M1_HF5_LLP_GAMMA,
+        root_z,com_z,head_z,up,ordinary,*,prev_grav_x=None,grav_x=None,gamma=HUMANUP_M1_HF5_LLP_GAMMA,
         scale=HUMANUP_M1_HF5_LLP_SCALE,clip_val=HUMANUP_M1_HF5_LLP_CLIP):
     """Additive delta replacing binary delta_base_height with Prone-to-Standing liftoff PBRS
-    gamma*Phi_prone(s') - Phi_prone(s) on ordinary steps; 0 on fatal/emergency/Cat A."""
+    gamma*Phi_prone_v3(s') - Phi_prone_v3(s) on ordinary steps; 0 on fatal/emergency/Cat A."""
     dtype=root_z.dtype
     c=lambda x:xp.asarray(x,dtype=dtype)
-    phi_prev=humanup_m1_hf5_prone_stage1_clean_potential(xp,prev_root_z,prev_com_z,prev_head_z,prev_up,scale=scale)
-    phi_next=humanup_m1_hf5_prone_stage1_clean_potential(xp,root_z,com_z,head_z,up,scale=scale)
+    phi_prev=humanup_m1_hf5_prone_stage1_clean_potential(
+        xp,prev_root_z,prev_com_z,prev_head_z,prev_up,grav_x=prev_grav_x,scale=scale)
+    phi_next=humanup_m1_hf5_prone_stage1_clean_potential(
+        xp,root_z,com_z,head_z,up,grav_x=grav_x,scale=scale)
     shaping=xp.clip(c(gamma)*phi_next-phi_prev,c(-clip_val),c(clip_val))
     return xp.where(ordinary,shaping-weighted['delta_base_height'],c(0.))
 
@@ -7009,10 +7076,12 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                 if hf5_prone_stage1:
                                     d_lg=humanup_m1_hf5_prone_stage1_liftoff_gate_delta(
                                         jp,r_wgt,d.qpos[2],w['com_z'],w['head'][1],-w['gravity'][2],
-                                        w['foot_load'],w['other_load'],prior['m1_regularization'],~term['source_fault'])
+                                        w['foot_load'],w['other_load'],prior['m1_regularization'],~term['source_fault'],
+                                        grav_x=w['gravity'][0],root_speed=w['root_speed'],base_angular=w['base_angular'])
                                     d_cp=humanup_m1_hf5_prone_stage1_clean_pbrs_delta(
                                         jp,r_wgt,pw['root_height'],pw['com_z'],pw['head'][1],pw['up'],
-                                        d.qpos[2],w['com_z'],w['head'][1],-w['gravity'][2],~term['source_fault'])
+                                        d.qpos[2],w['com_z'],w['head'][1],-w['gravity'][2],~term['source_fault'],
+                                        prev_grav_x=pw['gravity'][0],grav_x=w['gravity'][0])
                                 else:
                                     d_lg=humanup_m1_hf5_stage1_liftoff_gate_delta(
                                         jp,r_wgt,d.qpos[2],w['com_z'],w['head'][1],-w['gravity'][2],
@@ -7678,13 +7747,21 @@ def humanup_m1_hf5_row_conservation_check(jp,*,substeps,tech_b,gross_b,phys_b,sr
                     raise ValueError('M1_HF5_STAGE1_LIFTOFF_WITNESS_REQUIRED')
                 v_lg=wgt_rew_dict[HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS[0]]
                 v_cp=wgt_rew_dict[HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS[1]]
-                lg_fn=(humanup_m1_hf5_prone_stage1_liftoff_gate_delta if hf5_prone_stage1
-                       else humanup_m1_hf5_stage1_liftoff_gate_delta)
-                exp_lg=lg_fn(
-                    jp,base_any,transfer_witness['root_height'],transfer_witness['com_z'],
-                    transfer_witness['head'][...,1],transfer_witness['up'],
-                    transfer_witness['foot_load'],transfer_witness['other_load'],
-                    transfer_regularization,ordinary_any)
+                if hf5_prone_stage1:
+                    exp_lg=humanup_m1_hf5_prone_stage1_liftoff_gate_delta(
+                        jp,base_any,transfer_witness['root_height'],transfer_witness['com_z'],
+                        transfer_witness['head'][...,1],transfer_witness['up'],
+                        transfer_witness['foot_load'],transfer_witness['other_load'],
+                        transfer_regularization,ordinary_any,
+                        grav_x=transfer_witness['gravity'][...,0],
+                        root_speed=transfer_witness['root_speed'],
+                        base_angular=transfer_witness['base_angular'])
+                else:
+                    exp_lg=humanup_m1_hf5_stage1_liftoff_gate_delta(
+                        jp,base_any,transfer_witness['root_height'],transfer_witness['com_z'],
+                        transfer_witness['head'][...,1],transfer_witness['up'],
+                        transfer_witness['foot_load'],transfer_witness['other_load'],
+                        transfer_regularization,ordinary_any)
                 rew_val_bad=(rew_val_bad|(~jp.isfinite(v_lg))|(~jp.isfinite(v_cp))
                              |((~ordinary_any)&((v_lg!=0.)|(v_cp!=0.)))
                              |(ordinary_any&(jp.abs(v_lg-exp_lg)>2e-5))
@@ -8772,7 +8849,7 @@ def humanup_m1_evaluate_policy(jax,jp,task,fallen_tpl,standing_tpl,anchor,params
                         out['transfer_raw_'+term_name]=ns.info['m1_raw_reward'][term_name]
                     out.update(feet_xyz=w['feet_xyz'],feet_gravity=w['feet_gravity'],feet_force=w['foot_force'],
                                feet_velocity=w['feet_velocity'],base_linear=w['base_linear'],
-                               base_angular=w['base_angular'],
+                               base_angular=w['base_angular'],gravity=w['gravity'],
                                root_linear=w['root_linear'],root_speed=w['root_speed'],
                                ground_group_load=w['ground_group_load'],com_z=w['com_z'],
                                pre_clipped_action=s.info.get('m1_clipped',jp.zeros((n_lanes,23),jp.float32)))

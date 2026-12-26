@@ -45,14 +45,14 @@ prior_hf5_final="${IARL_HUMANUP_M1_S1_HF5_FINAL_ARCHIVE:-$storage/iarl_humanup_m
 if [[ ! -f "$prior_hf5_final" && -z ${IARL_HUMANUP_M1_S1_HF5_FINAL_ARCHIVE:-} ]]; then prior_hf5_final="$HOME/Downloads/iarl_humanup_m1_s1_hf5_final_check_65OqyM9f.tar.gz"; fi
 resume_arc="${IARL_HUMANUP_M1_HF5_RESUME_ARCHIVE:-$storage/iarl_humanup_m1_s1_hf5_ppo_run_hQEaoBCP.tar.gz}"
 if [[ ! -f "$resume_arc" && -z ${IARL_HUMANUP_M1_HF5_RESUME_ARCHIVE:-} ]]; then resume_arc="$HOME/Downloads/iarl_humanup_m1_s1_hf5_ppo_run_hQEaoBCP.tar.gz"; fi
-extend_arc="${IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE:-$storage/iarl_humanup_m1_s1_hf5_ppo_resume_cc3UB786.tar.gz}"
-if [[ ! -f "$extend_arc" && -z ${IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE:-} ]]; then extend_arc="$HOME/Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_cc3UB786.tar.gz"; fi
+extend_arc="${IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE:-$storage/iarl_humanup_m1_s1_hf5_ppo_resume_0mVntVng.tar.gz}"
+if [[ ! -f "$extend_arc" && -z ${IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE:-} ]]; then extend_arc="$HOME/Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_0mVntVng.tar.gz"; fi
 extend_sha="${IARL_HUMANUP_M1_HF5_EXTEND_SHA256:-}"
 if [[ -z "$extend_sha" ]]; then
-  if [[ -z ${IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE:-} || "${extend_arc##*/}" == "iarl_humanup_m1_s1_hf5_ppo_resume_cc3UB786.tar.gz" ]]; then
-    extend_sha=e513d01e532ee7c1c88bb2d20d781a930ba838ed0f748da3a945d1d496077990
-  elif [[ "${extend_arc##*/}" == "iarl_humanup_m1_s1_hf5_ppo_resume_0mVntVng.tar.gz" ]]; then
+  if [[ -z ${IARL_HUMANUP_M1_HF5_EXTEND_ARCHIVE:-} || "${extend_arc##*/}" == "iarl_humanup_m1_s1_hf5_ppo_resume_0mVntVng.tar.gz" ]]; then
     extend_sha=3177d62142f5ef08c28d407aff1868d6551ba195a9428e999cd8266311f185d6
+  elif [[ "${extend_arc##*/}" == "iarl_humanup_m1_s1_hf5_ppo_resume_cc3UB786.tar.gz" ]]; then
+    extend_sha=e513d01e532ee7c1c88bb2d20d781a930ba838ed0f748da3a945d1d496077990
   elif [[ "${extend_arc##*/}" == "iarl_humanup_m1_s1_hf5_ppo_resume_c77UEzNP.tar.gz" ]]; then
     extend_sha=5f38e7e2a6b7801d399a6adb3493507b4286f4d648ded446e5ae1186d3a83302
   elif [[ "${extend_arc##*/}" == "iarl_humanup_m1_s1_hf5_ppo_resume_aSCfwbxK.tar.gz" ]]; then
@@ -167,15 +167,15 @@ research/active_recovery/iarl_v1_humanup_m1_admission.sh
 research/active_recovery/stage_b_contact.py
 research/active_recovery/terrain_runtime.py
 research/active_recovery/test_stage_b_contact.py' ]] || fail UNREVIEWED_DIFF
-[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 0763d75a617e828f35f757074eb894f2cbc860d2 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
-[[ $(git hash-object docs/research_rules/CHANGELOG.md) == 4e57b0213c719ad14f61d0a00a9e7f39e7fceacb ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
-[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 9f61dbe6d9e0e31749bdd6c435097f98fa14bd54 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
-[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 06662bdd4f114d1e1fd1882fcdea3d9b532d6299 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
-[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == 97bc3dbca066a68f7a7a01850a06ede0ad788db5 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
-[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 29634b2812aadc6331ac1ce5ea2091d10ef639c7 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
+[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == bc44bc81a979b5c65dc6b62cbf96ed9fbef384cd ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
+[[ $(git hash-object docs/research_rules/CHANGELOG.md) == 997a7d5a888262a7978060fea682f181c659438a ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
+[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 650e17214499f92731678188562c4bd2e8d31333 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
+[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 73dd74311c8c6ddc1b7cd26ee9dfbc43522050d2 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
+[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == dc7277f655b8c6c8420dc182ff0d08dcb4e45c5e ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
+[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 40f6e7b74907beba50ed07edf4299d76580b80dd ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
 [[ $(git hash-object research/active_recovery/terrain_recovery.py) == 64092e0e2dfd7cfb594907dae0b4254fe1821f97 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_recovery.py
-[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 521c53baecba6f9ea6f9e5cf1a256a2ec6b10cc5 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
-[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == ef7f4b3055229882080e2225a62ecaef0ac3e648 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
+[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 7618be17e18b9ced2d390268fb3954c781f623dc ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
+[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 2277b32d2926988d5e4e70e3894095d9c825ebb8 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
 [[ $(git hash-object "$launcher") == $(git rev-parse HEAD:research/active_recovery/iarl_v1_humanup_m1_admission.sh) ]] || fail LAUNCHER_BLOB_MISMATCH
 git rev-parse HEAD > "$work/source_head.txt"
 [[ -f "$r2" && ! -L "$r2" ]] || fail "R2 archive missing: $r2"
@@ -479,7 +479,8 @@ if cap in (638,647,670,766,775):
     assert [u["unroll"] for u in unrolls]==list(range(st_u+1,end+1))
     n_warm=(0 if is_u631 else min(4,len(unrolls)))
     assert [bool(u["critic_only_warmup"]) for u in unrolls]==([True]*n_warm+[False]*(len(unrolls)-n_warm))
-    std_lo,std_hi=((0.08,0.40) if is_u631 else (0.15,0.65))
+    is_v3_u622=(not is_u631 and s1.get("stage2_overspeed_brake_and_stand_guard") is True)
+    std_lo,std_hi=((0.08,0.40) if is_u631 else ((0.08,0.34) if is_v3_u622 else (0.15,0.65)))
     for u in unrolls:
         pm=u["ppo_metrics"]; assert pm["updates"]==20 and u["per_stratum_kl_clip_note"]=="valid_count_weighted_stratum_means_per_minibatch"
         assert std_lo-1e-6<=u["action_std"]["min"]<=u["action_std"]["max"]<=std_hi+1e-6

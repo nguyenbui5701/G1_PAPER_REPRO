@@ -13878,39 +13878,64 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
         #     Flat Prone Idle < 0 (no belly-camping), Cobra Push-up > 0 Phi, Quadruped Hip-Hike
         #     (hz=0.28 < rz=0.34, up=+0.22) NOT falsely penalized as headstand, Tripod Headstand
         #     strictly blocked (inv_sev=1, Phi=0, net<-0.08), Upright Standing = exact 0.0 gate delta!
-        def eval_state(rz, cz, hz, up, fl_tot, ol):
+        # (1) Prone Option 2A-v3 Unified Liftoff + Stage II Brake/Stand Guard + Zero-Deadzone Roll-Escape PBRS:
+        #     Limp Belly-Camp (rz=0.096, up=-0.27, gx=+0.81) has non-zero Phi gradient & negative net (~-0.075),
+        #     Flat Prone Idle < 0, Shoulder Roll / Cobra Push-up > 0 Phi + positive escape bridge,
+        #     Quadruped Hip-Hike (hz=0.28 < rz=0.34, up=+0.22) NOT falsely penalized as headstand,
+        #     Tripod Headstand strictly blocked (Phi=0, net<-0.08),
+        #     Quiet Bilateral Standing > Single-Foot / Overspeed Runaway Standing!
+        def eval_state(rz, cz, hz, up, fl_l, fl_r, ol, *, gx=0.0, spd=0.0, ang=0.0):
             base={k:np.asarray(0.,np.float32) for k in b.tr.HUMANUP_M1_WEIGHTS}
             base['base_height_exp']=np.float32(0.02*2.0*np.exp(-((rz-0.728)**2)/0.25))
             base['head_height_exp']=np.float32(0.02*2.0*np.exp(-((hz-1.30)**2)/0.25))
             base['body_up_exp']=np.float32(0.02*3.0*np.exp(-((1.0-up)**2)/0.25))
             base['orientation']=np.float32(-0.02*2.0*(1.0-up*up))
-            base['stand_on_feet']=np.float32(0.02*2.0*(1.0 if fl_tot>=200. and ol<5. else 0.0))
-            fl=np.array([0.5*fl_tot, 0.5*fl_tot],np.float32)
+            base['stand_on_feet']=np.float32(0.02*2.0*(1.0 if (fl_l+fl_r)>=200. and ol<5. else 0.0))
+            fl=np.array([fl_l, fl_r],np.float32)
+            ba=np.array([ang, 0.0, 0.0],np.float32)
             lg=float(b.rt.humanup_m1_hf5_prone_stage1_liftoff_gate_delta(
                 np,base,np.float32(rz),np.float32(cz),np.float32(hz),np.float32(up),
-                fl,np.float32(ol),np.float32(1.0),np.asarray(True)))
+                fl,np.float32(ol),np.float32(1.0),np.asarray(True),
+                grav_x=np.float32(gx),root_speed=np.float32(spd),base_angular=ba))
             phi=float(b.rt.humanup_m1_hf5_prone_stage1_clean_potential(
-                np,np.float32(rz),np.float32(cz),np.float32(hz),np.float32(up)))
+                np,np.float32(rz),np.float32(cz),np.float32(hz),np.float32(up),
+                grav_x=np.float32(gx)))
             net=float(sum(base.values()))+lg
             return net,lg,phi
 
-        net_flat,_,phi_flat=eval_state(0.126,0.132,0.148,0.026,0.,327.)
-        net_cobra,_,phi_cobra=eval_state(0.160,0.200,0.340,0.350,0.,327.)
-        net_quad,_,phi_quad=eval_state(0.340,0.300,0.280,0.220,160.,167.)
-        net_head,_,phi_head=eval_state(0.320,0.260,0.030,-0.950,0.,327.)
-        net_squat,lg_squat,phi_squat=eval_state(0.450,0.480,0.760,0.700,327.,0.)
-        _,lg_stand,phi_stand=eval_state(0.789,0.750,1.220,0.999,327.,0.)
+        net_limp,_,phi_limp=eval_state(0.096,0.105,0.124,-0.270,0.,0.,327.,gx=0.81)
+        net_limp_roll,_,phi_limp_roll=eval_state(0.102,0.112,0.130,-0.220,0.,0.,327.,gx=0.55)
+        pbrs_limp_to_roll=float(b.rt.humanup_m1_hf5_prone_stage1_clean_pbrs_delta(
+            np,{'delta_base_height':np.float32(0.)},
+            np.float32(0.096),np.float32(0.105),np.float32(0.124),np.float32(-0.270),
+            np.float32(0.102),np.float32(0.112),np.float32(0.130),np.float32(-0.220),
+            np.asarray(True),prev_grav_x=np.float32(0.81),grav_x=np.float32(0.55)))
+        net_side_roll,_,phi_side_roll=eval_state(0.115,0.125,0.145,0.050,0.,0.,327.,gx=0.15)
+        net_flat,_,phi_flat=eval_state(0.126,0.132,0.148,0.026,0.,0.,327.,gx=0.999)
+        net_cobra,_,phi_cobra=eval_state(0.160,0.200,0.340,0.350,0.,0.,327.,gx=0.65)
+        net_quad,_,phi_quad=eval_state(0.340,0.300,0.280,0.220,80.,80.,167.,gx=0.40)
+        net_head,_,phi_head=eval_state(0.340,0.260,0.030,-0.950,0.,0.,327.,gx=0.10)
+        net_squat,_,phi_squat=eval_state(0.450,0.480,0.760,0.700,163.5,163.5,0.,gx=0.0)
+        net_stand_calm,_,phi_stand=eval_state(0.789,0.750,1.220,0.999,163.5,163.5,0.,gx=0.0,spd=0.05)
+        net_stand_1foot,_,_=eval_state(0.789,0.750,1.220,0.999,327.0,0.0,0.,gx=0.0,spd=0.05)
+        net_stand_fast,_,_=eval_state(0.789,0.750,1.220,0.999,163.5,163.5,0.,gx=0.0,spd=2.20)
 
-        self.assertLess(net_flat,-0.02)          # zero belly-camping subsidy
-        self.assertGreater(net_flat,-0.06)       # V_inf > -10 -> zero suicide incentive
-        self.assertGreater(phi_cobra,phi_flat+0.10)  # immediate upward PBRS gradient for cobra push-up
-        self.assertGreater(phi_quad,phi_cobra)   # quadruped hip-hike rewarded even though hz < rz!
-        self.assertGreater(net_quad,net_flat+0.025)  # quadruped hip-hike strictly beats flat prone (no false headstand penalty!)
-        self.assertEqual(phi_head,0.0)           # tripod headstand blocked!
-        self.assertLess(net_head,-0.07)          # tripod headstand strictly penalized
-        self.assertAlmostEqual(lg_squat,0.0,places=6)   # deep squat on feet = full Stage I reward
-        self.assertAlmostEqual(lg_stand,0.0,places=6)   # upright standing = 100% pure HumanUP Stage I parity
+        self.assertLess(net_limp,-0.05)                           # limp belly-camp penalized
+        self.assertGreater(net_limp,-0.095)                       # V_inf > -10 -> zero suicide incentive
+        self.assertGreater(phi_limp,0.01)                         # NO zero-potential floor at rz=0.096, up=-0.27!
+        self.assertGreater(phi_limp_roll,phi_limp+0.04)           # strict positive PBRS gradient for shoulder roll out of limp prone!
+        self.assertGreater(net_limp_roll+pbrs_limp_to_roll,net_limp+0.04) # delivered transition reward (step+PBRS) strictly beats limp!
+        self.assertGreater(net_side_roll,net_limp+0.035)          # rolling onto side (gx=0.15) escapes belly-camp penalty + earns bridge
+        self.assertLess(net_side_roll,0.0)                        # even side-lying stays < 0 (zero floor camping!)
+        self.assertLess(net_flat,-0.04)                 # zero flat prone subsidy
+        self.assertGreater(phi_cobra,phi_flat+0.15)     # immediate upward PBRS gradient for cobra push-up
+        self.assertGreater(phi_quad,phi_cobra)          # quadruped hip-hike rewarded even though hz < rz!
+        self.assertGreater(net_quad,net_flat+0.05)      # quadruped hip-hike strictly beats flat prone
+        self.assertEqual(phi_head,0.0)                  # tripod headstand blocked!
+        self.assertLess(net_head,-0.08)                 # tripod headstand strictly penalized
         self.assertGreater(phi_stand,phi_squat)
+        self.assertGreater(net_stand_calm,net_stand_1foot+0.18)  # bilateral quiet standing crushes 1-foot hopping
+        self.assertGreater(net_stand_calm,net_stand_fast+0.30)   # 0.95 m/s + 0.50 m/s stand brake crushes 2.2 m/s runaway
 
         # (2) Dual-Specialist IMU Router latching test (grav_x > 0.15 latches Prone Specialist across
         #     mid-getup roll into supine grav_x=-0.50 until recovery completes; grav_x <= 0.15 stays BEST_U622)
@@ -13990,17 +14015,22 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
                     self.assertEqual(pl['budget']['start_unroll'],622)
                     self.assertEqual(pl['budget']['max_unrolls'],exp_cap)
                     self.assertEqual(pl['learner_contract']['history_dagger_every'],8)
+                    self.assertEqual(pl['learner_contract']['entropy_coef'],0.002)
                     self.assertTrue(pl['stage1_liftoff_treatment']['prone_stage1_liftoff_gate_and_pbrs'])
+                    self.assertTrue(pl['stage1_liftoff_treatment']['stage2_overspeed_brake_and_stand_guard'])
+                    self.assertTrue(pl['stage1_liftoff_treatment']['zero_deadzone_roll_escape_pbrs'])
                     self.assertTrue(pl['stage1_liftoff_treatment']['supine_specialist_best_u622_immutable'])
-                    self.assertEqual(pl['stage1_liftoff_treatment']['std_reinflate_floor'],0.35)
+                    self.assertEqual(pl['stage1_liftoff_treatment']['std_bounds_min'],0.08)
+                    self.assertEqual(max(pl['stage1_liftoff_treatment']['std_bounds_max_vec']),0.34)
+                    self.assertEqual(pl['stage1_liftoff_treatment']['std_bounds_max_vec'][12:15],[0.10,0.10,0.10])
                     self.assertEqual(pl['stage1_liftoff_treatment']['critic_warmup_unrolls'],4)
                     if not is_ov:
-                        self.assertEqual(pl['mode'],'P2_2A_PRONE_STAGE1_HF5_U623_U638_LIFTOFF_DISCOVERY')
+                        self.assertEqual(pl['mode'],'P2_2A_PRONE_STAGE1_HF5_U623_U638_UNIFIED_LIFTOFF_BRAKE')
                         self.assertEqual(pl['budget']['durable_checkpoints_unrolls'],[638])
                         # u in 622..637: multiples of 8 are 624,632 (2) + endpoint 637 (1) = 3 calls -> +60 hist updates!
                         self.assertEqual(pl['budget']['run_max_new_history_updates'],60)
                         self.assertEqual(pl['budget']['max_history_updates'],680+60)
                         self.assertEqual(pl['budget']['max_rma_counter'],656+16+3)
                     else:
-                        self.assertEqual(pl['mode'],'P2_2A_PRONE_STAGE1_HF5_U623_U766_OVERNIGHT_LIFTOFF_DISCOVERY')
+                        self.assertEqual(pl['mode'],'P2_2A_PRONE_STAGE1_HF5_U623_U766_OVERNIGHT_UNIFIED_LIFTOFF_BRAKE')
                         self.assertEqual(pl['overnight_contract']['max_unroll'],766)

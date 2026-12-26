@@ -13970,6 +13970,12 @@ HUMANUP_M1_HF5_U631_PRONE_FINAL_PARAM='acf1564387b3e7fedc92f53c6cb35f6a971f0066e
 HUMANUP_M1_HF5_U631_PRONE_BANK_SHA='92bee4cb2088c33e3ab2a98cb53d8ccac548c5dbfd17776dafcaea268f91ba8b'
 HUMANUP_M1_HF5_U631_PRONE_BLOCK_CAP=647
 HUMANUP_M1_HF5_U631_PRONE_OVERNIGHT_CAP=775
+# Consumed Option 2A-v2 Prone archive u23tQI8W.tar.gz (BEST_U631 -> U647, HEAD 844f451d; NOT resumed due to broken standing & Stage I overspeed/deadzone belly-camp trap)
+HUMANUP_M1_HF5_U647_PRONE_V2_U23_ARCHIVE='iarl_humanup_m1_s1_hf5_ppo_resume_u23tQI8W.tar.gz'
+HUMANUP_M1_HF5_U647_PRONE_V2_U23_SHA='c9d3bcaac47f165d5a84201cc2250bf5951907bd76dfd4d19fa493912a84645a'
+HUMANUP_M1_HF5_U647_PRONE_V2_U23_BYTES=92049432
+HUMANUP_M1_HF5_U647_PRONE_V2_U23_PLAN='e7beab08d5b57bc207b5dd105cb68582d24e311f947ad7cda514bf2d03b87ffd'
+HUMANUP_M1_HF5_U647_PRONE_V2_U23_HEAD='844f451d1d29f22093c49ebcdbdc24396abe5204'
 HUMANUP_M1_HF5_U615_BLOCK_CAP=631
 HUMANUP_M1_HF5_U615_OVERNIGHT_CAP=683
 HUMANUP_M1_HF5_U603_BLOCK_CAP=627
@@ -15992,19 +15998,25 @@ def humanup_m1_hf5_u622_stage2_frozen_ref(path,archive_sha,expected_model_sha,ex
 
 
 def humanup_m1_hf5_u622_prone_stage1_treatment(*,cap_unroll=HUMANUP_M1_HF5_U622_PRONE_BLOCK_CAP,is_overnight=False):
-    """P2 Option 2A — Prone-Recovery Specialist Stage I Motion Discovery PPO (Separate Branch from
-    officially frozen BEST_U622 inside 0mVntVng.tar.gz; Supine/Side Specialist BEST_U622 remains 100%
-    IMMUTABLE on disk for grav_x <= 0.15):
-      1) Replaces fallen reset slots 0..3 with an audited 23-DoF canonical face-down Prone resting pose
+    """P2 Option 2A-v3 — Prone-Recovery Specialist Unified Liftoff + Stage II Brake/Stand Guard PPO
+    (Clean Separate Branch from officially frozen BEST_U622 inside 0mVntVng.tar.gz; Supine/Side
+    Specialist BEST_U622 remains 100% IMMUTABLE on disk for grav_x <= 0.15):
+      1) Replaces fallen reset slots 0..3 with the audited 23-DoF canonical face-down Prone resting pose
          (pitch=+88.5 deg, grav_x=+0.9997, root_z=0.1259 m, head_z=0.1482 m, >=2.0 mm floor clearance,
          >=49.0 mm self-clearance across all 97 pairs), keeping standing slot 4 byte-identical.
-      2) Uses Prone-calibrated Stage I Liftoff gate + PBRS (allowing natural quadruped hip-hike where
-         head_z < root_z while up > 0.20, blocking belly-camping at -0.040/step and headstands at -0.084/step).
-      3) Warm-starts from BEST_U622 with std re-inflated to >= 0.35 (bounds [0.15, 0.65]), entropy_coef=0.01,
-         4-unroll Critic-only warmup (U623..U626), lr_reset=1e-4, History DAgger every 8 unrolls + endpoint
-         sync with off-policy actor freeze on use_hist=True unrolls, and dual Best/Final 68-episode eval."""
+      2) Closes all 3 loopholes diagnosed in consumed Option 2A-v1 (cc3UB786) & Option 2A-v2 (u23tQI8W):
+         (a) Restores Stage II's 0.95 m/s overspeed brake (-0.07*max(v-0.95, 0)^2) + quiet bilateral
+             standing guard at g_stand (rz>=0.48 m, up>=0.55) to eliminate f_src=429 / s_src=289 fatal
+             explosions at the 2.50 m/s source_fault cliff and preserve BEST_U622's 500/500 standing;
+         (b) Eliminates the Phi_prone==0 sagging dead-zone (floors lowered to rz=0.05, cz=0.06, hz=0.05,
+             up=-0.45 + continuous face-down roll-escape potential clip((0.999-grav_x)/1.25)) + targeted
+             anti-prone-belly-camping penalty (-0.036*reg) & roll/cobra escape bridge (+0.045);
+         (c) Starts cleanly from BEST_U622 with calm per-joint std initialization & bounds (waist<=0.10,
+             ankles<=0.16, limbs<=0.28..0.34, min 0.08), entropy_coef=0.002, 4-unroll Critic-only warmup
+             (U623..U626), lr_reset=1e-4, History DAgger every 8 unrolls + endpoint sync with strict
+             fixed-LR Critic-only actor/scheduler freeze on use_hist=True unrolls, and dual 68-episode eval."""
     cap_u=int(cap_unroll)
-    exp_tag=('U622_U766_OVERNIGHT_PRONE_STAGE1_DISCOVERY' if is_overnight else f'U622_U{cap_u}_PRONE_STAGE1_DISCOVERY')
+    exp_tag=('U622_U766_OVERNIGHT_PRONE_V3_UNIFIED_LIFTOFF_BRAKE' if is_overnight else f'U622_U{cap_u}_PRONE_V3_UNIFIED_LIFTOFF_BRAKE')
     scope_tag=(f'U623_through_U{cap_u}_cap' if is_overnight else f'U623_through_U{cap_u}')
     kl=dict(
         experiment=exp_tag,
@@ -16015,7 +16027,7 @@ def humanup_m1_hf5_u622_prone_stage1_treatment(*,cap_unroll=HUMANUP_M1_HF5_U622_
         resume_from_exact_best_u622_prone_specialist=True)
     return dict(
         enabled=True,
-        stage='P2_OPTION_2A_PRONE_RECOVERY_SPECIALIST_STAGE1_DISCOVERY',
+        stage='P2_OPTION_2A_V3_PRONE_RECOVERY_SPECIALIST_UNIFIED_LIFTOFF_BRAKE',
         experiment=exp_tag,
         scope=scope_tag,
         resume_from_exact_best_u622_for_separate_prone_branch=True,
@@ -16029,17 +16041,26 @@ def humanup_m1_hf5_u622_prone_stage1_treatment(*,cap_unroll=HUMANUP_M1_HF5_U622_
             selected_checkpoint='BEST_U622',
             selected_unroll=622,
             param_sha256=HUMANUP_M1_HF5_U622_BEST_PARAM),
+        consumed_prior_prone_attempts=[
+            dict(archive=HUMANUP_M1_HF5_U631_PRONE_CC3_ARCHIVE,sha256=HUMANUP_M1_HF5_U631_PRONE_CC3_SHA,
+                 plan_sha256=HUMANUP_M1_HF5_U631_PRONE_CC3_PLAN,diagnosis='uniform_std035_standing_shock_and_stage1_overspeed_collapse'),
+            dict(archive=HUMANUP_M1_HF5_U647_PRONE_V2_U23_ARCHIVE,sha256=HUMANUP_M1_HF5_U647_PRONE_V2_U23_SHA,
+                 plan_sha256=HUMANUP_M1_HF5_U647_PRONE_V2_U23_PLAN,diagnosis='f_src_429_overspeed_cliff_and_phi_prone_zero_deadzone_belly_camp')],
         fallen_reset_bank='audited_face_down_prone_pitch_88p5deg_grav_x_0p9997',
         zeroes_soft_symmetry_body=True,
         zeroes_soft_symmetry_waist=True,
         prone_stage1_liftoff_gate_and_pbrs=True,
+        stage2_overspeed_brake_and_stand_guard=True,
+        zero_deadzone_roll_escape_pbrs=True,
         additive_terms=list(rt.HUMANUP_M1_HF5_STAGE1_NOSYM_TERMS)+list(rt.HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS),
-        std_reinflate_floor=float(rt.HUMANUP_M1_HF5_PRONE_STAGE1_STD_REINFLATE_FLOOR),
-        std_bounds=[float(rt.HUMANUP_M1_HF5_STAGE1_STD_MIN),float(rt.HUMANUP_M1_HF5_STAGE1_STD_MAX)],
-        entropy_coef=0.01,
+        std_init_vec=[float(x) for x in rt.HUMANUP_M1_HF5_PRONE_V3_STD_INIT_VEC],
+        std_bounds_min=float(rt.HUMANUP_M1_HF5_PRONE_V3_STD_MIN),
+        std_bounds_max_vec=[float(x) for x in rt.HUMANUP_M1_HF5_PRONE_V3_STD_MAX_VEC],
+        entropy_coef=float(rt.HUMANUP_M1_HF5_PRONE_V3_ENTROPY_COEF),
         history_dagger_every=int(rt.HUMANUP_M1_HF5_PRONE_STAGE1_DAGGER_FREQ),
         history_dagger_endpoint_sync=True,
         hist_offpolicy_actor_frozen=True,
+        hist_offpolicy_lr_scheduler_frozen=True,
         lr_reset=float(HUMANUP_M1_HF5_U370_LR_RESET),
         critic_warmup_unrolls=int(HUMANUP_M1_HF5_STAGE1_CRITIC_WARMUP_UNROLLS),
         actor_discovery_unrolls=int(cap_u-622-HUMANUP_M1_HF5_STAGE1_CRITIC_WARMUP_UNROLLS),
@@ -17778,9 +17799,11 @@ def humanup_m1_hf5_stage1_liftoff_review(eval_report,raw_traces,*,prone_stage1=F
         cp_d=np.asarray(z[cp_k],np.float32)
         exp_ns=rt.humanup_m1_hf5_stage1_nosym_delta(np,base,ordinary)
         if prone_stage1:
+            gx_tr=(z['gravity'][...,0] if 'gravity' in z else None)
             exp_lg=rt.humanup_m1_hf5_prone_stage1_liftoff_gate_delta(
                 np,base,z['root_z'],z['com_z'],z['head_z'],z['up'],
-                z['foot_load'],z['other_load'],z['joint_reg_scale'],ordinary)
+                z['foot_load'],z['other_load'],z['joint_reg_scale'],ordinary,
+                grav_x=gx_tr,root_speed=z.get('root_speed'),base_angular=z.get('base_angular'))
         else:
             exp_lg=rt.humanup_m1_hf5_stage1_liftoff_gate_delta(
                 np,base,z['root_z'],z['com_z'],z['head_z'],z['up'],
@@ -17792,7 +17815,7 @@ def humanup_m1_hf5_stage1_liftoff_review(eval_report,raw_traces,*,prone_stage1=F
         lg_err=float(np.max(np.abs(lg_d[ordinary]-exp_lg[ordinary]),initial=0.))
         nonord_zero=bool(np.all(ns_d[active&~ordinary]==0.) and np.all(lg_d[active&~ordinary]==0.) and np.all(cp_d[active&~ordinary]==0.))
         cp_bounded=bool(np.all((cp_d[ordinary]>=-(rt.HUMANUP_M1_HF5_LLP_CLIP+0.0201))&(cp_d[ordinary]<=(rt.HUMANUP_M1_HF5_LLP_CLIP+1e-4))))
-        inverted=(ordinary&((z['up']<=-.20)|(z['head_z']<=.13)) if prone_stage1
+        inverted=(ordinary&(((z['root_z']>=.32)&(z['head_z']<=.08))|((z['root_z']>=.36)&(z['up']<=-.80))) if prone_stage1
                   else ordinary&((z['up']<=-.10)|(z['head_z']<=(z['root_z']+.04))))
         inv_pbrs_max=float(np.max(cp_d[inverted],initial=0.))
         good=bool(np.isfinite(recon[active]).all() and nonord_zero and cp_bounded
@@ -18782,7 +18805,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             normalizer='float32_eps1e-5_clip5_running_moments_enabled',
             gamma=0.99,gae_lambda=0.95,clip_eps=0.2,
             entropy_coef=(float(rt.HUMANUP_M1_HF5_STAGE2_V5_ENTROPY_COEF) if stage2_v5_active else
-                          (0.002 if u631_prone_v2_parent else
+                          (float(rt.HUMANUP_M1_HF5_PRONE_V3_ENTROPY_COEF) if (u622_prone_parent or u631_prone_v2_parent) else
                            (float(rt.HUMANUP_M1_HF5_STAGE2_V3_ENTROPY_COEF) if stage2_v3_active else 0.01))),
             value_loss_coef=1.0,
             lr_init=float(rt.HUMANUP_M1_PPO_LR),desired_kl=float(rt.HUMANUP_M1_PPO_KL_TARGET),
@@ -18919,10 +18942,10 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
         plan['resource_contract']['watchdog_s']=(48000 if overnight_u631 else 10800)
     if u622_prone_parent:
         s1_622=humanup_m1_hf5_u622_prone_stage1_treatment(cap_unroll=max_u,is_overnight=overnight_u622)
-        plan['mode']=('P2_2A_PRONE_STAGE1_HF5_U623_U766_OVERNIGHT_LIFTOFF_DISCOVERY'
-                      if overnight_u622 else f'P2_2A_PRONE_STAGE1_HF5_U623_U{max_u}_LIFTOFF_DISCOVERY')
-        plan['run_name']='P2 Option 2A — Prone-Recovery Specialist Stage I Motion Discovery PPO (Separate Branch from BEST_U622, Supine BEST_U622 Frozen)'
-        plan['roadmap_stage']='P2 Option 2A — Prone-Recovery Specialist Stage I Motion Discovery PPO'
+        plan['mode']=('P2_2A_PRONE_STAGE1_HF5_U623_U766_OVERNIGHT_UNIFIED_LIFTOFF_BRAKE'
+                      if overnight_u622 else f'P2_2A_PRONE_STAGE1_HF5_U623_U{max_u}_UNIFIED_LIFTOFF_BRAKE')
+        plan['run_name']='P2 Option 2A-v3 — Prone-Recovery Specialist Unified Liftoff + Stage II Brake/Stand Guard PPO (Clean Branch from BEST_U622, Supine BEST_U622 Frozen)'
+        plan['roadmap_stage']='P2 Option 2A-v3 — Prone-Recovery Specialist Unified Liftoff + Stage II Brake/Stand Guard PPO'
         plan['roadmap_boundaries']=dict(p0='DONE',p1_stage1_motion_discovery='DONE',p1_stage2_refinement='DONE_FROZEN_BEST_U622',
             p2_v3_supine_loco_handoff='DONE_FROZEN_OBuUSUCW',p2_option_2a_prone_specialist='ACTIVE')
         plan['expected_bank_file_sha256']='DERIVED_AUDITED_PRONE_RESET_BANK_23_FROM_HF4_STANDING_SLOT4'
@@ -19134,6 +19157,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
     need(digest!=HUMANUP_M1_HF5_STAGE2_V3_ATU_PLAN,'M1_S1_HF5_PPO_STALE_STAGE2_V3_ATU_DIGEST')
     need(digest!=HUMANUP_M1_HF5_U622_0MV_PLAN,'M1_S1_HF5_PPO_STALE_U622_0MV_DIGEST')
     need(digest!=HUMANUP_M1_HF5_U631_PRONE_CC3_PLAN,'M1_S1_HF5_PPO_STALE_U631_PRONE_CC3_DIGEST')
+    need(digest!=HUMANUP_M1_HF5_U647_PRONE_V2_U23_PLAN,'M1_S1_HF5_PPO_STALE_U647_PRONE_V2_U23_DIGEST')
     need(digest!='1a33cfd7f57c1af1475d817f8798201880d49dfc3c4d22ecf61fb67aec3cc798','M1_S1_HF5_PPO_STALE_U48_HOLD_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_LOW_HEAD_U48_PLAN,'M1_S1_HF5_PPO_STALE_U48_COMPLETE_DIGEST')
     need(digest!=HUMANUP_M1_S1_HF5_WHOLE_BODY_U128_PLAN,'M1_S1_HF5_PPO_STALE_U128_COMPLETE_DIGEST')
@@ -19742,15 +19766,17 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             ppo_lr_reset_val=None
             if liftoff_active or stage2_active:
                 ppo_lr_reset_val=float(HUMANUP_M1_HF5_U370_LR_RESET if (u370_parent or u382_parent or u425_parent or u430_parent or u571_stage2_parent or u603_stage2_v3_parent or u615_stage2_v5_parent or u622_prone_parent or u631_prone_v2_parent) else rt.HUMANUP_M1_PPO_LR)
-                s_min=(0.08 if (stage2_v5_active or u631_prone_v2_parent) else
-                       (rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MIN if stage2_v3_active else
-                        (rt.HUMANUP_M1_HF5_STAGE2_STD_MIN if stage2_active else rt.HUMANUP_M1_HF5_STAGE1_STD_MIN)))
-                s_max=(rt.HUMANUP_M1_HF5_STAGE2_V5_STD_MAX_VEC if (stage2_v5_active or u631_prone_v2_parent) else
-                       (rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MAX if stage2_v3_active else
-                        (rt.HUMANUP_M1_HF5_STAGE2_STD_MAX if stage2_active else rt.HUMANUP_M1_HF5_STAGE1_STD_MAX)))
+                s_min=(float(rt.HUMANUP_M1_HF5_PRONE_V3_STD_MIN) if u622_prone_parent else
+                       (0.08 if (stage2_v5_active or u631_prone_v2_parent) else
+                        (rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MIN if stage2_v3_active else
+                         (rt.HUMANUP_M1_HF5_STAGE2_STD_MIN if stage2_active else rt.HUMANUP_M1_HF5_STAGE1_STD_MIN))))
+                s_max=(rt.HUMANUP_M1_HF5_PRONE_V3_STD_MAX_VEC if u622_prone_parent else
+                       (rt.HUMANUP_M1_HF5_STAGE2_V5_STD_MAX_VEC if (stage2_v5_active or u631_prone_v2_parent) else
+                        (rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MAX if stage2_v3_active else
+                         (rt.HUMANUP_M1_HF5_STAGE2_STD_MAX if stage2_active else rt.HUMANUP_M1_HF5_STAGE1_STD_MAX))))
                 if u622_prone_parent:
                     params={**params,'std':jp.clip(
-                        jp.maximum(params['std'],jp.asarray(rt.HUMANUP_M1_HF5_PRONE_STAGE1_STD_REINFLATE_FLOOR,jp.float32)),
+                        jp.asarray(rt.HUMANUP_M1_HF5_PRONE_V3_STD_INIT_VEC,jp.float32),
                         jp.asarray(s_min,jp.float32),jp.asarray(s_max,jp.float32))}
                 else:
                     params={**params,'std':jp.clip(params['std'],jp.asarray(s_min,jp.float32),jp.asarray(s_max,jp.float32))}
@@ -19828,12 +19854,13 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             hf5_self_shadow_only=True,continuous_hf5_monitor=True,
             hf5_prone_stage1=prone_stage1_active)
         entropy_coef_run=(float(rt.HUMANUP_M1_HF5_STAGE2_V5_ENTROPY_COEF) if stage2_v5_active else
-                          (0.002 if u631_prone_v2_parent else
+                          (float(rt.HUMANUP_M1_HF5_PRONE_V3_ENTROPY_COEF) if (u622_prone_parent or u631_prone_v2_parent) else
                            (float(rt.HUMANUP_M1_HF5_STAGE2_V3_ENTROPY_COEF) if stage2_v3_active else 0.01)))
-        std_bounds_run=((rt.HUMANUP_M1_HF5_STAGE2_V5_STD_MIN,rt.HUMANUP_M1_HF5_STAGE2_V5_STD_MAX_VEC) if (stage2_v5_active or u631_prone_v2_parent) else
-                        ((rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MIN,rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MAX) if stage2_v3_active else
-                         ((rt.HUMANUP_M1_HF5_STAGE2_STD_MIN,rt.HUMANUP_M1_HF5_STAGE2_STD_MAX) if stage2_active else
-                          ((rt.HUMANUP_M1_HF5_STAGE1_STD_MIN,rt.HUMANUP_M1_HF5_STAGE1_STD_MAX) if liftoff_active else None))))
+        std_bounds_run=((rt.HUMANUP_M1_HF5_PRONE_V3_STD_MIN,rt.HUMANUP_M1_HF5_PRONE_V3_STD_MAX_VEC) if u622_prone_parent else
+                        ((rt.HUMANUP_M1_HF5_STAGE2_V5_STD_MIN,rt.HUMANUP_M1_HF5_STAGE2_V5_STD_MAX_VEC) if (stage2_v5_active or u631_prone_v2_parent) else
+                         ((rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MIN,rt.HUMANUP_M1_HF5_STAGE2_V3_STD_MAX) if stage2_v3_active else
+                          ((rt.HUMANUP_M1_HF5_STAGE2_STD_MIN,rt.HUMANUP_M1_HF5_STAGE2_STD_MAX) if stage2_active else
+                           ((rt.HUMANUP_M1_HF5_STAGE1_STD_MIN,rt.HUMANUP_M1_HF5_STAGE1_STD_MAX) if liftoff_active else None)))))
         critic_warmup_unrolls=(int(HUMANUP_M1_HF5_STAGE2_CRITIC_WARMUP_UNROLLS) if stage2_active else
                                (0 if (u370_parent or u382_parent or u425_parent or u430_parent or u631_prone_v2_parent) else
                                 (int(HUMANUP_M1_HF5_STAGE1_CRITIC_WARMUP_UNROLLS) if liftoff_active else 0)))
