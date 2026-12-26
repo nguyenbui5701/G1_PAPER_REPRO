@@ -6,12 +6,12 @@ export GIT_OPTIONAL_LOCKS=0   # read-only admission checks must not refresh the 
 
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
-PHASE=LM2-A-V4-C1-R2
-EVIDENCE_PHASE=LM2-A-V4-C1-R2
-RUN_STATE=GO                   # conditional: preflight PASS before pilot
-MODULE=research.loco_manipulation.lm2_a_v4_run
+PHASE=LM2-A-V4-C1-EVAL
+EVIDENCE_PHASE=LM2-A-V4-C1-EVAL
+RUN_STATE=GO                   # evaluation only, 0 SGD
+MODULE=research.loco_manipulation.lm2_a_v4_c1_eval
 HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
-SLOT_PREFIX=iarl_lm2-a_v4_c1_r2_once_
+SLOT_PREFIX=iarl_lm2-a_v4_c1_eval_once_
 RECEIPT_GLOB=iarl_lm2_host_*
 # --- Stable Lab settings ---
 BASE=/home/labrobot/nguyenbui/humanoid
@@ -24,7 +24,7 @@ fail() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|plan <approved-full-HEAD>|run <approved-full-HEAD>]"
     printf 'Phase: %s  Run state: %s\n' "$PHASE" "$RUN_STATE"
-    printf '%s\n' 'V4 C1: one-use native preflight then conditional PPO, no automatic next stage.'
+    printf '%s\n' 'V4 C1: deterministic paired screen, 32 episodes, 2048 controls, 0 SGD.'
 }
 
 status() {
@@ -91,7 +91,7 @@ run() {
     receipt="$(find_receipt)"
     env -u PYTHONPATH -u PYTHONHOME -u LD_LIBRARY_PATH \
         PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
-        "$PY" -B -m "$MODULE" --run-training --host-plan "$receipt" --expected-head "$1"
+        "$PY" -B -m "$MODULE" --run-eval --host-plan "$receipt" --expected-head "$1"
 }
 
 # Unique outer capture; no reused/truncated logs. A failed admission may
