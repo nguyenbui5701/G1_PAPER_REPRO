@@ -13862,8 +13862,145 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
                 self.assertEqual(hp_plan['eval_suites']['suite3_double_knockdown_endurance']['total_episodes_per_arm'],4)
                 self.assertTrue(hp_plan['zero_sgd'])
                 self.assertEqual(hp_plan['optimizer_updates'],0)
-                for bad_d in (b.HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_PLAN,b.HUMANUP_M1_S2_HANDOFF_P2V2_CONSUMED_PLAN,b.HUMANUP_M1_S2_HANDOFF_P2V2B_CONSUMED_PLAN):
+                for bad_d in (b.HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_PLAN,b.HUMANUP_M1_S2_HANDOFF_P2V2_CONSUMED_PLAN,b.HUMANUP_M1_S2_HANDOFF_P2V2B_CONSUMED_PLAN,b.HUMANUP_M1_S2_HANDOFF_P2V3_FROZEN_PLAN):
                     with self.assertRaisesRegex(RuntimeError,'M1_S2_HANDOFF_CONSUMED_P2V1_DIGEST_BLOCKED'):
                         b.humanup_m1_stage2_loco_handoff_eval(hp_args+[bad_d],mode='handoff-eval')
                 with self.assertRaisesRegex(RuntimeError,'M1_S2_HANDOFF_EVAL_DIGEST_MISMATCH'):
                     b.humanup_m1_stage2_loco_handoff_eval(hp_args+['0'*64],mode='handoff-eval')
+
+    def test_p2_option_2a_prone_specialist_reward_router_and_u622_plan(self):
+        """Offline verification of Option 2A (Prone-Recovery Specialist Stage I Discovery PPO
+        + Dual-Specialist grav_x IMU Router), ZERO native MJX / GPU / PPO."""
+        import io, json, time
+        from unittest import mock
+
+        # (1) Prone Stage I Liftoff gate + PBRS biomechanical ordering across 6 states:
+        #     Flat Prone Idle < 0 (no belly-camping), Cobra Push-up > 0 Phi, Quadruped Hip-Hike
+        #     (hz=0.28 < rz=0.34, up=+0.22) NOT falsely penalized as headstand, Tripod Headstand
+        #     strictly blocked (inv_sev=1, Phi=0, net<-0.08), Upright Standing = exact 0.0 gate delta!
+        def eval_state(rz, cz, hz, up, fl_tot, ol):
+            base={k:np.asarray(0.,np.float32) for k in b.tr.HUMANUP_M1_WEIGHTS}
+            base['base_height_exp']=np.float32(0.02*2.0*np.exp(-((rz-0.728)**2)/0.25))
+            base['head_height_exp']=np.float32(0.02*2.0*np.exp(-((hz-1.30)**2)/0.25))
+            base['body_up_exp']=np.float32(0.02*3.0*np.exp(-((1.0-up)**2)/0.25))
+            base['orientation']=np.float32(-0.02*2.0*(1.0-up*up))
+            base['stand_on_feet']=np.float32(0.02*2.0*(1.0 if fl_tot>=200. and ol<5. else 0.0))
+            fl=np.array([0.5*fl_tot, 0.5*fl_tot],np.float32)
+            lg=float(b.rt.humanup_m1_hf5_prone_stage1_liftoff_gate_delta(
+                np,base,np.float32(rz),np.float32(cz),np.float32(hz),np.float32(up),
+                fl,np.float32(ol),np.float32(1.0),np.asarray(True)))
+            phi=float(b.rt.humanup_m1_hf5_prone_stage1_clean_potential(
+                np,np.float32(rz),np.float32(cz),np.float32(hz),np.float32(up)))
+            net=float(sum(base.values()))+lg
+            return net,lg,phi
+
+        net_flat,_,phi_flat=eval_state(0.126,0.132,0.148,0.026,0.,327.)
+        net_cobra,_,phi_cobra=eval_state(0.160,0.200,0.340,0.350,0.,327.)
+        net_quad,_,phi_quad=eval_state(0.340,0.300,0.280,0.220,160.,167.)
+        net_head,_,phi_head=eval_state(0.320,0.260,0.030,-0.950,0.,327.)
+        net_squat,lg_squat,phi_squat=eval_state(0.450,0.480,0.760,0.700,327.,0.)
+        _,lg_stand,phi_stand=eval_state(0.789,0.750,1.220,0.999,327.,0.)
+
+        self.assertLess(net_flat,-0.02)          # zero belly-camping subsidy
+        self.assertGreater(net_flat,-0.06)       # V_inf > -10 -> zero suicide incentive
+        self.assertGreater(phi_cobra,phi_flat+0.10)  # immediate upward PBRS gradient for cobra push-up
+        self.assertGreater(phi_quad,phi_cobra)   # quadruped hip-hike rewarded even though hz < rz!
+        self.assertGreater(net_quad,net_flat+0.025)  # quadruped hip-hike strictly beats flat prone (no false headstand penalty!)
+        self.assertEqual(phi_head,0.0)           # tripod headstand blocked!
+        self.assertLess(net_head,-0.07)          # tripod headstand strictly penalized
+        self.assertAlmostEqual(lg_squat,0.0,places=6)   # deep squat on feet = full Stage I reward
+        self.assertAlmostEqual(lg_stand,0.0,places=6)   # upright standing = 100% pure HumanUP Stage I parity
+        self.assertGreater(phi_stand,phi_squat)
+
+        # (2) Dual-Specialist IMU Router latching test (grav_x > 0.15 latches Prone Specialist across
+        #     mid-getup roll into supine grav_x=-0.50 until recovery completes; grav_x <= 0.15 stays BEST_U622)
+        latched=np.array([False,False],bool)
+        # Enter REC: lane 0 prone (grav_x=+0.95), lane 1 supine (grav_x=-0.85)
+        latched=b.rt.humanup_m1_s2_handoff_route_prone_specialist(
+            np,latched,grav_x=np.array([0.95,-0.85],np.float32),
+            enter_rec=np.array([True,True]),in_rec=np.array([True,True]),
+            has_prone_specialist=True)
+        np.testing.assert_array_equal(latched,[True,False])
+        # Mid-getup roll: lane 0 flips to grav_x=-0.50 -> MUST stay latched to Prone Specialist!
+        latched=b.rt.humanup_m1_s2_handoff_route_prone_specialist(
+            np,latched,grav_x=np.array([-0.50,+0.50],np.float32),
+            enter_rec=np.array([False,False]),in_rec=np.array([True,True]),
+            has_prone_specialist=True)
+        np.testing.assert_array_equal(latched,[True,False])
+        # Exit REC/BLEND into SETTLE/LOCO -> latch clears cleanly!
+        latched=b.rt.humanup_m1_s2_handoff_route_prone_specialist(
+            np,latched,grav_x=np.array([0.0,0.0],np.float32),
+            enter_rec=np.array([False,False]),in_rec=np.array([False,False]),
+            has_prone_specialist=True)
+        np.testing.assert_array_equal(latched,[False,False])
+
+        # (3) Real 0mVntVng.tar.gz Option 2A Prone parent reader & zero-native --extend-plan (U622->U670 & U622->U766)
+        cands622=[os.environ.get('IARL_HUMANUP_M1_S2_HANDOFF_ARCHIVE',''),
+                  str(b.rt.ROOT/'upload/iarl_humanup_m1_s1_hf5_ppo_resume_0mVntVng.tar.gz'),
+                  str(Path.home()/'Downloads/iarl_humanup_m1_s1_hf5_ppo_resume_0mVntVng.tar.gz')]
+        u622_p=next((Path(p) for p in cands622 if p and Path(p).is_file()),None)
+        if u622_p is not None:
+            args622=(u622_p,b.HUMANUP_M1_HF5_U622_0MV_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_MODEL_SHA,
+                     b.HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,b.HUMANUP_M1_S1_HF5_FINAL_REF_PINS['source_contract.json'])
+            dry_pr=b.humanup_m1_hf5_u622_prone_stage1_ref(*args622)
+            self.assertTrue(dry_pr['reviewed_u622_prone_stage1_parent'])
+            self.assertTrue(dry_pr['supine_specialist_frozen_immutable'])
+            self.assertEqual(dry_pr['state']['unroll'],622)
+            self.assertEqual(dry_pr['state']['history_updates'],680)
+            self.assertEqual(dry_pr['parent_accounting']['parent_physical_dispatched_controls'],163577856)
+            self.assertEqual(dry_pr['parent_accounting']['parent_physical_actual_substeps'],3270849924)
+
+            fake_r5_src=dict(s=1,fallen_reset=dict(r=1),status='R2_SOURCE_RESET_NATIVE_CANDIDATE_RUNTIME_UNVERIFIED')
+            fake_r5_plan=dict(native=dict(jax='0.4.35'))
+            for is_ov in (False,True):
+                buf_p=io.StringIO()
+                env_d={'IARL_HUMANUP_M1_LAUNCHER_SHA256':'c'*64,
+                       'XLA_PYTHON_CLIENT_PREALLOCATE':'true','XLA_PYTHON_CLIENT_MEM_FRACTION':'0.85',
+                       'XLA_PYTHON_CLIENT_ALLOCATOR':'default'}
+                if is_ov:
+                    env_d['IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH']=str(int(time.time())+7200)
+                else:
+                    env_d['IARL_HUMANUP_M1_HF5_OVERNIGHT_DEADLINE_EPOCH']=''
+                with mock.patch.object(b,'humanup_m1_ppo_p1_prior',return_value=(dict(archive=dict(sha256='r5')),dict(),np.zeros((2,2)),dict(),dict(),fake_r5_src,fake_r5_plan)), \
+                     mock.patch.object(b,'humanup_m1_m0_evidence',return_value=(dict(m0='ok'),None,dict())), \
+                     mock.patch.object(b,'humanup_r3_archive',return_value=(dict(cp3_pd=dict(),bootstrap='f'*64),)), \
+                     mock.patch.object(b,'humanup_m1_binding_source',return_value=dict(s=1)), \
+                     mock.patch.object(b,'humanup_m1_r2_source_reset',return_value=dict(r=1)), \
+                     mock.patch.object(b,'humanup_m1_s1_hf5_p1_ref',return_value=(dict(ref='p1'),dict())), \
+                     mock.patch.object(b,'humanup_m1_s1_hf5_p2_ref',return_value=dict(ref='p2')), \
+                     mock.patch.object(b,'humanup_m1_s1_hf5_final_ref',return_value=dict(ref='final')), \
+                     mock.patch.object(b,'humanup_m1_hf5_u622_prone_stage1_ref',return_value=dry_pr), \
+                     mock.patch.object(b,'humanup_m1_hf5_historical_bootstrap_verify',return_value=dict(ok=True)), \
+                     mock.patch.object(b,'humanup_m1_native_import',side_effect=AssertionError('MUST_NOT_IMPORT_NATIVE')), \
+                     mock.patch.object(b.rt,'git',side_effect=lambda *a:(
+                         b.rt.BRANCH if a==('symbolic-ref','--short','HEAD') else
+                         '' if a[:1]==('status',) else
+                         '64092e0e2dfd7cfb594907dae0b4254fe1821f97' if a[:1]==('hash-object',) else 'a'*40)), \
+                     mock.patch.object(b.subprocess,'run',return_value=SimpleNamespace(returncode=0)), \
+                     mock.patch.object(b.subprocess,'check_output',return_value=(b.HUMANUP_COMMIT+'\n').encode()), \
+                     mock.patch.dict(os.environ,env_d), \
+                     mock.patch('sys.stdout',buf_p):
+                    ep_args=['r3','r2','.','r5','p1','p2','fin',str(u622_p),b.HUMANUP_M1_HF5_U622_0MV_SHA]
+                    b.humanup_m1_stage1_hf5_ppo(ep_args,mode='extend-plan')
+                    lines=buf_p.getvalue().strip().splitlines()
+                    self.assertEqual(lines[0],'IARL_HUMANUP_M1_HF5_RESUME_PLAN_ZERO_NATIVE=1')
+                    pl=json.loads(lines[2])
+                    exp_cap=766 if is_ov else 670
+                    self.assertEqual(pl['extension_cap_unroll'],exp_cap)
+                    self.assertEqual(pl['budget']['start_unroll'],622)
+                    self.assertEqual(pl['budget']['max_unrolls'],exp_cap)
+                    self.assertEqual(pl['learner_contract']['history_dagger_every'],8)
+                    self.assertTrue(pl['stage1_liftoff_treatment']['prone_stage1_liftoff_gate_and_pbrs'])
+                    self.assertTrue(pl['stage1_liftoff_treatment']['supine_specialist_best_u622_immutable'])
+                    self.assertEqual(pl['stage1_liftoff_treatment']['std_reinflate_floor'],0.35)
+                    self.assertEqual(pl['stage1_liftoff_treatment']['critic_warmup_unrolls'],4)
+                    if not is_ov:
+                        self.assertEqual(pl['mode'],'P2_2A_PRONE_STAGE1_HF5_U623_U670_LIFTOFF_DISCOVERY')
+                        self.assertEqual(pl['budget']['durable_checkpoints_unrolls'],[638,654,670])
+                        # u in 622..669: multiples of 8 are 624,632,640,648,656,664 (6) + endpoint 669 (1) = 7 calls -> +140 hist updates!
+                        self.assertEqual(pl['budget']['run_max_new_history_updates'],140)
+                        self.assertEqual(pl['budget']['max_history_updates'],680+140)
+                        self.assertEqual(pl['budget']['max_rma_counter'],656+48+7)
+                    else:
+                        self.assertEqual(pl['mode'],'P2_2A_PRONE_STAGE1_HF5_U623_U766_OVERNIGHT_LIFTOFF_DISCOVERY')
+                        self.assertEqual(pl['overnight_contract']['max_unroll'],766)

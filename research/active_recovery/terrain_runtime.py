@@ -5151,6 +5151,17 @@ HUMANUP_M1_HF5_STAGE1_FOOT_SHARE_FLOOR_N=30.0
 HUMANUP_M1_HF5_STAGE1_ANTI_HEADSTAND_PENALTY=0.06
 HUMANUP_M1_HF5_STAGE1_STD_MIN=0.15
 HUMANUP_M1_HF5_STAGE1_STD_MAX=0.65
+HUMANUP_M1_HF5_PRONE_STAGE1_STD_REINFLATE_FLOOR=0.35
+HUMANUP_M1_HF5_PRONE_STAGE1_DAGGER_FREQ=8
+HUMANUP_M1_S2_HANDOFF_PRONE_GRAV_X_THRESHOLD=0.15
+HUMANUP_M1_HF5_PRONE_CANONICAL_JOINTS=dict(
+    left_hip_pitch_joint=-0.08,left_hip_roll_joint=0.08,left_hip_yaw_joint=0.0,
+    left_knee_joint=0.22,left_ankle_pitch_joint=0.32,left_ankle_roll_joint=0.0,
+    right_hip_pitch_joint=-0.08,right_hip_roll_joint=-0.08,right_hip_yaw_joint=0.0,
+    right_knee_joint=0.22,right_ankle_pitch_joint=0.32,right_ankle_roll_joint=0.0,
+    waist_yaw_joint=0.0,waist_roll_joint=0.0,waist_pitch_joint=-0.04,
+    left_shoulder_pitch_joint=0.60,left_shoulder_roll_joint=0.36,left_shoulder_yaw_joint=0.0,left_elbow_joint=-0.05,
+    right_shoulder_pitch_joint=0.60,right_shoulder_roll_joint=-0.36,right_shoulder_yaw_joint=0.0,right_elbow_joint=-0.05)
 HUMANUP_M1_HF5_STAGE2_STD_MIN=0.10
 HUMANUP_M1_HF5_STAGE2_STD_MAX=0.45
 HUMANUP_M1_HF5_STAGE2_V3_ENTROPY_COEF=0.002
@@ -5449,6 +5460,174 @@ def humanup_m1_hf5_stage1_clean_pbrs_delta(xp,weighted,prev_root_z,prev_com_z,pr
     shaping=xp.clip(c(gamma)*phi_next-phi_prev,c(-clip_val),c(clip_val))
     return xp.where(ordinary,shaping-weighted['delta_base_height'],c(0.))
 
+
+def humanup_m1_hf5_prone_stage1_liftoff_gate_delta(xp,weighted,root_z,com_z,head_z,up,foot_load,other_load,
+        regularization,ordinary):
+    """Option 2A Prone-Recovery Specialist Stage I Liftoff gate + true-headstand-only separation:
+    - Quadruped/push-up/pike-compatible upright & head-off-floor gate
+      g_up_prone = clip((up + 0.05)/0.30, 0, 1) * clip((head_z - 0.16)/0.14, 0, 1)
+      equals 1.0 as soon as up >= 0.25 and head_z >= 0.30 m (permitting natural prone quadruped/pike
+      hip-hikes where pelvis temporarily rises above head while hands support the chest off the floor,
+      AND roll-to-supine get-ups), while remaining 0.0 when inverted (up <= -0.05) or head-pinned
+      on the floor (head_z <= 0.16 m).
+    - Foot-support share f_share = clip((fl_l + fl_r) / max(fl_l + fl_r + other_load, 30 N), 0, 1)
+      and height gate g_h = min(clip((root_z - 0.20)/0.25, 0, 1), clip((com_z - 0.20)/0.22, 0, 1))
+      keep flat prone lying strictly unprofitable (~ -0.040/step, zero belly-camping subsidy) while
+      recovering exact g_lift == 1.0 (0.0 delta = 100% pure HumanUP Stage I parity) on upright
+      foot-supported standing (rz>=0.45, cz>=0.42, up>=0.25, hz>=0.30, other_load=0, foot_load>=30 N).
+    - True-headstand-only penalty inv_sev_prone = max(clip((-up - 0.15)/0.45, 0, 1),
+      clip((root_z - 0.22)/0.12, 0, 1) * clip((0.14 - head_z)/0.08, 0, 1)) penalizes inverted tripod
+      headstands (~ -0.084/step, V_inf ~ -8.4 > -10.0 so zero suicide incentive) WITHOUT falsely
+      penalizing horizontal prone lying (up ~ +0.026, rz ~ 0.126 m) or quadruped hip-hike."""
+    dtype=root_z.dtype
+    c=lambda x:xp.asarray(x,dtype=dtype)
+    clip01=lambda x:xp.clip(x,c(0.),c(1.))
+    g_up_p=clip01((up+c(.05))/c(.30))*clip01((head_z-c(.16))/c(.14))
+    ft=xp.sum(xp.maximum(foot_load,c(0.)),axis=-1)
+    ot=xp.maximum(other_load,c(0.))
+    f_share=clip01(ft/xp.maximum(ft+ot,c(HUMANUP_M1_HF5_STAGE1_FOOT_SHARE_FLOOR_N)))
+    g_h=xp.minimum(clip01((root_z-c(.20))/c(.25)),clip01((com_z-c(.20))/c(.22)))
+    g_lift=g_h*g_up_p*f_share
+    farm_sum=sum(weighted[k] for k in HUMANUP_M1_HF5_STAGE1_SITTING_FARM_TERMS)
+    reg=xp.asarray(regularization,dtype=dtype)
+    inv_orient_fix=xp.where(up<c(0.),c(-.02)*reg*(up*up),c(0.))
+    inv_sev_p=xp.maximum(clip01((-up-c(.15))/c(.45)),
+                         clip01((root_z-c(.22))/c(.12))*clip01((c(.14)-head_z)/c(.08)))
+    anti_headstand=c(-HUMANUP_M1_HF5_STAGE1_ANTI_HEADSTAND_PENALTY)*reg*inv_sev_p
+    fwd_forgive=(c(1.)-g_lift)*g_up_p*(-weighted['orientation'])
+    return xp.where(ordinary,(g_lift-c(1.))*farm_sum+inv_orient_fix+anti_headstand+fwd_forgive,c(0.))
+
+
+def humanup_m1_hf5_prone_stage1_clean_potential(xp,root_z,com_z,head_z,up,*,scale=HUMANUP_M1_HF5_LLP_SCALE):
+    """Contact-chatter-free Prone-to-Standing liftoff potential Phi_prone(s) in [0, scale].
+    Rewards chest push-up, quadruped hip-hike / knee-tuck, OR log-roll-to-stand smoothly from
+    prone rest (rz=0.13 m, cz=0.14 m, hz=0.15 m) all the way to upright standing (rz=0.728 m),
+    while zeroing inverted headstands (up <= -0.20 or head_z <= 0.13 m)."""
+    dtype=root_z.dtype
+    c=lambda x:xp.asarray(x,dtype=dtype)
+    clip01=lambda x:xp.clip(x,c(0.),c(1.))
+    h_p=(c(.45)*clip01((root_z-c(.13))/c(.598))
+         +c(.40)*clip01((com_z-c(.14))/c(.560))
+         +c(.15)*clip01((head_z-c(.15))/c(1.05)))
+    u_g=clip01((up+c(.20))/c(.50))*clip01((head_z-c(.13))/c(.13))
+    return c(scale)*h_p*u_g
+
+
+def humanup_m1_hf5_prone_stage1_clean_pbrs_delta(xp,weighted,prev_root_z,prev_com_z,prev_head_z,prev_up,
+        root_z,com_z,head_z,up,ordinary,*,gamma=HUMANUP_M1_HF5_LLP_GAMMA,
+        scale=HUMANUP_M1_HF5_LLP_SCALE,clip_val=HUMANUP_M1_HF5_LLP_CLIP):
+    """Additive delta replacing binary delta_base_height with Prone-to-Standing liftoff PBRS
+    gamma*Phi_prone(s') - Phi_prone(s) on ordinary steps; 0 on fatal/emergency/Cat A."""
+    dtype=root_z.dtype
+    c=lambda x:xp.asarray(x,dtype=dtype)
+    phi_prev=humanup_m1_hf5_prone_stage1_clean_potential(xp,prev_root_z,prev_com_z,prev_head_z,prev_up,scale=scale)
+    phi_next=humanup_m1_hf5_prone_stage1_clean_potential(xp,root_z,com_z,head_z,up,scale=scale)
+    shaping=xp.clip(c(gamma)*phi_next-phi_prev,c(-clip_val),c(clip_val))
+    return xp.where(ordinary,shaping-weighted['delta_base_height'],c(0.))
+
+
+def humanup_m1_build_prone_reset_bank_23(mj,np,model,supine_bank_23,receipt):
+    """Construct and statically CPU-FK audit the 5-slot 23-DoF Prone-Recovery Specialist reset bank:
+      - Slots 0..3: canonical face-down Prone resting state (pitch=+88.5 deg, grav_x=+0.9997 > +0.15,
+        up=+0.0262, root_z~0.1259 m, head_z~0.1482 m, forearms + thighs + toes resting 2.0..5.1 mm above
+        floor, >=49 mm clearance across all 97 self-contact pairs, >=0.20 rad margin from all 23 joint
+        limits, qvel=0, ctrl=0).
+      - Slot 4: exact byte-identical standing state from supine_bank_23[4] (HUMANUP_M1_DEFAULT @ z=0.7886 m).
+    Zero mid-episode assist, zero dynamics steps; fail-closed on any floor penetration < -1mm, floating > 8mm,
+    active self-contact overlap, or joint limit margin < 0.10 rad."""
+    import hashlib
+    from scipy.spatial.transform import Rotation
+    qb_sup=np.asarray(supine_bank_23['qpos'],dtype=np.float32)
+    vb_sup=np.asarray(supine_bank_23['qvel'],dtype=np.float32)
+    cb_sup=np.asarray(supine_bank_23['ctrl'],dtype=np.float32)
+    need(qb_sup.shape==(5,30) and vb_sup.shape==(5,29) and cb_sup.shape==(5,23),'M1_PRONE_BANK_PARENT_ABI')
+    joints_23=list(receipt['joints'])
+    lim_23=np.asarray(receipt['limits'],dtype=np.float64)
+    need(len(joints_23)==23 and lim_23.shape==(23,2),'M1_PRONE_BANK_JOINT_ABI')
+
+    R_prone=Rotation.from_euler('xyz',[0.0,88.5,0.0],degrees=True).as_matrix()
+    q_xyzw=Rotation.from_matrix(R_prone).as_quat()
+    qp0=np.zeros((30,),dtype=np.float64)
+    qp0[0:3]=[0.0,0.0,0.12]
+    qp0[3:7]=[q_xyzw[3],q_xyzw[0],q_xyzw[1],q_xyzw[2]]
+    for j_i,j_nm in enumerate(joints_23):
+        need(j_nm in HUMANUP_M1_HF5_PRONE_CANONICAL_JOINTS,'M1_PRONE_BANK_MISSING_JOINT:'+j_nm)
+        qp0[7+j_i]=float(HUMANUP_M1_HF5_PRONE_CANONICAL_JOINTS[j_nm])
+    j_margins=np.minimum(qp0[7:]-lim_23[:,0],lim_23[:,1]-qp0[7:])
+    need(bool(np.all(j_margins>=0.10)),'M1_PRONE_BANK_JOINT_MARGIN_LOW')
+
+    ground=np.asarray(receipt['ground_ids'],dtype=np.int32)
+    floor_id=int(receipt['floor_id'])
+    floor_z=float(model.geom_pos[floor_id,2])
+    head_com_site=int(receipt['head_sites'][1])
+    d=mj.MjData(model)
+    d.qpos[:]=qp0;d.qvel[:]=0.0;d.ctrl[:]=0.0
+    mj.mj_forward(model,d)
+    gaps0=tr.humanup_m1_analytic_capsule_plane_gap(
+        np,d.geom_xpos[ground],d.geom_xmat[ground],model.geom_size[ground],floor_z)
+    dz=0.0020-float(np.min(gaps0))
+    qp0[2]+=dz
+    d.qpos[:]=qp0;d.qvel[:]=0.0;d.ctrl[:]=0.0
+    mj.mj_forward(model,d)
+    gaps=tr.humanup_m1_analytic_capsule_plane_gap(
+        np,d.geom_xpos[ground],d.geom_xmat[ground],model.geom_size[ground],floor_z)
+    min_gap=float(np.min(gaps))
+    need(0.0010<=min_gap<=0.0050,'M1_PRONE_BANK_FLOOR_GAP_BOUNDS')
+
+    name_to_gid={str(p['name']):int(gid) for p,gid in zip(receipt['primitives'],ground)}
+    self_pair_gids=np.array([[name_to_gid[a],name_to_gid[b]] for a,b in receipt['self_pairs']],dtype=np.int32)
+    min_self_gap,_=tr.humanup_m1_analytic_capsule_capsule_gap(
+        np,d.geom_xpos,d.geom_xmat,model.geom_size,self_pair_gids)
+    min_self_gap_f=float(min_self_gap)
+    need(min_self_gap_f>=0.020,'M1_PRONE_BANK_SELF_CLEARANCE_LOW')
+
+    pelvis_R=d.xmat[int(receipt['pelvis_body'])].reshape(3,3)
+    grav_local=pelvis_R.T@np.array([0.0,0.0,-1.0],dtype=np.float64)
+    up_cos=float(-grav_local[2])
+    head_z=float(d.site_xpos[head_com_site,2]-floor_z)
+    root_z=float(qp0[2]-floor_z)
+    need(float(grav_local[0])>=0.85 and -0.15<=up_cos<=0.20 and root_z>=0.08 and head_z>=0.10,
+         'M1_PRONE_BANK_KINEMATICS_INVALID')
+
+    q_out=np.zeros((5,30),dtype=np.float32)
+    v_out=np.zeros((5,29),dtype=np.float32)
+    c_out=np.zeros((5,23),dtype=np.float32)
+    for si in range(4):
+        q_out[si]=qp0.astype(np.float32)
+    q_out[4]=qb_sup[4]
+    v_out[4]=vb_sup[4]
+    c_out[4]=cb_sup[4]
+    prone_bank=dict(qpos=q_out,qvel=v_out,ctrl=c_out)
+
+    audited_bank,fk_audit=tr.humanup_m1_audit_and_repair_reset_bank(
+        mj,model,prone_bank,receipt,pen_gate_m=0.003)
+    need((not fk_audit['correction_applied']) and fk_audit['byte_identical_to_parent'],'M1_PRONE_BANK_AUDIT_DRIFT')
+    need(all(int(r['active_mapped_self_contacts_at_reset'])==0 for r in fk_audit['post_slots']),
+         'M1_PRONE_BANK_ACTIVE_SELF_AT_RESET')
+    need(np.array_equal(audited_bank['qpos'][4],qb_sup[4])
+         and np.array_equal(audited_bank['qvel'][4],vb_sup[4])
+         and np.array_equal(audited_bank['ctrl'][4],cb_sup[4]),'M1_PRONE_BANK_STANDING_SLOT_DRIFT')
+
+    h=hashlib.sha256()
+    for k in ('qpos','qvel','ctrl'):
+        a=np.asarray(audited_bank[k],dtype=np.float64)
+        h.update(k.encode()+b':'+str(a.shape).encode()+a.tobytes())
+    prone_meta=dict(
+        schema='IARL_HUMANUP_M1_HF5_PRONE_RESET_BANK_1',
+        derived_bank_sha256=h.hexdigest(),
+        standing_slot4_identical_to_supine_bank=True,
+        prone_slots=[0,1,2,3],
+        pitch_deg=88.5,
+        prone_root_z_m=round(root_z,6),
+        prone_head_z_m=round(head_z,6),
+        prone_grav_local=[round(float(x),6) for x in grav_local],
+        prone_up_cos=round(up_cos,6),
+        min_floor_gap_m=round(min_gap,6),
+        min_all97_self_gap_m=round(min_self_gap_f,6),
+        min_joint_limit_margin_rad=round(float(np.min(j_margins)),6),
+        fk_audit=fk_audit)
+    return audited_bank,prone_meta
+
 def humanup_m1_hf5_coord_height_delta(xp,weighted,root_z,head_z,com_z,up,head_extra,ordinary):
     # U177-U192: redistribute 30% of height credit, not a pose/action target.
     c=lambda x:xp.asarray(x,dtype=head_z.dtype)
@@ -5540,7 +5719,7 @@ def humanup_m1_hf5_support_transfer_reward(xp,total,weighted,root_z,head_z,up,
         transfer_score=xp.where(ordinary,support_score,c(0.)))
 
 
-def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,hf5_joint_continuation=False,hf5_low_head_penalty=False,hf5_whole_body_reward=False,hf5_support_transfer=False,hf5_root_cause=False,hf5_coord_height=False,hf5_loaded_lift_potential=False,hf5_stage1_nosym=False,hf5_stage1_liftoff=False,hf5_stage2_track=False,stage2_ref=None):
+def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,gates,*,diagnostic=False,r5=False,body_group_ids=None,stage1_env_mapping=False,joint_abort_vec=None,stage1_hf_map=False,stage1_hf5=False,hf5_ground_gross_m=.008,hf5_self_gross_m=.006,hf5_self_shadow_only=False,hf5_floor_residual_allowance=False,hf5_source_target=False,hf5_joint_continuation=False,hf5_low_head_penalty=False,hf5_whole_body_reward=False,hf5_support_transfer=False,hf5_root_cause=False,hf5_coord_height=False,hf5_loaded_lift_potential=False,hf5_stage1_nosym=False,hf5_stage1_liftoff=False,hf5_prone_stage1=False,hf5_stage2_track=False,stage2_ref=None):
     """MJX-native 23 motor, 50Hz task. No hidden pushes, reset or reference.
     Caller wraps with the pinned EpisodeWrapper(VmapWrapper) at 500 controls.
     State is a Playground State; finished lanes are not re-integrated.
@@ -5623,6 +5802,8 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
         need(stage1_hf5 and hf5_joint_continuation and hf5_stage1_nosym and body_group_ids is not None
              and not (diagnostic or hf5_low_head_penalty or hf5_whole_body_reward or hf5_support_transfer or hf5_coord_height or hf5_loaded_lift_potential or hf5_stage2_track),
              "M1_HF5_STAGE1_LIFTOFF_SCOPE")
+    if hf5_prone_stage1:
+        need(hf5_stage1_liftoff and hf5_stage1_nosym and not hf5_stage2_track,"M1_HF5_PRONE_STAGE1_SCOPE")
     if hf5_stage1_nosym:need((hf5_loaded_lift_potential or hf5_stage1_liftoff) and not diagnostic and not hf5_stage2_track,"M1_HF5_STAGE1_NOSYM_SCOPE")
     _s2_q_jp=None;_s2_rz_jp=None;_s2_hz_jp=None;_s2_qs_jp=None
     if hf5_stage2_track:
@@ -6822,12 +7003,20 @@ def humanup_m1_native_environment(jax,jp,mjx,model,bank,receipt,contact_decode,g
                                 r_wgt={**r_wgt,HUMANUP_M1_HF5_STAGE1_NOSYM_TERMS[0]:d_ns}
                             if hf5_stage1_liftoff:
                                 pw=prior['m1_witness']
-                                d_lg=humanup_m1_hf5_stage1_liftoff_gate_delta(
-                                    jp,r_wgt,d.qpos[2],w['com_z'],w['head'][1],-w['gravity'][2],
-                                    w['foot_load'],w['other_load'],prior['m1_regularization'],~term['source_fault'])
-                                d_cp=humanup_m1_hf5_stage1_clean_pbrs_delta(
-                                    jp,r_wgt,pw['root_height'],pw['com_z'],pw['head'][1],pw['up'],
-                                    d.qpos[2],w['com_z'],w['head'][1],-w['gravity'][2],~term['source_fault'])
+                                if hf5_prone_stage1:
+                                    d_lg=humanup_m1_hf5_prone_stage1_liftoff_gate_delta(
+                                        jp,r_wgt,d.qpos[2],w['com_z'],w['head'][1],-w['gravity'][2],
+                                        w['foot_load'],w['other_load'],prior['m1_regularization'],~term['source_fault'])
+                                    d_cp=humanup_m1_hf5_prone_stage1_clean_pbrs_delta(
+                                        jp,r_wgt,pw['root_height'],pw['com_z'],pw['head'][1],pw['up'],
+                                        d.qpos[2],w['com_z'],w['head'][1],-w['gravity'][2],~term['source_fault'])
+                                else:
+                                    d_lg=humanup_m1_hf5_stage1_liftoff_gate_delta(
+                                        jp,r_wgt,d.qpos[2],w['com_z'],w['head'][1],-w['gravity'][2],
+                                        w['foot_load'],w['other_load'],prior['m1_regularization'],~term['source_fault'])
+                                    d_cp=humanup_m1_hf5_stage1_clean_pbrs_delta(
+                                        jp,r_wgt,pw['root_height'],pw['com_z'],pw['head'][1],pw['up'],
+                                        d.qpos[2],w['com_z'],w['head'][1],-w['gravity'][2],~term['source_fault'])
                                 r_tot=r_tot+d_lg+d_cp
                                 r_wgt={**r_wgt,
                                        HUMANUP_M1_HF5_STAGE1_LIFTOFF_TERMS[0]:d_lg,
@@ -13699,11 +13888,31 @@ def humanup_m1_build_multipose_fallen_batch_29(mj,np,model,binding,bank_29,*,n_p
     return q_out,v_out,pose_meta
 
 
+def humanup_m1_s2_handoff_route_prone_specialist(xp,prev_use_prone,*,enter_rec,in_rec,grav_x,
+        has_prone_specialist=True,threshold=HUMANUP_M1_S2_HANDOFF_PRONE_GRAV_X_THRESHOLD):
+    """Latching Dual-Specialist IMU Router (100% proprioceptive pelvis IMU grav_x):
+      - When entering RECOVERY (t=0 start_in_recovery OR supervisor enter_rec=trig_fall|trig_abort),
+        routes to Prone-Recovery Specialist iff has_prone_specialist and grav_x > threshold (+0.15),
+        otherwise routes to frozen BEST_U622 Supine/Side Specialist (grav_x <= +0.15).
+      - Remains latched throughout the entire active get-up attempt (and subsequent BLEND tail) so
+        rolling through grav_x = 0.15 mid-getup NEVER causes policy/normalizer chattering; clears
+        once out of REC/BLEND."""
+    en=xp.asarray(has_prone_specialist,bool)
+    gx=xp.asarray(grav_x,xp.float32)
+    ent=xp.asarray(enter_rec,bool)
+    keep=xp.asarray(in_rec,bool)
+    prev=xp.asarray(prev_use_prone,bool)
+    pick_new=en&(gx>float(threshold))
+    return xp.where(ent,pick_new,xp.where(keep,prev&en,xp.zeros_like(prev,dtype=bool)))
+
+
 def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         rec_params,rec_norm_mean,rec_norm_var,loco_policy_fn,arm_name,
         init_qpos_b,init_qvel_b,start_in_recovery_b,is_det_b,goal_cmd_b,
         horizon,rng_key,push_tick=None,push_delta_xy_b=None,push_schedule=None,sup_cfg=None,
-        ground_gross_m=.008,enforce_training_speed_abort=False):
+        ground_gross_m=.008,enforce_training_speed_abort=False,
+        prone_rec_params=None,prone_rec_norm_mean=None,prone_rec_norm_var=None,
+        prone_grav_x_threshold=HUMANUP_M1_S2_HANDOFF_PRONE_GRAV_X_THRESHOLD):
     """Batched 50 Hz (20 x 1 ms substeps) closed-loop unified 29-DoF MJX scan for a single
     locomotion arm ('V1_TERRAIN' or 'PROGRESSIVE_R10') paired with frozen BEST_U622 History actor.
     Zero SGD, zero AutoReset, exact same-state physics/contact/supervisor telemetry."""
@@ -13750,6 +13959,9 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
 
     nm_rec=jp.asarray(rec_norm_mean,jp.float32)
     nv_rec=jp.asarray(rec_norm_var,jp.float32)
+    has_prone_spec=(prone_rec_params is not None and prone_rec_norm_mean is not None and prone_rec_norm_var is not None)
+    nm_prone=(jp.asarray(prone_rec_norm_mean,jp.float32) if has_prone_spec else nm_rec)
+    nv_prone=(jp.asarray(prone_rec_norm_var,jp.float32) if has_prone_spec else nv_rec)
     c_sup=dict(HUMANUP_M1_S2_HANDOFF_DEFAULTS if sup_cfg is None else {**HUMANUP_M1_S2_HANDOFF_DEFAULTS,**sup_cfg})
     w_kp=float(c_sup['wrist_kp']);w_kd=float(c_sup['wrist_kd'])
 
@@ -13875,6 +14087,10 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
     is_det=jp.asarray(is_det_b,bool)
     goal_cmd=jp.asarray(goal_cmd_b,jp.float32)
     sup0=humanup_m1_s2_handoff_supervisor_init(jp,n_lanes,start_in_recovery=start_rec,cfg=c_sup)
+    use_prone0=humanup_m1_s2_handoff_route_prone_specialist(
+        jp,jp.zeros((n_lanes,),bool),enter_rec=start_rec,in_rec=start_rec,
+        grav_x=w0['grav_local'][:,0],has_prone_specialist=has_prone_spec,
+        threshold=prone_grav_x_threshold)
 
     # Initial locomotion observation state (phase = [0, pi] matching G1Joystick alternating gait phase!)
     phase0=jp.broadcast_to(jp.asarray([0.,math.pi],jp.float32),(n_lanes,2))
@@ -13933,7 +14149,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         return fin_sub
 
     def _ctrl_scan(carry,tick_idx):
-        (d_c,alive_c,sup_c,alpha_c,eff_cmd_c,m1_obs_c,m1_hist_c,
+        (d_c,alive_c,sup_c,use_prone_c,alpha_c,eff_cmd_c,m1_obs_c,m1_hist_c,
          loco_obs_c,last_act_loco_c,phase_c,feet_air_c,w_prev,rng_c)=carry
 
         # Optional deterministic single or multi-knockdown impulses at scheduled ticks (in world XY velocity qvel[:, :2])
@@ -13945,12 +14161,21 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         d_pre=jax.vmap(lambda d_l,qv_l,p_l:jax.lax.cond(
             p_l,lambda _:mjx.forward(mm,d_l.replace(qvel=qv_l)),lambda _:d_l,None))(d_c,qvel_pushed,do_push)
 
-        # 1) Query frozen BEST_U622 History actor (100% proprioceptive, history=True)
-        obs_n_rec=tr.humanup_m1_normalize(jp,m1_obs_c,nm_rec,nv_rec)
-        rec_mean,_,_,_=humanup_m1_rma_apply(jax,jp,rec_params,obs_n_rec,history=True)
+        # 1) Query frozen Supine/Side Specialist (BEST_U622 History) & optional Prone Specialist (Dual-Specialist Router)
+        obs_n_sup=tr.humanup_m1_normalize(jp,m1_obs_c,nm_rec,nv_rec)
+        sup_mean,_,_,_=humanup_m1_rma_apply(jax,jp,rec_params,obs_n_sup,history=True)
+        sup_std=jp.broadcast_to(rec_params['std'],sup_mean.shape)
+        if has_prone_spec:
+            obs_n_prn=tr.humanup_m1_normalize(jp,m1_obs_c,nm_prone,nv_prone)
+            prn_mean,_,_,_=humanup_m1_rma_apply(jax,jp,prone_rec_params,obs_n_prn,history=True)
+            prn_std=jp.broadcast_to(prone_rec_params['std'],prn_mean.shape)
+            rec_mean=jp.where(use_prone_c[:,None],prn_mean,sup_mean)
+            rec_std=jp.where(use_prone_c[:,None],prn_std,sup_std)
+        else:
+            rec_mean=sup_mean
+            rec_std=sup_std
         rng_c,sk_rec,sk_loco=jax.random.split(rng_c,3)
         eps_rec=jp.where(is_det[:,None],0.,jax.random.normal(sk_rec,rec_mean.shape,dtype=jp.float32))
-        rec_std=jp.broadcast_to(rec_params['std'],rec_mean.shape)
         raw_rec_23=rec_mean+rec_std*eps_rec
         rec_clipped_23=jp.clip(raw_rec_23,-10.,10.)
         # HF5 U33+ source_target mapping: default_23 + 0.5 * clip(raw, -10, 10)
@@ -14005,6 +14230,12 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
             waist_pitch_rad=d_next.qpos[:,7+waist_idx],cfg=c_sup)
         alpha_next=sup_ev['alpha']
         eff_cmd_next=sup_ev['effective_cmd']
+        keep_spec_next=((sup_next['mode']==HUMANUP_M1_S2_HANDOFF_MODE_REC)
+                        |(sup_next['mode']==HUMANUP_M1_S2_HANDOFF_MODE_BLEND))
+        use_prone_next=humanup_m1_s2_handoff_route_prone_specialist(
+            jp,use_prone_c,enter_rec=sup_ev['enter_rec'],in_rec=keep_spec_next,
+            grav_x=w_next['grav_local'][:,0],has_prone_specialist=has_prone_spec,
+            threshold=prone_grav_x_threshold)
 
         # 5) Update BOTH observation buffers cleanly without cold-start discontinuity!
         # (a) Recovery 10x74 FIFO: when entering RECOVERY from LOCO/ABORT, zero stale history and re-seed FIFO (rec_tick==0)!
@@ -14041,6 +14272,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
             pushed=do_push,
             mode_pre=sup_c['mode'].astype(jp.int8),
             mode_post=sup_next['mode'].astype(jp.int8),
+            use_prone_specialist=use_prone_c,
             alpha=alpha_c.astype(jp.float32),
             trig_fall=sup_ev['trig_fall'],
             trig_handoff=sup_ev['trig_handoff'],
@@ -14073,11 +14305,11 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
             joint_excess_rad=je_max.astype(jp.float32),
             min_ground_gap_m=gg_min.astype(jp.float32),
             min_ms_gap_m=ms_min.astype(jp.float32))
-        next_carry=(d_next,alive_next,sup_next,alpha_next,eff_cmd_next,m1_obs_next,m1_hist_next,
+        next_carry=(d_next,alive_next,sup_next,use_prone_next,alpha_next,eff_cmd_next,m1_obs_next,m1_hist_next,
                     loco_obs_next,next_last_act_loco,phase_next,feet_air_next,w_next,rng_c)
         return next_carry,trace_row
 
-    init_carry=(d0,alive0,sup0,alpha0,eff_cmd0,m1_obs0,m1_hist0,
+    init_carry=(d0,alive0,sup0,use_prone0,alpha0,eff_cmd0,m1_obs0,m1_hist0,
                 loco_obs0,last_act_loco0,phase0,feet_air0,w0,rng_key)
     final_carry,traces=jax.lax.scan(_ctrl_scan,init_carry,jp.arange(int(horizon),dtype=jp.int32))
     return traces,final_carry[2],w0
@@ -14219,6 +14451,8 @@ def humanup_m1_s2_handoff_summarize_suite(np,traces,*,suite_name,arm_name,goal_v
         ended_in_loco=bool(surv>0 and int(tr_np['mode_post'][-1,i])==HUMANUP_M1_S2_HANDOFF_MODE_LOCO)
         self_healed_full_survival=bool(full_surv and handoff_hit and (not non_relapse_full_survival)
                                        and ended_in_loco and loco_after_last_h_ctrls>=100)
+        prone_spec_ctrls=(int(np.sum(act&tr_np['use_prone_specialist'][:,i].astype(bool)))
+                          if 'use_prone_specialist' in tr_np else 0)
 
         ep_rec=dict(
             lane=i,
@@ -14235,6 +14469,8 @@ def humanup_m1_s2_handoff_summarize_suite(np,traces,*,suite_name,arm_name,goal_v
             first_fall_trigger_tick=(int(trig_f_ticks[0]) if len(trig_f_ticks)>0 else None),
             landing_posture=landing_posture,
             push_absorbed_without_fall=push_absorbed,
+            prone_specialist_routed=(prone_spec_ctrls>0),
+            prone_specialist_controls=prone_spec_ctrls,
             handoff_triggered=handoff_hit,
             handoff_count=len(trig_h_ticks),
             first_handoff_tick=first_h,
@@ -14300,6 +14536,7 @@ def humanup_m1_s2_handoff_summarize_suite(np,traces,*,suite_name,arm_name,goal_v
         survived_full_horizon_count=sum(1 for e in episodes if e['survived_full_horizon']),
         fall_triggered_count=sum(1 for e in episodes if e['fall_triggered']),
         push_absorbed_without_fall_count=sum(1 for e in episodes if e['push_absorbed_without_fall']),
+        prone_specialist_routed_count=sum(1 for e in episodes if e['prone_specialist_routed']),
         handoff_triggered_count=sum(1 for e in episodes if e['handoff_triggered']),
         blend_completed_count=sum(1 for e in episodes if e['blend_completed']),
         settle_completed_count=sum(1 for e in episodes if e['settle_completed']),
