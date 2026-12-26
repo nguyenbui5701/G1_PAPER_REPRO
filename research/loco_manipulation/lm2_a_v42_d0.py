@@ -1,4 +1,6 @@
-"""V4.2-D0: one-use assisted physical feasibility screen, no learning."""
+"""V4.2 diagnostics: shared one-use D0 feasibility / D1 graduated assistance, no learning.
+Historical D0 remains reproducible from its exact Git commit and D0 configuration.
+"""
 from __future__ import annotations
 import argparse
 import ctypes
@@ -45,6 +47,31 @@ INV_SHA=ev.INV_SHA
 SEED=old_eval.SEED
 RAMP=16
 RESIDUAL_RAD=.05
+D0_HEAD="7dbfc7800f504a9998b580b87343f59660fffec8"
+D0_TREE="4f4c3975a2044cc5d5c97e902515a4e4ba7208df"
+D0_MANIFEST="8218492675b5934c0306eca65a30dc099fe7c4f5073b3359a051a94901057ea6"
+D0_PLAN_SHA="663b83990a6c2fac8e2781ca3b92caf8d09015da1b365412c25035da82ec731c"
+D1_SCHEMA="IARL_LM2_A_V42_D1_ONCE_1"
+D1_SLOT=terrain.STORAGE / ("iarl_lm2-a_v42_d1_once_"+a.LM2_HOST_SHA256)
+D1_MODES=("R38","IK_BLEND_0125","IK_BLEND_025","IK_BLEND_050")
+BLEND_LEVELS=(0.,.125,.25,.5)
+ENVELOPE_POSITION_GAIN=.10
+ENVELOPE_TILT_MARGIN_DEG=3.
+
+
+def phase_modes(phase):
+    need(phase in ("d0","d1"),"V42_PHASE")
+    return MODES if phase=="d0" else D1_MODES
+
+
+def assisted_modes(phase):
+    return ASSISTED if phase=="d0" else phase_modes(phase)[1:]
+
+
+def phase_slot(phase):
+    phase_modes(phase)
+    return SLOT if phase=="d0" else D1_SLOT
+
 validate_reset, full_digest=ev.validate_reset, ev.full_digest
 save_npz, load_npz, dispatch_path, read_constants=ev.save_npz, ev.load_npz, ev.dispatch_path, ev.read_constants
 SHAPES=dict(ev.SHAPES,raw_action=(29,),last_act=(29,),last_last_act=(29,))
@@ -65,12 +92,21 @@ def arm_bounds(plan):
     return ref,lo,hi
 
 
-def action_map(xp,raw,reset_arm,default,ref,lo,hi,mode,index):
+def action_map(xp,raw,reset_arm,default,ref,lo,hi,mode,index,phase="d0"):
     """Clock 0 begins at measured reset arm (projected); alpha reaches one at c16.
     Residual is a bounded diagnostic perturbation from the frozen R38 output,
     not a learned residual or a new PPO action space.  No state overwrite.
     """
     alpha=xp.clip((xp.asarray(index,xp.float32)+1)/RAMP,0.,1.)
+    if phase=="d1":
+        # Interpolation from the contemporaneous R38 output, NOT a hold of the
+        # reset arm. R38 raw action and its effective low-body action are intact.
+        beta=alpha*xp.asarray(BLEND_LEVELS,dtype=xp.float32)[mode]
+        raw_arm=raw[...,15:]
+        ref_action=(ref-default[15:])/.5
+        lower=(lo-default[15:])/.5;upper=(hi-default[15:])/.5
+        arm=xp.clip(raw_arm+beta*(ref_action-raw_arm),lower,upper)
+        return xp.concatenate((raw[...,:15],xp.where(mode==0,raw_arm,arm)),axis=-1)
     delta=xp.where(mode==3,RESIDUAL_RAD*xp.clip(raw[...,15:],-1.,1.),0.)
     goal=xp.clip(ref+delta,lo,hi)
     start=xp.clip(reset_arm,lo,hi)
@@ -79,13 +115,15 @@ def action_map(xp,raw,reset_arm,default,ref,lo,hi,mode,index):
     return xp.concatenate((raw[...,:15],xp.where(mode>=2,arm,raw[...,15:])),axis=-1)
 
 
-def candidates(plan):
+def candidates(plan,phase="d0"):
+    if phase=="d1":return []
     records=plan["prior_v41"]["checkpoints"]
     need([c["label"] for c in records]==[r.LABEL],"D0_LABELS")
     return records
 
 
-def policy_pins(plan):
+def policy_pins(plan,phase="d0"):
+    if phase=="d1":return {m:a.R38_POLICY_SHA256 for m in D1_MODES}
     return dict(R38=a.R38_POLICY_SHA256,**{c["label"]:c["policy"]["sha256"] for c in candidates(plan)},
                 IK_REFERENCE=a.R38_POLICY_SHA256,IK_RESIDUAL=a.R38_POLICY_SHA256)
 
@@ -116,9 +154,8 @@ def retained(slot=None):
                 evaluation=manifest["evaluation.json"],ledger=ledger,disposition=report["disposition"]), (slot/"plan.json").read_bytes()
 
 
-def admission(host_path,head):
+def _d0_admission(host_path,current):
     rt.assert_host()
-    current=source_check(head)
     proof,oldraw=retained()
     historical=dict(head=PARENT,tree=TREE)
     old_admit=v.clone(old_eval.admission,dict(vars(old_eval),source_check=lambda h: historical if h==PARENT else None))
@@ -135,34 +172,90 @@ def admission(host_path,head):
                 continuation_authorized=False,pushes_disabled=True)
     return plan,raw,files,env
 
-def source_check(head):
+def retained_d0(slot=None):
+    """Verify consumed D0 evidence, permitting roundoff only in descriptive FK."""
+    slot=SLOT if slot is None else Path(slot)
+    need(slot.resolve()==slot and slot.is_dir() and not slot.is_symlink(),"D1_RETAINED")
+    files=sorted(slot.iterdir())
+    need(len(files)==40 and all(f.is_file() and not f.is_symlink() for f in files),"D1_FILES")
+    manifest={f.name:terrain.receipt(f) for f in files}
+    need(terrain.sha(terrain.canonical(manifest))==D0_MANIFEST
+         and manifest["plan.json"]["sha256"]==D0_PLAN_SHA,"D1_MANIFEST")
+    raw=(slot/"plan.json").read_bytes();plan=json.loads(raw)
+    ledger,report=replay(slot,plan,phase="d0",portable_fk=True)
+    t=json.loads((slot/"terminal.json").read_bytes());done=json.loads((slot/"worker_complete.json").read_bytes())
+    claim=json.loads((slot/"claim.json").read_bytes());worker=json.loads((slot/"worker_claim.json").read_bytes())
+    typed=json.loads((slot/"typed_restore.json").read_bytes())
+    need(plan["source"]==dict(head=D0_HEAD,tree=D0_TREE) and terrain.canonical(plan["evaluation"])==terrain.canonical(contract())
+         and plan["optimizer_updates"]==plan["training_transitions"]==0
+         and not plan["training_authorized"] and not plan["continuation_authorized"]
+         and claim["plan_sha256"]==worker["plan_sha256"]==t["plan_sha256"]==D0_PLAN_SHA
+         and t["status"]=="COMPLETE_EVALUATION" and t["worker_rc"]==0 and t["error"] is None
+         and t["optimizer_updates"]==t["training_transitions"]==0
+         and all(t[k]==v for k,v in ledger.items()) and ledger["complete"]
+         and ledger["charged_controls"]==4096 and ledger["active_controls"]==ledger["valid_controls"]==3977
+         and ledger["completed_episodes"]==64
+         and done==dict(status="COMPLETE_EVALUATION",evaluation=manifest["evaluation.json"],ledger=ledger)
+         and typed==dict(verified=True,policy_sha256=policy_pins(plan),optimizer_updates=0,
+                        normalizer_counts=dict(R38=a.R38_NORMALIZER_COUNT,**{c["label"]:c["normalizer_count"] for c in candidates(plan)}))
+         and report==json.loads((slot/"evaluation.json").read_bytes())
+         and report["disposition"]==t["disposition"]=="HOLD_PHYSICAL_FEASIBILITY"
+         and not report["assisted_pass_modes"] and all(report["tracking"][m]["passed"]==0 for m in ASSISTED)
+         and all(sum(r["survived"] for r in report["rows"] if r["mode"]==m)==12 for m in ASSISTED),
+         "D1_D0_LEDGER")
+    return dict(manifest_sha256=D0_MANIFEST,plan_sha256=D0_PLAN_SHA,terminal=manifest["terminal.json"],
+                evaluation=manifest["evaluation.json"],ledger=ledger,disposition=report["disposition"]),raw
+
+
+def admission(host_path,head,phase="d0"):
+    rt.assert_host()
+    current=source_check(head,phase)
+    if phase=="d0":return _d0_admission(host_path,current)
+    proof,oldraw=retained_d0()
+    historical=dict(head=D0_HEAD,tree=D0_TREE)
+    previous,raw,files,env=_d0_admission(host_path,historical)
+    need(terrain.canonical(previous)==oldraw,"D1_HISTORICAL_PLAN")
+    # D0's admission still validates all historical receipts and dependencies.
+    # D1 restores only the frozen R38 actor; V4.1 is historical provenance.
+    plan=dict(previous)
+    plan.update(source=current,schema=D1_SCHEMA,evaluation=contract("d1"),prior_d0=proof)
+    need(np.allclose(arm_bounds(plan)[1],np.asarray(plan["geometry"]["base_default_pose"],np.float32)[15:]-.5,rtol=0,atol=1e-7)
+         and np.allclose(arm_bounds(plan)[2],np.asarray(plan["geometry"]["base_default_pose"],np.float32)[15:]+.5,rtol=0,atol=1e-7),
+         "D1_BLEND_DOMAIN")
+    return plan,raw,files,env
+
+
+def source_check(head,phase="d0"):
+    phase_modes(phase)
     root=rt.ROOT
+    parent,tree=(PARENT,TREE) if phase=="d0" else (D0_HEAD,D0_TREE)
     need(rt.git(root,"symbolic-ref","--short","HEAD")==rt.BRANCH
          and rt.git(root,"rev-parse","HEAD")==head
-         and rt.git(root,"rev-list","--parents","-n","1",head).split()==[head,PARENT]
-         and rt.git(root,"rev-parse",PARENT+"^{tree}")==TREE
+         and rt.git(root,"rev-list","--parents","-n","1",head).split()==[head,parent]
+         and rt.git(root,"rev-parse",parent+"^{tree}")==tree
          and not rt.git(root,"--no-optional-locks","status","--porcelain","--untracked-files=no"),"D0_SOURCE")
     allowed={"research/loco_manipulation/"+n for n in
              ("lm2_a_v42_d0.py","test_lm2_a_v42_d0.py","launch.sh","LM2_DESIGN.md")}
-    changed=set(rt.git(root,"diff","--name-only",PARENT,head).splitlines())
+    changed=set(rt.git(root,"diff","--name-only",parent,head).splitlines())
     need(allowed<=changed<=allowed|lm2.GOVERNANCE,"D0_SCOPE")
     for name in changed:
         path=root/name
         need(path.is_file() and not path.is_symlink() and abi.blob(path.read_bytes())==rt.git(root,"rev-parse",head+":"+name),"D0_BLOB")
     return dict(head=head,tree=rt.git(root,"rev-parse",head+"^{tree}"))
 
-def schedule():
+def schedule(phase="d0"):
+    modes=phase_modes(phase)
     rows=[]
     for g,kind in enumerate(("pose","nominal")):
         conditions=[dict(condition=g*8+i,command_id=0,command=list(a.COMMANDS[0]),reset_kind=kind,
                          seed=SEED+g*8+i,lane=i,settle_controls=32,horizon=H) for i in range(8)]
-        for mode in MODES[g:]+MODES[:g]:
+        for mode in modes[g:]+modes[:g]:
             rows.append(dict(index=len(rows),group=g,mode=mode,command_id=0,reset_kind=kind,
                              command=list(a.COMMANDS[0]),conditions=conditions,charged_controls=8*H))
     return rows
 
-def contract():
-    return dict(schema=SCHEMA,episodes=64,quartets=16,horizon=H,controls_cap=CAP,batches=8,
+def contract(phase="d0"):
+    result=dict(schema=SCHEMA,episodes=64,quartets=16,horizon=H,controls_cap=CAP,batches=8,
                 seed_range=[SEED,SEED+15],modes=list(MODES),deterministic=True,shared_reset=True,autoreset=False,
                 ramp_controls=RAMP,residual_rad=RESIDUAL_RAD,mode_policy=dict(zip(MODES,("R38",r.LABEL,"R38","R38"))),
                 assisted_only=True,learned_residual=False,
@@ -172,8 +265,15 @@ def contract():
                 runtime_authorized=True,matched_eval_authorized=True,continuation_authorized=False,
                 watchdog_seconds=DEADLINE,output_cap=terrain.OUTPUT_CAP,log_cap=rt.LOG_CAP,
                 free_reserve=rt.FREE_RESERVE,gpu_cap_mib=rt.GPU_CAP,gpu_scheduling="owner_manual_no_process_probe")
+    if phase=="d1":
+        result.update(schema=D1_SCHEMA,modes=list(D1_MODES),mode_policy={m:"R38" for m in D1_MODES},
+                      residual_rad=0.,blend_levels=list(BLEND_LEVELS),reference_mapping="raw_r38_to_fixed_ik",
+                      envelope_position_gain=ENVELOPE_POSITION_GAIN,envelope_tilt_margin_deg=ENVELOPE_TILT_MARGIN_DEG)
+    else:phase_modes(phase)
+    return result
 
-def native_run(jax, jp, env, inference, params, init, job, default, caps, acaps, alim, ref, lo, hi, mode):
+
+def native_run(jax, jp, env, inference, params, init, job, default, caps, acaps, alim, ref, lo, hi, mode, phase="d0"):
     """lax.map, not vmap: each lane's conditional physically stops stepping."""
     def lane(s):
         reset_arm=s.data.qpos[22:]
@@ -181,7 +281,7 @@ def native_run(jax, jp, env, inference, params, init, job, default, caps, acaps,
             state, alive = carry
             def active(state):
                 raw, _ = inference(params, deterministic=True)(state.obs, jax.random.PRNGKey(0))
-                action=action_map(jp,raw,reset_arm,default,ref,lo,hi,mode,index)
+                action=action_map(jp,raw,reset_arm,default,ref,lo,hi,mode,index,phase)
                 old_cmd = state.info["command"]
                 old_last = state.info["last_act"]
                 post = env.step(state, action)
@@ -214,13 +314,13 @@ def native_run(jax, jp, env, inference, params, init, job, default, caps, acaps,
     return jax.lax.map(lane,init)
 
 
-def reduce_trace(t,job,default,caps,acaps,alim,plan,w):
+def reduce_trace(t,job,default,caps,acaps,alim,plan,w,phase="d0"):
     n=len(job["conditions"])
     need(set(t)==set(SHAPES) and all(x.shape==(n,H)+SHAPES[k] and x.dtype==np.float32 for k,x in t.items()),"D0_TRACE")
     ref,lo,hi=arm_bounds(plan)
     need(plan["arm_mapping"]==dict(reference=ref.tolist(),lower=lo.tolist(),upper=hi.tolist()),"D0_MAPPING_PIN")
     reset_arm=w["qpos"][:,None,22:].astype(np.float32)
-    want=action_map(np,t["raw_action"],reset_arm,default,ref,lo,hi,MODES.index(job["mode"]),np.arange(H)[None,:,None])
+    want=action_map(np,t["raw_action"],reset_arm,default,ref,lo,hi,phase_modes(phase).index(job["mode"]),np.arange(H)[None,:,None],phase)
     previous=np.concatenate((np.zeros((n,1,29),np.float32),t["action"][:,:-1]),axis=1)
     def verify(xp,trace,job,default,caps,acaps,alim):
         # Replay the original gates AND independent mapping/history predicates.
@@ -231,11 +331,21 @@ def reduce_trace(t,job,default,caps,acaps,alim,plan,w):
               & np.all(action[...,:15]==raw[...,:15],axis=-1)
               & np.all(trace["last_act"]==action,axis=-1)
               & np.all(trace["last_last_act"]==previous,axis=-1))
-        if job["mode"] not in ASSISTED:good &= np.all(action==raw,axis=-1)
+        if job["mode"] not in assisted_modes(phase):good &= np.all(action==raw,axis=-1)
         return base&good
     reduce=v.clone(ev.reduce_trace,dict(vars(ev),H=H,SHAPES=SHAPES,step_valid=verify))
     rows=v.clone(previous_eval.reduce_trace,dict(vars(previous_eval),base_reduce=reduce))(t,job,default,caps,acaps,alim)
     for i,row in enumerate(rows):
+        if phase=="d1":
+            mask=t["valid"][i].astype(bool)
+            if mask.any():
+                q=t["qpos"][i,mask,3:7].astype(np.float64)
+                tilt=np.rad2deg(np.arccos(np.clip(1-2*(q[:,1]**2+q[:,2]**2),-1,1)))
+                delta=.5*(t["action"][i,mask,15:]-t["raw_action"][i,mask,15:])
+                row["perturbation_rad_rms"]=float(np.sqrt(np.mean(delta.astype(np.float64)**2)))
+                row["pelvis_tilt_p95_deg"]=float(np.percentile(tilt,95))
+            else:
+                row["perturbation_rad_rms"]=row["pelvis_tilt_p95_deg"]=None
         if row["survived"]:
             q=t["qpos"][i,32:,22:].astype(np.float64)
             u=t["target"][i,32:,15:].astype(np.float64)
@@ -263,16 +373,17 @@ def reduce_trace(t,job,default,caps,acaps,alim,plan,w):
     return rows
 
 
-def report_rows(rows):
+def report_rows(rows,phase="d0"):
+    modes=phase_modes(phase);assisted=assisted_modes(phase)
     lookup={(row["mode"],row["condition"]):row for row in rows}
     need(len(lookup)==len(rows),"C1_DUPLICATE")
-    full=set(lookup)=={(m,i) for m in MODES for i in range(16)}
-    reviewed={m:[] for m in MODES}
+    full=set(lookup)=={(m,i) for m in modes for i in range(16)}
+    reviewed={m:[] for m in modes}
     for i in range(16):
         ref=lookup.get(("R38",i))
         if ref is None:continue
         reviewed["R38"].append(dict(ref,tracking_pass=bool(ref["survived"])))
-        for m in MODES[1:]:
+        for m in modes[1:]:
             cand=lookup.get((m,i))
             if cand is None:continue
             need(all(cand[k]==ref[k] for k in ("command_id","reset_kind","seed","lane")),"D0_PAIR")
@@ -289,9 +400,9 @@ def report_rows(rows):
               for m,rs in reviewed.items()}
     descriptors={}
     for reset in ("pose","nominal"):
-        paired=[i for i in range(16) if all((m,i) in lookup and lookup[m,i]["survived"] and lookup[m,i]["reset_kind"]==reset for m in MODES)]
+        paired=[i for i in range(16) if all((m,i) in lookup and lookup[m,i]["survived"] and lookup[m,i]["reset_kind"]==reset for m in modes)]
         d={"survived_quartets":len(paired)}
-        for m in MODES:
+        for m in modes:
             rs=[lookup[m,i] for i in paired]
             d[m]=dict(holder_rmse_m=np.mean([z["metrics"]["holder_rmse_m"] for z in rs],axis=0).tolist(),
                       world_tilt_p95_deg=np.mean([z["metrics"]["world_tilt_p95_deg"] for z in rs],axis=0).tolist(),
@@ -302,17 +413,63 @@ def report_rows(rows):
                       max_settled_streak=max(z["c1_settled_streak"] for z in rs),
                       mean_slip=float(np.mean([z["metrics"]["mean_slip"] for z in rs]))) if rs else None
         descriptors[reset]=d
-    eligible=[m for m in ASSISTED if screens[m]["review_ready"]]
-    physical_only=[m for m in ASSISTED if physical[m]["review_ready"]]
+    eligible=[m for m in assisted if screens[m]["review_ready"]]
+    physical_only=[m for m in assisted if physical[m]["review_ready"]]
     disposition=("INCOMPLETE" if not full else "ASSISTED_FEASIBILITY_REVIEW" if eligible
                  else "HOLD_LOCOMOTION" if physical_only else "HOLD_PHYSICAL_FEASIBILITY")
-    return dict(disposition=disposition,physical_only_screens=physical,
+    result=dict(disposition=disposition,physical_only_screens=physical,
                 assisted_pass_modes=eligible if full else [],learned_skill_accepted=False,
                 screens=screens,tracking=tracking,descriptors=descriptors,rows=rows,continuation_authorized=False,scientific_acceptance=False,parent_selected=None,next_stage_authorized=False)
 
-def replay(slot,plan):
+    if phase=="d1":
+        envelope={}
+        for m in assisted:
+            cohorts={}
+            for g,kind in enumerate(("pose","nominal")):
+                pairs=[(lookup[("R38",i)],lookup[(m,i)]) for i in range(g*8,g*8+8)
+                       if ("R38",i) in lookup and (m,i) in lookup and lookup[("R38",i)]["survived"] and lookup[(m,i)]["survived"]]
+                retained=sum(x["tracking_pass"] for x in reviewed[m] if x["reset_kind"]==kind)
+                desc=dict(survived_pairs=len(pairs),tracking_pass=retained,passed=False)
+                if pairs:
+                    a0,a1=(np.mean([p[k]["metrics"]["holder_rmse_m"] for p in pairs],axis=0) for k in (0,1))
+                    t0,t1=(np.mean([p[k]["metrics"]["world_tilt_p95_deg"] for p in pairs],axis=0) for k in (0,1))
+                    desc.update(reference_position_m=a0.tolist(),candidate_position_m=a1.tolist(),
+                                relative_position_gain=((a0-a1)/np.maximum(a0,1e-9)).tolist(),
+                                reference_tilt_deg=t0.tolist(),candidate_tilt_deg=t1.tolist(),
+                                passed=bool(len(pairs)==retained==8 and np.all(a1<=(1-ENVELOPE_POSITION_GAIN)*a0)
+                                            and np.all(t1<=t0+ENVELOPE_TILT_MARGIN_DEG)))
+                cohorts[kind]=desc
+            envelope[m]=dict(cohorts=cohorts,review_ready=full and all(d["passed"] for d in cohorts.values()))
+        result["retention_envelope"]=envelope
+        result["envelope_review_modes"]=[m for m in assisted if envelope[m]["review_ready"]]
+        # Partial improvements are never C1 mastery or training authority.
+        if full and not eligible:
+            result["disposition"]=("PARTIAL_ASSISTANCE_REVIEW" if result["envelope_review_modes"] else
+                                   "HOLD_LOCOMOTION" if physical_only else "HOLD_ASSISTANCE_ENVELOPE")
+    return result
+
+
+def _portable_rows(actual,recorded):
+    """Only tolerate tiny float64 FK descriptive cross-platform roundoff."""
+    if len(actual)!=len(recorded):return False
+    for x,y in zip(actual,recorded):
+        if {k:v for k,v in x.items() if k!="kinematic_counterfactual"}!={k:v for k,v in y.items() if k!="kinematic_counterfactual"}:return False
+        a0=x.get("kinematic_counterfactual");a1=y.get("kinematic_counterfactual")
+        if a0 is None or a1 is None:
+            if a0!=a1:return False
+            continue
+        if set(a0)!=set(a1) or set(a0)!={"raw_target","effective_target","actual"}:return False
+        for k in a0:
+            if set(a0[k])!=set(a1[k]) or set(a0[k])!={"position_rmse_m","tilt_p95_deg"}:return False
+            for field in a0[k]:
+                aa=np.asarray(a0[k][field]);bb=np.asarray(a1[k][field])
+                if aa.shape!=(2,) or bb.shape!=(2,) or not np.isfinite(aa).all() or not np.isfinite(bb).all() or not np.allclose(aa,bb,rtol=0,atol=1e-10):return False
+    return True
+
+
+def replay(slot,plan,phase="d0",portable_fk=False):
     paths=set(slot.glob("batch_*.json"));rows=[];dispatched=charged=completed=0;resets={}
-    for job in schedule():
+    for job in schedule(phase):
         idx,g=job["index"],job["group"]
         d,r=(dispatch_path(slot,job,k) for k in ("dispatch","result"))
         if d not in paths:break
@@ -324,31 +481,31 @@ def replay(slot,plan):
         w=load_npz(slot/f"reset_{g:02d}.npz",reset["witness"])
         validate_reset(w,job,plan["geometry"]["pose_target"])
         need(prior.digest_reset(w)==reset["digests"] and resets.setdefault(g,reset)==reset,"EVAL_MATCHED_RESET")
-        need(dispatch["policy_sha256"]==policy_pins(plan)[job["mode"]],"EVAL_POLICY_PIN")
+        need(dispatch["policy_sha256"]==policy_pins(plan,phase)[job["mode"]],"EVAL_POLICY_PIN")
         charged+=job["charged_controls"];dispatched+=1
         if r not in paths:break
         paths.remove(r);res=json.loads(r.read_bytes())
         need(res["dispatch"]==terrain.receipt(d),"EVAL_RESULT_LINK")
         t=load_npz(slot/f"trace_{idx:02d}.npz",res["trace"])
-        actual=reduce_trace(t,job,*read_constants(slot,plan),plan,w)
-        need(actual==res["rows"],"EVAL_RESULT_REPLAY")
-        rows.extend(actual)
+        actual=reduce_trace(t,job,*read_constants(slot,plan),plan,w,phase)
+        need(actual==res["rows"] or portable_fk and _portable_rows(actual,res["rows"]),"EVAL_RESULT_REPLAY")
+        rows.extend(res["rows"] if portable_fk else actual)
         if any(x["first_fault"] is not None for x in actual):break
         completed+=1
     need(not paths and charged<=CAP,"EVAL_LEDGER_GAP")
     return dict(charged_controls=charged,dispatched_batches=dispatched,completed_batches=completed,
                 active_controls=sum(r["active_controls"] for r in rows),valid_controls=sum(r["valid_controls"] for r in rows),
-                completed_episodes=len(rows),complete=completed==8,accounting_verified=True),report_rows(rows)
+                completed_episodes=len(rows),complete=completed==8,accounting_verified=True),report_rows(rows,phase)
 
 
-def restore(api, plan, slot):
+def restore(api, plan, slot, phase="d0"):
     from m462_typed_orbax_stage import checkpoint_parts
     jax,ser=api["jax"],api["serialization"]
     nets,original=pre.typed_parent(api,plan)
     policies={"R38":original}
     counts={"R38":a.R38_NORMALIZER_COUNT}
     roots={pilot4.LABEL:pilot4.SLOT,r.LABEL:r.SLOT}
-    for c in candidates(plan):
+    for c in candidates(plan,phase):
         rec=c["policy"]
         raw=terrain.read_pinned(roots[c["label"]]/rec["name"],rec)
         rt.policy_schema(raw,c["normalizer_count"])
@@ -358,18 +515,18 @@ def restore(api, plan, slot):
             terrain.exact(jax,np,x,ser.to_state_dict(y),"EVAL_TYPED_"+c["label"])
         need(float(np.asarray(typed[0].count))==c["normalizer_count"],"EVAL_NORMALIZER")
         policies[c["label"]]=typed;counts[c["label"]]=c["normalizer_count"]
-    need(set(policies)==set(MODES[:2]),"EVAL_R1_TYPED_MODES")
-    terrain.record(slot/"typed_restore.json",dict(verified=True,policy_sha256=policy_pins(plan),
+    need(set(policies)==({"R38",r.LABEL} if phase=="d0" else {"R38"}),"EVAL_R1_TYPED_MODES")
+    terrain.record(slot/"typed_restore.json",dict(verified=True,policy_sha256=policy_pins(plan,phase),
                    normalizer_counts=counts,optimizer_updates=0))
     return nets,policies
 
 
-def evaluate(api,plan,slot):
+def evaluate(api,plan,slot,phase="d0"):
     from brax.envs.wrappers.training import EpisodeWrapper
     jax,jp=api["jax"],api["jp"]
-    nets,policies=restore(api,plan,slot)
+    nets,policies=restore(api,plan,slot,phase)
     inference=api["networks"].make_inference_fn(nets)
-    jobs=schedule()
+    jobs=schedule(phase)
     for g in range(2):
         group=jobs[g*4:g*4+4];job=group[0]
         cfg=api["locomotion"].get_default_config(api["ENV"])
@@ -412,36 +569,36 @@ def evaluate(api,plan,slot):
         # constants specialized by policy. Reset once, reuse the same pytree.
         ref,lo,hi=map(jp.asarray,arm_bounds(plan))
         def run(params,s,mode):
-            return native_run(jax,jp,env,inference,params,s,job,default,caps,acaps,alim,ref,lo,hi,mode)
+            return native_run(jax,jp,env,inference,params,s,job,default,caps,acaps,alim,ref,lo,hi,mode,phase)
         compiled=jax.jit(run).lower(policies["R38"],init,jp.asarray(0,jp.int32)).compile()
         for selected in group:
             need(full_digest(jax,init)==reset["full_sha256"],"EVAL_RESET_CHANGED")
             mode=selected["mode"];idx=selected["index"]
             dispatch=terrain.record(dispatch_path(slot,selected,"dispatch"),dict(job=selected,reset=reset,
-                                      policy_sha256=policy_pins(plan)[mode]))
-            data=compiled(policies["R38" if mode in ASSISTED else mode],init,jp.asarray(MODES.index(mode),jp.int32))
+                                      policy_sha256=policy_pins(plan,phase)[mode]))
+            data=compiled(policies["R38" if mode in assisted_modes(phase) else mode],init,jp.asarray(phase_modes(phase).index(mode),jp.int32))
             jax.block_until_ready(data)
             t={k:np.asarray(v) for k,v in data.items()}
             trace=save_npz(slot/f"trace_{idx:02d}.npz",t)
-            rows=reduce_trace(t,selected,*read_constants(slot,plan),plan,w)
+            rows=reduce_trace(t,selected,*read_constants(slot,plan),plan,w,phase)
             terrain.record(dispatch_path(slot,selected,"result"),dict(dispatch=dispatch,trace=trace,rows=rows))
             need(not any(r["first_fault"] is not None for r in rows),"EVAL_TECHNICAL_FAULT")
         del compiled,init
-    ledger,report=replay(slot,plan)
+    ledger,report=replay(slot,plan,phase)
     need(ledger["completed_episodes"]==64 and ledger["charged_controls"]==CAP and ledger["complete"],"EVAL_FINAL")
     rec=terrain.record(slot/"evaluation.json",report)
     terrain.record(slot/"worker_complete.json",dict(status="COMPLETE_EVALUATION",evaluation=rec,ledger=ledger))
 
 
-def worker(slot,token):
+def worker(slot,token,phase="d0"):
     rt.assert_host()
-    need(slot==SLOT and slot.resolve()==slot,"EVAL_SLOT")
+    need(slot==phase_slot(phase) and slot.resolve()==slot,"EVAL_SLOT")
     claim=json.loads((slot/"claim.json").read_bytes());raw=(slot/"plan.json").read_bytes();plan=json.loads(raw)
     need(os.getppid()==claim["supervisor_pid"] and secrets.compare_digest(claim["token"],token)
          and claim["plan_sha256"]==terrain.sha(raw) and plan["matched_eval_authorized"]
          and not plan["training_authorized"] and plan["runtime_authorized"]
          and plan["optimizer_updates"]==plan["training_transitions"]==0,"EVAL_CLAIM")
-    expected,host,files,env=admission(Path(plan["lm2_host_path"]),plan["source"]["head"])
+    expected,host,files,env=admission(Path(plan["lm2_host_path"]),plan["source"]["head"],phase)
     need(raw==terrain.canonical(expected) and (slot/"host_plan.json").read_bytes()==host
          and all((slot/k).read_bytes()==v for k,v in files.items()),"EVAL_WORKER_ADMISSION")
     need(all(os.environ.get(k)==env[k] for k in ("PYTHONPATH","JAX_PLATFORMS","XLA_PYTHON_CLIENT_PREALLOCATE",
@@ -480,11 +637,11 @@ def worker(slot,token):
              "EVAL_DISTRIBUTION_PIN")
     api=dict(jax=jax,jp=jp,serialization=serialization,networks=networks,running_statistics=running_statistics,
              locomotion=locomotion,ENV=ENV,paper=build_paper_config())
-    evaluate(api,plan,slot)
+    evaluate(api,plan,slot,phase)
 
 
-def supervise(host_path,head):
-    plan,host,files,env=admission(host_path,head);slot=SLOT
+def supervise(host_path,head,phase="d0"):
+    plan,host,files,env=admission(host_path,head,phase);slot=phase_slot(phase)
     need(terrain.STORAGE.resolve()==terrain.STORAGE and terrain.STORAGE.is_dir()
          and shutil.disk_usage(terrain.STORAGE).free>=rt.FREE_RESERVE,"EVAL_DISK")
     need(not slot.exists() and not slot.is_symlink(),"EVAL_SLOT_CONSUMED")
@@ -514,20 +671,20 @@ def supervise(host_path,head):
         with (slot/"worker.log").open("xb") as log,(slot/"gpu.jsonl").open("xb") as gpu:
             sample(gpu)
             process=subprocess.Popen([sys.executable,"-B","-m","research.loco_manipulation.lm2_a_v42_d0",
-                "--worker",str(slot),"--token",token],cwd=rt.ROOT,env=env,stdout=log,
+                "--worker",str(slot),"--token",token,"--phase",phase],cwd=rt.ROOT,env=env,stdout=log,
                 stderr=subprocess.STDOUT,start_new_session=True)
             while process.poll() is None:sample(gpu);time.sleep(1)
             rc=process.wait();sample(gpu)
         need(rc==0,"EVAL_WORKER_FAILED")
-        ledger,report=replay(slot,plan)
+        ledger,report=replay(slot,plan,phase)
         done=json.loads((slot/"worker_complete.json").read_bytes())
         need(ledger["complete"] and done==dict(status="COMPLETE_EVALUATION",
                   evaluation=terrain.receipt(slot/"evaluation.json"),ledger=ledger)
              and report==json.loads((slot/"evaluation.json").read_bytes()),"EVAL_COMPLETE")
         typed=json.loads((slot/"typed_restore.json").read_bytes())
-        need(typed==dict(verified=True,policy_sha256=policy_pins(plan),optimizer_updates=0,
+        need(typed==dict(verified=True,policy_sha256=policy_pins(plan,phase),optimizer_updates=0,
                          normalizer_counts=dict(R38=a.R38_NORMALIZER_COUNT,**{
-                             c["label"]:c["normalizer_count"] for c in candidates(plan)})),
+                             c["label"]:c["normalizer_count"] for c in candidates(plan,phase)})),
              "EVAL_TYPED_REPLAY")
     except BaseException as exc:
         error=repr(exc)
@@ -539,7 +696,7 @@ def supervise(host_path,head):
             except ProcessLookupError:pass
         if process is not None:rc=process.poll()
     finally:signal.signal(signal.SIGTERM,previous)
-    try:ledger,report=replay(slot,plan)
+    try:ledger,report=replay(slot,plan,phase)
     except Exception as exc:
         error=error or repr(exc)
         ledger=dict(charged_controls=CAP,accounting_verified=False,complete=False)
@@ -551,7 +708,7 @@ def supervise(host_path,head):
     terrain.record(slot/"terminal.json",terminal)
     print(terrain.canonical(terminal).decode(),end="",flush=True)
     if error:raise RuntimeError(error)
-    print(terrain.canonical({k:report[k] for k in ("tracking","screens","physical_only_screens","descriptors")}).decode(),flush=True)
+    print(terrain.canonical({k:report[k] for k in ("tracking","screens","physical_only_screens","descriptors","retention_envelope","envelope_review_modes") if k in report}).decode(),flush=True)
 
 
 def main(argv=None):
@@ -562,19 +719,20 @@ def main(argv=None):
     group.add_argument("--worker",type=Path,help=argparse.SUPPRESS)
     parser.add_argument("--host-plan",type=Path);parser.add_argument("--expected-head")
     parser.add_argument("--token",help=argparse.SUPPRESS)
+    parser.add_argument("--phase",choices=("d0","d1"),default="d0")
     args=parser.parse_args(argv)
     rt.assert_host()
     if args.worker:
-        need(args.token is not None,"EVAL_TOKEN");return worker(args.worker,args.token)
+        need(args.token is not None,"EVAL_TOKEN");return worker(args.worker,args.token,args.phase)
     need(args.host_plan is not None and args.expected_head is not None,"EVAL_ARGS")
     if args.plan:
-        plan,_,_,_=admission(args.host_plan,args.expected_head)
-        print(terrain.canonical(dict(status="HOST_V42_D0_PLAN_COMPLETE",source=plan["source"],
-             plan_sha256=terrain.sha(terrain.canonical(plan)),contract=contract(),
+        plan,_,_,_=admission(args.host_plan,args.expected_head,args.phase)
+        print(terrain.canonical(dict(status="HOST_V42_"+args.phase.upper()+"_PLAN_COMPLETE",source=plan["source"],
+             plan_sha256=terrain.sha(terrain.canonical(plan)),contract=contract(args.phase),
              checkpoint_validation=plan["checkpoint_validation"],native_controls=0,
              optimizer_updates=0,training_transitions=0)).decode(),end="")
         return
-    return supervise(args.host_plan,args.expected_head)
+    return supervise(args.host_plan,args.expected_head,args.phase)
 
 
 if __name__=="__main__":main()

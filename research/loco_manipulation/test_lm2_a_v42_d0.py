@@ -30,12 +30,12 @@ def witness(job,plan):
     w["phase"][:]=[0.,np.pi]
     return w
 
-def sample(job,plan,constants,w,**kw):
+def sample(job,plan,constants,w,phase="d0",**kw):
     n=len(job["conditions"]); default=constants[0]
     t={k:val[:,:d.H].copy() for k,val in trace(job,**kw).items()}
     raw=np.broadcast_to(np.linspace(-.6,.6,29,dtype=np.float32),(n,d.H,29)).copy()
     ref,lo,hi=d.arm_bounds(plan)
-    act=d.action_map(np,raw,w["qpos"][:,None,22:],default,ref,lo,hi,d.MODES.index(job["mode"]),np.arange(d.H)[None,:,None])
+    act=d.action_map(np,raw,w["qpos"][:,None,22:],default,ref,lo,hi,d.phase_modes(phase).index(job["mode"]),np.arange(d.H)[None,:,None],phase)
     t.update(raw_action=raw,action=act,last_act=act.copy(),
              last_last_act=np.concatenate((np.zeros((n,1,29),np.float32),act[:,:-1]),axis=1))
     t["target"]=t["ctrl"]=default+.5*act
@@ -154,5 +154,102 @@ class D0Tests(unittest.TestCase):
         self.assertEqual(proof["disposition"],"HOLD_C1")
         self.assertEqual(proof["ledger"]["completed_episodes"],48)
         d.arm_bounds(json.loads(raw))
+
+class D1Tests(unittest.TestCase):
+    def test_blend_identity_ramp_and_bounds(self):
+        p,c=fixture(); default=c[0];ref,lo,hi=d.arm_bounds(p)
+        raw=np.linspace(-1.,1.,29,dtype=np.float32)
+        for mode,level in enumerate(d.BLEND_LEVELS):
+            for tick in (0,15,63):
+                act=d.action_map(np,raw,default[15:],default,ref,lo,hi,mode,tick,"d1")
+                np.testing.assert_array_equal(act[:15],raw[:15])
+                if mode==0:np.testing.assert_array_equal(act,raw)
+                else:
+                    beta=level*min((tick+1)/d.RAMP,1)
+                    expected=raw[15:]+beta*((ref-default[15:])/.5-raw[15:])
+                    np.testing.assert_allclose(act[15:],expected.clip(-1,1),atol=2e-7)
+        self.assertEqual(sum(j["charged_controls"] for j in d.schedule("d1")),4096)
+        self.assertEqual(set(d.policy_pins(p,"d1").values()),{d.a.R38_POLICY_SHA256})
+        self.assertEqual(d.candidates(p,"d1"),[])
+        self.assertNotEqual(d.phase_slot("d1"),d.phase_slot("d0"))
+        self.assertFalse(d.contract("d1")["training_authorized"])
+
+    def test_d1_ledger_and_independent_envelope(self):
+        p,c=fixture(); allrows=[]
+        with TemporaryDirectory() as tmp, patch.object(d,"read_constants",return_value=c):
+            slot=Path(tmp);resets={}
+            for job in d.schedule("d1"):
+                i,g=job["index"],job["group"]; w=witness(job,p)
+                if g not in resets:
+                    resets[g]=dict(group=g,full_sha256="1"*64,digests=d.prior.digest_reset(w),
+                                   witness=d.save_npz(slot/f"reset_{g:02d}.npz",w))
+                dispatch=d.terrain.record(d.dispatch_path(slot,job,"dispatch"),dict(job=job,reset=resets[g],policy_sha256=d.policy_pins(p,"d1")[job["mode"]]))
+                # Partial position gains, not C1 hold; one mode has large tracking loss.
+                t=sample(job,p,c,w,phase="d1",error=.2 if job["mode"]=="R38" else .17)
+                if job["mode"]=="IK_BLEND_050":t["tracking2"][:]=1.
+                rows=d.reduce_trace(t,job,*c,p,w,"d1");allrows+=rows
+                d.terrain.record(d.dispatch_path(slot,job,"result"),dict(dispatch=dispatch,trace=d.save_npz(slot/f"trace_{i:02d}.npz",t),rows=rows))
+            ledger,rep=d.replay(slot,p,"d1")
+            self.assertTrue(ledger["complete"])
+            self.assertEqual(ledger["charged_controls"],4096)
+            self.assertEqual(rep["disposition"],"PARTIAL_ASSISTANCE_REVIEW")
+            self.assertEqual(rep["envelope_review_modes"],["IK_BLEND_0125","IK_BLEND_025"])
+            self.assertFalse(rep["scientific_acceptance"])
+            self.assertFalse(rep["continuation_authorized"])
+            self.assertEqual(rep["assisted_pass_modes"],[])
+            self.assertEqual(d.report_rows(allrows[:-1],"d1")["disposition"],"INCOMPLETE")
+            t["last_act"][0,10,15]+=1
+            with self.assertRaises(RuntimeError):d.reduce_trace(t,job,*c,p,w,"d1")
+
+    @unittest.skipUnless(os.getenv("LM42_D0_EVAL"),"exact D0 archive for plan reconstruction")
+    def test_d1_admission_proof_and_no_training(self):
+        slot=Path(os.environ["LM42_D0_EVAL"]).resolve()
+        oldplan=json.loads((slot/"plan.json").read_bytes())
+        proof,raw=d.retained_d0(slot)
+        current=dict(head="a"*40,tree="b"*40)
+        with patch.object(d,"source_check",return_value=current),patch.object(d,"retained_d0",return_value=(proof,raw)), \
+             patch.object(d,"_d0_admission",return_value=(oldplan,b"host",{},{})):
+            plan,_,_,_=d.admission(Path("host.json"),current["head"],"d1")
+            self.assertEqual(plan["source"],current)
+            self.assertEqual(plan["prior_d0"],proof)
+            self.assertEqual(plan["evaluation"],d.contract("d1"))
+            self.assertFalse(plan["training_authorized"])
+            self.assertEqual(plan["training_transitions"],0)
+            self.assertEqual(set(d.policy_pins(plan,"d1").values()),{d.a.R38_POLICY_SHA256})
+        tampered=dict(oldplan,pushes_disabled=False)
+        with patch.object(d,"source_check",return_value=current),patch.object(d,"retained_d0",return_value=(proof,raw)), \
+             patch.object(d,"_d0_admission",return_value=(tampered,b"host",{},{})):
+            with self.assertRaisesRegex(RuntimeError,"D1_HISTORICAL_PLAN"):
+                d.admission(Path("host.json"),current["head"],"d1")
+
+    def test_d1_consumed_slot_before_gpu(self):
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();slot=root/"claimed-d1";slot.mkdir()
+            with patch.object(d,"D1_SLOT",slot),patch.object(d.terrain,"STORAGE",root), \
+                 patch.object(d,"admission",return_value=({},b"",{},{})), \
+                 patch.object(d.shutil,"disk_usage",return_value=type("Disk",(),{"free":d.rt.FREE_RESERVE})()), \
+                 patch.object(d.rt,"gpu_sample") as gpu:
+                with self.assertRaisesRegex(RuntimeError,"EVAL_SLOT_CONSUMED"):
+                    d.supervise(root/"host.json","head","d1")
+                gpu.assert_not_called()
+
+    def test_portable_fk_and_non_fk_tamper(self):
+        from copy import deepcopy
+        p,c=fixture();job=d.schedule()[0];w=witness(job,p);rows=d.reduce_trace(sample(job,p,c,w),job,*c,p,w)
+        changed=deepcopy(rows)
+        changed[0]["kinematic_counterfactual"]["actual"]["tilt_p95_deg"][0]+=1e-13
+        self.assertTrue(d._portable_rows(rows,changed))
+        changed[0]["c1_settled_controls"]+=1
+        self.assertFalse(d._portable_rows(rows,changed))
+        changed=deepcopy(rows)
+        changed[0]["kinematic_counterfactual"]["actual"]["position_rmse_m"][0]+=.001
+        self.assertFalse(d._portable_rows(rows,changed))
+
+    @unittest.skipUnless(os.getenv("LM42_D0_EVAL"),"exact consumed D0 archive")
+    def test_actual_d0_evidence_portability(self):
+        proof,raw=d.retained_d0(Path(os.environ["LM42_D0_EVAL"]).resolve())
+        self.assertEqual(proof["disposition"],"HOLD_PHYSICAL_FEASIBILITY")
+        self.assertEqual(proof["ledger"]["valid_controls"],3977)
+        self.assertEqual(proof["ledger"]["charged_controls"],4096)
 
 if __name__=="__main__":unittest.main()
