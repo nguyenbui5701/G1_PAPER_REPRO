@@ -13985,7 +13985,7 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
                     lines=buf_p.getvalue().strip().splitlines()
                     self.assertEqual(lines[0],'IARL_HUMANUP_M1_HF5_RESUME_PLAN_ZERO_NATIVE=1')
                     pl=json.loads(lines[2])
-                    exp_cap=766 if is_ov else 670
+                    exp_cap=766 if is_ov else 638
                     self.assertEqual(pl['extension_cap_unroll'],exp_cap)
                     self.assertEqual(pl['budget']['start_unroll'],622)
                     self.assertEqual(pl['budget']['max_unrolls'],exp_cap)
@@ -13995,12 +13995,12 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
                     self.assertEqual(pl['stage1_liftoff_treatment']['std_reinflate_floor'],0.35)
                     self.assertEqual(pl['stage1_liftoff_treatment']['critic_warmup_unrolls'],4)
                     if not is_ov:
-                        self.assertEqual(pl['mode'],'P2_2A_PRONE_STAGE1_HF5_U623_U670_LIFTOFF_DISCOVERY')
-                        self.assertEqual(pl['budget']['durable_checkpoints_unrolls'],[638,654,670])
-                        # u in 622..669: multiples of 8 are 624,632,640,648,656,664 (6) + endpoint 669 (1) = 7 calls -> +140 hist updates!
-                        self.assertEqual(pl['budget']['run_max_new_history_updates'],140)
-                        self.assertEqual(pl['budget']['max_history_updates'],680+140)
-                        self.assertEqual(pl['budget']['max_rma_counter'],656+48+7)
+                        self.assertEqual(pl['mode'],'P2_2A_PRONE_STAGE1_HF5_U623_U638_LIFTOFF_DISCOVERY')
+                        self.assertEqual(pl['budget']['durable_checkpoints_unrolls'],[638])
+                        # u in 622..637: multiples of 8 are 624,632 (2) + endpoint 637 (1) = 3 calls -> +60 hist updates!
+                        self.assertEqual(pl['budget']['run_max_new_history_updates'],60)
+                        self.assertEqual(pl['budget']['max_history_updates'],680+60)
+                        self.assertEqual(pl['budget']['max_rma_counter'],656+16+3)
                     else:
                         self.assertEqual(pl['mode'],'P2_2A_PRONE_STAGE1_HF5_U623_U766_OVERNIGHT_LIFTOFF_DISCOVERY')
                         self.assertEqual(pl['overnight_contract']['max_unroll'],766)

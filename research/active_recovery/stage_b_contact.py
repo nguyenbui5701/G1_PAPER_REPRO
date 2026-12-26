@@ -13953,7 +13953,7 @@ HUMANUP_M1_S2_HANDOFF_SUITE3_PUSH1_DELTAS=(
     (-2.35,0.0),(0.0,2.35),(-1.75,1.55),(-1.75,-1.55))
 HUMANUP_M1_S2_HANDOFF_SUITE3_PUSH2_DELTAS=(
     (0.0,-2.35),(-2.35,0.0),(-1.75,-1.55),(0.0,2.35))
-HUMANUP_M1_HF5_U622_PRONE_BLOCK_CAP=670
+HUMANUP_M1_HF5_U622_PRONE_BLOCK_CAP=638
 HUMANUP_M1_HF5_U622_PRONE_OVERNIGHT_CAP=766
 HUMANUP_M1_HF5_U615_BLOCK_CAP=631
 HUMANUP_M1_HF5_U615_OVERNIGHT_CAP=683
@@ -18728,7 +18728,7 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
             best_checkpoint_pointer='cp_best_receipt.json',
             best_eval_report_file='best_checkpoint_eval_report.json',
             best_eval_trace_file='best_checkpoint_eval_trajectories.npz')
-        plan['resource_contract']['watchdog_s']=(48000 if overnight_u622 else 21600)
+        plan['resource_contract']['watchdog_s']=(48000 if overnight_u622 else 10800)
     if u603_stage2_v3_parent:
         s2_603=humanup_m1_hf5_u603_stage2_v3_treatment(cap_unroll=max_u,is_overnight=overnight_u603)
         plan['mode']=('P1_STAGE2_V4_HF5_U604_U683_OVERNIGHT_WAIST_DEADZONE_REFINEMENT'

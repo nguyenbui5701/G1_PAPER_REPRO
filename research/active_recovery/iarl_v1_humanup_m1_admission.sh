@@ -170,10 +170,10 @@ research/active_recovery/test_stage_b_contact.py' ]] || fail UNREVIEWED_DIFF
 [[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 9f61dbe6d9e0e31749bdd6c435097f98fa14bd54 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
 [[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 06662bdd4f114d1e1fd1882fcdea3d9b532d6299 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
 [[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == 97bc3dbca066a68f7a7a01850a06ede0ad788db5 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
-[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 9a5aab8f61617d6dee8e1ac9d17b087bebfd9963 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
+[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 059cd94cfb20417020f5cdc2865922faab333cbb ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
 [[ $(git hash-object research/active_recovery/terrain_recovery.py) == 64092e0e2dfd7cfb594907dae0b4254fe1821f97 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_recovery.py
 [[ $(git hash-object research/active_recovery/terrain_runtime.py) == 9696c3fdd6e5f7a9077915510b86a8fb473f6a8e ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
-[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 43ce71af0fa3e03be359ce334e98fb04feeea721 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
+[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == ef7f4b3055229882080e2225a62ecaef0ac3e648 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
 [[ $(git hash-object "$launcher") == $(git rev-parse HEAD:research/active_recovery/iarl_v1_humanup_m1_admission.sh) ]] || fail LAUNCHER_BLOB_MISMATCH
 git rev-parse HEAD > "$work/source_head.txt"
 [[ -f "$r2" && ! -L "$r2" ]] || fail "R2 archive missing: $r2"
@@ -282,7 +282,7 @@ elif [[ $mode == handoff-eval ]]; then
  args=(--humanup-m1-s2-loco-handoff-eval "$r3" "$r2" "$upstream" "$prior_r5" "$prior_hf5_p1" "$prior_hf5_p2" "$prior_hf5_final" "$handoff_arc" "$handoff_sha" "$digest")
 else
  wall_limit=7200s
- if [[ $extend_sha == 3177d62142f5ef08c28d407aff1868d6551ba195a9428e999cd8266311f185d6 ]]; then wall_limit=21600s; fi
+ if [[ $extend_sha == 3177d62142f5ef08c28d407aff1868d6551ba195a9428e999cd8266311f185d6 ]]; then wall_limit=10800s; fi
  if [[ $extend_sha == 5f38e7e2a6b7801d399a6adb3493507b4286f4d648ded446e5ae1186d3a83302 ]]; then wall_limit=10800s; fi
  if [[ $extend_sha == 5e8d363b60f363289f2f772faaada793db27c4c88d3aa24776d73b59a2fc2b19 ]]; then wall_limit=14400s; fi
  if [[ $extend_sha == c962851fc71a86512fc94a194ed1138027fab30fdaf295c96cb2c5eef6d00fb9 ]]; then wall_limit=18000s; fi
@@ -418,16 +418,16 @@ import hashlib,json,sys
 from pathlib import Path
 p=Path(sys.argv[1]); plan=json.loads((p/"plan.json").read_bytes()); c=json.loads((p/"complete.json").read_bytes())
 budget=plan["budget"]; end=budget["max_unrolls"]; cap=plan["extension_cap_unroll"]
-assert cap in (128,160,176,192,208,224,240,256,320,344,352,368,384,418,430,473,478,482,494,537,574,603,619,627,631,670,683,766) and end<=cap and c["extension_cap_unroll"]==cap
-if cap in (670,766):
+assert cap in (128,160,176,192,208,224,240,256,320,344,352,368,384,418,430,473,478,482,494,537,574,603,619,627,631,638,670,683,766) and end<=cap and c["extension_cap_unroll"]==cap
+if cap in (638,670,766):
     assert budget["start_unroll"]==622 and plan["parent_resume_ref"]["reviewed_u622_prone_stage1_parent"]
     assert c["start_param_sha256"]=="92d65ee01c916140ed8283297809024f1b989e2f6813a8f2e0d70cab34faf601"
     if cap==766:
         assert plan["mode"]=="P2_2A_PRONE_STAGE1_HF5_U623_U766_OVERNIGHT_LIFTOFF_DISCOVERY" and end==766
         ov=plan["overnight_contract"]; assert ov["max_unroll"]==766 and ov["finish_reserve_s"]==900
     else:
-        assert plan["mode"]=="P2_2A_PRONE_STAGE1_HF5_U623_U670_LIFTOFF_DISCOVERY" and end==670
-        assert "overnight_contract" not in plan and budget["durable_checkpoints_unrolls"]==[638,654,670]
+        assert plan["mode"]==f"P2_2A_PRONE_STAGE1_HF5_U623_U{cap}_LIFTOFF_DISCOVERY" and end==cap
+        assert "overnight_contract" not in plan and budget["durable_checkpoints_unrolls"]==([638] if cap==638 else [638,654,670])
     pba=json.loads((p/"prone_reset_bank_audit.json").read_bytes())
     assert pba["prone_reset_bank_23_verified"] and pba["standing_slot4_byte_identical"]
     assert hashlib.sha256((p/"parent_supine_teacher_reset_bank.npz").read_bytes()).hexdigest()==plan["parent_supine_bank_file_sha256"]
