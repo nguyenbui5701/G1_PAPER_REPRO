@@ -13052,6 +13052,7 @@ HUMANUP_M1_S2_HANDOFF_MODE_LOCO=0
 HUMANUP_M1_S2_HANDOFF_MODE_REC=1
 HUMANUP_M1_S2_HANDOFF_MODE_BLEND=2
 HUMANUP_M1_S2_HANDOFF_MODE_RAMP=3
+HUMANUP_M1_S2_HANDOFF_MODE_SETTLE=4
 HUMANUP_M1_S2_HANDOFF_WRIST_KP=20.0
 HUMANUP_M1_S2_HANDOFF_WRIST_KD=1.0
 HUMANUP_M1_S2_HANDOFF_DEFAULTS=dict(
@@ -13060,17 +13061,24 @@ HUMANUP_M1_S2_HANDOFF_DEFAULTS=dict(
     fall_dwell_controls=2,
     abort_up_threshold=0.55,
     abort_root_z_m=0.48,
-    handoff_root_z_m=0.728,
-    handoff_up_threshold=0.960,
+    handoff_root_z_m=0.725,
+    handoff_up_threshold=0.930,
     handoff_total_foot_bw=0.50,
     handoff_each_foot_bw=0.08,
-    handoff_each_foot_min_hits=3,
+    handoff_each_foot_min_hits=2,
     handoff_max_other_bw=0.01,
-    handoff_max_lin_speed_mps=0.55,
-    handoff_max_ang_speed_radps=1.25,
-    handoff_window_controls=12,
-    blend_controls=20,
-    ramp_controls=25,
+    handoff_max_lin_speed_mps=0.80,
+    handoff_max_ang_speed_radps=1.50,
+    handoff_window_controls=8,
+    blend_controls=25,
+    blend_gait_release_alpha=0.35,
+    settle_min_controls=25,
+    settle_max_controls=60,
+    settle_max_waist_pitch_rad=0.175,
+    settle_min_root_z_m=0.72,
+    settle_min_up_threshold=0.96,
+    settle_max_lin_speed_mps=0.25,
+    ramp_controls=35,
     wrist_kp=HUMANUP_M1_S2_HANDOFF_WRIST_KP,
     wrist_kd=HUMANUP_M1_S2_HANDOFF_WRIST_KD)
 
@@ -13169,23 +13177,27 @@ def humanup_m1_s2_handoff_supervisor_init(xp,n_lanes,*,start_in_recovery,cfg=Non
 
 
 def humanup_m1_s2_handoff_supervisor_step(xp,sup,*,root_z,up,left_load_bw,right_load_bw,other_load_bw,
-        nonfoot_active,lin_speed,ang_speed,goal_cmd,active_mask,cfg=None):
-    """Advance proprioceptive supervisor by one 50 Hz control step.
-    Handles:
+        nonfoot_active,lin_speed,ang_speed,goal_cmd,active_mask,waist_pitch_rad=None,cfg=None):
+    """Advance 100% proprioceptive 5-phase supervisor by one 50 Hz control step:
       1) LOCO -> REC on sustained fall (up < 0.45 or root_z < 0.42 for >= 2 controls).
-      2) REC -> BLEND when trailing W=15 controls all satisfy upright calm total-foot support
-         AND both left and right feet bear >= 0.08 BW at least 4/15 controls (filtering single-tick
-         stochastic load chatter while rejecting true 1-legged stance).
-      3) BLEND (25 controls, cmd=[0,0,0], alpha: 0->1) -> RAMP (25 controls, alpha=1, cmd: 0->goal) -> LOCO.
-      4) BLEND/RAMP -> REC immediate abort fuse if up < 0.55 or root_z < 0.48 (zero reset, live recovery)."""
+      2) REC -> BLEND when trailing W=8 controls satisfy upright calm total-foot support
+         (rz >= 0.725 m, up >= 0.930 matching S-curve -29 deg pelvis tilt, v <= 0.80 m/s)
+         AND both feet bear >= 0.08 BW at least 2/8 controls.
+      3) BLEND (25 controls, cmd=[0,0,0], alpha: 0->1, gait clock live from alpha>=0.35)
+         -> STAND_SETTLE (alpha=1, cmd=[0,0,0], 25..60 controls so V1_TERRAIN absorbs the
+            -29->0 deg waist_pitch unbending wave and centers feet under CoM before walking)
+         -> RAMP (35 controls, alpha=1, cmd: 0->goal) -> LOCO.
+      4) BLEND/SETTLE/RAMP -> REC immediate abort fuse if up < 0.55 or root_z < 0.48."""
     c=dict(HUMANUP_M1_S2_HANDOFF_DEFAULTS if cfg is None else {**HUMANUP_M1_S2_HANDOFF_DEFAULTS,**cfg})
     W=int(c['handoff_window_controls']);Kb=int(c['blend_controls']);Kr=int(c['ramp_controls'])
+    Ks_min=int(c['settle_min_controls']);Ks_max=int(c['settle_max_controls'])
     act=xp.asarray(active_mask,bool)
     mode=sup['mode'];mtick=sup['mode_tick'];rtick=sup['rec_tick']
     rz=xp.asarray(root_z,xp.float32);up_v=xp.asarray(up,xp.float32)
     ll=xp.asarray(left_load_bw,xp.float32);rl=xp.asarray(right_load_bw,xp.float32)
     ol=xp.asarray(other_load_bw,xp.float32);nf=xp.asarray(nonfoot_active,bool)
     v_s=xp.asarray(lin_speed,xp.float32);w_s=xp.asarray(ang_speed,xp.float32)
+    wp_abs=(xp.zeros_like(rz) if waist_pitch_rad is None else xp.abs(xp.asarray(waist_pitch_rad,xp.float32)))
     gcmd=xp.asarray(goal_cmd,xp.float32)
 
     fall_cond=(up_v<float(c['fall_up_threshold']))|(rz<float(c['fall_root_z_m']))
@@ -13194,7 +13206,10 @@ def humanup_m1_s2_handoff_supervisor_step(xp,sup,*,root_z,up,left_load_bw,right_
     trig_fall=act&(mode==HUMANUP_M1_S2_HANDOFF_MODE_LOCO)&(f_streak>=int(c['fall_dwell_controls']))
 
     abort_cond=(up_v<float(c['abort_up_threshold']))|(rz<float(c['abort_root_z_m']))
-    trig_abort=act&((mode==HUMANUP_M1_S2_HANDOFF_MODE_BLEND)|(mode==HUMANUP_M1_S2_HANDOFF_MODE_RAMP))&abort_cond
+    in_trans=((mode==HUMANUP_M1_S2_HANDOFF_MODE_BLEND)
+              |(mode==HUMANUP_M1_S2_HANDOFF_MODE_SETTLE)
+              |(mode==HUMANUP_M1_S2_HANDOFF_MODE_RAMP))
+    trig_abort=act&in_trans&abort_cond
 
     in_rec=(mode==HUMANUP_M1_S2_HANDOFF_MODE_REC)
     qual_now=(in_rec&(rz>=float(c['handoff_root_z_m']))&(up_v>=float(c['handoff_up_threshold']))
@@ -13217,6 +13232,12 @@ def humanup_m1_s2_handoff_supervisor_step(xp,sup,*,root_z,up,left_load_bw,right_
 
     next_mtick=mtick+1
     done_blend=act&(mode==HUMANUP_M1_S2_HANDOFF_MODE_BLEND)&(~trig_abort)&(next_mtick>=Kb)
+    settle_calm=((wp_abs<=float(c['settle_max_waist_pitch_rad']))
+                 &(rz>=float(c['settle_min_root_z_m']))
+                 &(up_v>=float(c['settle_min_up_threshold']))
+                 &(v_s<=float(c['settle_max_lin_speed_mps'])))
+    done_settle=(act&(mode==HUMANUP_M1_S2_HANDOFF_MODE_SETTLE)&(~trig_abort)
+                 &(((next_mtick>=Ks_min)&settle_calm)|(next_mtick>=Ks_max)))
     done_ramp=act&(mode==HUMANUP_M1_S2_HANDOFF_MODE_RAMP)&(~trig_abort)&(next_mtick>=Kr)
 
     enter_rec=trig_fall|trig_abort
@@ -13225,8 +13246,9 @@ def humanup_m1_s2_handoff_supervisor_step(xp,sup,*,root_z,up,left_load_bw,right_
     n_mode=xp.where(~act,mode,
         xp.where(enter_rec,HUMANUP_M1_S2_HANDOFF_MODE_REC,
         xp.where(trig_handoff,HUMANUP_M1_S2_HANDOFF_MODE_BLEND,
-        xp.where(done_blend,HUMANUP_M1_S2_HANDOFF_MODE_RAMP,
-        xp.where(done_ramp,HUMANUP_M1_S2_HANDOFF_MODE_LOCO,mode))))).astype(xp.int32)
+        xp.where(done_blend,(HUMANUP_M1_S2_HANDOFF_MODE_SETTLE if Ks_max>0 else HUMANUP_M1_S2_HANDOFF_MODE_RAMP),
+        xp.where(done_settle,HUMANUP_M1_S2_HANDOFF_MODE_RAMP,
+        xp.where(done_ramp,HUMANUP_M1_S2_HANDOFF_MODE_LOCO,mode)))))).astype(xp.int32)
     changed=(n_mode!=mode)&act
     n_mtick=xp.where(~act,mtick,xp.where(changed,0,next_mtick)).astype(xp.int32)
     n_rtick=xp.where(~act,rtick,
@@ -13244,6 +13266,7 @@ def humanup_m1_s2_handoff_supervisor_step(xp,sup,*,root_z,up,left_load_bw,right_
     # Compute effective torque-blend alpha and effective command for the NEXT control step:
     # - In REC: alpha = 0, cmd = [0, 0, 0]
     # - In BLEND (tick k in 0..Kb-1): alpha = cosine((k+1)/Kb), cmd = [0, 0, 0]
+    # - In SETTLE (tick k in 0..Ks-1): alpha = 1, cmd = [0, 0, 0] (in-place posture settling!)
     # - In RAMP (tick k in 0..Kr-1): alpha = 1, cmd = ((k+1)/Kr) * goal_cmd
     # - In LOCO: alpha = 1, cmd = goal_cmd
     alpha_blend=humanup_m1_s2_handoff_cosine_alpha(xp,n_mtick+1,Kb)
@@ -13251,8 +13274,10 @@ def humanup_m1_s2_handoff_supervisor_step(xp,sup,*,root_z,up,left_load_bw,right_
           xp.where(n_mode==HUMANUP_M1_S2_HANDOFF_MODE_BLEND,alpha_blend,1.)).astype(xp.float32)
     ramp_frac=xp.clip((n_mtick.astype(xp.float32)+1.)/float(max(1,Kr)),0.,1.)[:,None]
     z_cmd=xp.zeros_like(gcmd)
-    eff_cmd=xp.where((n_mode==HUMANUP_M1_S2_HANDOFF_MODE_REC)[:,None]
-                     |(n_mode==HUMANUP_M1_S2_HANDOFF_MODE_BLEND)[:,None],z_cmd,
+    zero_cmd_mode=((n_mode==HUMANUP_M1_S2_HANDOFF_MODE_REC)
+                   |(n_mode==HUMANUP_M1_S2_HANDOFF_MODE_BLEND)
+                   |(n_mode==HUMANUP_M1_S2_HANDOFF_MODE_SETTLE))
+    eff_cmd=xp.where(zero_cmd_mode[:,None],z_cmd,
             xp.where((n_mode==HUMANUP_M1_S2_HANDOFF_MODE_RAMP)[:,None],ramp_frac*gcmd,gcmd)).astype(xp.float32)
 
     next_sup=dict(
@@ -13275,6 +13300,7 @@ def humanup_m1_s2_handoff_supervisor_step(xp,sup,*,root_z,up,left_load_bw,right_
         trig_abort=trig_abort,
         trig_handoff=trig_handoff,
         done_blend=done_blend,
+        done_settle=done_settle,
         done_ramp=done_ramp,
         relapsed=relapsed,
         alpha=alpha,
@@ -13933,7 +13959,9 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         # 2) Query frozen Locomotion actor (deterministic Brax tanh policy on 103D state obs)
         loco_act_29,_=loco_policy_fn(loco_obs_c,sk_loco)
         loco_act_29=jp.clip(loco_act_29,-1.,1.)
-        rec_assist=(sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_BLEND)|(sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_RAMP)
+        rec_assist=((sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_BLEND)
+                    |(sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_SETTLE)
+                    |(sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_RAMP))
         loco_target_29=humanup_m1_s2_handoff_loco_target(
             jp,loco_act_29,qdef_29,jlim_29,clim_29,w_prev['root_z'],w_prev['up'],
             arm=arm_name,recovery_assist_active=rec_assist,action_scale=act_scale)
@@ -13966,13 +13994,15 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         step_fatal=step_tech|step_gross|rec_env_fault|loco_env_fault
         alive_next=alive_c&(~step_fatal)
 
-        # 4) Advance 3-state proprioceptive supervisor
+        waist_idx=int(binding['joint_names'].index('waist_pitch_joint'))
+        # 4) Advance 5-phase proprioceptive supervisor (passing actual waist_pitch_rad for STAND_SETTLE!)
         sup_next,sup_ev=humanup_m1_s2_handoff_supervisor_step(
             jp,sup_c,root_z=w_next['root_z'],up=w_next['up'],
             left_load_bw=w_next['left_load']/bw,right_load_bw=w_next['right_load']/bw,
             other_load_bw=w_next['other_load']/bw,nonfoot_active=w_next['nonfoot_active'],
             lin_speed=w_next['root_speed'],ang_speed=w_next['ang_speed'],
-            goal_cmd=goal_cmd,active_mask=alive_next,cfg=c_sup)
+            goal_cmd=goal_cmd,active_mask=alive_next,
+            waist_pitch_rad=d_next.qpos[:,7+waist_idx],cfg=c_sup)
         alpha_next=sup_ev['alpha']
         eff_cmd_next=sup_ev['effective_cmd']
 
@@ -13983,15 +14013,15 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         m1_obs_next,m1_hist_next=build_m1_obs_b(d_next,w_next,raw_for_m1,hist_in_m1,sup_next['rec_tick'])
 
         # (b) Locomotion 103D obs + gait phase + warm last_act:
-        # While in RECOVERY or entering BLEND (alpha < 1), keep phase held at [0, pi] until cmd != 0 or alpha >= 0.5,
-        # and interpolate last_act smoothly from warm posture during BLEND so obs['state'][70:99] never jumps!
+        # Release gait clock at alpha >= 0.35 inside BLEND so V1_TERRAIN can take stabilizing steps during BLEND & STAND_SETTLE!
         warm_act=humanup_m1_s2_handoff_warm_last_act(jp,d_next.qpos[:,7:],qdef_29,act_scale)
         in_rec_next=(sup_next['mode']==HUMANUP_M1_S2_HANDOFF_MODE_REC)
         in_blend_next=(sup_next['mode']==HUMANUP_M1_S2_HANDOFF_MODE_BLEND)
         next_last_act_loco=jp.where(in_rec_next[:,None],warm_act,
             jp.where(in_blend_next[:,None],((1.-alpha_next[:,None])*warm_act+alpha_next[:,None]*loco_act_29),
             loco_act_29)).astype(jp.float32)
-        hold_gait_clock=in_rec_next|(in_blend_next&(alpha_next<0.5))
+        gait_rel_alpha=float(c_sup.get('blend_gait_release_alpha',0.35))
+        hold_gait_clock=in_rec_next|(in_blend_next&(alpha_next<gait_rel_alpha))
         contact_b=jp.stack([w_next['left_contact'],w_next['right_contact']],axis=-1)
         feet_air_pre=(feet_air_c+dt_ctrl)
         loco_obs_next=build_loco_obs_b(d_next,w_next,eff_cmd_next,next_last_act_loco,
@@ -14001,7 +14031,6 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         phase_next=jp.where(hold_gait_clock[:,None],phase0,p_adv)
         feet_air_next=jp.where(in_rec_next[:,None],jp.zeros_like(feet_air_c),feet_air_pre*(~contact_b).astype(jp.float32))
 
-        waist_idx=int(binding['joint_names'].index('waist_pitch_joint'))
         trace_row=dict(
             active=alive_c,
             alive_after=alive_next,
@@ -14017,6 +14046,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
             trig_handoff=sup_ev['trig_handoff'],
             trig_abort=sup_ev['trig_abort'],
             done_blend=sup_ev['done_blend'],
+            done_settle=sup_ev['done_settle'],
             done_ramp=sup_ev['done_ramp'],
             relapsed=sup_ev['relapsed'],
             root_x=d_next.qpos[:,0].astype(jp.float32),
@@ -14082,6 +14112,7 @@ def humanup_m1_s2_handoff_summarize_suite(np,traces,*,suite_name,arm_name,goal_v
         trig_f_ticks=np.flatnonzero(act&tr_np['trig_fall'][:,i]).tolist()
         trig_h_ticks=np.flatnonzero(act&tr_np['trig_handoff'][:,i]).tolist()
         done_b_ticks=np.flatnonzero(act&tr_np['done_blend'][:,i]).tolist()
+        done_s_ticks=(np.flatnonzero(act&tr_np['done_settle'][:,i]).tolist() if 'done_settle' in tr_np else [])
         done_r_ticks=np.flatnonzero(act&tr_np['done_ramp'][:,i]).tolist()
         raw_relapse_ticks=np.flatnonzero(act&tr_np['relapsed'][:,i]).tolist()
         # Distinguish scheduled external knockdown #2+ from spontaneous unprovoked relapses
@@ -14134,6 +14165,8 @@ def humanup_m1_s2_handoff_summarize_suite(np,traces,*,suite_name,arm_name,goal_v
         peak_blend_jexc=(float(np.max(tr_np['joint_excess_rad'][blend_win_mask,i])) if np.any(blend_win_mask) else None)
         wp_at_handoff=(float(np.degrees(tr_np['waist_pitch_rad'][first_h,i])) if first_h is not None else None)
         wp_after_blend=(float(np.degrees(tr_np['waist_pitch_rad'][done_b_ticks[0],i])) if len(done_b_ticks)>0 else None)
+        wp_after_settle=(float(np.degrees(tr_np['waist_pitch_rad'][done_s_ticks[0],i])) if len(done_s_ticks)>0 else None)
+        first_settle_ctrls=(int(done_s_ticks[0]-done_b_ticks[0]) if (len(done_s_ticks)>0 and len(done_b_ticks)>0 and done_s_ticks[0]>=done_b_ticks[0]) else None)
 
         # Steady-state locomotion tracking over post-ramp LOCO controls
         g_vx=float(goal_vx_b[i])
@@ -14181,6 +14214,11 @@ def humanup_m1_s2_handoff_summarize_suite(np,traces,*,suite_name,arm_name,goal_v
             non_relapse_full_survival=bool(full_surv and handoff_hit and len(unprovoked_relapse_ticks)==0
                                            and loco_post_ctrls>=100)
             double_knockdown_recovered=False
+        # Self-healed closed-loop walk: even if a stumble triggered ABORT_TO_RECOVERY once, robot stood back up
+        # and walked cleanly in LOCOMOTION at the end of the horizon (ending upright in LOCO with >=100 post-last-handoff ctrls)
+        ended_in_loco=bool(surv>0 and int(tr_np['mode_post'][-1,i])==HUMANUP_M1_S2_HANDOFF_MODE_LOCO)
+        self_healed_full_survival=bool(full_surv and handoff_hit and (not non_relapse_full_survival)
+                                       and ended_in_loco and loco_after_last_h_ctrls>=100)
 
         ep_rec=dict(
             lane=i,
@@ -14201,16 +14239,21 @@ def humanup_m1_s2_handoff_summarize_suite(np,traces,*,suite_name,arm_name,goal_v
             handoff_count=len(trig_h_ticks),
             first_handoff_tick=first_h,
             blend_completed=(len(done_b_ticks)>0),
+            settle_completed=(len(done_s_ticks)>0),
+            first_settle_controls=first_settle_ctrls,
             ramp_completed=(len(done_r_ticks)>0),
             relapse_count=len(unprovoked_relapse_ticks),
             raw_reentry_count=len(raw_relapse_ticks),
             post_handoff_loco_controls=loco_post_ctrls,
             post_last_handoff_loco_controls=loco_after_last_h_ctrls,
             non_relapse_full_survival=non_relapse_full_survival,
+            self_healed_full_survival=self_healed_full_survival,
+            any_closed_loop_walk_success=bool(non_relapse_full_survival or self_healed_full_survival),
             double_knockdown_recovered=double_knockdown_recovered,
-            disturbance_survived_or_recovered=bool(non_relapse_full_survival or push_absorbed),
+            disturbance_survived_or_recovered=bool(non_relapse_full_survival or self_healed_full_survival or push_absorbed),
             waist_pitch_at_handoff_deg=wp_at_handoff,
             waist_pitch_after_blend_deg=wp_after_blend,
+            waist_pitch_after_settle_deg=wp_after_settle,
             waist_pitch_steady_loco_deg=wp_end_loco,
             peak_blend_tau_nm=peak_blend_tau,
             peak_blend_joint_excess_rad=peak_blend_jexc,
@@ -14243,6 +14286,7 @@ def humanup_m1_s2_handoff_summarize_suite(np,traces,*,suite_name,arm_name,goal_v
                 posture_breakdown[p_cls]=dict(
                     total=len(sub),
                     recovered_to_walk=sum(1 for e in sub if e['non_relapse_full_survival']),
+                    any_walk_success=sum(1 for e in sub if e['any_closed_loop_walk_success']),
                     survived_full=sum(1 for e in sub if e['survived_full_horizon']),
                     gross_fault=sum(1 for e in sub if e['gross_fault']))
 
@@ -14258,9 +14302,13 @@ def humanup_m1_s2_handoff_summarize_suite(np,traces,*,suite_name,arm_name,goal_v
         push_absorbed_without_fall_count=sum(1 for e in episodes if e['push_absorbed_without_fall']),
         handoff_triggered_count=sum(1 for e in episodes if e['handoff_triggered']),
         blend_completed_count=sum(1 for e in episodes if e['blend_completed']),
+        settle_completed_count=sum(1 for e in episodes if e['settle_completed']),
         relapsed_episode_count=sum(1 for e in episodes if e['relapse_count']>0),
         non_relapse_full_survival_count=sum(1 for e in episodes if e['non_relapse_full_survival']),
         non_relapse_full_survival_rate=float(sum(1 for e in episodes if e['non_relapse_full_survival'])/max(1,n_ep)),
+        self_healed_full_survival_count=sum(1 for e in episodes if e['self_healed_full_survival']),
+        any_closed_loop_walk_success_count=sum(1 for e in episodes if e['any_closed_loop_walk_success']),
+        any_closed_loop_walk_success_rate=float(sum(1 for e in episodes if e['any_closed_loop_walk_success'])/max(1,n_ep)),
         disturbance_survived_or_recovered_count=sum(1 for e in episodes if e['disturbance_survived_or_recovered']),
         disturbance_survived_or_recovered_rate=float(sum(1 for e in episodes if e['disturbance_survived_or_recovered'])/max(1,n_ep)),
         double_knockdown_recovered_count=sum(1 for e in episodes if e['double_knockdown_recovered']),
@@ -14270,8 +14318,10 @@ def humanup_m1_s2_handoff_summarize_suite(np,traces,*,suite_name,arm_name,goal_v
             and max(e['post_handoff_forward_dist_m'],e['post_handoff_planar_dist_m'],e['post_handoff_dx_m'])>=0.50),
         landing_posture_breakdown=posture_breakdown,
         mean_first_handoff_tick=_avg([e['first_handoff_tick'] for e in episodes]),
+        mean_first_settle_controls=_avg([e['first_settle_controls'] for e in episodes]),
         mean_waist_pitch_at_handoff_deg=_avg([e['waist_pitch_at_handoff_deg'] for e in episodes]),
         mean_waist_pitch_after_blend_deg=_avg([e['waist_pitch_after_blend_deg'] for e in episodes]),
+        mean_waist_pitch_after_settle_deg=_avg([e['waist_pitch_after_settle_deg'] for e in episodes]),
         mean_waist_pitch_steady_loco_deg=_avg([e['waist_pitch_steady_loco_deg'] for e in episodes]),
         max_blend_tau_nm=(max([e['peak_blend_tau_nm'] for e in episodes if e['peak_blend_tau_nm'] is not None],default=None)),
         max_blend_joint_excess_rad=(max([e['peak_blend_joint_excess_rad'] for e in episodes if e['peak_blend_joint_excess_rad'] is not None],default=None)),

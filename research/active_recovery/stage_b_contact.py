@@ -13927,6 +13927,8 @@ HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_PLAN='8a77516e647dd4c772e744997f0ddb130e3077
 HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_HEAD='9e792a1f873437ff443cddea73e5cbd26cd48654'
 HUMANUP_M1_S2_HANDOFF_P2V2_CONSUMED_ARCHIVE_SHA='00ebf609710e71eb1ccf4d51ad9b9a5a771821394cc8cf672c676c30e8c598cb'
 HUMANUP_M1_S2_HANDOFF_P2V2_CONSUMED_PLAN='c57c129f590b4bfcd64b1a367149029f624242abc8ee7775989603361eb79847'
+HUMANUP_M1_S2_HANDOFF_P2V2B_CONSUMED_ARCHIVE_SHA='c3b06dbae5c4abaf67fe13c9ee26cea12a7e7dbabab31ad9a367a70aa9bed139'
+HUMANUP_M1_S2_HANDOFF_P2V2B_CONSUMED_PLAN='1b3764807256b97e583c72e486848406e394a0d1b609457149ef59685ccba8f2'
 HUMANUP_M1_S2_HANDOFF_DEPLOYMENT_GROUND_GROSS_M=0.025
 HUMANUP_M1_S2_HANDOFF_EVAL_SEED=2602623
 HUMANUP_M1_S2_HANDOFF_MULTIPOSE_SEED=20261226
@@ -16077,9 +16079,9 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
 
     plan=dict(
         schema=HUMANUP_M1_S2_HANDOFF_EVAL_SCHEMA,
-        run_name='P2-v2 Unified 29-DoF Hardened Deployment Benchmark — Frozen BEST_U622 History DET + V1_TERRAIN DET (3 Suites, 0 SGD)',
-        roadmap_stage='P2-v2 — Hardened 29-DoF Closed-Loop Deployment Benchmark (Multi-Pose Fallen-to-Walk, 8-Dir x 2-Tier Knockdown, Double-Knockdown Endurance)',
-        mode='P2_V2_UNIFIED_29DOF_DEPLOYMENT_BENCHMARK',
+        run_name='P2-v3 Supervisor Perfection Deployment Benchmark — Frozen BEST_U622 History DET + V1_TERRAIN DET (5-Phase STAND_SETTLE, 3 Suites, 0 SGD)',
+        roadmap_stage='P2-v3 — 5-Phase STAND_SETTLE Supervisor Perfection & Controlled Apples-to-Apples Deployment Benchmark',
+        mode='P2_V3_SUPERVISOR_PERFECTION_DEPLOYMENT_BENCHMARK',
         source=head,
         launcher_sha256=launcher,
         source_pins=source_pins,
@@ -16116,6 +16118,12 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
                 archive_sha256=HUMANUP_M1_S2_HANDOFF_P2V2_CONSUMED_ARCHIVE_SHA,
                 plan_sha256=HUMANUP_M1_S2_HANDOFF_P2V2_CONSUMED_PLAN,
                 reason='46_of_46_early_stops_were_transient_8p09_to_9p60mm_elastic_impact_compliance_with_zero_tech_fault_and_zero_relapse_4of4_100pct_handoff_when_unclipped'),
+            prior_p2v2b_supervisor_audit=dict(
+                archive_sha256=HUMANUP_M1_S2_HANDOFF_P2V2B_CONSUMED_ARCHIVE_SHA,
+                plan_sha256=HUMANUP_M1_S2_HANDOFF_P2V2B_CONSUMED_PLAN,
+                fixes=['lowered_handoff_up_0p960_to_0p930_and_W_12_to_8_vlin_0p80_catching_Scurve_standing_before_shuffle_limit_cycle',
+                       'inserted_STAND_SETTLE_phase_25_to_60_ticks_at_cmd_0_between_BLEND_and_RAMP_to_absorb_minus29deg_waist_pitch_surge',
+                       'released_gait_clock_at_alpha_0p35_and_lengthened_ramp_to_35_ticks']),
             enforce_training_speed_abort=False,
             no_mid_episode_model_swap=True,
             no_state_teleport=True),
@@ -16166,7 +16174,7 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
         print(rt.canonical(plan).decode(),end='',flush=True)
         return
 
-    need(args[9] not in (HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_PLAN,HUMANUP_M1_S2_HANDOFF_P2V2_CONSUMED_PLAN),'M1_S2_HANDOFF_CONSUMED_P2V1_DIGEST_BLOCKED')
+    need(args[9] not in (HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_PLAN,HUMANUP_M1_S2_HANDOFF_P2V2_CONSUMED_PLAN,HUMANUP_M1_S2_HANDOFF_P2V2B_CONSUMED_PLAN),'M1_S2_HANDOFF_CONSUMED_P2V1_DIGEST_BLOCKED')
     need(args[9]==digest,'M1_S2_HANDOFF_EVAL_DIGEST_MISMATCH')
     print('IARL_HUMANUP_M1_RUN_SHA256='+digest,flush=True)
     slot=rt.STORAGE/('iarl_humanup_m1_s2_loco_handoff_eval_'+digest)
@@ -16329,6 +16337,7 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
                     packed_traces[f'{arm_key}__{s_tag}__{tk}']=np.asarray(tv)
             print(f'IARL_M1_S2_HANDOFF_ARM {arm_key} '
                   f's1_nonrelapse={sum_s1["non_relapse_full_survival_count"]}/{sum_s1["episodes_total"]} '
+                  f's1_anywalk={sum_s1["any_closed_loop_walk_success_count"]}/{sum_s1["episodes_total"]} '
                   f's2_nonrelapse={sum_s2["non_relapse_full_survival_count"]}/{sum_s2["episodes_total"]} '
                   f's2_disturb_ok={sum_s2["disturbance_survived_or_recovered_count"]}/{sum_s2["episodes_total"]} '
                   f's3_nonrelapse={sum_s3["non_relapse_full_survival_count"]}/{sum_s3["episodes_total"]} '
