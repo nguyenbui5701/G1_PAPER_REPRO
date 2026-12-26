@@ -47,9 +47,21 @@ def bound_environment(api,cfg,geometry):
     vs=dict(vars(v),NATIVE_GO=True,FIELDS=v.FIELDS+DIAG,
             private_fields=lambda s,*args,**kwargs:physical_fields(*args,**kwargs))
     ns=v.clone(v.binding_namespace,vs)("C1")
-    cfg.episode_length=S["horizon"]
+    # The R38 CoverageJoystick constructor pins episode_length=1000.
+    # Preserve that native config; only the outer EpisodeWrapper has the
+    # C1 horizon. Both namespaces still share V4 seed, command and telemetry.
+    # Do not mutate the stage proxy or any historical module.
+    need(int(cfg.episode_length)==a.HORIZON==1000 and ns["a"].HORIZON==S["horizon"]==64,
+         "V4_R2_HORIZON_CONTRACT")
+    native_a=SimpleNamespace(**vars(ns["a"]))
+    native_a.HORIZON=a.HORIZON
+    native_ns=dict(ns,a=native_a)
+    native_build=v.clone(b.build,native_ns)
+    native_build.__kwdefaults__=b.build.__kwdefaults__
     cfg.push_config.enable=False
-    native=ns["build"](rt.ROOT,cfg,geometry)
+    native=native_build(rt.ROOT,cfg,geometry,reward_profile=a.REWARD_PROFILE_HELD)
+    need(int(native._config.episode_length)==1000 and int(cfg.episode_length)==1000
+         and ns["a"].HORIZON==64,"V4_R2_HORIZON_POST")
     return native,ns["wrap_environment"](api["jax"],api["jp"],native),ns
 
 def make_kernels(api,nets,env,ns,teacher_norm,teacher_actor):

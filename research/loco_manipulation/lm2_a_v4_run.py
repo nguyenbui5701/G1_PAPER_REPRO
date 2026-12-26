@@ -29,7 +29,12 @@ FAILED_SOURCE=dict(head="8a0c9f6cfa41105c00c33116f27a62ada72ab3c3",
 FAILED_SLOT=terrain.STORAGE/("iarl_lm2-a_v4_c1_once_"+a.LM2_HOST_SHA256)
 FAILED_MANIFEST="ac0296657caf68ee6f8d3030065ffceb78736451523bda0a9ae6b0a05c5815d3"
 FAILED_PLAN="f1c16704cf7d1cd66526b0f690046d36dd7714256ca631097b5753b347b6d339"
-SLOT=terrain.STORAGE/("iarl_lm2-a_v4_c1_r1_once_"+a.LM2_HOST_SHA256)
+R1_FAILED_SOURCE=dict(head="9e2ca5594adf65eb3cdb7b063ddd01781b6ebf87",
+                      tree="759195bb0203dbce0a73df0ae0fbdbf7fb6d6d3f")
+R1_FAILED_SLOT=terrain.STORAGE/("iarl_lm2-a_v4_c1_r1_once_"+a.LM2_HOST_SHA256)
+R1_FAILED_MANIFEST="b1f6c9c0f51f3e68c22e3dd5d1a44649b200fb086b2b9affaf7b39a5cdfb981b"
+R1_FAILED_PLAN="4a8a07c585092d76c323dde1fadcc971f94d92afbec889a756f899d8ff2d550d"
+SLOT=terrain.STORAGE/("iarl_lm2-a_v4_c1_r2_once_"+a.LM2_HOST_SHA256)
 WATCHDOG=1800
 PHYSICAL=1311232 # 262400 preflight + 1048832 pilot
 ATTEMPTS=96
@@ -47,12 +52,14 @@ def source_check(head):
     root=rt.ROOT
     need(rt.git(root,"symbolic-ref","--short","HEAD")==rt.BRANCH
          and rt.git(root,"rev-parse","HEAD")==head
-         and rt.git(root,"rev-list","--parents","-n","1",head).split()==[head,FAILED_SOURCE["head"]]
+         and rt.git(root,"rev-list","--parents","-n","1",head).split()==[head,R1_FAILED_SOURCE["head"]]
+         and rt.git(root,"rev-parse",R1_FAILED_SOURCE["head"]+"^{tree}")==R1_FAILED_SOURCE["tree"]
+         and rt.git(root,"rev-list","--parents","-n","1",R1_FAILED_SOURCE["head"]).split()==[R1_FAILED_SOURCE["head"],FAILED_SOURCE["head"]]
          and rt.git(root,"rev-parse",FAILED_SOURCE["head"]+"^{tree}")==FAILED_SOURCE["tree"]
          and rt.git(root,"rev-list","--parents","-n","1",FAILED_SOURCE["head"]).split()==[FAILED_SOURCE["head"],PARENT]
          and rt.git(root,"rev-parse",PARENT+"^{tree}")==TREE
          and not rt.git(root,"--no-optional-locks","status","--porcelain","--untracked-files=no"),"V4_RUN_SOURCE")
-    changed=set(rt.git(root,"diff","--name-only",FAILED_SOURCE["head"],head).splitlines())
+    changed=set(rt.git(root,"diff","--name-only",R1_FAILED_SOURCE["head"],head).splitlines())
     allowed={"research/loco_manipulation/"+n for n in
              ("lm2_a_v4_run.py","lm2_a_v4_fit.py","test_lm2_a_v4_run.py","launch.sh","LM2_DESIGN.md")}
     need(allowed<=changed<=allowed|lm2.GOVERNANCE,"V4_RUN_SCOPE")
@@ -85,10 +92,35 @@ def retained_failure(slot=None):
                     terminal=manifest["terminal.json"],worker_log=manifest["worker.log"],
                     ledger=ledger,reason="json_tuple_list_contract_mismatch")
 
+def retained_r1_failure(slot=None):
+    slot=R1_FAILED_SLOT if slot is None else Path(slot)
+    need(slot.resolve()==slot and slot.is_dir() and not slot.is_symlink(),"V4_R2_RETAINED_SLOT")
+    files=sorted(slot.iterdir())
+    need(len(files)==9 and all(f.is_file() and not f.is_symlink() for f in files),"V4_R2_RETAINED_FILES")
+    manifest={f.name:terrain.receipt(f) for f in files}
+    need(terrain.sha(terrain.canonical(manifest))==R1_FAILED_MANIFEST
+         and manifest["plan.json"]["sha256"]==R1_FAILED_PLAN,"V4_R2_RETAINED_MANIFEST")
+    raw=(slot/"plan.json").read_bytes();plan=json.loads(raw)
+    terminal=json.loads((slot/"terminal.json").read_bytes())
+    ledger=replay_ledger(slot)
+    need(plan["source"]==R1_FAILED_SOURCE and terrain.canonical(plan["training"])==terrain.canonical(contract())
+         and terminal["status"]=="STOP_TECHNICAL" and terminal["plan_sha256"]==R1_FAILED_PLAN
+         and terminal["worker_rc"]==1 and terminal["error"]=="RuntimeError('LM2_PPO_WORKER_FAILED')"
+         and all(terminal[k]==z for k,z in ledger.items()) and ledger["accounting_verified"] is True
+         and all(ledger[k]==0 for k in ("charged_controls","optimizer_attempts","optimizer_updates",
+                    "training_transitions","dispatched_events","completed_events"))
+         and ledger["complete"] is False
+         and (slot/"worker.log").read_text().rstrip().endswith("ValueError: PTR_R12_RED_ENV_CONTRACT"),
+         "V4_R2_ZERO_CHARGE")
+    return raw,dict(manifest_sha256=R1_FAILED_MANIFEST,plan_sha256=R1_FAILED_PLAN,
+                    terminal=manifest["terminal.json"],worker_log=manifest["worker.log"],
+                    ledger=ledger,reason="native_episode_length_requires_1000")
+
 def admission(host_path,head):
     rt.assert_host()
     current=source_check(head)
     failed_raw,failed=retained_failure()
+    r1_raw,r1_failed=retained_r1_failure()
     # Recreate the exact owner-returned held plan, with its historical HEAD.
     def old_source(h):
         need(h==PARENT,"V4_HELD_HEAD")
@@ -109,6 +141,8 @@ def admission(host_path,head):
     # source and the new zero-charge retry receipt differ in this new slot.
     need(terrain.canonical(dict(plan,source=FAILED_SOURCE))==failed_raw,"V4_R1_FAILED_PLAN_REPLAY")
     plan["prior_zero_charge_failure"]=failed
+    need(terrain.canonical(dict(plan,source=R1_FAILED_SOURCE))==r1_raw,"V4_R2_FAILED_PLAN_REPLAY")
+    plan["prior_zero_charge_failure_r1"]=r1_failed
     rt.assert_host()
     return plan,raw,files,env
 
@@ -221,7 +255,7 @@ def main(argv=None):
     need(args.host_plan is not None and args.expected_head is not None,"V4_RUN_ARGS")
     if args.plan:
         plan,_,_,_=admission(args.host_plan,args.expected_head)
-        print(terrain.canonical(dict(status="HOST_V4_C1_R1_CONDITIONAL_PPO_PLAN_COMPLETE",source=plan["source"],
+        print(terrain.canonical(dict(status="HOST_V4_C1_R2_CONDITIONAL_PPO_PLAN_COMPLETE",source=plan["source"],
             plan_sha256=terrain.sha(terrain.canonical(plan)),contract=contract(),native_controls=0,optimizer_updates=0)).decode(),end="")
     else:train.supervise(args.host_plan,args.expected_head,route=sys.modules[__name__])
 

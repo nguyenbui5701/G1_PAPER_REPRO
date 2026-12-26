@@ -1,5 +1,7 @@
 """Host regressions for one-use V4 preflight -> C1 pilot; no JAX import."""
 import tempfile
+import ast
+from types import SimpleNamespace
 import unittest
 import json
 import os
@@ -155,11 +157,13 @@ class RunTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"V4_R1_RETAINED_MANIFEST"):r.retained_failure(copy)
         self.assertNotEqual(r.SLOT,r.FAILED_SLOT)
 
-    @unittest.skipUnless(os.environ.get("LM2_V4_FAILED_FIXTURE") and os.environ.get("LM2_V4_EVAL_FIXTURE"),
+    @unittest.skipUnless(os.environ.get("LM2_V4_FAILED_FIXTURE") and os.environ.get("LM2_V4_EVAL_FIXTURE") and os.environ.get("LM2_V4_R1_FAILED_FIXTURE"),
                          "retained failure and eval optional")
     def test_retry_admission_reconstructs_original_plan(self):
         slot=Path(os.environ["LM2_V4_FAILED_FIXTURE"]).resolve()
         old_raw,evidence=r.retained_failure(slot);prior=json.loads(old_raw)
+        r1_slot=Path(os.environ["LM2_V4_R1_FAILED_FIXTURE"]).resolve()
+        r1_raw,r1_evidence=r.retained_r1_failure(r1_slot)
         previous,ev=v.retained_eval(Path(os.environ["LM2_V4_EVAL_FIXTURE"]).resolve())
         held=dict(source=dict(head=r.PARENT,tree=r.TREE),contract=v.contract(),prior_evaluation=ev,
             arm_target_action=v.obj.target_action(previous["geometry"]).tolist(),
@@ -167,16 +171,70 @@ class RunTests(unittest.TestCase):
             status="HOST_V4_DESIGN_PLAN_COMPLETE",native_controls=0,optimizer_updates=0)
         def held_stub(path,head):return held
         source=dict(head="new",tree="newtree")
-        with patch.object(r,"source_check",return_value=source),patch.object(r,"FAILED_SLOT",slot), \
+        with patch.object(r,"source_check",return_value=source),patch.object(r,"FAILED_SLOT",slot),patch.object(r,"R1_FAILED_SLOT",r1_slot), \
              patch.object(v,"admission",held_stub),patch.object(v,"retained_eval",return_value=(previous,ev)), \
              patch.object(r.old,"retained_r1",return_value=({},prior)), \
              patch.object(r.old,"historical_r1",return_value=(b"host",{},{})):
             plan,_,_,_=r.admission(Path("host"),source["head"])
+            self.assertEqual(plan.pop("prior_zero_charge_failure_r1"),r1_evidence)
+            self.assertEqual(terrain.canonical(dict(plan,source=r.R1_FAILED_SOURCE)),r1_raw)
             self.assertEqual(plan.pop("prior_zero_charge_failure"),evidence)
             self.assertEqual(terrain.canonical(dict(plan,source=r.FAILED_SOURCE)),old_raw)
             prior["ctrl_dt"]=.03
             with self.assertRaisesRegex(RuntimeError,"V4_R1_FAILED_PLAN_REPLAY"):
                 r.admission(Path("host"),source["head"])
+
+    def test_native_constructor_and_curriculum_horizons_separated(self):
+        # Execute the precise source guard that actually failed in R1, not a
+        # recreated approximation. No import of native legacy module.
+        tree=ast.parse((f.rt.ROOT/"m463_coverage_env.py").read_text())
+        guard=[n for n in ast.walk(tree) if isinstance(n,ast.If) and
+               any(isinstance(x,ast.Constant) and x.value=="PTR_R12_RED_ENV_CONTRACT" for x in ast.walk(n))]
+        exact=[n for n in guard if any(isinstance(x,ast.Raise) for x in n.body)]
+        self.assertEqual(len(exact),1)
+        code=compile(ast.Module(body=exact,type_ignores=[]),"<actual R38 constructor guard>","exec")
+        def check(cfg):
+            env=dict(r12_red_timing=True,r12=True,stage="easy_repeat_support",h4_arm="control",
+                     h4red=False,r11=False,ffe=False,ffe2=False,h1_m1=False,h1_m2=False,h3_m1=False,
+                     h4cc_arm=None,h4m6_arm=None,h4m6_tech_capture=False,h4m8_common=False,config=cfg)
+            exec(code,env)
+        def cfg(horizon):
+            return SimpleNamespace(episode_length=horizon,push_config=SimpleNamespace(enable=True),
+                reward_config=SimpleNamespace(scales=[0]*24),action_scale=.5)
+        with self.assertRaisesRegex(ValueError,"PTR_R12_RED_ENV_CONTRACT"):check(cfg(64))
+        # These lightweight stand-ins are cloned through the same actual V4
+        # namespace mechanism, and assert the globals observed by each tier.
+        def builder(root,config,geometry,*,reward_profile=None,reset_kind="mixed",fixed_command=None):
+            check(config)
+            assert a.HORIZON==1000 and not config.push_config.enable
+            assert reward_profile==a.REWARD_PROFILE_HELD
+            assert np.array_equal(a.curriculum_command(np,.8),np.zeros(3))
+            return type("Native",(),{"_config":config})()
+        def wrapper(jax,xp,env,*,episode_length=1000,action_repeat=1,randomization_fn=None):
+            assert a.HORIZON==episode_length==64 and env._config.episode_length==1000
+            return episode_length
+        with patch.object(f.rt,"NATIVE_AUTHORIZED",True),patch.object(f.b,"build",builder),patch.object(f.b,"wrap_environment",wrapper):
+            config=cfg(1000)
+            native,env,ns=f.bound_environment({"jax":None,"jp":np},config,{})
+            self.assertEqual(env,64);self.assertEqual(native._config.episode_length,1000)
+            self.assertEqual(ns["a"].HORIZON,64)
+            with self.assertRaisesRegex(RuntimeError,"V4_R2_HORIZON_CONTRACT"):
+                f.bound_environment({"jax":None,"jp":np},cfg(64),{})
+        self.assertEqual(f.a.HORIZON,1000)
+        self.assertFalse(v.NATIVE_GO)
+
+    @unittest.skipUnless(os.environ.get("LM2_V4_R1_FAILED_FIXTURE"),"retained R1 failure optional")
+    def test_actual_r1_failure_zero_charge_and_tamper(self):
+        slot=Path(os.environ["LM2_V4_R1_FAILED_FIXTURE"]).resolve()
+        raw,evidence=r.retained_r1_failure(slot)
+        self.assertEqual(evidence["ledger"]["charged_controls"],0)
+        self.assertEqual(evidence["ledger"]["optimizer_updates"],0)
+        self.assertEqual(json.loads(raw)["source"],r.R1_FAILED_SOURCE)
+        self.assertNotEqual(r.SLOT,r.R1_FAILED_SLOT)
+        with tempfile.TemporaryDirectory() as d:
+            copy=Path(d,"failed");shutil.copytree(slot,copy)
+            (copy/"event_0000_dispatch.json").write_bytes(b"tampered")
+            with self.assertRaisesRegex(RuntimeError,"V4_R2_RETAINED_FILES"):r.retained_r1_failure(copy)
 
     def test_v4_projection_held_source_not_mutated(self):
         self.assertFalse(v.NATIVE_GO)
