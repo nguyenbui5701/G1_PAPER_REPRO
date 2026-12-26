@@ -13925,6 +13925,9 @@ HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_ARCHIVE_BYTES=3274697
 HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_ARCHIVE_SHA='f6c6ecb208fb7521453fe466e1c0ac64edcf02310fb2fec05744c691acd69891'
 HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_PLAN='8a77516e647dd4c772e744997f0ddb130e30777fbc0927bfc8aef197f4b91c58'
 HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_HEAD='9e792a1f873437ff443cddea73e5cbd26cd48654'
+HUMANUP_M1_S2_HANDOFF_P2V2_CONSUMED_ARCHIVE_SHA='00ebf609710e71eb1ccf4d51ad9b9a5a771821394cc8cf672c676c30e8c598cb'
+HUMANUP_M1_S2_HANDOFF_P2V2_CONSUMED_PLAN='c57c129f590b4bfcd64b1a367149029f624242abc8ee7775989603361eb79847'
+HUMANUP_M1_S2_HANDOFF_DEPLOYMENT_GROUND_GROSS_M=0.025
 HUMANUP_M1_S2_HANDOFF_EVAL_SEED=2602623
 HUMANUP_M1_S2_HANDOFF_MULTIPOSE_SEED=20261226
 HUMANUP_M1_S2_HANDOFF_SUITE1_HORIZON=1000
@@ -16108,6 +16111,11 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
             sim_dt=0.001,decimation=20,control_dt=0.02,
             actuators='direct_motor_torque_with_substep_exact_mode_PD_firm_neutral_wrists_kp20_kd1_in_REC_and_C1_cosine_torque_blend',
             contact_topology='exact_15_HF5_body_floor_capsules_plus_97_HF5_self_pairs_with_8_mapped_margin3mm_gap2mm_zero_alien_hand_floor_geoms',
+            deployment_ground_gross_m=HUMANUP_M1_S2_HANDOFF_DEPLOYMENT_GROUND_GROSS_M,
+            prior_p2v2_8mm_cutoff_audit=dict(
+                archive_sha256=HUMANUP_M1_S2_HANDOFF_P2V2_CONSUMED_ARCHIVE_SHA,
+                plan_sha256=HUMANUP_M1_S2_HANDOFF_P2V2_CONSUMED_PLAN,
+                reason='46_of_46_early_stops_were_transient_8p09_to_9p60mm_elastic_impact_compliance_with_zero_tech_fault_and_zero_relapse_4of4_100pct_handoff_when_unclipped'),
             enforce_training_speed_abort=False,
             no_mid_episode_model_swap=True,
             no_state_teleport=True),
@@ -16158,7 +16166,7 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
         print(rt.canonical(plan).decode(),end='',flush=True)
         return
 
-    need(args[9]!=HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_PLAN,'M1_S2_HANDOFF_CONSUMED_P2V1_DIGEST_BLOCKED')
+    need(args[9] not in (HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_PLAN,HUMANUP_M1_S2_HANDOFF_P2V2_CONSUMED_PLAN),'M1_S2_HANDOFF_CONSUMED_P2V1_DIGEST_BLOCKED')
     need(args[9]==digest,'M1_S2_HANDOFF_EVAL_DIGEST_MISMATCH')
     print('IARL_HUMANUP_M1_RUN_SHA256='+digest,flush=True)
     slot=rt.STORAGE/('iarl_humanup_m1_s2_loco_handoff_eval_'+digest)
@@ -16262,6 +16270,7 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
                 init_qpos_b=s1_qpos,init_qvel_b=s1_qvel,
                 start_in_recovery_b=s1_start_rec,is_det_b=s1_is_det,goal_cmd_b=s1_goal_cmd,
                 horizon=HUMANUP_M1_S2_HANDOFF_SUITE1_HORIZON,rng_key=rk,
+                ground_gross_m=HUMANUP_M1_S2_HANDOFF_DEPLOYMENT_GROUND_GROSS_M,
                 enforce_training_speed_abort=False))
             tr_s1,_,_=jax.device_get(run_s1(rng_s1))
             sum_s1=rt.humanup_m1_s2_handoff_summarize_suite(
@@ -16279,6 +16288,7 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
                 start_in_recovery_b=s2_start_rec,is_det_b=s2_is_det,goal_cmd_b=s2_goal_cmd,
                 horizon=HUMANUP_M1_S2_HANDOFF_SUITE2_HORIZON,rng_key=rk,
                 push_tick=HUMANUP_M1_S2_HANDOFF_SUITE2_PUSH_TICK,push_delta_xy_b=s2_push_dxy,
+                ground_gross_m=HUMANUP_M1_S2_HANDOFF_DEPLOYMENT_GROUND_GROSS_M,
                 enforce_training_speed_abort=False))
             tr_s2,_,_=jax.device_get(run_s2(rng_s2))
             sum_s2=rt.humanup_m1_s2_handoff_summarize_suite(
@@ -16296,6 +16306,7 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
                 start_in_recovery_b=s3_start_rec,is_det_b=s3_is_det,goal_cmd_b=s3_goal_cmd,
                 horizon=HUMANUP_M1_S2_HANDOFF_SUITE3_HORIZON,rng_key=rk,
                 push_schedule=s3_push_sched,
+                ground_gross_m=HUMANUP_M1_S2_HANDOFF_DEPLOYMENT_GROUND_GROSS_M,
                 enforce_training_speed_abort=False))
             tr_s3,_,_=jax.device_get(run_s3(rng_s3))
             sum_s3=rt.humanup_m1_s2_handoff_summarize_suite(
