@@ -1948,3 +1948,7 @@ R2 source bf182fa11de275c0f32e372c367bb477f98e1f67, plan 713abd923a29175358966b5
 
 ## 2026-12-26 ICT — LM2-A V4.1 C1, R38 parent
 Matched V4 C1 archive 38c445055f5cd5d1f797707498b9cab12b9e3dca0325eb623b1f123ace7acea7 at 56a7e7b384a088d4873af7cb5035c7385abda76e. CPU replay confirms HOLD_C1, 32/32 survived, 15/16 candidate tracking, 0/16 settled hold. V4.1 source GO. Separate owner-triggered Lab route, R38 fresh Adam, first 262400 preflight controls zero updates, only after PASS 1048576 transitions and 256 internal evaluation controls, maximum 96 Adam attempts. Preserve legacy V4, ratings and consumed slots. No matched evaluation, resumption, C2, extra PPO, promotion or hardware. See LM2_DESIGN.md for gates and rollback.
+
+
+## 2026-12-26 ICT — Owner GO matched V4.1 C1 only
+Source parent ad3403b3d669ab50508089bae25cfb8475e232e9. Retained V4.1 training 350-file manifest efa5e4f0f12a7368194a7774e041428cfb0c5fa5b88eeba01c4997537eeb1c63, 96 Adam, 1048576 transitions, no settled holds. One manual Lab evaluation R38/V4_C1_4/V41_C1_4, 16 shared reset triplets (8 pose, 8 nominal), 48 episodes ×64 flat stand steps, 3072 controls cap, deterministic, zero training/optimizer. No retries, continuation or promotion. See LM2_DESIGN.md. For subsequent approved PPO routes, retain best validation and final checkpoints and automatically run the separately budgeted matched evaluation on both after verified completion. Do not retroactively create a best checkpoint for this consumed pilot.
