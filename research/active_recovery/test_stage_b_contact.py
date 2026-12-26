@@ -11480,6 +11480,30 @@ class HumanUPM1S2RecenterTest(unittest.TestCase):
         self.assertTrue(st['active'][0]);self.assertEqual(int(st['entries'][0]),2)
         self.assertFalse(self._step(st,in_rec=~one)['active'][0])
 
+    def test_v6_watchdog_and_catch_command(self):
+        rt=b.rt;one=np.ones(1,bool);z=rt.humanup_m1_s2_recenter_init(np,1)
+        kw=dict(grav_x=-.89,up=-.44,root_z=.16,root_speed=0.)
+        st=self._step(z,enter_rec=one,**kw)
+        for _ in range(200):st=self._step(st,**kw)
+        self.assertFalse(st['active'][0])                                  # watchdog off by default (P2-v5)
+        cfg=rt.HUMANUP_M1_S2_V6_RECENTER_CFG;n=1
+        def step(st,**k):
+            f=lambda v:np.full(n,v,np.float32)
+            return rt.humanup_m1_s2_recenter_step(np,st,enter_rec=~one,in_rec=one,enable=one,grav_x=f(k['grav_x']),grav_y=f(0.),
+                up=f(k['up']),root_z=f(k['root_z']),root_speed=f(k['root_speed']),q_23=np.zeros((1,23),np.float32),cfg=cfg)
+        st=z
+        for _ in range(50):st=step(st,**kw)
+        self.assertTrue(st['active'][0] and st['reset'][0]);self.assertEqual(int(st['stall_resets'][0]),1)
+        self.assertLess(float(np.abs(rt.humanup_m1_s2_recenter_target(np,st)).max()),.05)
+        for _ in range(50):st=step(st,**kw)
+        self.assertFalse(st['active'][0])
+        st=z
+        for _ in range(200):st=step(st,grav_x=0.,up=.99,root_z=.77,root_speed=0.)
+        self.assertFalse(st['active'][0])                                  # quiet standing never trips it
+        cmd=np.tile(np.array([[.4,0.,0.]],np.float32),(4,1))
+        out=rt.humanup_m1_s2_catch_command(np,cmd,np.array([0,2,4,4]),np.array([.7,.7,3.,-2.],np.float32),rt.HUMANUP_M1_S2_V6_TRANSITION_CFG)
+        np.testing.assert_allclose(out[:,0],[.4,.7,1.,-.3],atol=1e-6)
+
     def test_target_is_continuous_and_mirrored(self):
         rt=b.rt;q=np.random.default_rng(1).uniform(-.2,.2,(1,23)).astype(np.float32);one=np.ones(1,bool)
         l=self._step(rt.humanup_m1_s2_recenter_init(np,1),enter_rec=one,grav_y=.3,q_23=q)
@@ -13925,7 +13949,7 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
                     self.assertNotEqual(rc_lines[1],out_lines[1])
                     self.assertEqual(rc_plan['mode'],'P2_V5_RECENTER_TO_SUPINE_DEPLOYMENT_BENCHMARK')
                     self.assertEqual(rc_plan['recenter_to_supine']['suite4']['total_episodes'],96)
-                    self.assertTrue(rc_plan['zero_sgd']);self.assertNotIn('recenter_to_supine',hp_plan)
+                    self.assertNotIn('p2_v6_transition',rc_plan);self.assertTrue(rc_plan['zero_sgd']);self.assertNotIn('recenter_to_supine',hp_plan)
 
     def test_p2_option_2a_prone_specialist_reward_router_and_u622_plan(self):
         """Offline verification of Option 2A (Prone-Recovery Specialist Stage I Discovery PPO

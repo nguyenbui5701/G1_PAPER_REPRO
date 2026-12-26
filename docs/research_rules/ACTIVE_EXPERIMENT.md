@@ -3578,3 +3578,12 @@ Full archive 2v0nbOLj exact SHA a0a3baf292029d49b74892c0a36c0f9c2b6b71f0c5a696ee
 - **GO:** Suite 4 prone+oblique handoff at least 20 percentage points above `U622_ONLY`, zero technical faults, supine/side handoff not lower by more than 2 episodes. Otherwise HOLD. Rollback: unset the variable or `git revert`.
 - Offline CPU MuJoCo pre-check on the same unified 29-DoF model (recovery phase only, no locomotion policy, result = supervisor handoff trigger): prone+oblique static `26/28` vs `10/28` for `BEST_U622` alone; 32 standing knockdowns `32/32` vs `25/32` (forward `11/11` vs `4/11`). This is not a benchmark result; the matched MJX evaluation decides.
 - Option 2A-v3 (`ASkvV4ic`) is closed: NO-GO, no continuation from U634/U638.
+
+**P2-v6 — Fast-catch transition and stall watchdog (2026-12-26). SOURCE READY / LAB EVAL PENDING / ZERO SGD.**
+- **P2-v5 result (`gKrIFoII`): GO.** Suite 4 handoff `41/48` vs `24/48` for `BEST_U622` alone (prone+oblique `23/28` vs `9/28`), non-relapse survival `30/48` vs `18/48`, zero technical faults. Remaining fault: `59/142` handoffs relapsed, all pitching forward and 58 of them inside BLEND/SETTLE/RAMP.
+- **Hypothesis:** the 25-control blend loses balance while two policies share the torque, and the zero command ignores the body's forward motion.
+- **Treatment:** opt-in `IARL_HUMANUP_M1_S2_RECENTER=2`: handoff window `8 -> 4`, one hit per foot, speed limit `0.80 -> 1.80 m/s`, blend `25 -> 1` control, BLEND/SETTLE command `clip(vx, -0.3, 1.0)`; watchdog resets recovery after 50 motionless controls below `0.65 m`. `BEST_U622`, `V1_TERRAIN`, `terrain_recovery.py` unchanged. Value `1` still selects P2-v5.
+- **Evaluation:** Suites 1-3 plus Suite 4 with 96 new poses per arm, `P2_V5_TRANSITION` vs `P2_V6_FAST_CATCH`.
+- **GO:** Suite 4 non-relapse survival at least 10 percentage points above the P2-v5 arm, handoff not lower, zero technical faults. Otherwise HOLD. Rollback: value `1` or `git revert`.
+- CPU closed-loop pre-check with the pinned `V1_TERRAIN` policy, 144 held-out fall poses: non-relapse survival `99/144` vs `69/144` for P2-v5; 38 walking knockdowns `29/38` vs `21/38`. Not a benchmark result.
+- **Rejected on CPU:** longer blend (50 controls: 71% of handoffs relapsed vs 37%), slower waist unbending, waiting for backward velocity.

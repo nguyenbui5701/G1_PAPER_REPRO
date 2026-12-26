@@ -2248,3 +2248,8 @@ See ACTIVE_EXPERIMENT.md U280 HOLD review. Archive a0a3baf292029d49b74892c0a36c0
 - `terrain_runtime.py`: added `humanup_m1_s2_recenter_{mirror,init,step,target}`, `humanup_m1_s2_build_fall_pose_batch_29`, `humanup_m1_s2_summarize_fall_poses`; optional `recenter_enable_b` in the closed-loop rollout (default `None` keeps the previous behavior and trace keys).
 - `stage_b_contact.py`: opt-in `IARL_HUMANUP_M1_S2_RECENTER=1` plan mode `P2_V5_RECENTER_TO_SUPINE_DEPLOYMENT_BENCHMARK` with Suite 4; mutually exclusive with the prone-specialist archive.
 - Launcher validates Suite 4; tests added; blob pins refreshed.
+
+## 2026-12-26 — P2-v6 fast-catch transition and stall watchdog (0 SGD)
+- `terrain_runtime.py`: `HUMANUP_M1_S2_V6_TRANSITION_CFG`, `HUMANUP_M1_S2_V6_RECENTER_CFG`, `humanup_m1_s2_catch_command`; stall watchdog in `humanup_m1_s2_recenter_step` (off by default); optional `recenter_cfg` in the rollout; Suite 4 also reports head height `>= 1.1 m` at the end.
+- `stage_b_contact.py`: `IARL_HUMANUP_M1_S2_RECENTER=2` selects `P2_V6_FAST_CATCH_TRANSITION_DEPLOYMENT_BENCHMARK` with a 192-episode Suite 4.
+- Launcher validation, tests and blob pins updated.
