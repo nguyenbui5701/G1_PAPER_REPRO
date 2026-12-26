@@ -19,11 +19,16 @@ import numpy as np
 from . import lm2, runtime as rt, interface as abi, lm2_native as prior
 from . import lm2_a_contract as a, lm2_a_binding as b, lm2_a_preflight as pre
 from . import lm2_a_eval as ev, lm2_a_v3_r1 as r1, lm2_a_v3 as v3
+from . import lm2_a_train as train, lm2_a_v2 as v2, lm2_a_v3_objective as obj
 from research.active_recovery import terrain_runtime as terrain
 
 need = lm2.need
 PARENT = "03a301dec05743a8d19cdf5e17e6854bcfb0c855"
 PARENT_TREE = "ec6e9fca692fa035adacf279f7419919e6e87bb3"
+# Source correction is a direct child of the initial evaluator; the consumed
+# PPO source remains PARENT for historical receipt verification.
+PATCH_PARENT = "dbbb2f081eb9a757c3cdf929189a8b3e1abe6a07"
+PATCH_PARENT_TREE = "db5a9ff42f9d929ec3cdc16e21eff2fbb6680120"
 SCHEMA = "IARL_LM2_A_V3_R1_MATCHED_ONCE_1"
 SLOT = terrain.STORAGE / ("iarl_lm2-a_v3_r1_eval_once_" + prior.HOST_SHA)
 MODES = ("R38", "V3_R1_4")
@@ -48,18 +53,20 @@ def source_check(head):
     root=rt.ROOT
     need(rt.git(root,"symbolic-ref","--short","HEAD")==rt.BRANCH
          and rt.git(root,"rev-parse","HEAD")==head
-         and rt.git(root,"rev-list","--parents","-n","1","HEAD").split()==[head,PARENT]
+         and rt.git(root,"rev-list","--parents","-n","1","HEAD").split()==[head,PATCH_PARENT]
+         and rt.git(root,"rev-parse",PATCH_PARENT+"^{tree}")==PATCH_PARENT_TREE
+         and rt.git(root,"rev-list","--parents","-n","1",PATCH_PARENT).split()==[PATCH_PARENT,PARENT]
          and rt.git(root,"rev-parse",PARENT+"^{tree}")==PARENT_TREE
          and not rt.git(root,"--no-optional-locks","status","--porcelain","--untracked-files=no"),
          "EVAL_R1_SOURCE")
-    changed=set(rt.git(root,"diff","--name-only",PARENT,"HEAD").splitlines())
+    changed=set(rt.git(root,"diff","--name-only",PATCH_PARENT,"HEAD").splitlines())
     need(FILES<=changed<=FILES|lm2.GOVERNANCE,"EVAL_R1_SCOPE")
     for name in FILES|IMMUTABLE:
         f=root/name
         blob=rt.git(root,"rev-parse","HEAD:"+name)
         need(f.is_file() and not f.is_symlink() and abi.blob(f.read_bytes())==blob,"EVAL_R1_BLOB_"+name)
         if name not in FILES:
-            need(blob==rt.git(root,"rev-parse",PARENT+":"+name),"EVAL_R1_IMMUTABLE")
+            need(blob==rt.git(root,"rev-parse",PATCH_PARENT+":"+name)==rt.git(root,"rev-parse",PARENT+":"+name),"EVAL_R1_IMMUTABLE")
     return dict(head=head,tree=rt.git(root,"rev-parse","HEAD^{tree}"))
 
 
@@ -103,11 +110,103 @@ def retained_r1(slot=None):
                 checkpoints=checkpoints,compiled_inventory=manifest["compiled_inventory.json"]),plan
 
 
+def validate_r38_inventory(historical, pose):
+    """Authenticate the live R38 parent, without dereferencing M37 paths.
+
+    Caller supplies the exact SHA-pinned LM1 host receipt checkpoint record.
+    The M37 record (including config/reward/dependency pins) is historical
+    provenance only; no claim is made that its current bytes are available.
+    The terrain training prefix is still fully replayed by its original gate.
+    """
+    retained=terrain.retained_training()
+    need(retained==historical["retained_training"],"EVAL_R1_R38_LEDGER")
+    row=retained["checkpoints"][1]
+    need(row["policy"]["sha256"]==rt.R38_POLICY==a.R38_POLICY_SHA256
+         and row["fullstate"]["sha256"]==rt.R38_FULL==a.R38_FULLSTATE_SHA256
+         and row["normalizer_count"]==a.R38_NORMALIZER_COUNT
+         and row["steps"]==9961472 and row["adam"]==1520,"EVAL_R1_R38_PINS")
+    slot=Path(retained["slot"])
+    p=slot/row["policy"]["name"];f=slot/row["fullstate"]["name"]
+    raw=terrain.read_pinned(p,row["policy"]);full=terrain.read_pinned(f,row["fullstate"])
+    parts=rt.policy_schema(raw,a.R38_NORMALIZER_COUNT)
+    rt.fullstate_policy(full,parts,row["steps"])
+    live=dict(policy=dict(path=str(p),bytes=len(raw),sha256=rt.R38_POLICY),
+              fullstate=dict(path=str(f),bytes=len(full),sha256=rt.R38_FULL),
+              normalizer_count=a.R38_NORMALIZER_COUNT,fullstate_policy_exact=True,
+              checkpoint_steps=row["steps"],tensor_schema_verified=True,typed_restore_verified=False,
+              identity=rt.identity_fixture(parts,pose))
+    need(live==historical["policies"]["R38"],"EVAL_R1_R38_INVENTORY")
+    return dict(historical,policies=dict(historical["policies"],R38=live),
+                retained_training=retained)
+
+
+def historical_eval_material(host_path,current):
+    """Rebuild the previous evaluator plan, using receipt-only M37 provenance."""
+    rt.assert_host()
+    retained = ev.retained_training()
+    r2 = train.retained_r2()
+    r2_plan = json.loads((pre.SLOT/"plan.json").read_bytes())
+    need(pre.retained_r1()==r2_plan["prior_r1"] and
+         pre.retained_failed_preflight()==r2_plan["prior_failed_preflight"] and
+         prior.retained_prior()==r2_plan["prior_lm2"], "EVAL_PRIOR")
+    host, raw, files = prior.read_lm2_host(host_path)
+    old, _ = prior.original_receipt()
+    playground = Path(old["playground_path"])
+    menagerie = playground/"mujoco_playground/external_deps/mujoco_menagerie"
+    need(rt.git(playground,"rev-parse","HEAD")==abi.PLAYGROUND_PIN and not rt.git(playground,"status","--porcelain")
+         and rt.git(menagerie,"rev-parse","HEAD")==rt.MENAGERIE_PIN and
+         not rt.git(menagerie,"status","--porcelain","--untracked-files=no"), "EVAL_UPSTREAM")
+    mechanics = abi.inspect_playground(playground)
+    need(mechanics==old["mechanics"]==r2_plan["mechanics"], "EVAL_MECHANICS")
+    parents = validate_r38_inventory(old["checkpoints"], np.asarray(mechanics["default_pose"],np.float32))
+    need(parents==old["checkpoints"]==r2_plan["checkpoints"] and
+         lm2.retained_confirmation()==host["retained_confirmation"], "EVAL_PARENT")
+    g, derived = lm2.static_plan((playground/lm2.SCENE).read_bytes(),(playground/lm2.ROBOT).read_bytes())
+    need(derived==files and prior.geometry_delta(g,host["geometry"])==r2_plan["geometry_delta"]
+         and host["geometry"]==r2_plan["geometry"], "EVAL_GEOMETRY")
+    env, boot = rt.bootstrap_host(old)
+    need(boot==r2_plan["native_bootstrap"], "EVAL_BOOT")
+    train.pin_ppo(boot)
+    need(terrain.canonical(train.authorize_plan(r2_plan,r2,host_path,retained["source"]))==
+         (train.SLOT/"plan.json").read_bytes(), "EVAL_TRAIN_PLAN")
+    plan = dict(r2_plan, source=current, schema=ev.SCHEMA, evaluation=ev.contract(), prior_training=retained,
+                lm2_host_path=str(host_path), runtime_authorized=True, training_authorized=False,
+                matched_eval_authorized=True, optimizer_updates=0, training_transitions=0,
+                scientific_acceptance=False,parent_selected=None)
+    rt.assert_host()
+    return plan, raw, files, env
+
+
+def historical_held_plan(host_path):
+    rt.assert_host()
+    v2_evidence,old=v3.retained_v2()
+    retained=v2.retained_evaluation()
+    historical,raw,files,env=historical_eval_material(host_path,v2.EVAL_SOURCE)
+    need(terrain.canonical(historical)==(ev.SLOT/"plan.json").read_bytes()
+         and all(old[k]==historical[k] for k in v3.MATERIAL_KEYS)
+         and old["prior_evaluation"]==retained and old["prior_r2"]==train.retained_r2()
+         and old["projection"]==v2.host_projection(historical["native_bootstrap"]),"V3_HISTORICAL_PLAN")
+    geometry=historical["geometry"]
+    need(geometry["joint_order"]==list(abi.JOINTS),"V3_JOINT_ORDER")
+    target=obj.target_action(geometry)
+    plan={k:historical[k] for k in v3.MATERIAL_KEYS}
+    plan.update(source=dict(head=v3.HELD_SOURCE,tree=v3.HELD_TREE),schema=v3.SCHEMA,
+                prior_evaluation=retained,prior_r2=old["prior_r2"],
+                prior_v2=v2_evidence,preflight=v3.contract(False),arm_target_action=target.tolist(),
+                projection=old["projection"],
+                distribution_sources=v3.distribution_pins(historical["native_bootstrap"],historical["checkpoints"]),
+                runtime_authorized=False,training_authorized=False,matched_eval_authorized=False,
+                optimizer_updates=0,training_transitions=0,scientific_acceptance=False,
+                parent_selected=None,pushes_disabled=True)
+    rt.assert_host()
+    return plan,raw,files,env
+
+
 def historical_r1(host_path,retained,plan):
     """Rebuild the consumed pilot using live, pinned Lab dependencies; no runtime claim."""
     failed,failed_plan=r1.retained_failed()
     evidence,preflight_plan=r1.old.retained_preflight()
-    held,raw,files,env=v3.held_plan(host_path)
+    held,raw,files,env=historical_held_plan(host_path)
     need(terrain.canonical(v3.authorize_plan(held,r1.old.PREFLIGHT_SOURCE))==terrain.canonical(preflight_plan)
          and terrain.sha(terrain.canonical(preflight_plan))==r1.old.PREFLIGHT_PLAN
          and evidence["gradient_ok"],"EVAL_R1_PREFLIGHT_PLAN")
@@ -132,7 +231,9 @@ def admission(host_path,head):
     plan.update(source=current,schema=SCHEMA,evaluation=contract(),prior_v3_r1=retained,
                 runtime_authorized=True,training_authorized=False,matched_eval_authorized=True,
                 optimizer_updates=0,training_transitions=0,scientific_acceptance=False,parent_selected=None,
-                continuation_authorized=False,pushes_disabled=True)
+                continuation_authorized=False,pushes_disabled=True,
+                checkpoint_validation=dict(M37="historical_receipt_only",R38="live_policy_fullstate_and_ledger",
+                                           V3_R1_4="live_policy_fullstate_and_ledger"))
     rt.assert_host()
     return plan,raw,files,env
 
@@ -512,7 +613,8 @@ def main(argv=None):
     if args.plan:
         plan,_,_,_=admission(args.host_plan,args.expected_head)
         print(terrain.canonical(dict(status="HOST_MATCHED_EVAL_PLAN_COMPLETE",source=plan["source"],
-             plan_sha256=terrain.sha(terrain.canonical(plan)),contract=contract(),native_controls=0,
+             plan_sha256=terrain.sha(terrain.canonical(plan)),contract=contract(),
+             checkpoint_validation=plan["checkpoint_validation"],native_controls=0,
              optimizer_updates=0,training_transitions=0)).decode(),end="")
         return
     return supervise(args.host_plan,args.expected_head)

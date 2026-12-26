@@ -7,7 +7,7 @@ export GIT_OPTIONAL_LOCKS=0   # read-only admission checks must not refresh the 
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
 PHASE=LM2-A-V3-R1-EVAL
-RUN_STATE=GO                   # Owner GO: one matched evaluation, no PPO
+RUN_STATE=GO                   # Owner GO: M37-independent admission correction; same one-use slot, no PPO
 MODULE=research.loco_manipulation.lm2_a_v3_r1_eval
 HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
 SLOT_PREFIX=iarl_lm2-a_v3_r1_eval_once_
@@ -23,7 +23,7 @@ fail() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|plan <approved-full-HEAD>|run <approved-full-HEAD>]"
     printf 'Phase: %s  Run state: %s\n' "$PHASE" "$RUN_STATE"
-    printf '%s\n' 'V3-R1 matched: 96 episodes, max 48000 controls, 0 SGD; no auto continuation.'
+    printf '%s\n' 'V3-R1 matched: 96 episodes, max 48000 controls, 0 SGD; M37 historical receipt only; no auto continuation.'
 }
 
 status() {
