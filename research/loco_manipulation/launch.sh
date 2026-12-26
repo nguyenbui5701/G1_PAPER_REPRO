@@ -6,12 +6,12 @@ export GIT_OPTIONAL_LOCKS=0   # read-only admission checks must not refresh the 
 
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
-PHASE=LM2-A-V4-DESIGN
-EVIDENCE_PHASE=LM2-A-V3-R1-EVAL
-RUN_STATE=HOLD                 # V4 source design only; no native/SGD authority
-MODULE=research.loco_manipulation.lm2_a_v4
+PHASE=LM2-A-V4-C1
+EVIDENCE_PHASE=LM2-A-V4-C1
+RUN_STATE=GO                   # conditional: preflight PASS before pilot
+MODULE=research.loco_manipulation.lm2_a_v4_run
 HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
-SLOT_PREFIX=iarl_lm2-a_v3_r1_eval_once_
+SLOT_PREFIX=iarl_lm2-a_v4_c1_once_
 RECEIPT_GLOB=iarl_lm2_host_*
 # --- Stable Lab settings ---
 BASE=/home/labrobot/nguyenbui/humanoid
@@ -24,11 +24,11 @@ fail() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|plan <approved-full-HEAD>|run <approved-full-HEAD>]"
     printf 'Phase: %s  Run state: %s\n' "$PHASE" "$RUN_STATE"
-    printf '%s\n' 'V4: CPU host plan only; native and PPO HOLD. status/bundle preserve the completed V3-R1 evidence.'
+    printf '%s\n' 'V4 C1: one-use native preflight then conditional PPO, no automatic next stage.'
 }
 
 status() {
-    printf 'PHASE=%s\nRUN_STATE=%s\nRETAINED_V3_R1_SLOT=%s\n' "$PHASE" "$RUN_STATE" "$SLOT"
+    printf 'PHASE=%s\nRUN_STATE=%s\nLM_SLOT=%s\n' "$PHASE" "$RUN_STATE" "$SLOT"
     if [[ -f "$SLOT/terminal.json" ]]; then
         cat -- "$SLOT/terminal.json"
     elif [[ -e "$SLOT" || -L "$SLOT" ]]; then
@@ -85,7 +85,13 @@ plan() {
 }
 
 run() {
-    fail 'LM2-A V4 native preflight and PPO HOLD; use plan only.'
+    check_head "$@"
+    [[ ! -e "$SLOT" && ! -L "$SLOT" ]] || fail 'Slot consumed; never reopen.'
+    local receipt
+    receipt="$(find_receipt)"
+    env -u PYTHONPATH -u PYTHONHOME -u LD_LIBRARY_PATH \
+        PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
+        "$PY" -B -m "$MODULE" --run-training --host-plan "$receipt" --expected-head "$1"
 }
 
 # Unique outer capture; no reused/truncated logs. A failed admission may

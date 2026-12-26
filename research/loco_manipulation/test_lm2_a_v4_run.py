@@ -1,0 +1,130 @@
+"""Host regressions for one-use V4 preflight -> C1 pilot; no JAX import."""
+import tempfile
+import unittest
+import json
+import os
+from pathlib import Path
+from unittest.mock import patch
+import numpy as np
+from . import lm2_a_v4_run as r, lm2_a_v4_fit as f, lm2_a_v4 as v
+from . import lm2_a_train as train, lm2_a_v3_r1_control as kl
+from . import lm2_a_v3_fit as orig
+from .test_lm2_a_v4 import fixture
+from research.active_recovery import terrain_runtime as terrain
+
+def metrics():
+    return dict(anchor_loss=.4,dynamic_loss=.3,retention_loss=0.,anchor_rows=768.,
+        dynamic_rows=31744.,valid_rows=32768.,aux_total=.25,ppo_loss=.2,combined_loss=.45,
+        dynamic_left=.3,dynamic_right=.3,diagnostic_approx_kl=1e-6,diagnostic_clip_fraction=0.)
+
+def good_probe():
+    return dict(metrics=metrics(),grad_norm=2.,finite=True,actor_norms=[1.,2.,3.,0.,2.],
+        dynamic_cosines=[-.2,.8,1.,0.,.6],gradient_reconstruction_error=1e-6,
+        finite_components=True,adam=0,normalizer_count=v.a.R38_NORMALIZER_COUNT,
+        gae=dict(values=[[.25,1.,1.49]],advantages=[[0.,.75,1.24]],
+            priority=dict(done=[True,True,False],truncation=[True,False,False],discount=[0.,0.,1.])))
+
+def traces(n=4,t=64):
+    m={k:np.ones((n,t),np.float32) for k in f.AUDIT_KEYS}
+    for key in ("lm2_terminal","lm2_pose_seed","lm2_command_id","truncation","lm2_native_reward",
+                "lm2_torque","lm2_left_error","lm2_right_error","lm2_left_tilt","lm2_right_tilt",*f.DIAG):
+        m[key].fill(0.)
+    for c in range(t):
+        raw,parts,tele=fixture(0,0,clock=c,prev=c)
+        for k,z in raw.items():m["lm2_v4_raw_"+k][:,c]=z
+        for k,z in parts.items():m["lm2_v4_reward_"+k][:,c]=z
+        for k,z in tele.items():m["lm2_v4_"+k][:,c]=z
+        m["lm2_delta"][:,c]=sum(parts.values());m["reward"][:,c]=sum(parts.values())
+    m["truncation"][:,-1]=1.;m["discount"][:,-1]=0.
+    return m
+
+class RunTests(unittest.TestCase):
+    def test_budget_and_order(self):
+        rows=r.schedule()
+        self.assertEqual(len(rows),104)
+        self.assertEqual(sum(x["physical_controls"] for x in rows),1311232)
+        self.assertEqual(sum(x["optimizer_attempts"] for x in rows),96)
+        self.assertEqual([x["kind"] for x in rows[:4]],["lifecycle","preflight","eval","collect"])
+        self.assertFalse(v.NATIVE_GO)
+        self.assertFalse(r.contract()["matched_eval_authorized"])
+    def test_probe_rejects_bad_components(self):
+        self.assertTrue(f.probe_ok(good_probe()))
+        for key,val in (("finite",False),("adam",1),("actor_norms",[1,2,0,0,2]),
+                        ("dynamic_cosines",[0,1,1,0,-.1]),("gradient_reconstruction_error",.1)):
+            p=good_probe();p[key]=val;self.assertFalse(f.probe_ok(p))
+        p=good_probe();p["metrics"]["retention_loss"]=.1;self.assertFalse(f.probe_ok(p))
+        p=good_probe();p["gae"]["advantages"][0][0]=.5;self.assertFalse(f.probe_ok(p))
+    def test_actual_timeout_trace(self):
+        m=traces();bd=np.ones((4,64),np.uint8)
+        good,summary,physical=f.reduce(m,"lifecycle",bd)
+        self.assertTrue(good);self.assertEqual(summary["truncations"],4)
+        self.assertEqual(physical["max_streak"],64)
+        m["truncation"][:,-1]=0.
+        self.assertFalse(f.reduce(m,"lifecycle",bd)[0])
+    def test_trace_replay_and_tamper(self):
+        with tempfile.TemporaryDirectory() as d:
+            slot=Path(d);m=traces();bd=np.ones((4,64),np.uint8)
+            good,summary,physical=f.reduce(m,"lifecycle",bd);self.assertTrue(good)
+            pins=[orig.archive(slot,f"trace_0000_{i:02d}.npz",**{k:m[k] for k in keys}) for i,keys in enumerate(f.GROUPS)]
+            report=dict(pins=pins,boundary=orig.archive(slot,"boundary_0000.npz",boundary=bd),
+                        summary=summary,physical=physical,finite=True,reward_identity=True,init_ok=True)
+            self.assertTrue(f.replay_collection(slot,r.schedule()[0],report))
+            (slot/pins[0]["name"]).write_bytes(b"bad")
+            with self.assertRaises(RuntimeError):f.replay_collection(slot,r.schedule()[0],report)
+    def test_failed_preflight_refuses_dispatch(self):
+        with tempfile.TemporaryDirectory() as d:
+            slot=Path(d);l=r.Ledger(slot);i=l.begin("lifecycle",0);l.end(i,True,{})
+            i=l.begin("preflight",0);l.end(i,False,{})
+            with self.assertRaises(RuntimeError):l.begin("eval",0)
+            with patch.object(f,"replay_collection",side_effect=[True,False]):
+                result=r.replay_ledger(slot)
+            self.assertEqual(result["charged_controls"],262400)
+            self.assertEqual(result["optimizer_updates"],0)
+            self.assertEqual(result["training_transitions"],0)
+    def test_open_preflight_charged(self):
+        with tempfile.TemporaryDirectory() as d:
+            slot=Path(d);l=r.Ledger(slot);i=l.begin("lifecycle",0);l.end(i,True,{})
+            l.begin("preflight",0)
+            with patch.object(f,"replay_collection",return_value=True):result=r.replay_ledger(slot)
+            self.assertEqual(result["charged_controls"],262400);self.assertFalse(result["complete"])
+    def test_conditional_receipt_gate(self):
+        with tempfile.TemporaryDirectory() as d:
+            slot=Path(d);l=r.Ledger(slot)
+            for kind in ("lifecycle","preflight"):i=l.begin(kind,0);l.end(i,True,{})
+            l.begin("eval",0)
+            with patch.object(f,"replay_collection",return_value=True):
+                with self.assertRaises(FileNotFoundError):r.replay_ledger(slot)
+                terrain.record(slot/"preflight_pass.json",dict(status="PASS",controls=262400,optimizer_updates=0,
+                    receipts=[terrain.receipt(train.evpath(slot,i,"result")) for i in range(2)]))
+                got=r.replay_ledger(slot)
+            self.assertEqual(got["charged_controls"],262528);self.assertEqual(got["optimizer_updates"],0)
+    def test_soft_and_hard_gate_use_v4_metrics(self):
+        with tempfile.TemporaryDirectory() as d:
+            slot=Path(d);l=r.Ledger(slot)
+            for kind,rollout in (("lifecycle",0),("preflight",0),("eval",0),("collect",1)):
+                i=l.begin(kind,rollout);l.end(i,True,{})
+            terrain.record(slot/"preflight_pass.json",dict(status="PASS",controls=262400,optimizer_updates=0,
+                receipts=[terrain.receipt(train.evpath(slot,i,"result")) for i in range(2)]))
+            m=metrics();m["diagnostic_approx_kl"]=.025
+            lr=l.soft_stop(m,2.,True,kl.INITIAL_LR)
+            self.assertEqual(lr,kl.INITIAL_LR*.5);self.assertEqual(l.rows[l.index]["kind"],"collect")
+            i=l.begin("collect",2);l.end(i,True,{})
+            m["diagnostic_approx_kl"]=.04;l.hard_stop(m,2.,True,lr)
+            with patch.object(f,"replay_collection",return_value=True):got=r.replay_ledger(slot)
+            self.assertEqual(got["hard_gradient_stop"],"HARD_KL");self.assertEqual(got["optimizer_updates"],0)
+            self.assertEqual(got["skipped_optimizer_slots"],24)
+    @unittest.skipUnless(os.environ.get("LM2_V4_EVAL_FIXTURE"),"retained eval optional")
+    def test_owner_held_receipt(self):
+        previous,evidence=v.retained_eval(Path(os.environ["LM2_V4_EVAL_FIXTURE"]).resolve())
+        held=dict(source=dict(head=r.PARENT,tree=r.TREE),contract=v.contract(),prior_evaluation=evidence,
+            arm_target_action=v.obj.target_action(previous["geometry"]).tolist(),
+            collector_sha256="da9fdbc3fb73c216e21c4bdf1fb6ac15f581a0595702117e66175422d5b58539",
+            checkpoint_validation=previous["checkpoint_validation"],status="HOST_V4_DESIGN_PLAN_COMPLETE",
+            native_controls=0,optimizer_updates=0)
+        self.assertEqual(terrain.sha(terrain.canonical(held)),r.HELD_SHA)
+    def test_v4_projection_held_source_not_mutated(self):
+        self.assertFalse(v.NATIVE_GO)
+        self.assertEqual(v.stage("C1")["horizon"],64)
+        self.assertEqual(len(f.AUDIT_KEYS),len(set(f.AUDIT_KEYS)))
+        self.assertEqual(sum(map(len,f.GROUPS)),len(f.AUDIT_KEYS))
+if __name__=="__main__":unittest.main()
