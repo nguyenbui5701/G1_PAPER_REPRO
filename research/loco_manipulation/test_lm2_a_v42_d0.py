@@ -1,5 +1,6 @@
 """Host-only D0 mapping, retention, immutable prior and charged ledger tests."""
 import json
+import math
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -514,5 +515,207 @@ class CoordPPOTests(unittest.TestCase):
             with patch.object(d,"COORD_PLAN_SHA","0"*64):
                 with self.assertRaisesRegex(RuntimeError,"COORD_HELD_PLAN_PIN"):
                     d.coord_admission(Path("x"),"h")
+
+
+class CoordV43Tests(unittest.TestCase):
+    def test_v43_schedule_contract_and_caps(self):
+        rows=d.v43_schedule();c=d.v43_run_contract()
+        self.assertEqual(len(rows),2+12*(1+32+1)+1)
+        self.assertEqual(sum(r["physical_controls"] for r in rows),3435776)
+        self.assertEqual(sum(r["optimizer_attempts"] for r in rows),384)
+        self.assertEqual(sum(r["physical_controls"] for r in rows if r["kind"]=="collect"),3145728)
+        self.assertEqual(len([r for r in rows if r["kind"]=="validation"]),12)
+        self.assertEqual(rows[-1]["kind"],"matched")
+        self.assertEqual(rows[-1]["rollout"],12)
+        self.assertEqual(c["native_controls_authorized"],3435776)
+        self.assertEqual(c["optimizer_updates_authorized"],384)
+        self.assertEqual(c["architecture"]["actor"],[103,256,128,29])
+        self.assertEqual(c["architecture"]["critic"],[216,256,128,1])
+        self.assertEqual(c["residual_caps_rad"],[0.06]*12+[0.08]*3+[0.625]*14)
+        self.assertTrue(c["parent"]["prior_coord_not_resumed"])
+        self.assertNotEqual(d.V43_SLOT,d.COORD_SLOT)
+
+    def test_v43_action_reachability_identity_and_no_added_excess(self):
+        p,c=fixture()
+        for i in (5,11):p["mechanics"]["joints_declared"][i]["joint_range_rad"]=[-.2618,.2618]
+        lo,hi=d.coordinated_bounds(p)
+        default=np.asarray(p["geometry"]["base_default_pose"],np.float32)
+        ref=np.asarray(p["geometry"]["pose_target"],np.float32)
+        ref_act=(ref-default)/.5
+        rng=np.random.default_rng(7)
+        b=rng.uniform(-.7,.7,(128,29)).astype(np.float32)
+        np.testing.assert_array_equal(d.v43_action(np,b,np.zeros_like(b),lo,hi),b)
+        raw=rng.uniform(-1,1,b.shape).astype(np.float32)
+        act=d.v43_action(np,b,raw,lo,hi)
+        cap=np.asarray(d.V43_CAP_RAD)
+        self.assertTrue(np.all(np.abs(act-b)*.5<=cap+1e-6))
+        def excess(x):return np.maximum(np.maximum(lo-x,x-hi),0.)
+        self.assertTrue(np.all(excess(act)<=excess(b)+1e-7))
+        # Verify 0.625 rad arm cap reaches IK target across worst-case R38 arm offsets (~0.62 rad).
+        b_arm=np.clip(ref_act-np.r_[np.zeros(15,np.float32),np.full(14,.62/.5,np.float32)],-1.,1.)
+        req=(ref_act-b_arm)/(cap/.5)
+        reached=d.v43_action(np,b_arm,np.clip(req,-1.,1.),lo,hi)
+        np.testing.assert_allclose(reached[15:],ref_act[15:],atol=1e-6)
+
+    def test_v43_reward_zero_deadzone_decoupled_penalties_and_cap(self):
+        n=5;sh=(n,29)
+        b=np.zeros(sh,np.float32);act=b.copy();prev=b.copy()
+        # Lane 0: clock 0 in gate, large arm residual (should have tiny arm penalty & immediate hold > 0!)
+        act[0,15:]=.8
+        # Lane 1: clock 1 out of gate, large lower residual (much larger lower penalty than arm penalty)
+        act[1,:15]=.2
+        err=np.zeros((n,2),np.float32);err[1,1]=.25
+        tilt=np.zeros_like(err)
+        tr=np.zeros((n,3),np.float32);tr[2]=.2
+        ori=np.ones(n,np.float32);posture=np.ones((n,2),np.float32)
+        rel=np.zeros(n,np.float32);hdiff=np.zeros(n,np.float32)
+        tvz=np.zeros(n,np.float32);twxy=np.zeros(n,np.float32);fdvz=np.zeros((n,2),np.float32)
+        force=np.zeros(sh,np.float32);caps=np.ones(29,np.float32);lo=-caps;hi=caps
+        streak=np.array([0,5,10,10,10]);clock=np.array([0,1,1,1,1])
+        valid=np.array([True,True,True,True,False]);term=np.array([False,False,False,True,False])
+        parts,s=d.v43_reward(np,err,tilt,tr,ori,posture,rel,hdiff,tvz,twxy,fdvz,
+                             b,act,prev,force,caps,lo,hi,streak,clock,valid,term)
+        np.testing.assert_array_equal(s,[1,0,11,0,0])
+        self.assertGreater(parts["hold"][0],0.) # immediate hold reward at streak=1 (no 4-step deadzone!)
+        self.assertEqual(parts["target_rate"][0],0.)
+        self.assertLess(parts["target_rate"][1],0.)
+        # Lower residual weight (-0.25) is 25x stricter per-MSE than arm residual (-0.01)
+        self.assertAlmostEqual(float(parts["arm_residual"][0]),float(d.a.DT*(-.01)*(.4**2)),places=7)
+        self.assertAlmostEqual(float(parts["lower_residual"][1]),float(d.a.DT*(-.25)*(.1**2)),places=7)
+        self.assertGreater(parts["pose_align"][0],0.)
+        self.assertGreater(parts["stability"][0],0.)
+        for k,w in d.V43_WEIGHTS.items():
+            if w>0:self.assertTrue(np.all(parts[k][3:]==0.))
+            self.assertEqual(parts[k][4],0.)
+        pos=sum(x for k,x in parts.items() if d.V43_WEIGHTS[k]>0)
+        self.assertTrue(np.all(pos<=.060001))
+
+    def test_v43_lr_controller_entropy_and_full_12_rollout_replay(self):
+        ent=29.*(math.log(.20)+.5*math.log(2.*math.pi*math.e))
+        el=-d.V43_ENTROPY_COST*ent
+        m=dict(loss=.2+el,policy_loss=.1,value_loss=.1,entropy=ent,entropy_loss=el,
+               diagnostic_approx_kl=.002,diagnostic_clip_fraction=.05,
+               log_std_min=math.log(.20),log_std_max=math.log(.20))
+        lr=d.V43_INITIAL_LR
+        self.assertEqual(d.v43_decision(m,1.,True,lr),("UPDATE",lr))
+        # Upward adaptation past 3e-4 up to V43_MAX_LR = 5e-4
+        nxt,mean=d.v43_after_update(lr,[.002]*8,True)
+        self.assertAlmostEqual(nxt,3.75e-4)
+        self.assertAlmostEqual(mean,.002)
+        nxt2,_=d.v43_after_update(4.5e-4,[.001]*8,True)
+        self.assertAlmostEqual(nxt2,d.V43_MAX_LR)
+        # Halving, floor, soft stop, hard stop, and invalid entropy accounting
+        self.assertEqual(d.v43_decision(dict(m,diagnostic_approx_kl=.015),1.,True,lr),("UPDATE",lr*.5))
+        self.assertEqual(d.v43_decision(dict(m,diagnostic_approx_kl=.02),1.,True,1.5e-5),("SOFT_STOP",d.V43_MIN_LR))
+        self.assertEqual(d.v43_decision(dict(m,diagnostic_approx_kl=.031),1.,True,lr),("HARD_KL",lr))
+        self.assertEqual(d.v43_decision(dict(m,entropy_loss=0.),1.,True,lr),("HARD_INVALID",lr))
+        # Full 12-rollout (411-event, 384-attempt, 3,435,776-control) complete ledger replay
+        with TemporaryDirectory() as tmp, patch.object(d,"v43_collection_replay",return_value=True):
+            slot=Path(tmp);ledger=d.V43Ledger(slot)
+            cur_lr=d.V43_INITIAL_LR;adam=0;vals=[]
+            for row in d.v43_schedule():
+                if row["index"]==2:
+                    d.terrain.record(slot/"typed_restore.json",{"verified":True})
+                    d.terrain.record(slot/"preflight_pass.json",dict(status="PASS",controls=262400,optimizer_updates=0,
+                        receipts=[d.terrain.receipt(d.train.evpath(slot,i,"result")) for i in range(2)],
+                        typed_restore=d.terrain.receipt(slot/"typed_restore.json")))
+                if row["kind"]=="sgd":
+                    if row["rollout"]==2 and row["pass_id"]==1 and row["minibatch"]==0:
+                        cur_lr=ledger.soft_stop(dict(m,diagnostic_approx_kl=.022),1.,True,cur_lr)
+                        vals=[];continue
+                    if row["rollout"]==2 and row["pass_id"]>=1:
+                        continue
+                    _,used=d.v43_decision(m,1.,True,cur_lr)
+                    vals.append(m["diagnostic_approx_kl"])
+                    last=row["minibatch"]==7
+                    nxt_lr,pmean=d.v43_after_update(used,vals,last)
+                    if last:vals=[]
+                    idx=ledger.begin("sgd",row["rollout"],row["pass_id"],row["minibatch"])
+                    adam+=1
+                    ledger.end(idx,True,dict(adam=adam,grad_norm=1.,loss=m,gradient_finite=True,
+                        learning_rate_before=cur_lr,learning_rate=used,next_learning_rate=nxt_lr,pass_mean_kl=pmean))
+                    cur_lr=nxt_lr
+                else:
+                    vals=[]
+                    idx=ledger.begin(row["kind"],row["rollout"])
+                    ledger.end(idx,True,{})
+            summary,detail=d.v43_ledger_replay(slot)
+            self.assertTrue(summary["complete"])
+            self.assertEqual(summary["charged_controls"],3435776)
+            self.assertEqual(summary["training_transitions"],3145728)
+            self.assertEqual(summary["soft_stops"],1)
+            self.assertEqual(summary["skipped_optimizer_slots"],24)
+            self.assertEqual(summary["optimizer_updates"],384-24)
+            self.assertEqual(len(detail["collections"]),27)
+
+    def test_v43_scalar_and_sample_replay(self):
+        n,t=4,64
+        m={k:np.zeros((n,t),np.float32) for k in d.V43_SCALARS}
+        for k in d.pre.GATES+("terrain_valid","discount","valid_boundary","orientation","posture_l","posture_r"):
+            m[k].fill(1)
+        m["truncation"][:,-1]=1;m["discount"][:,-1]=0
+        m["clock"][:]=np.arange(t);m["previous_streak"][:]=np.arange(t)
+        m["streak"][:]=np.arange(1,t+1)
+        sh=(n,t,29);base=np.zeros(sh,np.float32);ls=np.full(sh,np.log(d.V43_STD_INIT),np.float32)
+        sample=dict(base=base,effective=base,previous=base,force=base,mu=base,log_std=ls,z=base)
+        lo=-np.ones(29,np.float32);hi=-lo
+        er=np.zeros((n,t,2),np.float32);tr=np.zeros((n,t,3),np.float32)
+        parts,_=d.v43_reward(np,er,er,tr,m["orientation"],np.stack([m["posture_l"],m["posture_r"]],-1),
+                             m["rel_error"],m["height_diff"],m["torso_vz"],m["torso_wxy2"],
+                             np.stack([m["foot_dvz_l"],m["foot_dvz_r"]],-1),
+                             base,base,base,base,hi,lo,hi,
+                             m["previous_streak"],m["clock"],m["lm2_valid"]==1,m["lm2_terminal"]==1)
+        for k,x in parts.items():m["part_"+k]=x.astype(np.float32)
+        m["reward"]=sum(parts.values()).astype(np.float32)
+        m["log_prob"]=d.residual_log_prob(np,base,base,ls)
+        ok,summary,stats=d.v43_reduce(m,n,t)
+        self.assertTrue(ok);self.assertEqual(summary["truncations"],4)
+        self.assertEqual(stats["max_streak"],64)
+        self.assertTrue(d.v43_sample_ok(sample,m,lo,hi,hi))
+        self.assertFalse(d.v43_reduce(dict(m,reward=m["reward"]+.01),n,t)[0])
+        self.assertFalse(d.v43_sample_ok(dict(sample,log_std=np.full(sh,np.log(.45),np.float32)),m,lo,hi,hi))
+
+    def test_consumed_v43_slot_blocks_gpu(self):
+        with TemporaryDirectory() as tmp:
+            slot=Path(tmp).resolve()
+            with patch.object(d,"V43_SLOT",slot),patch.object(d.terrain,"STORAGE",slot), \
+                 patch.object(d.rt,"FREE_RESERVE",0),patch.object(d,"v43_admission",return_value=({},b"",{},{})), \
+                 patch.object(d.rt,"gpu_sample") as gpu:
+                with self.assertRaisesRegex(RuntimeError,"PPO_SLOT_CONSUMED"):
+                    d.train.supervise(Path("x"),"h",route=d.v43_route())
+                gpu.assert_not_called()
+
+    @unittest.skipUnless(os.getenv("LM42_COORD_TRAIN_EVAL"),"exact consumed V4.2-COORD 320-file archive")
+    def test_actual_v42_coord_evidence_and_v43_admission(self):
+        slot=Path(os.environ["LM42_COORD_TRAIN_EVAL"]).resolve()
+        proof,oldraw=d.retained_coord(slot)
+        self.assertEqual(proof["manifest_sha256"],d.COORD_RUN_MANIFEST)
+        self.assertEqual(proof["plan_sha256"],d.COORD_RUN_PLAN_SHA)
+        self.assertEqual(proof["disposition"],"HOLD_C1")
+        self.assertEqual(proof["roles"],{"BEST":"COORD_2","FINAL":"COORD_4"})
+        self.assertEqual(proof["ledger"]["charged_controls"],1322240)
+        self.assertEqual(proof["ledger"]["optimizer_updates"],96)
+        oldplan=json.loads(oldraw);current=dict(head="e"*40,tree="f"*40)
+        expected_run_head=d.COORD_RUN_HEAD
+        def fake_coord_admission(hp,hd):
+            self.assertEqual(hd,expected_run_head)
+            return oldplan,b"host",{},{}
+        with patch.object(d,"COORD_SLOT",slot),patch.object(d.rt,"assert_host"), \
+             patch.object(d,"source_check",return_value=current), \
+             patch.object(d,"coord_admission",new=fake_coord_admission):
+            plan,_,_,_=d.v43_admission(Path("host.json"),current["head"])
+            self.assertEqual(plan["schema"],d.V43_SCHEMA)
+            self.assertEqual(plan["prior_v42_coord"],proof)
+            self.assertEqual(plan["prior_coord_plan_sha256"],d.COORD_RUN_PLAN_SHA)
+            self.assertTrue(plan["training_authorized"])
+            self.assertEqual(plan["training"]["native_controls_authorized"],3435776)
+            self.assertEqual(plan["training"]["optimizer_updates_authorized"],384)
+        tampered=dict(oldplan,training_authorized=False)
+        def fake_tampered(hp,hd):return tampered,b"host",{},{}
+        with patch.object(d,"COORD_SLOT",slot),patch.object(d.rt,"assert_host"), \
+             patch.object(d,"source_check",return_value=current), \
+             patch.object(d,"coord_admission",new=fake_tampered):
+            with self.assertRaisesRegex(RuntimeError,"V43_PRIOR_COORD_PLAN_PIN"):
+                d.v43_admission(Path("host.json"),current["head"])
 
 if __name__=="__main__":unittest.main()
