@@ -2263,3 +2263,7 @@ See ACTIVE_EXPERIMENT.md U280 HOLD review. Archive a0a3baf292029d49b74892c0a36c0
 - `terrain_runtime.py`: `HUMANUP_M1_S2_REV10_ACTUATORS`, `humanup_m1_s2_rev10_actuators`, `humanup_m1_s2_limit_torque`, opt-in `actuator_limits` in the rollout, opt-in `hand_self` in the model compiler, `no_rise_controls` in `humanup_m1_s2_recenter_step`; earlier modes unchanged.
 - `stage_b_contact.py`: `IARL_HUMANUP_M1_S2_RECENTER=4` selects `P2_V8_REALISTIC_ACTUATORS_DEPLOYMENT_BENCHMARK`; arm A runs on the exact P2-v7 model, recorded in `unified_29dof_model_arm_a.json`.
 - Launcher validation, tests and blob pins updated.
+
+## 2026-12-27 — LP1 lateral-push fine-tuning (training source, not run on the lab yet)
+- New `research/active_recovery/lateral_push.py`, `lateral_push.sh`, `test_lateral_push.py`.
+- `iarl_v1_humanup_m1_admission.sh`: the reviewed-diff check ignores these three files; blob pins updated. No change to the recovery benchmark code.

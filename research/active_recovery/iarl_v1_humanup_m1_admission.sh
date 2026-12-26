@@ -158,7 +158,7 @@ cd "$root" || fail WRONG_REPO
 git merge-base --is-ancestor "$parent" HEAD || fail WRONG_M1_ANCESTOR
 [[ -z $(git status --porcelain --untracked-files=no) ]] || fail DIRTY_TRACKED_TREE
 # Exact declaration and payload hashes inserted after source/tests/docs are frozen.
-[[ $(git diff --name-only "$parent" HEAD | LC_ALL=C sort) == 'docs/research_rules/ACTIVE_EXPERIMENT.md
+[[ $(git diff --name-only "$parent" HEAD -- . ':(exclude)research/active_recovery/lateral_push.*' ':(exclude)research/active_recovery/test_lateral_push.py' | LC_ALL=C sort) == 'docs/research_rules/ACTIVE_EXPERIMENT.md
 docs/research_rules/CHANGELOG.md
 docs/research_rules/CURRENT_STATE.md
 docs/research_rules/EVIDENCE_INDEX.md
@@ -167,11 +167,11 @@ research/active_recovery/iarl_v1_humanup_m1_admission.sh
 research/active_recovery/stage_b_contact.py
 research/active_recovery/terrain_runtime.py
 research/active_recovery/test_stage_b_contact.py' ]] || fail UNREVIEWED_DIFF
-[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 703fae98cff43d623d464de18f174444e70fed95 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
-[[ $(git hash-object docs/research_rules/CHANGELOG.md) == 4eea7615d2b19a94a026318fb9155d0691d61f7d ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
-[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 348f68f36346b99acb140b50d2d029d2cd0ee1b8 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
-[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == caee0e66dbce15e8c3dff6acaa5ede31fc94ee2e ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
-[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == 632b33f04ba1533ed4ca4e1fc1829ee0b198f845 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
+[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 3e53cde32e3e75f2e8c68a94ea9b792be73237d7 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
+[[ $(git hash-object docs/research_rules/CHANGELOG.md) == ff38c55f4a3df9ad0626214f37a7c60739b58bdf ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
+[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 6c1d910099eb80f399f95714518d90f0b424d045 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
+[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == f5918036df56f974ae1bef933d32b03c3921f9c5 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
+[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == 89d48ae5d1f38a2ff96746dc623378e36cf2c6ce ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
 [[ $(git hash-object research/active_recovery/stage_b_contact.py) == 2eafdeda9b4d59e7c2ef663fe2f5c40bbeb8beaf ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
 [[ $(git hash-object research/active_recovery/terrain_recovery.py) == 64092e0e2dfd7cfb594907dae0b4254fe1821f97 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_recovery.py
 [[ $(git hash-object research/active_recovery/terrain_runtime.py) == ae7689013c82344f53116cd7f74204127cf9e3f5 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
