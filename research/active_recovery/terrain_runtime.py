@@ -13991,13 +13991,148 @@ def humanup_m1_s2_handoff_route_prone_specialist(xp,prev_use_prone,*,enter_rec,i
     return xp.where(ent,pick_new,xp.where(keep,prev&en,xp.zeros_like(prev,dtype=bool)))
 
 
+HUMANUP_M1_S2_RECENTER_SEG_CONTROLS=20
+HUMANUP_M1_S2_RECENTER_CONTROLS=110
+HUMANUP_M1_S2_RECENTER_CFG=dict(
+    entry_grav_x=0.15,settle_up=0.50,settle_root_z_m=0.30,settle_max_controls=25,
+    recapture_grav_x=0.50,recapture_up=0.35,recapture_controls=25,
+    release_grav_x=-0.50,release_speed_mps=0.80,release_controls=5)
+# Joint order = tr.HUMANUP_JOINTS (23). Canonical side grav_y >= 0; the other side is the exact L/R mirror.
+HUMANUP_M1_S2_RECENTER_KEYFRAMES=(
+    (-1.4382,-0.2227,1.9284,0.0878,-0.8612,-0.1226,-0.9597,-0.3231,1.8375,2.1652,-0.8651,0.2362,2.4129,-0.2570,0.3484,-0.6171,-1.0667,-1.5007,0.7485,-2.0781,-2.0337,-1.9548,1.8489),
+    (-1.6386,0.9014,0.3364,2.4039,-0.8612,-0.1226,1.1044,-0.1371,1.5692,0.7779,-0.8651,0.2362,1.5502,-0.1583,-0.0746,1.2694,0.3253,-0.5167,-0.1620,-0.6946,-0.8401,1.3599,1.2677),
+    (-1.8369,1.7005,0.7217,1.5980,-0.8612,-0.1226,0.4285,-1.1252,1.0372,1.6068,-0.8651,0.2362,0.2454,0.1625,0.1421,-1.2717,-0.9011,1.3198,1.6703,-1.6164,0.1161,-0.4737,0.6224),
+    (0.4543,0.5616,1.4838,1.1872,-0.8612,-0.1226,0.2411,-1.1181,1.4457,0.3699,-0.8651,0.2362,-0.0798,-0.2689,0.2145,-0.0880,-0.0968,2.1190,-0.2237,0.2873,-0.5510,-0.4957,0.7328))
+HUMANUP_M1_S2_RECENTER_SUPINE_TARGET=(-0.3601,0.2481,1.6115,-0.0647,-0.8612,-0.1226,-0.3879,0.3584,1.5328,0.1519,-0.8651,0.2362,-0.0357,0.0685,-0.4951,0.4665,0.8218,0.4253,1.2972,0.1429,-1.0324,-0.4241,1.4075)
+
+
+def humanup_m1_s2_recenter_mirror(xp,q_23):
+    """Left/right mirror of a (...,23) joint vector: swap sides, negate roll and yaw joints."""
+    names=list(tr.HUMANUP_JOINTS)
+    swap=[names.index(n.replace('left_','right_') if n.startswith('left_') else n.replace('right_','left_')) for n in names]
+    sign=xp.asarray([-1. if ('roll' in n or 'yaw' in n) else 1. for n in names],xp.float32)
+    return q_23[...,xp.asarray(swap,xp.int32)]*sign
+
+
+def humanup_m1_s2_recenter_init(xp,n_lanes):
+    zb=xp.zeros((n_lanes,),bool);zi=xp.zeros((n_lanes,),xp.int32)
+    return dict(active=zb,pending=zb,wait=zi,capture=zi,release=zi,tick=zi,mirror=zb,
+                q0=xp.zeros((n_lanes,23),xp.float32),entries=zi,releases=zi)
+
+
+def humanup_m1_s2_recenter_step(xp,st,*,enter_rec,in_rec,enable,grav_x,grav_y,up,root_z,root_speed,q_23,cfg=None):
+    """Recenter-to-supine supervisor: decides who drives the NEXT control step of RECOVERY.
+      - After enter_rec, wait until the body is down (up < 0.50 and root_z < 0.30 m, at most 25 controls),
+        then start the roll iff grav_x > 0.15; otherwise BEST_U622 keeps control.
+      - Release to BEST_U622 after 5 consecutive controls with grav_x < -0.50 and speed < 0.80 m/s.
+      - Restart if the 110-control roll ends without being supine, or if BEST_U622 rolls back onto its
+        front (grav_x > 0.50 and up < 0.35 for 25 controls). The up guard keeps the normal forward lean
+        of a stand-up from being mistaken for a face-down body."""
+    c=dict(HUMANUP_M1_S2_RECENTER_CFG if cfg is None else {**HUMANUP_M1_S2_RECENTER_CFG,**cfg})
+    i32=xp.int32
+    en=xp.asarray(enable,bool);rec=xp.asarray(in_rec,bool)&en;ent=xp.asarray(enter_rec,bool)&en
+    pend=(st['pending']|ent)&rec
+    wait=xp.where(ent,0,xp.where(pend,st['wait']+1,0)).astype(i32)
+    act=st['active']&rec&(~ent)
+    down=(up<c['settle_up'])&(root_z<c['settle_root_z_m'])
+    decide=pend&(down|(wait>=int(c['settle_max_controls'])))
+    lying=(grav_x>c['recapture_grav_x'])&(up<c['recapture_up'])
+    cap=xp.where(rec&(~act)&(~pend)&lying,st['capture']+1,0).astype(i32)
+    tick=xp.where(act,st['tick']+1,0).astype(i32)
+    supine=(grav_x<c['release_grav_x'])&(root_speed<c['release_speed_mps'])
+    rel_n=xp.where(act&supine,st['release']+1,0).astype(i32)
+    release=rel_n>=int(c['release_controls'])
+    redo=act&(~release)&(tick>=HUMANUP_M1_S2_RECENTER_CONTROLS)&(grav_x>=c['release_grav_x'])
+    start=(decide&(grav_x>c['entry_grav_x']))|(cap>=int(c['recapture_controls']))|redo
+    mir_now=grav_y<0.
+    q=xp.asarray(q_23,xp.float32)
+    q_can=xp.where(mir_now[:,None],humanup_m1_s2_recenter_mirror(xp,q),q)
+    return dict(
+        active=(act&(~release))|start,
+        pending=pend&(~decide),
+        wait=wait,
+        capture=xp.where(start,0,cap).astype(i32),
+        release=xp.where(start|release,0,rel_n).astype(i32),
+        tick=xp.where(start,0,tick).astype(i32),
+        mirror=xp.where(start,mir_now,st['mirror']),
+        q0=xp.where(start[:,None],q_can,st['q0']),
+        entries=(st['entries']+start).astype(i32),
+        releases=(st['releases']+(release&act)).astype(i32))
+
+
+def humanup_m1_s2_recenter_target(xp,st):
+    """Smoothstep joint targets (N,23): measured start pose -> 4 keyframes -> supine pose of BEST_U622."""
+    seg=float(HUMANUP_M1_S2_RECENTER_SEG_CONTROLS)
+    key=xp.asarray(HUMANUP_M1_S2_RECENTER_KEYFRAMES+(HUMANUP_M1_S2_RECENTER_SUPINE_TARGET,),xp.float32)
+    n=st['q0'].shape[0];k=key.shape[0]
+    pts=xp.concatenate([st['q0'][:,None,:],xp.broadcast_to(key[None],(n,)+key.shape)],axis=1)
+    tt=xp.minimum((xp.minimum(st['tick'],HUMANUP_M1_S2_RECENTER_CONTROLS-1).astype(xp.float32)+1.)/seg,k-1e-4)
+    i=xp.floor(tt).astype(xp.int32);f=tt-i;f=(f*f*(3.-2.*f))[:,None]
+    ln=xp.arange(n)
+    u=pts[ln,i]*(1.-f)+pts[ln,i+1]*f
+    return xp.where(st['mirror'][:,None],humanup_m1_s2_recenter_mirror(xp,u),u).astype(xp.float32)
+
+
+def humanup_m1_s2_build_fall_pose_batch_29(mj,np,model,binding,bank_29,*,seed,replicates=3,
+        roll_deg=(0,60,-60,90,-90,120,-120,150,-150,165,-165,180)):
+    """Diverse fallen poses: supine bank pose rolled about its own long axis (0=supine, 90=side, 180=prone),
+    random yaw, +-5 deg tilt, +-0.14 rad joint noise; lowest capsule placed 2 mm above the floor."""
+    from scipy.spatial.transform import Rotation
+    rng=np.random.default_rng(int(seed))
+    ids=np.asarray(binding['ids_23'],np.int32);wr=np.asarray(binding['wrists_6'],np.int32)
+    g15=np.asarray(binding['ground_15_ids'],np.int32);lim=np.asarray(binding['jnt_range_29'],np.float64)
+    floor_z=float(model.geom_pos[int(binding['floor_id']),2]);names=list(binding['joint_names'])
+    q0=np.asarray(bank_29['qpos'][0],np.float64);prone=q0[7:].copy()
+    for n,v in HUMANUP_M1_HF5_PRONE_CANONICAL_JOINTS.items():prone[names.index(n)]=v
+    R0=Rotation.from_quat(np.r_[q0[4:7],q0[3]]);axis=R0.as_matrix()[:,2].copy();axis[2]=0.;axis/=np.linalg.norm(axis)
+    d=mj.MjData(model);qs=[];meta=[]
+    for th in roll_deg:
+        for _ in range(int(replicates)):
+            yaw=float(rng.uniform(0.,360.));tilt=rng.uniform(-5.,5.,2)
+            R=(Rotation.from_euler('z',yaw,degrees=True)*Rotation.from_rotvec(axis*math.radians(th))*R0
+               *Rotation.from_euler('xy',tilt,degrees=True))
+            w=float(np.clip((abs(th)-75.)/30.,0.,1.));j=(1.-w)*q0[7:]+w*prone
+            j[ids]+=rng.uniform(-.14,.14,23);j=np.clip(j,lim[:,0]+.03,lim[:,1]-.03);j[wr]=0.
+            x=R.as_quat();qp=q0.copy();qp[2]=1.;qp[3:7]=np.r_[x[3],x[:3]];qp[7:]=j
+            d.qpos[:]=qp;d.qvel[:]=0.;mj.mj_forward(model,d)
+            gap=float(np.min(tr.humanup_m1_analytic_capsule_plane_gap(
+                np,d.geom_xpos[g15],d.geom_xmat[g15],model.geom_size[g15],floor_z)))
+            qp[2]-=gap-.002
+            fam=('supine' if abs(th)<30 else 'side' if abs(th)<=90 else 'oblique' if abs(th)<=135 else 'prone')
+            qs.append(qp.astype(np.float32))
+            meta.append(dict(roll_deg=float(th),family=fam,yaw_deg=round(yaw,2),root_z_m=round(float(qp[2]),4)))
+    return np.stack(qs),np.zeros((len(qs),35),np.float32),meta
+
+
+def humanup_m1_s2_summarize_fall_poses(np,traces,*,pose_meta,arm_of_lane,arms):
+    """Per arm x family: reached supine, reached handoff, full non-relapse survival, faults."""
+    t={k:np.asarray(v) for k,v in traces.items()};act=t['active'].astype(bool)
+    sup=np.any(act&(t['grav_x']<HUMANUP_M1_S2_RECENTER_CFG['release_grav_x']),axis=0)
+    hit=act&t['trig_handoff'].astype(bool);hand=np.any(hit,axis=0);first=np.argmax(hit,axis=0)
+    rel=np.any(act&t['relapsed'].astype(bool),axis=0);end=t['alive_after'][-1].astype(bool)
+    fatal=np.any(t['fatal'].astype(bool),axis=0);tech=np.any(t['tech_fault'].astype(bool),axis=0)
+    arm=np.asarray(arm_of_lane);fam=np.asarray([m['family'] for m in pose_meta]);out={}
+    for a,nm in enumerate(arms):
+        fams={}
+        for f in ('supine','side','oblique','prone','all'):
+            m=(arm==a)&((fam==f)|(f=='all'))
+            fams[f]=dict(total=int(m.sum()),reached_supine=int((m&sup).sum()),handoff=int((m&hand).sum()),
+                non_relapse_survival=int((m&hand&end&~rel).sum()),fatal=int((m&fatal).sum()),
+                median_handoff_tick=(float(np.median(first[m&hand])) if np.any(m&hand) else None))
+        out[nm]=fams
+    lanes=[dict(lane=i,arm=arms[int(arm[i])],**pose_meta[i],reached_supine=bool(sup[i]),handoff=bool(hand[i]),
+                relapsed=bool(rel[i]),fatal=bool(fatal[i])) for i in range(len(arm))]
+    return dict(suite='suite4_fall_pose_recenter',episodes_total=int(len(arm)),arms=out,
+                technical_fault_episodes=int(tech.sum()),lanes=lanes)
+
+
 def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         rec_params,rec_norm_mean,rec_norm_var,loco_policy_fn,arm_name,
         init_qpos_b,init_qvel_b,start_in_recovery_b,is_det_b,goal_cmd_b,
         horizon,rng_key,push_tick=None,push_delta_xy_b=None,push_schedule=None,sup_cfg=None,
         ground_gross_m=.008,enforce_training_speed_abort=False,
         prone_rec_params=None,prone_rec_norm_mean=None,prone_rec_norm_var=None,
-        prone_grav_x_threshold=HUMANUP_M1_S2_HANDOFF_PRONE_GRAV_X_THRESHOLD):
+        prone_grav_x_threshold=HUMANUP_M1_S2_HANDOFF_PRONE_GRAV_X_THRESHOLD,recenter_enable_b=None):
     """Batched 50 Hz (20 x 1 ms substeps) closed-loop unified 29-DoF MJX scan for a single
     locomotion arm ('V1_TERRAIN' or 'PROGRESSIVE_R10') paired with frozen BEST_U622 History actor.
     Zero SGD, zero AutoReset, exact same-state physics/contact/supervisor telemetry."""
@@ -14189,6 +14324,14 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
     raw_m1_0=jp.zeros((n_lanes,23),jp.float32)
     m1_obs0,m1_hist0=build_m1_obs_b(d0,w0,raw_m1_0,jp.zeros((n_lanes,10,74),jp.float32),jp.zeros((n_lanes,),jp.int32))
     alive0=(~w0['tech_fault'])&(~w0['gross_fault'])
+    # Opt-in recenter-to-supine controller. None keeps the historical rollout and trace ABI.
+    rc_on=recenter_enable_b is not None
+    rc_en=(jp.asarray(recenter_enable_b,bool) if rc_on else None)
+    def _rc_step(st,d,w,enter,in_rec):
+        return humanup_m1_s2_recenter_step(jp,st,enter_rec=enter,in_rec=in_rec,enable=rc_en,
+            grav_x=w['grav_local'][:,0],grav_y=w['grav_local'][:,1],up=w['up'],root_z=w['root_z'],
+            root_speed=w['root_speed'],q_23=d.qpos[:,7:][:,ids_23])
+    rcs0=(_rc_step(humanup_m1_s2_recenter_init(jp,n_lanes),d0,w0,start_rec,start_rec) if rc_on else ())
     sched_list=[]
     if push_schedule is not None:
         for pt,pd in push_schedule:
@@ -14235,7 +14378,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
 
     def _ctrl_scan(carry,tick_idx):
         (d_c,alive_c,sup_c,use_prone_c,alpha_c,eff_cmd_c,m1_obs_c,m1_hist_c,
-         loco_obs_c,last_act_loco_c,phase_c,feet_air_c,w_prev,rng_c)=carry
+         loco_obs_c,last_act_loco_c,phase_c,feet_air_c,w_prev,rng_c,rcs_c)=carry
 
         # Optional deterministic single or multi-knockdown impulses at scheduled ticks (in world XY velocity qvel[:, :2])
         p_hits=(p_ticks_arr==tick_idx)  # (K_push,)
@@ -14262,6 +14405,9 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         rng_c,sk_rec,sk_loco=jax.random.split(rng_c,3)
         eps_rec=jp.where(is_det[:,None],0.,jax.random.normal(sk_rec,rec_mean.shape,dtype=jp.float32))
         raw_rec_23=rec_mean+rec_std*eps_rec
+        if rc_on:
+            rc_raw=(humanup_m1_s2_recenter_target(jp,rcs_c)-jp.asarray(binding['m1_default_23'],jp.float32)[None,:])/.5
+            raw_rec_23=jp.where(rcs_c['active'][:,None],rc_raw,raw_rec_23)
         rec_clipped_23=jp.clip(raw_rec_23,-10.,10.)
         # HF5 U33+ source_target mapping: default_23 + 0.5 * clip(raw, -10, 10)
         rec_target_23=jp.asarray(binding['m1_default_23'],jp.float32)[None,:]+.5*rec_clipped_23
@@ -14321,6 +14467,9 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
             jp,use_prone_c,enter_rec=sup_ev['enter_rec'],in_rec=keep_spec_next,
             grav_x=w_next['grav_local'][:,0],has_prone_specialist=has_prone_spec,
             threshold=prone_grav_x_threshold)
+
+        rcs_next=(_rc_step(rcs_c,d_next,w_next,sup_ev['enter_rec'],
+                           sup_next['mode']==HUMANUP_M1_S2_HANDOFF_MODE_REC) if rc_on else ())
 
         # 5) Update BOTH observation buffers cleanly without cold-start discontinuity!
         # (a) Recovery 10x74 FIFO: when entering RECOVERY from LOCO/ABORT, zero stale history and re-seed FIFO (rec_tick==0)!
@@ -14389,13 +14538,14 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
             tau_start_mismatch_nm=jp.max(jp.abs(tau_rec_start-tau_loco_start),axis=-1).astype(jp.float32),
             joint_excess_rad=je_max.astype(jp.float32),
             min_ground_gap_m=gg_min.astype(jp.float32),
-            min_ms_gap_m=ms_min.astype(jp.float32))
+            min_ms_gap_m=ms_min.astype(jp.float32),
+            **(dict(recenter_active=rcs_c['active']) if rc_on else {}))
         next_carry=(d_next,alive_next,sup_next,use_prone_next,alpha_next,eff_cmd_next,m1_obs_next,m1_hist_next,
-                    loco_obs_next,next_last_act_loco,phase_next,feet_air_next,w_next,rng_c)
+                    loco_obs_next,next_last_act_loco,phase_next,feet_air_next,w_next,rng_c,rcs_next)
         return next_carry,trace_row
 
     init_carry=(d0,alive0,sup0,use_prone0,alpha0,eff_cmd0,m1_obs0,m1_hist0,
-                loco_obs0,last_act_loco0,phase0,feet_air0,w0,rng_key)
+                loco_obs0,last_act_loco0,phase0,feet_air0,w0,rng_key,rcs0)
     final_carry,traces=jax.lax.scan(_ctrl_scan,init_carry,jp.arange(int(horizon),dtype=jp.int32))
     return traces,final_carry[2],w0
 

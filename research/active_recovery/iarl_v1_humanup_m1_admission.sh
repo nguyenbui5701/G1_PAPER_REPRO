@@ -167,15 +167,15 @@ research/active_recovery/iarl_v1_humanup_m1_admission.sh
 research/active_recovery/stage_b_contact.py
 research/active_recovery/terrain_runtime.py
 research/active_recovery/test_stage_b_contact.py' ]] || fail UNREVIEWED_DIFF
-[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == bc44bc81a979b5c65dc6b62cbf96ed9fbef384cd ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
-[[ $(git hash-object docs/research_rules/CHANGELOG.md) == 997a7d5a888262a7978060fea682f181c659438a ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
-[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 650e17214499f92731678188562c4bd2e8d31333 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
-[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 73dd74311c8c6ddc1b7cd26ee9dfbc43522050d2 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
-[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == dc7277f655b8c6c8420dc182ff0d08dcb4e45c5e ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
-[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 40f6e7b74907beba50ed07edf4299d76580b80dd ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
+[[ $(git hash-object docs/research_rules/ACTIVE_EXPERIMENT.md) == 5f4f2639e8a01b098254e990a144fe60129639e1 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/ACTIVE_EXPERIMENT.md
+[[ $(git hash-object docs/research_rules/CHANGELOG.md) == 32d5d8b978bc9324a6e280ef7b1596508edb529c ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CHANGELOG.md
+[[ $(git hash-object docs/research_rules/CURRENT_STATE.md) == 17c34e300b7ab0b1f2b9bbbe83555c479b5d33a2 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/CURRENT_STATE.md
+[[ $(git hash-object docs/research_rules/EVIDENCE_INDEX.md) == 78ac32754a721f8661246e532e9a8456312bbee0 ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/EVIDENCE_INDEX.md
+[[ $(git hash-object docs/research_rules/TASK_LEDGER.md) == d81412154171b71206434ba56bb8a24c45d2399a ]] || fail SOURCE_BLOB_MISMATCH:docs/research_rules/TASK_LEDGER.md
+[[ $(git hash-object research/active_recovery/stage_b_contact.py) == 74ec7b1d7c8e20518755f21623ae1ee0dbdae1d0 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/stage_b_contact.py
 [[ $(git hash-object research/active_recovery/terrain_recovery.py) == 64092e0e2dfd7cfb594907dae0b4254fe1821f97 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_recovery.py
-[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 7618be17e18b9ced2d390268fb3954c781f623dc ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
-[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 2277b32d2926988d5e4e70e3894095d9c825ebb8 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
+[[ $(git hash-object research/active_recovery/terrain_runtime.py) == 272ade471622393d81d1f8ddf91f0cc1b4c4c613 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/terrain_runtime.py
+[[ $(git hash-object research/active_recovery/test_stage_b_contact.py) == 005d26fb04284b06cfa2737d29cf2387d6062391 ]] || fail SOURCE_BLOB_MISMATCH:research/active_recovery/test_stage_b_contact.py
 [[ $(git hash-object "$launcher") == $(git rev-parse HEAD:research/active_recovery/iarl_v1_humanup_m1_admission.sh) ]] || fail LAUNCHER_BLOB_MISMATCH
 git rev-parse HEAD > "$work/source_head.txt"
 [[ -f "$r2" && ! -L "$r2" ]] || fail "R2 archive missing: $r2"
@@ -383,13 +383,14 @@ assert exp_status in ("COMPLETE_HANDOFF_EVAL_REVIEW_SCIENCE","HOLD_HANDOFF_EVAL_
 assert comp["optimizer_updates"]==rep["optimizer_updates"]==0 and comp["normalizer_updates"]==rep["normalizer_updates"]==0
 assert comp["zero_sgd"] is True and rep["zero_sgd_verified"] is True and not comp["training_authorized"]
 assert comp["frozen_recovery_param_sha256"]==rep["frozen_recovery_param_sha256"]=="92d65ee01c916140ed8283297809024f1b989e2f6813a8f2e0d70cab34faf601"
-if plan.get("mode") in ("P2_V2_UNIFIED_29DOF_DEPLOYMENT_BENCHMARK","P2_V3_SUPERVISOR_PERFECTION_DEPLOYMENT_BENCHMARK","P2_V4_DUAL_SPECIALIST_IMU_ROUTED_DEPLOYMENT_BENCHMARK"):
+if plan.get("mode") in ("P2_V2_UNIFIED_29DOF_DEPLOYMENT_BENCHMARK","P2_V3_SUPERVISOR_PERFECTION_DEPLOYMENT_BENCHMARK","P2_V4_DUAL_SPECIALIST_IMU_ROUTED_DEPLOYMENT_BENCHMARK","P2_V5_RECENTER_TO_SUPINE_DEPLOYMENT_BENCHMARK"):
     assert set(rep["arms"])=={"V1_TERRAIN"}
     arm_v1=rep["arms"]["V1_TERRAIN"]
     assert arm_v1["suite1_fallen_to_walk"]["episodes_total"]==34
     assert arm_v1["suite2_walk_knockdown_recovery_walk"]["episodes_total"]==16
     assert arm_v1["suite3_double_knockdown_endurance"]["episodes_total"]==4
     assert len(arm_v1["multipose_initial_audit"])==17
+    if plan["mode"].startswith("P2_V5_"): assert arm_v1["suite4_fall_pose_recenter"]["episodes_total"]==96
 else:
     assert set(rep["arms"])=={"V1_TERRAIN","PROGRESSIVE_R10"}
 tr_bytes=(p/"handoff_eval_trajectories.npz").read_bytes()

@@ -11441,6 +11441,57 @@ class HumanUPM1Stage1HF5PPOTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'M1_HF5_U160_EXACT_FROZEN_PARENT_REQUIRED'):
                 b.humanup_m1_hf5_extend_resume_ref(*args,allow_u160_frozen=True)
 
+class HumanUPM1S2RecenterTest(unittest.TestCase):
+    """P2-v5 recenter-to-supine controller: pure host checks, zero native import."""
+    def _step(self,st,**kw):
+        n=st['active'].shape[0];full=lambda v:np.full(n,v,np.float32)
+        d=dict(enter_rec=np.zeros(n,bool),in_rec=np.ones(n,bool),enable=np.ones(n,bool),grav_x=full(.95),grav_y=full(.05),
+               up=full(0.),root_z=full(.12),root_speed=full(.1),q_23=np.zeros((n,23),np.float32))
+        d.update({k:(np.asarray(v) if k in ('enter_rec','in_rec','enable') else (v if k=='q_23' else full(v))) for k,v in kw.items()})
+        return b.rt.humanup_m1_s2_recenter_step(np,st,**d)
+
+    def test_mirror_is_involution_and_keyframes_are_legal(self):
+        rt=b.rt;x=np.random.default_rng(0).normal(size=(3,23)).astype(np.float32)
+        m=rt.humanup_m1_s2_recenter_mirror(np,x)
+        np.testing.assert_array_equal(rt.humanup_m1_s2_recenter_mirror(np,m),x)
+        self.assertFalse(np.allclose(m,x))
+        self.assertEqual(np.shape(rt.HUMANUP_M1_S2_RECENTER_KEYFRAMES),(4,23))
+        self.assertEqual(len(rt.HUMANUP_M1_S2_RECENTER_SUPINE_TARGET),23)
+
+    def test_start_release_and_no_false_recapture(self):
+        rt=b.rt;st=rt.humanup_m1_s2_recenter_init(np,1);one=np.ones(1,bool)
+        st=self._step(st,enter_rec=one);self.assertTrue(st['active'][0])
+        for k in range(5):
+            self.assertTrue(st['active'][0]);st=self._step(st,grav_x=-.9)
+        self.assertFalse(st['active'][0]);self.assertEqual(int(st['releases'][0]),1)
+        for _ in range(60):st=self._step(st,grav_x=.6,up=.75,root_z=.55)   # normal stand-up lean
+        self.assertFalse(st['active'][0])
+        for _ in range(25):st=self._step(st,grav_x=.9,up=.1)              # really back on its front
+        self.assertTrue(st['active'][0])
+
+    def test_supine_midfall_disabled_and_timeout(self):
+        rt=b.rt;one=np.ones(1,bool);z=rt.humanup_m1_s2_recenter_init(np,1)
+        self.assertFalse(self._step(z,enter_rec=one,grav_x=-.95)['active'][0])
+        self.assertFalse(self._step(z,enter_rec=one,enable=~one)['active'][0])
+        st=self._step(z,enter_rec=one,up=.44,root_z=.41)                   # still falling: wait
+        self.assertFalse(st['active'][0]);self.assertTrue(st['pending'][0])
+        st=self._step(st);self.assertTrue(st['active'][0])
+        for _ in range(rt.HUMANUP_M1_S2_RECENTER_CONTROLS):st=self._step(st)
+        self.assertTrue(st['active'][0]);self.assertEqual(int(st['entries'][0]),2)
+        self.assertFalse(self._step(st,in_rec=~one)['active'][0])
+
+    def test_target_is_continuous_and_mirrored(self):
+        rt=b.rt;q=np.random.default_rng(1).uniform(-.2,.2,(1,23)).astype(np.float32);one=np.ones(1,bool)
+        l=self._step(rt.humanup_m1_s2_recenter_init(np,1),enter_rec=one,grav_y=.3,q_23=q)
+        r=self._step(rt.humanup_m1_s2_recenter_init(np,1),enter_rec=one,grav_y=-.3,q_23=rt.humanup_m1_s2_recenter_mirror(np,q))
+        prev=q
+        for k in range(rt.HUMANUP_M1_S2_RECENTER_CONTROLS):
+            u=rt.humanup_m1_s2_recenter_target(np,{**l,'tick':np.array([k],np.int32)})
+            v=rt.humanup_m1_s2_recenter_target(np,{**r,'tick':np.array([k],np.int32)})
+            np.testing.assert_allclose(v,rt.humanup_m1_s2_recenter_mirror(np,u),atol=1e-6)
+            self.assertLess(float(np.max(np.abs(u-prev))),.35);prev=u
+        np.testing.assert_allclose(prev[0],rt.HUMANUP_M1_S2_RECENTER_SUPINE_TARGET,atol=1e-3)
+
 if __name__=='__main__':unittest.main()
 
 class HumanUPM1HF5U176RootCauseTest(unittest.TestCase):
@@ -13867,6 +13918,14 @@ class HumanUPM1HF5U240BKLTest(unittest.TestCase):
                         b.humanup_m1_stage2_loco_handoff_eval(hp_args+[bad_d],mode='handoff-eval')
                 with self.assertRaisesRegex(RuntimeError,'M1_S2_HANDOFF_EVAL_DIGEST_MISMATCH'):
                     b.humanup_m1_stage2_loco_handoff_eval(hp_args+['0'*64],mode='handoff-eval')
+                with mock.patch.dict(os.environ,{'IARL_HUMANUP_M1_S2_RECENTER':'1'}):
+                    buf_hp.seek(0);buf_hp.truncate(0)
+                    b.humanup_m1_stage2_loco_handoff_eval(hp_args,mode='handoff-plan')
+                    rc_lines=buf_hp.getvalue().strip().splitlines();rc_plan=json.loads(rc_lines[2])
+                    self.assertNotEqual(rc_lines[1],out_lines[1])
+                    self.assertEqual(rc_plan['mode'],'P2_V5_RECENTER_TO_SUPINE_DEPLOYMENT_BENCHMARK')
+                    self.assertEqual(rc_plan['recenter_to_supine']['suite4']['total_episodes'],96)
+                    self.assertTrue(rc_plan['zero_sgd']);self.assertNotIn('recenter_to_supine',hp_plan)
 
     def test_p2_option_2a_prone_specialist_reward_router_and_u622_plan(self):
         """Offline verification of Option 2A (Prone-Recovery Specialist Stage I Discovery PPO
