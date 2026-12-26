@@ -252,4 +252,124 @@ class D1Tests(unittest.TestCase):
         self.assertEqual(proof["ledger"]["valid_controls"],3977)
         self.assertEqual(proof["ledger"]["charged_controls"],4096)
 
+
+class CoordinatedTests(unittest.TestCase):
+    def test_identity_caps_and_no_added_limit_excess(self):
+        p,c=fixture()
+        # Authentic-like tight ankle ranges; a legacy target can exceed them.
+        for i in (5,11):p["mechanics"]["joints_declared"][i]["joint_range_rad"]=[-.2618,.2618]
+        lo,hi=d.coordinated_bounds(p)
+        rng=np.random.default_rng(42)
+        b=rng.uniform(-1,1,(128,29)).astype(np.float32)
+        np.testing.assert_array_equal(d.coordinated_action(np,b,np.zeros_like(b),lo,hi),b)
+        raw=rng.uniform(-1,1,b.shape).astype(np.float32)
+        action=d.coordinated_action(np,b,raw,lo,hi)
+        cap=np.asarray(d.COORD_CAP_RAD)
+        self.assertTrue(np.all(np.abs(action-b)*.5<=cap+1e-7))
+        def excess(x):return np.maximum(np.maximum(lo-x,x-hi),0.)
+        self.assertTrue(np.all(excess(action)<=excess(b)+1e-7))
+        self.assertTrue(np.all(np.abs(action)<=1.))
+        # Interior perturbations act in each of all 29 dimensions; no arm-only mask.
+        for i in range(29):
+            z=np.zeros(29,np.float32);z[i]=.001
+            diff=d.coordinated_action(np,np.zeros(29,np.float32),z,lo,hi)
+            self.assertAlmostEqual(float(diff[i]),float(2*cap[i]*.001),places=7)
+            self.assertEqual(np.count_nonzero(diff),1)
+        b=np.zeros(29,np.float32);b[5]=.9
+        z=np.zeros_like(b);z[5]=1
+        np.testing.assert_array_equal(d.coordinated_action(np,b,z,lo,hi),b)
+        z[5]=-1
+        self.assertLess(d.coordinated_action(np,b,z,lo,hi)[5],b[5])
+
+    def test_latent_logprob_ratio(self):
+        rng=np.random.default_rng(2);mean=np.zeros((8,29));log_std=np.full(mean.shape,np.log(.15))
+        z=rng.normal(0,.15,mean.shape)
+        old=d.residual_log_prob(np,z,mean,log_std)
+        np.testing.assert_array_equal(np.exp(d.residual_log_prob(np,z,mean,log_std)-old),np.ones(8))
+        expected=-np.sum(.5*(z/.15)**2+np.log(.15)+.5*np.log(2*np.pi),axis=-1)
+        np.testing.assert_allclose(old,expected,atol=1e-12)
+        # Shift mean toward sample => higher likelihood, even if effective command
+        # clips to the same target for multiple distinct residual samples.
+        self.assertTrue(np.all(d.residual_log_prob(np,z,z*.1,log_std)>old))
+        plan=d.coordinated_contract();p=plan["prospective_pilot"]
+        self.assertEqual(p["total_controls_cap"],p["training_transitions"]+p["validation_controls_cap"]+p["matched_controls_cap"])
+        self.assertFalse(p["authorized"])
+        self.assertTrue(set(p["validation_seeds"]).isdisjoint(p["matched_seeds"]))
+
+    def test_reward_gate_rate_terminal_and_cap(self):
+        n=5; shape=(n,29)
+        b=np.zeros(shape,np.float32);action=b.copy();prev=b.copy()
+        action[0,3]=.3;action[1,3]=.3
+        error=np.zeros((n,2),np.float32);error[1,1]=.3
+        tilt=np.zeros_like(error)
+        track=np.zeros((n,3),np.float32);track[2]=.2
+        force=np.zeros(shape,np.float32);caps=np.ones(29,np.float32)
+        lo=-caps;hi=caps;streak=np.full(n,30);clock=np.array([0,1,1,1,1])
+        valid=np.array([True,True,True,True,False]);terminal=np.array([False,False,False,True,False])
+        parts,s=d.coordinated_reward(np,error,tilt,track,b,action,prev,force,caps,lo,hi,streak,clock,valid,terminal)
+        np.testing.assert_array_equal(s,[1,0,31,0,0])
+        self.assertEqual(parts["target_rate"][0],0.)
+        self.assertEqual(parts["hold"][0],0.) # no bonus for transient seeded departure
+        self.assertLess(parts["target_rate"][1],0.)
+        self.assertLess(parts["bilateral"][1],parts["bilateral"][0])
+        self.assertLess(parts["bilateral"][2],parts["bilateral"][0])
+        self.assertTrue(np.all(parts["bilateral"][3:]==0))
+        self.assertTrue(np.all(parts["hold"][3:]==0))
+        self.assertTrue(all(x[-1]==0 for x in parts.values()))
+        positive=sum(x for k,x in parts.items() if d.COORD_WEIGHTS[k]>0)
+        self.assertTrue(np.all(positive<=.060001))
+        self.assertTrue(np.all(parts["target_excess"]==0.))
+        action[1,3]=.8;hi[3]=.4
+        parts2,_=d.coordinated_reward(np,error,tilt,track,b,action,prev,force,caps,lo,hi,streak,clock,valid,terminal)
+        self.assertLess(parts2["target_excess"][1],0.)
+        self.assertEqual(parts2["target_excess"][0],0.)
+
+    def test_portable_d1_descriptor_not_gate(self):
+        from copy import deepcopy
+        p,c=fixture();job=d.schedule("d1")[0];w=witness(job,p)
+        rows=d.reduce_trace(sample(job,p,c,w,"d1"),job,*c,p,w,"d1")
+        changed=deepcopy(rows)
+        changed[0]["pelvis_tilt_p95_deg"]+=1e-13
+        self.assertTrue(d._portable_rows(rows,changed,"d1"))
+        self.assertFalse(d._portable_rows(rows,changed,"d0"))
+        changed[0]["c1_settled_controls"]+=1
+        self.assertFalse(d._portable_rows(rows,changed,"d1"))
+        changed=deepcopy(rows);changed[0]["pelvis_tilt_p95_deg"]+=.001
+        self.assertFalse(d._portable_rows(rows,changed,"d1"))
+
+    def test_host_only_cli_no_native(self):
+        self.assertFalse(d.coordinated_contract()["runtime_authorized"])
+        self.assertEqual(d.coordinated_contract()["optimizer_updates_authorized"],0)
+        with patch.object(d.rt,"assert_host"),patch.object(d,"supervise") as sup,patch.object(d,"worker") as worker:
+            for cmd in (["--run-eval","--phase","coord"],["--worker","/tmp/unused","--phase","coord"]):
+                with self.assertRaisesRegex(RuntimeError,"COORD_HOST_ONLY_NO_NATIVE"):d.main(cmd)
+            sup.assert_not_called();worker.assert_not_called()
+
+    @unittest.skipUnless(os.getenv("LM42_D1_EVAL"),"exact consumed D1 archive")
+    def test_d1_actual_replay_and_coord_admission(self):
+        slot=Path(os.environ["LM42_D1_EVAL"]).resolve();proof,raw=d.retained_d1(slot)
+        p=json.loads(raw)
+        self.assertEqual(proof["disposition"],"HOLD_ASSISTANCE_ENVELOPE")
+        self.assertEqual(proof["ledger"]["valid_controls"],4096)
+        current=dict(head="a"*40,tree="b"*40)
+        with patch.object(d,"source_check",return_value=current),patch.object(d,"D1_SLOT",slot),              patch.object(d,"_d1_admission",return_value=(p,b"host",{},{})):
+            plan,_,_,_=d.admission(Path("host.json"),current["head"],"coord")
+        self.assertEqual(plan["prior_d1"],proof)
+        self.assertNotIn("evaluation",plan)
+        self.assertFalse(plan["runtime_authorized"]);self.assertFalse(plan["matched_eval_authorized"])
+        self.assertFalse(plan["training_authorized"]);self.assertEqual(plan["optimizer_updates"],0)
+        audit=plan["offline_review"];self.assertTrue(audit["scoring_only"])
+        self.assertFalse(audit["learning_evidence"])
+        self.assertEqual(sum(x["controls"] for rs in audit["by_mode"].values() for x in rs),4096)
+        self.assertEqual(sum(x["target_excess_controls"] for rs in audit["by_mode"].values() for x in rs),525)
+        self.assertTrue(all(x["max_actual_joint_excess_rad"]==0 and x["proposed_positive_cap_verified"]
+                            for rs in audit["by_mode"].values() for x in rs))
+        b=np.array(p["geometry"]["base_default_pose"]);lo,hi=d.coordinated_bounds(p)
+        self.assertAlmostEqual(float(hi[5]),.5236,places=5)
+        self.assertLess(float(hi[14]),1.)
+        raw_changed=dict(p,pushes_disabled=False)
+        with patch.object(d,"source_check",return_value=current),patch.object(d,"D1_SLOT",slot),              patch.object(d,"_d1_admission",return_value=(raw_changed,b"host",{},{})):
+            with self.assertRaisesRegex(RuntimeError,"COORD_HISTORICAL_PLAN"):
+                d.admission(Path("host.json"),current["head"],"coord")
+
 if __name__=="__main__":unittest.main()

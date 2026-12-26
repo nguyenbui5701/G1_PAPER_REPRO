@@ -1,5 +1,6 @@
 """V4.2 diagnostics: shared one-use D0 feasibility / D1 graduated assistance, no learning.
-Historical D0 remains reproducible from its exact Git commit and D0 configuration.
+Historical D0/D1 remain reproducible from exact Git commits.
+Coordinated residual kernels and host-only admission are held; no PPO caller.
 """
 from __future__ import annotations
 import argparse
@@ -57,6 +58,17 @@ D1_MODES=("R38","IK_BLEND_0125","IK_BLEND_025","IK_BLEND_050")
 BLEND_LEVELS=(0.,.125,.25,.5)
 ENVELOPE_POSITION_GAIN=.10
 ENVELOPE_TILT_MARGIN_DEG=3.
+D1_HEAD="588e3c79267f79ae9120511c5ba6a0472c35df89"
+D1_TREE="f16356354d0ca3b3940bf04cbeded74867753e87"
+D1_MANIFEST="4ec31e91f0fb37177b4ce8dab6aae6e1ce83836a5035e29944f3deb41032b040"
+D1_PLAN_SHA="3df078e3a75c32f52452482be8a95068e2c98903ecef45449f780028ca80da49"
+RESIDUAL_SCHEMA="IARL_LM2_A_V42_COORDINATED_HELD_1"
+# Prospective command-change ceilings, NOT hardware limits or proven optimal.
+COORD_CAP_RAD=(.04,)*12+(.06,)*3+(.125,)*14
+COORD_TRACK_SIGMA=(.15,.15,.25)
+COORD_WEIGHTS=dict(bilateral=2.,hold=1.,residual=-.10,target_rate=-.05,
+                   torque_reserve=-.05,target_excess=-.5)
+
 
 
 def phase_modes(phase):
@@ -207,10 +219,7 @@ def retained_d0(slot=None):
                 evaluation=manifest["evaluation.json"],ledger=ledger,disposition=report["disposition"]),raw
 
 
-def admission(host_path,head,phase="d0"):
-    rt.assert_host()
-    current=source_check(head,phase)
-    if phase=="d0":return _d0_admission(host_path,current)
+def _d1_admission(host_path,current):
     proof,oldraw=retained_d0()
     historical=dict(head=D0_HEAD,tree=D0_TREE)
     previous,raw,files,env=_d0_admission(host_path,historical)
@@ -225,10 +234,201 @@ def admission(host_path,head,phase="d0"):
     return plan,raw,files,env
 
 
+def retained_d1(slot=None):
+    """Authenticate D1; only descriptive float64 roundoff is portable."""
+    slot=D1_SLOT if slot is None else Path(slot)
+    need(slot.resolve()==slot and slot.is_dir() and not slot.is_symlink(),"COORD_RETAINED")
+    files=sorted(slot.iterdir())
+    need(len(files)==40 and all(f.is_file() and not f.is_symlink() for f in files),"COORD_FILES")
+    manifest={f.name:terrain.receipt(f) for f in files}
+    need(terrain.sha(terrain.canonical(manifest))==D1_MANIFEST
+         and manifest["plan.json"]["sha256"]==D1_PLAN_SHA,"COORD_MANIFEST")
+    raw=(slot/"plan.json").read_bytes();plan=json.loads(raw)
+    ledger,report=replay(slot,plan,"d1",portable_fk=True)
+    t=json.loads((slot/"terminal.json").read_bytes());done=json.loads((slot/"worker_complete.json").read_bytes())
+    claim=json.loads((slot/"claim.json").read_bytes());worker=json.loads((slot/"worker_claim.json").read_bytes())
+    typed=json.loads((slot/"typed_restore.json").read_bytes())
+    need(plan["source"]==dict(head=D1_HEAD,tree=D1_TREE)
+         and terrain.canonical(plan["evaluation"])==terrain.canonical(contract("d1"))
+         and not plan["training_authorized"] and not plan["continuation_authorized"]
+         and plan["optimizer_updates"]==plan["training_transitions"]==0
+         and claim["plan_sha256"]==worker["plan_sha256"]==t["plan_sha256"]==D1_PLAN_SHA
+         and t["status"]=="COMPLETE_EVALUATION" and t["worker_rc"]==0 and t["error"] is None
+         and t["optimizer_updates"]==t["training_transitions"]==0
+         and all(t[k]==x for k,x in ledger.items()) and ledger["complete"]
+         and ledger["charged_controls"]==ledger["active_controls"]==ledger["valid_controls"]==4096
+         and ledger["completed_episodes"]==64
+         and done==dict(status="COMPLETE_EVALUATION",evaluation=manifest["evaluation.json"],ledger=ledger)
+         and typed==dict(verified=True,policy_sha256=policy_pins(plan,"d1"),optimizer_updates=0,
+                        normalizer_counts=dict(R38=a.R38_NORMALIZER_COUNT))
+         and report==json.loads((slot/"evaluation.json").read_bytes())
+         and report["disposition"]==t["disposition"]=="HOLD_ASSISTANCE_ENVELOPE"
+         and not report["assisted_pass_modes"] and not report["envelope_review_modes"]
+         and [report["tracking"][m]["passed"] for m in D1_MODES]==[16,15,14,9],"COORD_D1_LEDGER")
+    return dict(manifest_sha256=D1_MANIFEST,plan_sha256=D1_PLAN_SHA,terminal=manifest["terminal.json"],
+                evaluation=manifest["evaluation.json"],ledger=ledger,disposition=report["disposition"]),raw
+
+
+def coordinated_contract():
+    return dict(schema=RESIDUAL_SCHEMA,parent=dict(policy_sha256=a.R38_POLICY_SHA256,
+                fullstate_sha256=a.R38_FULLSTATE_SHA256,normalizer_count=a.R38_NORMALIZER_COUNT),
+                base="freeze_actor_and_normalizer_on_actual_prestate",
+                residual_actor="separate_29_dim_trainable_distribution_zero_mean_init",
+                latent_distribution=dict(kind="diagonal_normal_then_tanh",initial_std=.15,
+                    log_std_bounds=[math.log(.05),math.log(.5)],mean_head_init="zero",
+                    sample_storage="pre_tanh_z",deterministic_zero_only=True),
+                ppo_likelihood="sampled_latent_residual_pre_mapping_not_effective_action",
+                action_history="effective_action", residual_caps_rad=list(COORD_CAP_RAD),
+                action_scale_rad=.5, limit_rule="no_new_or_increased_base_target_excess",
+                reward=dict(weights=COORD_WEIGHTS,positive_cap_per_control=.06,
+                      position_sigma_m=.15,tilt_sigma_deg=30.,tracking_sigma=list(COORD_TRACK_SIGMA),
+                      base="original_LM2_native_reward_without_V2_delta",
+                      hold_ramp_controls=25,hold_min_dwell_controls=5,
+                      quality_mix=dict(position=.25,tilt=.25,joint=.5),terminal_positive_zero=True,
+                      fixed_ik_aux=False,lower_teacher_aux=False),
+                stage=v.stage("C1"),strict_evaluation=contract("d1")["stage"],
+                prospective_preflight=dict(controls_cap=262400,gradient_controls=262144,
+                    lifecycle_controls=256,optimizer_updates=0,authorized=False),
+                prospective_pilot=dict(authorized=False,rollouts=4,training_transitions=1048576,
+                    optimizer_attempt_cap=96,validation_controls_cap=8192,matched_controls_cap=3072,
+                    total_controls_cap=1059840,validation_seeds=list(range(26021501,26021517)),
+                    matched_seeds=list(range(26021601,26021617)),horizon=64,
+                    validation_each_rollout=True,checkpoint_roles=["BEST","FINAL"],
+                    matched_unique_policies=True,lr_initial=1.25e-5,lr_min=3.125e-6,
+                    kl_reduce=.01,kl_soft=.02,kl_hard=.03),
+                prospective_checks=["native_frozen_base_identity_and_29d_residual_gradient",
+                    "latent_logprob_and_ratio_identity_at_collection",
+                    "physical_effective_action_and_history_no_worsened_target_excess",
+                    "real_torso_and_foot_impact_telemetry_and_reward_component_replay",
+                    "native_terminal_timeout_GAE_and_safety", "independent_validation_best_final"],
+                native_controls_authorized=0,optimizer_updates_authorized=0,
+                runtime_authorized=False,training_authorized=False,matched_eval_authorized=False,
+                continuation_authorized=False,training_transitions=0)
+
+
+def coordinated_bounds(plan):
+    """All 29 original command intervals from authenticated model metadata."""
+    d=np.asarray(plan["geometry"]["base_default_pose"],np.float32)
+    js=plan["mechanics"]["joints_declared"]
+    need(len(js)==29 and [j["name"] for j in js]==plan["mechanics"]["joints"],"COORD_JOINT_ORDER")
+    limits=np.asarray([j["joint_range_rad"] for j in js],np.float32)
+    lo=np.maximum(-1.,(limits[:,0]-d)/.5);hi=np.minimum(1.,(limits[:,1]-d)/.5)
+    need(d.shape==lo.shape==hi.shape==(29,) and np.isfinite([d,lo,hi]).all() and np.all(lo<hi),"COORD_LIMITS")
+    return lo,hi
+
+
+def coordinated_action(xp,base_action,residual,lo,hi):
+    """Post-tanh residual sample, not an IK overwrite. Zero is EXACT R38.
+    Existing out-of-range base commands may only move inward or remain unchanged.
+    Never claim that legacy base targets are all within physical joint range.
+    PPO must score raw residual samples under their own distribution.
+    """
+    need(base_action.shape==residual.shape and base_action.shape[-1]==29
+         and lo.shape==hi.shape==(29,),"COORD_ACTION_SHAPE")
+    cap=xp.asarray(COORD_CAP_RAD,dtype=base_action.dtype)/.5
+    offset=cap*xp.clip(residual,-1.,1.)
+    return xp.clip(base_action+offset,xp.minimum(lo,base_action),xp.maximum(hi,base_action))
+
+
+def residual_log_prob(xp,z,mean,log_std):
+    """Reference latent PPO likelihood. Squashing/clipping of the executed motor
+    action is NOT a Gaussian sample from the residual distribution.
+    The native collector must store z and the behavior log-prob together.
+    """
+    need(z.shape==mean.shape==log_std.shape and z.shape[-1]==29,"COORD_LATENT_SHAPE")
+    return -xp.sum(.5*((z-mean)*xp.exp(-log_std))**2+log_std+.5*math.log(2*math.pi),axis=-1)
+
+
+def coordinated_reward(xp, error,tilt,tracking2,base_action,action,previous_action,
+                       force,caps,lo,hi,streak,preclock,valid,terminal):
+    """Proposed extra reward on REAL post-state. No fixed IK/posture reward.
+    Replaces V2 delta, does not stack with it. No new physical termination.
+    Invalid/padded/reset rows get no delta; true terminal gets no positive.
+    Tracking modulation is smooth, not the independent matched retention gate.
+    """
+    shape=error.shape[:-1]
+    need(error.shape==tilt.shape==shape+(2,) and tracking2.shape==shape+(3,)
+         and all(x.shape==shape+(29,) for x in (base_action,action,previous_action,force))
+         and caps.shape==lo.shape==hi.shape==(29,)
+         and all(x.shape==shape for x in (streak,preclock,valid,terminal)),"COORD_REWARD_SHAPE")
+    p=1/(1+(error/.15)**2)
+    t=1/(1+(tilt/math.radians(30.))**2)
+    quality=.25*p+.25*t+.5*p*t
+    track=xp.exp(-xp.mean(tracking2/xp.asarray(COORD_TRACK_SIGMA,dtype=error.dtype)**2,axis=-1))
+    gate=xp.all((error<=.15)&(tilt<=math.radians(30.)),axis=-1)
+    next_streak=xp.where(valid & ~terminal & gate,xp.where(preclock==0,0,streak)+1,0)
+    rate=xp.where((preclock==0)[...,None],0.,.5*(action-previous_action))
+    residual=.5*(action-base_action)
+    # Use absolute target excess in normalized action units as soft cost,
+    # separate from actual-joint limit penalty already in native reward.
+    excess=xp.maximum(xp.maximum(lo-action,action-hi),0.)
+    normalized_force=xp.abs(force)/caps
+    raw=dict(bilateral=(.5*xp.mean(quality,axis=-1)+.5*xp.min(quality,axis=-1))*track,
+             hold=xp.clip((next_streak-4)/21.,0.,1.)*track,
+             residual=xp.mean(residual**2,axis=-1),
+             target_rate=xp.sum(rate**2,axis=-1),
+             torque_reserve=xp.mean(xp.maximum(normalized_force-.8,0.)**2,axis=-1),
+             target_excess=xp.sum(excess**2,axis=-1))
+    parts={k:xp.where(valid & (~terminal if w>0 else True),a.DT*w*raw[k],0.)
+           for k,w in COORD_WEIGHTS.items()}
+    return parts,next_streak
+
+
+def coordinated_replay(slot, plan):
+    """Offline counterfactual reward scoring (not learning or dynamics replay).
+    D1 action changes are NOT samples of the proposed residual actor.
+    """
+    lo,hi=coordinated_bounds(plan)
+    _,caps,_,_=read_constants(slot,plan);caps=np.max(np.abs(caps),axis=-1)
+    stats={m:[] for m in D1_MODES}
+    for job in schedule("d1"):
+        receipt=json.loads(dispatch_path(slot,job,"result").read_bytes())
+        t=load_npz(slot/f"trace_{job['index']:02d}.npz",receipt["trace"])
+        streak=np.zeros(len(job["conditions"]),np.int32);parts=[]
+        for i in range(H):
+            p,streak=coordinated_reward(np,t["holder_error"][:,i],t["world_tilt"][:,i],
+                t["tracking2"][:,i],t["raw_action"][:,i],t["action"][:,i],t["last_last_act"][:,i],
+                t["force"][:,i],caps,lo,hi,streak,np.full(streak.shape,i),
+                t["valid"][:,i]==1,t["terminal"][:,i]==1)
+            parts.append(p)
+        valid=t["valid"]==1
+        residual_delta=sum(np.stack([p[k] for p in parts],axis=1) for k in COORD_WEIGHTS)
+        excess=np.maximum(np.maximum(lo-t["action"],t["action"]-hi),0.)*.5
+        stats[job["mode"]].append(dict(reset_kind=job["reset_kind"],controls=int(valid.sum()),
+             recorded_reward_sum=float(np.sum(t["reward"][valid],dtype=np.float64)),
+             native_reward_sum=float(np.sum(t["native_reward"][valid],dtype=np.float64)),
+             proposed_reward_sum=float(np.sum((t["native_reward"]+residual_delta)[valid],dtype=np.float64)),
+             proposed_parts_sum={k:float(np.sum(np.stack([p[k] for p in parts],axis=1)[valid],dtype=np.float64)) for k in COORD_WEIGHTS},
+             target_excess_controls=int(np.sum(np.any(excess>1e-6,axis=-1)&valid)),
+             max_target_excess_rad=float(np.max(excess[valid])),
+             max_actual_joint_excess_rad=float(np.max(t["joint_excess"][valid])),
+             proposed_positive_cap_verified=bool(np.all(sum(np.stack([p[k] for p in parts],axis=1) for k,w in COORD_WEIGHTS.items() if w>0)<=.060001))))
+    return dict(scoring_only=True,learning_evidence=False,by_mode=stats)
+
+
+def admission(host_path,head,phase="d0"):
+    rt.assert_host()
+    current=source_check(head,phase)
+    if phase=="d0":return _d0_admission(host_path,current)
+    if phase=="d1":return _d1_admission(host_path,current)
+    need(phase=="coord","COORD_PHASE")
+    proof,oldraw=retained_d1()
+    previous,raw,files,env=_d1_admission(host_path,dict(head=D1_HEAD,tree=D1_TREE))
+    need(terrain.canonical(previous)==oldraw,"COORD_HISTORICAL_PLAN")
+    lo,hi=coordinated_bounds(previous)
+    plan=dict(previous)
+    plan.pop("evaluation")
+    plan.update(source=current,schema=RESIDUAL_SCHEMA,contract=coordinated_contract(),
+                prior_d1=proof,action_bounds=dict(lower=lo.tolist(),upper=hi.tolist()),
+                offline_review=coordinated_replay(D1_SLOT,previous),
+                runtime_authorized=False,matched_eval_authorized=False,training_authorized=False)
+    return plan,raw,files,env
+
+
 def source_check(head,phase="d0"):
-    phase_modes(phase)
+    need(phase in ("d0","d1","coord"),"COORD_PHASE")
     root=rt.ROOT
-    parent,tree=(PARENT,TREE) if phase=="d0" else (D0_HEAD,D0_TREE)
+    parent,tree={"d0":(PARENT,TREE),"d1":(D0_HEAD,D0_TREE),"coord":(D1_HEAD,D1_TREE)}[phase]
     need(rt.git(root,"symbolic-ref","--short","HEAD")==rt.BRANCH
          and rt.git(root,"rev-parse","HEAD")==head
          and rt.git(root,"rev-list","--parents","-n","1",head).split()==[head,parent]
@@ -449,11 +649,19 @@ def report_rows(rows,phase="d0"):
     return result
 
 
-def _portable_rows(actual,recorded):
-    """Only tolerate tiny float64 FK descriptive cross-platform roundoff."""
+def _portable_rows(actual,recorded,phase="d0"):
+    """Only tolerate tiny float64 descriptive cross-platform roundoff."""
     if len(actual)!=len(recorded):return False
     for x,y in zip(actual,recorded):
-        if {k:v for k,v in x.items() if k!="kinematic_counterfactual"}!={k:v for k,v in y.items() if k!="kinematic_counterfactual"}:return False
+        ignore={"kinematic_counterfactual"}
+        if phase=="d1":
+            ignore.add("pelvis_tilt_p95_deg")
+            if "pelvis_tilt_p95_deg" not in x or "pelvis_tilt_p95_deg" not in y:return False
+            aa=x["pelvis_tilt_p95_deg"];bb=y["pelvis_tilt_p95_deg"]
+            if aa is None or bb is None:
+                if aa is not bb:return False
+            elif not (np.isfinite(aa) and np.isfinite(bb) and abs(aa-bb)<=1e-10):return False
+        if {k:v for k,v in x.items() if k not in ignore}!={k:v for k,v in y.items() if k not in ignore}:return False
         a0=x.get("kinematic_counterfactual");a1=y.get("kinematic_counterfactual")
         if a0 is None or a1 is None:
             if a0!=a1:return False
@@ -488,7 +696,7 @@ def replay(slot,plan,phase="d0",portable_fk=False):
         need(res["dispatch"]==terrain.receipt(d),"EVAL_RESULT_LINK")
         t=load_npz(slot/f"trace_{idx:02d}.npz",res["trace"])
         actual=reduce_trace(t,job,*read_constants(slot,plan),plan,w,phase)
-        need(actual==res["rows"] or portable_fk and _portable_rows(actual,res["rows"]),"EVAL_RESULT_REPLAY")
+        need(actual==res["rows"] or portable_fk and _portable_rows(actual,res["rows"],phase),"EVAL_RESULT_REPLAY")
         rows.extend(res["rows"] if portable_fk else actual)
         if any(x["first_fault"] is not None for x in actual):break
         completed+=1
@@ -719,16 +927,18 @@ def main(argv=None):
     group.add_argument("--worker",type=Path,help=argparse.SUPPRESS)
     parser.add_argument("--host-plan",type=Path);parser.add_argument("--expected-head")
     parser.add_argument("--token",help=argparse.SUPPRESS)
-    parser.add_argument("--phase",choices=("d0","d1"),default="d0")
+    parser.add_argument("--phase",choices=("d0","d1","coord"),default="d0")
     args=parser.parse_args(argv)
     rt.assert_host()
+    need(args.phase!="coord" or args.plan,"COORD_HOST_ONLY_NO_NATIVE")
     if args.worker:
         need(args.token is not None,"EVAL_TOKEN");return worker(args.worker,args.token,args.phase)
     need(args.host_plan is not None and args.expected_head is not None,"EVAL_ARGS")
     if args.plan:
         plan,_,_,_=admission(args.host_plan,args.expected_head,args.phase)
         print(terrain.canonical(dict(status="HOST_V42_"+args.phase.upper()+"_PLAN_COMPLETE",source=plan["source"],
-             plan_sha256=terrain.sha(terrain.canonical(plan)),contract=contract(args.phase),
+             plan_sha256=terrain.sha(terrain.canonical(plan)),contract=(plan["contract"] if args.phase=="coord" else contract(args.phase)),
+             **({"offline_review":plan["offline_review"]} if args.phase=="coord" else {}),
              checkpoint_validation=plan["checkpoint_validation"],native_controls=0,
              optimizer_updates=0,training_transitions=0)).decode(),end="")
         return

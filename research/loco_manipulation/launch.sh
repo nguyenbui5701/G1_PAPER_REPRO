@@ -6,9 +6,9 @@ export GIT_OPTIONAL_LOCKS=0   # read-only admission checks must not refresh the 
 
 # --- Run-specific configuration (edit only with new authorization) ---
 BRANCH=experiment/iarl-v1-loco-manipulation
-PHASE=LM2-A-V42-D1
+PHASE=LM2-A-V42-COORD
 EVIDENCE_PHASE=LM2-A-V42-D1
-RUN_STATE=GO                   # physical diagnostic only
+RUN_STATE=HOLD                 # host plan only; D1 consumed
 MODULE=research.loco_manipulation.lm2_a_v42_d0
 HOST_SHA=d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731
 SLOT_PREFIX=iarl_lm2-a_v42_d1_once_
@@ -24,7 +24,7 @@ fail() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' "Usage: bash research/loco_manipulation/launch.sh [status|bundle|plan <approved-full-HEAD>|run <approved-full-HEAD>]"
     printf 'Phase: %s  Run state: %s\n' "$PHASE" "$RUN_STATE"
-    printf '%s\n' 'V4.2 D1 graduated assistance diagnostic. 64 episodes, at most 4096 controls, zero SGD.'
+    printf '%s\n' 'V4.2 coordinated residual: host review only. D1 forensic bundle/status retained; zero native controls/SGD.'
 }
 
 status() {
@@ -81,17 +81,18 @@ plan() {
     receipt="$(find_receipt)"
     env -u PYTHONPATH -u PYTHONHOME -u LD_LIBRARY_PATH \
         PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
-        "$PY" -B -m "$MODULE" --phase d1 --plan --host-plan "$receipt" --expected-head "$1"
+        "$PY" -B -m "$MODULE" --phase coord --plan --host-plan "$receipt" --expected-head "$1"
 }
 
 run() {
+    [[ "$RUN_STATE" == GO ]] || fail 'Native HOLD.'
     check_head "$@"
     [[ ! -e "$SLOT" && ! -L "$SLOT" ]] || fail 'Slot consumed; never reopen.'
     local receipt
     receipt="$(find_receipt)"
     env -u PYTHONPATH -u PYTHONHOME -u LD_LIBRARY_PATH \
         PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
-        "$PY" -B -m "$MODULE" --phase d1 --run-eval --host-plan "$receipt" --expected-head "$1"
+        "$PY" -B -m "$MODULE" --phase coord --run-eval --host-plan "$receipt" --expected-head "$1"
 }
 
 # Unique outer capture; no reused/truncated logs. A failed admission may
