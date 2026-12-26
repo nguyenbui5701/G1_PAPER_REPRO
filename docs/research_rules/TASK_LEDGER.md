@@ -2284,3 +2284,5 @@ See ACTIVE_EXPERIMENT.md U280 HOLD review. Archive a0a3baf292029d49b74892c0a36c0
 - **P2-v5 (2026-12-26)** — Recenter-to-supine controller + frozen `BEST_U622`: source, tests and Suite 4 implemented; lab evaluation PENDING; zero SGD. `terrain_recovery.py` unchanged (`64092e0e...`).
 
 - **P2-v6 (2026-12-26)** — P2-v5 closed GO (`gKrIFoII`); fast-catch transition and stall watchdog implemented; lab evaluation PENDING; zero SGD. `terrain_recovery.py` unchanged (`64092e0e...`).
+
+- **P2-v7 (2026-12-26)** — P2-v6 closed HOLD (`wmaiRymA`); protective fall, full-body floor contact and true fall metrics implemented; lab evaluation PENDING; zero SGD. `terrain_recovery.py` unchanged (`64092e0e...`). OPEN: lateral-push fine-tuning of `V1_TERRAIN`; slower natural get-up.

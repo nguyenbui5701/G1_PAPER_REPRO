@@ -2253,3 +2253,8 @@ See ACTIVE_EXPERIMENT.md U280 HOLD review. Archive a0a3baf292029d49b74892c0a36c0
 - `terrain_runtime.py`: `HUMANUP_M1_S2_V6_TRANSITION_CFG`, `HUMANUP_M1_S2_V6_RECENTER_CFG`, `humanup_m1_s2_catch_command`; stall watchdog in `humanup_m1_s2_recenter_step` (off by default); optional `recenter_cfg` in the rollout; Suite 4 also reports head height `>= 1.1 m` at the end.
 - `stage_b_contact.py`: `IARL_HUMANUP_M1_S2_RECENTER=2` selects `P2_V6_FAST_CATCH_TRANSITION_DEPLOYMENT_BENCHMARK` with a 192-episode Suite 4.
 - Launcher validation, tests and blob pins updated.
+
+## 2026-12-26 — P2-v7 protective fall, full-body floor contact, true fall metrics (0 SGD)
+- `terrain_runtime.py`: opt-in `full_body_floor` model option, `humanup_m1_s2_protect_*`, `lay_down` in `humanup_m1_s2_recenter_step`, `humanup_m1_s2_fall_metrics`; earlier modes unchanged.
+- `stage_b_contact.py`: `IARL_HUMANUP_M1_S2_RECENTER=3` selects `P2_V7_PROTECTIVE_FALL_DEPLOYMENT_BENCHMARK`; new Suite 5 directional push; `IARL_M1_S2_V7_FALLS` and `IARL_M1_S2_V7_PUSH` summary lines.
+- Launcher validation, tests and blob pins updated.

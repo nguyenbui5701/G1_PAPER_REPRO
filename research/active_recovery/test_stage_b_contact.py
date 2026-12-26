@@ -11504,6 +11504,46 @@ class HumanUPM1S2RecenterTest(unittest.TestCase):
         out=rt.humanup_m1_s2_catch_command(np,cmd,np.array([0,2,4,4]),np.array([.7,.7,3.,-2.],np.float32),rt.HUMANUP_M1_S2_V6_TRANSITION_CFG)
         np.testing.assert_allclose(out[:,0],[.4,.7,1.,-.3],atol=1e-6)
 
+    def test_v7_protective_fall_state_machine(self):
+        rt=b.rt;names=[s+n for s in ('left_','right_') for n in ('hip_roll_joint','knee_joint')]+['waist_yaw_joint']
+        sw,sg=rt.humanup_m1_s2_mirror_maps_29(names)
+        self.assertEqual(sw,[2,3,0,1,4]);self.assertEqual(sg,[-1.,1.,-1.,1.,-1.])
+        for t in (rt.HUMANUP_M1_S2_PROTECT_POSE,rt.HUMANUP_M1_S2_PROTECT_KP_SCALE):self.assertEqual(np.shape(t),(3,29))
+        kp=np.asarray(rt.HUMANUP_M1_S2_PROTECT_KP_SCALE);self.assertTrue((kp>0).all() and (kp<=1).all())
+        one=np.ones(1,bool)
+        def step(st,g,z,v,rec=False,en=True):
+            return rt.humanup_m1_s2_protect_step(np,st,enable=one&en,recovering=one&rec,recenter_active=~one,
+                grav=np.array([g],np.float32),root_z=np.array([z],np.float32),root_speed=np.array([v],np.float32))
+        up=(0.,0.,-1.);lean=(.55,.1,-.82);z0=rt.humanup_m1_s2_protect_init(np,1)
+        self.assertFalse(step(z0,lean,.7,1.)['active'][0])                 # never stood: not armed
+        st=step(z0,up,.77,.4);self.assertTrue(st['armed'][0])
+        self.assertFalse(step(st,(.45,.1,-.88),.75,1.)['active'][0])       # recoverable lean
+        self.assertFalse(step(st,lean,.7,1.,en=False)['active'][0])
+        self.assertFalse(step(st,lean,.7,1.,rec=True)['active'][0])        # get-up phase is left alone
+        a=step(st,lean,.7,1.);self.assertTrue(a['active'][0]);self.assertEqual(int(a['direction'][0]),0)
+        self.assertEqual(int(step(st,(-.55,.1,-.82),.7,1.)['direction'][0]),1)
+        r=step(st,(.1,-.55,-.82),.7,1.);self.assertEqual(int(r['direction'][0]),2);self.assertTrue(r['mirror'][0])
+        n=0
+        while a['active'][0] and n<200:a=step(a,(1.,0.,0.),.12,.1);n+=1
+        self.assertEqual(n,20);self.assertTrue(a['exited'][0]);self.assertFalse(a['armed'][0])
+        st=z0
+        for _ in range(50):st=step(st,(-.3,0.,-.95),.45,0.,rec=True)       # frozen half-way up is lowered
+        self.assertTrue(st['active'][0])
+        rc=rt.humanup_m1_s2_recenter_init(np,1);f=lambda v:np.full(1,v,np.float32)
+        rc=rt.humanup_m1_s2_recenter_step(np,rc,enter_rec=~one,in_rec=one,enable=one,grav_x=f(-.6),grav_y=f(0.),up=f(.2),
+            root_z=f(.15),root_speed=f(.1),q_23=np.zeros((1,23),np.float32),lay_down=one)
+        self.assertTrue(rc['active'][0] and rc['reset'][0])                # uncurl before BEST_U622
+
+    def test_v7_fall_metrics_count_every_fall(self):
+        T=400;z=np.full((T,2),.77,np.float32);up=np.ones((T,2),np.float32);z[100:180,1]=.1;up[100:180,1]=0.
+        tr=dict(root_z=z,up=up,head_z=z+.45,alive_after=np.ones((T,2),bool),
+                **{'impact_'+g+'_bw':np.zeros((T,2),np.float32) for g in ('trunk','arm','hand','head')})
+        tr['impact_head_bw'][101,1]=3.
+        m=b.rt.humanup_m1_s2_fall_metrics(np,tr)
+        self.assertEqual(m['falls'].tolist(),[0,1]);self.assertEqual(m['clean'].tolist(),[True,False])
+        s=b.rt.humanup_m1_s2_summarize_fall_metrics(np,m,np.ones(2,bool))
+        self.assertEqual((s['clean'],s['standing_at_end'],s['head_hits_over_half_bw']),(1,2,1))
+
     def test_target_is_continuous_and_mirrored(self):
         rt=b.rt;q=np.random.default_rng(1).uniform(-.2,.2,(1,23)).astype(np.float32);one=np.ones(1,bool)
         l=self._step(rt.humanup_m1_s2_recenter_init(np,1),enter_rec=one,grav_y=.3,q_23=q)

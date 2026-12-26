@@ -13946,6 +13946,12 @@ HUMANUP_M1_S2_V6_SUITE4_SEED=20261228
 HUMANUP_M1_S2_V6_SUITE4_REPLICATES=8
 HUMANUP_M1_S2_V6_SUITE4_ARMS=('P2_V5_TRANSITION','P2_V6_FAST_CATCH')
 HUMANUP_M1_S2_V6_SUITE4_EPISODES=192
+HUMANUP_M1_S2_V7_SUITE4_SEED=20261229
+HUMANUP_M1_S2_V7_SUITE4_ARMS=('P2_V6_FULL_BODY_FLOOR','P2_V7_PROTECTIVE_FALL')
+HUMANUP_M1_S2_V7_SUITE5_MAGNITUDES_MPS=(0.6,1.0,1.5)
+HUMANUP_M1_S2_V7_SUITE5_PUSH_TICKS=(100,117)
+HUMANUP_M1_S2_V7_SUITE5_HORIZON=900
+HUMANUP_M1_S2_V7_SUITE5_DIRECTIONS=('front','front_left','left','back_left','back','back_right','right','front_right')
 HUMANUP_M1_S2_HANDOFF_SUITE2_HORIZON=1200
 HUMANUP_M1_S2_HANDOFF_SUITE2_PUSH_TICK=100
 HUMANUP_M1_S2_HANDOFF_SUITE3_HORIZON=1800
@@ -16482,12 +16488,14 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
     prone_sha_env=os.environ.get('IARL_HUMANUP_M1_S2_PRONE_SPECIALIST_SHA256','')
     dual_specialist_on=bool(prone_arc_env)
     recenter_env=os.environ.get('IARL_HUMANUP_M1_S2_RECENTER','')
-    need(recenter_env in ('','0','1','2'),'M1_S2_RECENTER_ENV')
-    recenter_on=(recenter_env in ('1','2'));v6_on=(recenter_env=='2')
+    need(recenter_env in ('','0','1','2','3'),'M1_S2_RECENTER_ENV')
+    recenter_on=(recenter_env in ('1','2','3'));v7_on=(recenter_env=='3');v6_on=(recenter_env in ('2','3'))
     v6_kw=(dict(sup_cfg=dict(rt.HUMANUP_M1_S2_V6_TRANSITION_CFG),recenter_cfg=dict(rt.HUMANUP_M1_S2_V6_RECENTER_CFG)) if v6_on else {})
-    s4_seed=(HUMANUP_M1_S2_V6_SUITE4_SEED if v6_on else HUMANUP_M1_S2_RECENTER_SUITE4_SEED)
+    # Per-suite arguments; P2-v7 adds the protective fall and its own stall limits.
+    suite_kw=(lambda n:dict(v6_kw,recenter_cfg=dict(rt.HUMANUP_M1_S2_V7_RECENTER_CFG),protect_enable_b=np.ones((n,),bool)) if v7_on else dict(v6_kw))
+    s4_seed=(HUMANUP_M1_S2_V7_SUITE4_SEED if v7_on else HUMANUP_M1_S2_V6_SUITE4_SEED if v6_on else HUMANUP_M1_S2_RECENTER_SUITE4_SEED)
     s4_reps=(HUMANUP_M1_S2_V6_SUITE4_REPLICATES if v6_on else HUMANUP_M1_S2_RECENTER_SUITE4_REPLICATES)
-    s4_arms=(HUMANUP_M1_S2_V6_SUITE4_ARMS if v6_on else HUMANUP_M1_S2_RECENTER_SUITE4_ARMS)
+    s4_arms=(HUMANUP_M1_S2_V7_SUITE4_ARMS if v7_on else HUMANUP_M1_S2_V6_SUITE4_ARMS if v6_on else HUMANUP_M1_S2_RECENTER_SUITE4_ARMS)
     s4_total=(HUMANUP_M1_S2_V6_SUITE4_EPISODES if v6_on else HUMANUP_M1_S2_RECENTER_SUITE4_EPISODES)
     need(not (recenter_on and dual_specialist_on),'M1_S2_RECENTER_EXCLUDES_PRONE_SPECIALIST')
     prone_ev=(humanup_m1_s2_handoff_authenticate_prone_specialist(prone_arc_env,prone_sha_env,load_arrays=False)
@@ -16506,17 +16514,20 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
 
     plan=dict(
         schema=HUMANUP_M1_S2_HANDOFF_EVAL_SCHEMA,
-        run_name=('P2-v6 Fast-Catch Transition + Stall Watchdog + Recenter + Frozen BEST_U622 + V1_TERRAIN DET (0 SGD)' if v6_on else
+        run_name=('P2-v7 Protective Fall + Full-Body Floor Contact + Fast-Catch + Frozen BEST_U622 + V1_TERRAIN DET (0 SGD)' if v7_on else
+                  'P2-v6 Fast-Catch Transition + Stall Watchdog + Recenter + Frozen BEST_U622 + V1_TERRAIN DET (0 SGD)' if v6_on else
                   'P2-v5 Recenter-to-Supine Controller + Frozen BEST_U622 + V1_TERRAIN DET (0 SGD)' if recenter_on else
                   'P2-v4 Dual-Specialist IMU-Routed Deployment Benchmark — Frozen BEST_U622 (Supine/Side) + Prone Specialist (grav_x > 0.15) + V1_TERRAIN DET (0 SGD)'
                   if dual_specialist_on else
                   'P2-v3 Supervisor Perfection Deployment Benchmark — Frozen BEST_U622 History DET + V1_TERRAIN DET (5-Phase STAND_SETTLE, 3 Suites, 0 SGD)'),
-        roadmap_stage=('P2-v6 — Fast-Catch Recovery-to-Walk Transition Benchmark' if v6_on else
+        roadmap_stage=('P2-v7 — Safe-Fall and Directional-Push Benchmark' if v7_on else
+                       'P2-v6 — Fast-Catch Recovery-to-Walk Transition Benchmark' if v6_on else
                        'P2-v5 — Recenter-to-Supine Closed-Loop Deployment Benchmark' if recenter_on else
                        'P2-v4 — Dual-Specialist IMU-Routed Closed-Loop Deployment Benchmark'
                        if dual_specialist_on else
                        'P2-v3 — 5-Phase STAND_SETTLE Supervisor Perfection & Controlled Apples-to-Apples Deployment Benchmark'),
-        mode=('P2_V6_FAST_CATCH_TRANSITION_DEPLOYMENT_BENCHMARK' if v6_on else
+        mode=('P2_V7_PROTECTIVE_FALL_DEPLOYMENT_BENCHMARK' if v7_on else
+              'P2_V6_FAST_CATCH_TRANSITION_DEPLOYMENT_BENCHMARK' if v6_on else
               'P2_V5_RECENTER_TO_SUPINE_DEPLOYMENT_BENCHMARK' if recenter_on else
               'P2_V4_DUAL_SPECIALIST_IMU_ROUTED_DEPLOYMENT_BENCHMARK'
               if dual_specialist_on else
@@ -16559,6 +16570,13 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
                 horizon_controls=HUMANUP_M1_S2_HANDOFF_SUITE1_HORIZON,goal_vx_mps=0.40))) if recenter_on else {}),
         **(dict(p2_v6_transition=dict(transition=dict(rt.HUMANUP_M1_S2_V6_TRANSITION_CFG),
             recenter_overrides=dict(rt.HUMANUP_M1_S2_V6_RECENTER_CFG))) if v6_on else {}),
+        **(dict(p2_v7_protective_fall=dict(config=dict(rt.HUMANUP_M1_S2_PROTECT_CFG),
+            pose=[list(x) for x in rt.HUMANUP_M1_S2_PROTECT_POSE],kp_scale=[list(x) for x in rt.HUMANUP_M1_S2_PROTECT_KP_SCALE],
+            recenter_overrides=dict(rt.HUMANUP_M1_S2_V7_RECENTER_CFG),
+            full_body_floor_geoms=[list(map(str,x)) for x in rt.HUMANUP_M1_S2_FULL_BODY_FLOOR_GEOMS],
+            suite5=dict(directions=list(HUMANUP_M1_S2_V7_SUITE5_DIRECTIONS),magnitudes_mps=list(HUMANUP_M1_S2_V7_SUITE5_MAGNITUDES_MPS),
+                push_ticks=list(HUMANUP_M1_S2_V7_SUITE5_PUSH_TICKS),horizon_controls=HUMANUP_M1_S2_V7_SUITE5_HORIZON,
+                arms=list(HUMANUP_M1_S2_V7_SUITE4_ARMS),total_episodes=96,goal_vx_mps=0.40))) if v7_on else {}),
         prior_p2_v1_head_to_head_selection=dict(
             archive_sha256=HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_ARCHIVE_SHA,
             archive_bytes=HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_ARCHIVE_BYTES,
@@ -16668,7 +16686,7 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
         from m463_gate3_cp_eval import h4_shared_frozen_loader
 
         # 1) Compile unified 29-DoF physics model (exact 15 HF5 floor capsules, no alien hand-floor geoms) & embed 5-slot reset bank
-        m_uni,binding_uni,_=rt.humanup_m1_compile_unified_29dof_handoff_model(mj,source_up,include_wrist_hand_floor=False)
+        m_uni,binding_uni,_=rt.humanup_m1_compile_unified_29dof_handoff_model(mj,source_up,include_wrist_hand_floor=False,full_body_floor=v7_on)
         rt.record(slot/'unified_29dof_model.json',binding_uni)
         print('IARL_HUMANUP_M1_UNIFIED_29DOF_MODEL_OK '+binding_uni['model_sha256'],flush=True)
         bank_29=rt.humanup_m1_embed_23_bank_to_29(
@@ -16761,7 +16779,7 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
                 prone_rec_params=prone_rec_params,prone_rec_norm_mean=prone_rec_nm,
                 prone_rec_norm_var=prone_rec_nv,
                 prone_grav_x_threshold=rt.HUMANUP_M1_S2_HANDOFF_PRONE_GRAV_X_THRESHOLD,
-                recenter_enable_b=(np.ones((s1_is_det.shape[0],),bool) if recenter_on else None),**v6_kw))
+                recenter_enable_b=(np.ones((s1_is_det.shape[0],),bool) if recenter_on else None),**suite_kw(s1_is_det.shape[0])))
             tr_s1,_,_=jax.device_get(run_s1(rng_s1))
             sum_s1=rt.humanup_m1_s2_handoff_summarize_suite(
                 np,tr_s1,suite_name='suite1_fallen_to_walk',arm_name=arm_key,
@@ -16783,7 +16801,7 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
                 prone_rec_params=prone_rec_params,prone_rec_norm_mean=prone_rec_nm,
                 prone_rec_norm_var=prone_rec_nv,
                 prone_grav_x_threshold=rt.HUMANUP_M1_S2_HANDOFF_PRONE_GRAV_X_THRESHOLD,
-                recenter_enable_b=(np.ones((s2_is_det.shape[0],),bool) if recenter_on else None),**v6_kw))
+                recenter_enable_b=(np.ones((s2_is_det.shape[0],),bool) if recenter_on else None),**suite_kw(s2_is_det.shape[0])))
             tr_s2,_,_=jax.device_get(run_s2(rng_s2))
             sum_s2=rt.humanup_m1_s2_handoff_summarize_suite(
                 np,tr_s2,suite_name='suite2_walk_knockdown_recovery_walk',arm_name=arm_key,
@@ -16805,7 +16823,7 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
                 prone_rec_params=prone_rec_params,prone_rec_norm_mean=prone_rec_nm,
                 prone_rec_norm_var=prone_rec_nv,
                 prone_grav_x_threshold=rt.HUMANUP_M1_S2_HANDOFF_PRONE_GRAV_X_THRESHOLD,
-                recenter_enable_b=(np.ones((s3_is_det.shape[0],),bool) if recenter_on else None),**v6_kw))
+                recenter_enable_b=(np.ones((s3_is_det.shape[0],),bool) if recenter_on else None),**suite_kw(s3_is_det.shape[0])))
             tr_s3,_,_=jax.device_get(run_s3(rng_s3))
             sum_s3=rt.humanup_m1_s2_handoff_summarize_suite(
                 np,tr_s3,suite_name='suite3_double_knockdown_endurance',arm_name=arm_key,
@@ -16839,7 +16857,8 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
                     return out
                 if v6_on:
                     # Matched arms: same poses, same recenter roll; only the transition and watchdog differ.
-                    tr_a=run_fall_poses(1,np.ones((n_fp,),bool),{});tr_b=run_fall_poses(1,np.ones((n_fp,),bool),v6_kw)
+                    kw_a=(dict(v6_kw,protect_enable_b=np.zeros((n_fp,),bool)) if v7_on else {})   # v7: arm A only logs impacts
+                    tr_a=run_fall_poses(1,np.ones((n_fp,),bool),kw_a);tr_b=run_fall_poses(1,np.ones((n_fp,),bool),suite_kw(n_fp))
                     tr_s4={k:np.concatenate([np.asarray(tr_a[k]),np.asarray(tr_b[k])],axis=1) for k in tr_a}
                 else:
                     tr_s4=run_fall_poses(2,(s4_arm==1),{})
@@ -16851,6 +16870,50 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
                         f'nonrelapse:{v["non_relapse_survival"]}/{v["total"]},head1p1_end:{v["head_ge_1p1m_at_end"]}/{v["total"]},fatal:{v["fatal"]}'
                         for k,v in s4_f.items()),flush=True)
 
+            fall_metrics=None;sum_s5=None;tr_s5=None
+            if v7_on:
+                n_d=len(HUMANUP_M1_S2_V7_SUITE5_DIRECTIONS);cells=[(d,m,t) for d in range(n_d)
+                    for m in HUMANUP_M1_S2_V7_SUITE5_MAGNITUDES_MPS for t in HUMANUP_M1_S2_V7_SUITE5_PUSH_TICKS]
+                n_s5=len(cells);need(n_s5==48,'M1_S2_V7_SUITE5_COUNT')
+                sched5=[(pt,np.asarray([[m*np.cos(2*np.pi*d/n_d),m*np.sin(2*np.pi*d/n_d)] if t==pt else [0.,0.]
+                                        for d,m,t in cells],np.float32)) for pt in HUMANUP_M1_S2_V7_SUITE5_PUSH_TICKS]
+                s5_cmd=np.zeros((n_s5,3),np.float32);s5_cmd[:,0]=0.40
+                run_s5=lambda kw5:jax.device_get(jax.jit(lambda rk:rt.humanup_m1_s2_handoff_closed_loop_rollout(
+                    jax,jp,mjx,m_uni,binding_uni,rec_params=rec_params,rec_norm_mean=rec_nm,rec_norm_var=rec_nv,
+                    loco_policy_fn=pol_fn,arm_name=arm_key,
+                    init_qpos_b=np.tile(q_stand_29[None,:],(n_s5,1)),init_qvel_b=np.tile(v_stand_29[None,:],(n_s5,1)),
+                    start_in_recovery_b=np.zeros((n_s5,),bool),is_det_b=np.ones((n_s5,),bool),goal_cmd_b=s5_cmd,
+                    horizon=HUMANUP_M1_S2_V7_SUITE5_HORIZON,rng_key=rk,push_schedule=sched5,
+                    ground_gross_m=HUMANUP_M1_S2_HANDOFF_DEPLOYMENT_GROUND_GROSS_M,
+                    enforce_training_speed_abort=False,recenter_enable_b=np.ones((n_s5,),bool),**kw5))(jax.random.fold_in(base_rng,505))[0])
+                kw5_a=dict(v6_kw,protect_enable_b=np.zeros((n_s5,),bool))   # logs impacts only
+                tr5=[run_s5(kw5_a),run_s5(suite_kw(n_s5))]
+                tr_s5={k:np.concatenate([np.asarray(tr5[0][k]),np.asarray(tr5[1][k])],axis=1) for k in tr5[0]}
+                del run_s5,tr5;jax.clear_caches()
+                s5_arm=np.repeat(np.arange(2),n_s5);m5=rt.humanup_m1_s2_fall_metrics(np,tr_s5,first_tick=110,allowed_falls=1)
+                fell=m5['falls']>0;tab={a_nm:{nm:{str(m):dict(fell=int(sum(fell[a*n_s5+i] for i,c in enumerate(cells) if c[0]==d and c[1]==m)),total=2)
+                             for m in HUMANUP_M1_S2_V7_SUITE5_MAGNITUDES_MPS} for d,nm in enumerate(HUMANUP_M1_S2_V7_SUITE5_DIRECTIONS)}
+                             for a,a_nm in enumerate(s4_arms)}
+                sum_s5=dict(suite='suite5_directional_push',episodes_total=2*n_s5,by_direction=tab,
+                    fell_total={a_nm:int(fell[s5_arm==a].sum()) for a,a_nm in enumerate(s4_arms)},
+                    metrics={a_nm:rt.humanup_m1_s2_summarize_fall_metrics(np,m5,s5_arm==a) for a,a_nm in enumerate(s4_arms)},
+                    technical_fault_episodes=int(np.any(np.asarray(tr_s5['tech_fault']),axis=0).sum()),
+                    lanes=[dict(arm=a_nm,direction=HUMANUP_M1_S2_V7_SUITE5_DIRECTIONS[d],magnitude_mps=m,push_tick=t,
+                                falls=int(m5['falls'][a*n_s5+i]),standing_at_end=bool(m5['standing_at_end'][a*n_s5+i]))
+                           for a,a_nm in enumerate(s4_arms) for i,(d,m,t) in enumerate(cells)])
+                m4=rt.humanup_m1_s2_fall_metrics(np,tr_s4);fm=rt.humanup_m1_s2_summarize_fall_metrics
+                fall_metrics=dict(suite1=fm(np,rt.humanup_m1_s2_fall_metrics(np,tr_s1),np.ones((34,),bool)),
+                    suite2=fm(np,rt.humanup_m1_s2_fall_metrics(np,tr_s2,first_tick=110,allowed_falls=1),np.ones((n_s2,),bool)),
+                    suite3=fm(np,rt.humanup_m1_s2_fall_metrics(np,tr_s3,first_tick=110,allowed_falls=2),np.ones((n_s3,),bool)),
+                    **{'suite4_'+nm:fm(np,m4,s4_arm==a) for a,nm in enumerate(s4_arms)},**{'suite5_'+nm:v for nm,v in sum_s5['metrics'].items()})
+                for nm,v in fall_metrics.items():
+                    q=v['p50_p90_max']
+                    print(f'IARL_M1_S2_V7_FALLS {nm} clean={v["clean"]}/{v["total"]} standing={v["standing_at_end"]}/{v["total"]} '
+                          f'falls={v["falls_total"]} head_hits={v["head_hits_over_half_bw"]} p50_bw trunk={q["peak_trunk_bw"][0]} '
+                          f'arm={q["peak_arm_bw"][0]} hand={q["peak_hand_bw"][0]} head={q["peak_head_bw"][0]} head_speed={q["head_speed_mps"][0]}',flush=True)
+                for a_nm,tb in tab.items():
+                    print('IARL_M1_S2_V7_PUSH '+a_nm+' '+' '.join(nm+'='+'/'.join(str(v[k]['fell']) for k in v)+'of2' for nm,v in tb.items()),flush=True)
+
             arm_wall=float(time.monotonic()-t_arm0)
             arm_summaries[arm_key]=dict(
                 arm_wall_s=arm_wall,
@@ -16859,8 +16922,9 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
                 suite1_fallen_to_walk=sum_s1,
                 suite2_walk_knockdown_recovery_walk=sum_s2,
                 suite3_double_knockdown_endurance=sum_s3,
-                **(dict(suite4_fall_pose_recenter=sum_s4) if recenter_on else {}))
-            for s_tag,tr_d in (('s1',tr_s1),('s2',tr_s2),('s3',tr_s3))+((('s4',tr_s4),) if recenter_on else ()):
+                **(dict(suite4_fall_pose_recenter=sum_s4) if recenter_on else {}),
+                **(dict(suite5_directional_push=sum_s5,fall_metrics=fall_metrics) if v7_on else {}))
+            for s_tag,tr_d in (('s1',tr_s1),('s2',tr_s2),('s3',tr_s3))+((('s4',tr_s4),) if recenter_on else ())+((('s5',tr_s5),) if v7_on else ()):
                 for tk,tv in tr_d.items():
                     packed_traces[f'{arm_key}__{s_tag}__{tk}']=np.asarray(tv)
             print(f'IARL_M1_S2_HANDOFF_ARM {arm_key} '
@@ -16885,6 +16949,7 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
         del packed_traces
         total_wall=float(time.monotonic()-t_all0)
         s4_clean=(not recenter_on) or all(a['suite4_fall_pose_recenter']['technical_fault_episodes']==0 for a in arm_summaries.values())
+        s4_clean=s4_clean and ((not v7_on) or all(a['suite5_directional_push']['technical_fault_episodes']==0 for a in arm_summaries.values()))
         status=('COMPLETE_HANDOFF_EVAL_REVIEW_SCIENCE'
                 if (selection['all_arms_technical_clean'] and s4_clean) else 'HOLD_HANDOFF_EVAL_TECHNICAL')
 
