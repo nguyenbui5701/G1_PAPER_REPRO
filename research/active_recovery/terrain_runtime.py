@@ -5603,7 +5603,7 @@ def humanup_m1_build_prone_reset_bank_23(mj,np,model,supine_bank_23,receipt):
         mj,model,prone_bank,receipt,pen_gate_m=0.003)
     need((not fk_audit['correction_applied']) and fk_audit['byte_identical_to_parent'],'M1_PRONE_BANK_AUDIT_DRIFT')
     need(len(fk_audit['post_audit_slots'])==5
-         and all(float(r['min_gap_m'])>=-0.003-1e-6 for r in fk_audit['post_audit_slots']),
+         and all(float(r['analytic_min_gap_m'])>=-0.003-1e-6 for r in fk_audit['post_audit_slots']),
          'M1_PRONE_BANK_FLOOR_GAP_AT_RESET')
     need(np.array_equal(audited_bank['qpos'][4],qb_sup[4])
          and np.array_equal(audited_bank['qvel'][4],vb_sup[4])
