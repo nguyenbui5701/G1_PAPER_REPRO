@@ -942,4 +942,211 @@ class CoordV44Tests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"V44_PRIOR_V43_PLAN_PIN"):
                 d.v44_admission(Path("host.json"),current["head"])
 
+def v45_rows(survived,retained):
+    return [dict(survived=i<survived,tracking_pass=i<retained) for i in range(16)]
+
+
+def v45_synthetic(n,t,beta):
+    """Self-consistent numpy trace: zero residual around the blended base."""
+    m={k:np.zeros((n,t),np.float32) for k in d.V45_SCALARS}
+    for k in d.pre.GATES+("terrain_valid","discount","valid_boundary","orientation","posture_l","posture_r"):
+        m[k].fill(1)
+    m["clock"][:]=np.arange(t);m["previous_streak"][:]=np.arange(t);m["streak"][:]=np.arange(1,t+1)
+    if t==64:m["truncation"][:,-1]=1;m["discount"][:,-1]=0
+    ref=np.full(14,-.5,np.float32);raw=np.zeros((n,t,29),np.float32);raw[...,15:]=.2
+    base=d.v45_feedforward(np,raw,ref,np.float32(beta)).astype(np.float32)
+    prev=np.concatenate((np.zeros((n,1,29),np.float32),base[:,:-1]),1)
+    ls=np.broadcast_to(np.log(np.asarray(d.V45_STD_INIT,np.float32)),raw.shape).astype(np.float32)
+    lo=-np.ones(29,np.float32);hi=-lo;zero=np.zeros_like(raw)
+    ik=d.v45_cmd_ik_proximity(np,base,ref);m["cmd_ik_l"],m["cmd_ik_r"]=ik[...,0],ik[...,1]
+    m["rate_sum"]=np.where(m["clock"]==0,0.,np.sum((.5*(base-prev))**2,-1)).astype(np.float32)
+    parts,_=d.v45_reward(np,np.zeros((n,t,2),np.float32),np.zeros((n,t,2),np.float32),np.zeros((n,t,3),np.float32),
+        m["orientation"],np.ones((n,t,2),np.float32),ik,m["rel_error"],m["height_diff"],m["torso_vz"],
+        m["torso_wxy2"],np.zeros((n,t,2),np.float32),base,base,prev,zero,hi,lo,hi,m["previous_streak"],
+        m["clock"],m["lm2_valid"]==1,m["lm2_terminal"]==1)
+    for k,x in parts.items():m["part_"+k]=x.astype(np.float32)
+    m["reward"]=sum(parts.values()).astype(np.float32)
+    m["log_prob"]=d.residual_log_prob(np,zero,zero,ls).astype(np.float32)
+    q=min(16,n)
+    sample={k:x[:q] for k,x in dict(raw=raw,base=base,effective=base,previous=prev,force=zero,mu=zero,
+                                    log_std=ls,z=zero).items()}
+    return m,sample,lo,hi,ref
+
+
+class CoordV45Tests(unittest.TestCase):
+    def test_v45_schedule_contract_and_reachability_budget(self):
+        rows=d.v45_schedule();c=d.v45_run_contract();p=c["prospective_pilot"]
+        self.assertEqual(len(rows),2+40*(1+32)+20+1)
+        self.assertEqual([r["index"] for r in rows],list(range(len(rows))))
+        self.assertEqual(sum(r["physical_controls"] for r in rows),d.V45_PHYSICAL)
+        self.assertEqual(d.V45_PHYSICAL,10792192)
+        self.assertEqual(sum(r["optimizer_attempts"] for r in rows),1280)
+        self.assertEqual([r["rollout"] for r in rows if r["kind"]=="validation"],list(range(2,41,2)))
+        self.assertEqual(rows[-1]["kind"],"matched")
+        self.assertEqual(c["native_controls_authorized"],d.V45_PHYSICAL)
+        self.assertEqual(c["residual_caps_rad"],[.15]*15+[.625]*14)
+        self.assertFalse(c["base_observation_arm_nominalization"]["enabled_for_candidate_only"])
+        self.assertEqual(p["critic_lr_floor"],3e-4)
+        self.assertEqual((p["lr_initial"],p["lr_min"],p["lr_max"]),(1.5e-4,5e-5,4e-4))
+        self.assertFalse(c["continuation_authorized"])
+        self.assertEqual(len({d.COORD_SLOT,d.V43_SLOT,d.V44_SLOT,d.V45_SLOT}),4)
+        # Even an always-advancing curriculum leaves half the run at full blend.
+        self.assertLessEqual(d.V45_BETA_MAX/d.V45_BETA_STEP*d.V45_VALIDATE_EVERY,d.V45_ROLLOUTS/2)
+
+    def test_v45_feedforward_identity_endpoint_and_leg_isolation(self):
+        p,c=fixture();lo,hi=d.coordinated_bounds(p);ref=d.v45_arm_ref_action(p)
+        rng=np.random.default_rng(45);raw=rng.uniform(-1,1,(64,29)).astype(np.float32)
+        np.testing.assert_array_equal(d.v45_feedforward(np,raw,ref,np.float32(0)),raw)
+        full=d.v45_feedforward(np,raw,ref,np.float32(1))
+        np.testing.assert_allclose(full[:,15:],np.broadcast_to(ref,(64,14)),atol=1e-6)
+        half=d.v45_feedforward(np,raw,ref,np.float32(.5))
+        np.testing.assert_array_equal(half[:,:15],raw[:,:15])
+        def excess(x):return np.maximum(np.maximum(lo-x,x-hi),0.)
+        self.assertTrue(np.all(excess(half)<=excess(raw)+1e-6))
+        z=rng.uniform(-1,1,raw.shape).astype(np.float32);act=d.v45_action(np,half,z,lo,hi,np.float32(1))
+        self.assertTrue(np.all(np.abs(act-half)*.5<=np.asarray(d.V45_CAP_RAD)+1e-6))
+        self.assertTrue(np.all(excess(act)<=excess(half)+1e-6))
+        np.testing.assert_array_equal(d.v45_action(np,half,np.zeros_like(half),lo,hi,np.float32(.5)),half)
+        # Trim cannot outrun the gated curriculum; legs keep full authority.
+        early=d.v45_action(np,np.zeros_like(z),np.ones_like(z),lo,hi,np.float32(0))
+        np.testing.assert_allclose(.5*early[:,15:],.0625,atol=1e-6)
+        np.testing.assert_allclose(.5*early[:,:15],.15,atol=1e-6)
+
+    def test_v45_curriculum_rule_and_replay(self):
+        f=d.v45_next_beta
+        self.assertEqual(f(0.,v45_rows(16,16)),.1)
+        self.assertEqual(f(.3,v45_rows(15,12)),.4)
+        self.assertEqual(f(.3,v45_rows(16,11)),.3)   # hold: legs must catch up
+        self.assertEqual(f(.3,v45_rows(14,12)),.3)
+        self.assertEqual(f(.3,v45_rows(13,13)),.2)   # falls retreat
+        self.assertEqual(f(.3,v45_rows(16,0)),.3)   # lost tracking never retreats
+        self.assertEqual(f(0.,v45_rows(0,0)),0.)
+        self.assertEqual(f(1.,v45_rows(16,16)),1.)
+        beta=0.
+        for _ in range(10):beta=f(beta,v45_rows(16,16))
+        self.assertEqual(beta,1.)
+        def coll(kind,r,**k):return dict(row=dict(kind=kind,rollout=r),report=k)
+        val=dict(review=dict(rows=dict(CANDIDATE=v45_rows(16,16))))
+        seq=[coll("lifecycle",0,ff_beta=0.),coll("preflight",0,ff_beta=0.),coll("collect",1,ff_beta=0.),
+             coll("collect",2,ff_beta=0.),coll("validation",2,**val),coll("collect",3,ff_beta=.1)]
+        self.assertEqual(d.v45_curriculum_replay(dict(collections=seq)),{0:0.,1:0.,2:0.,3:.1})
+        seq[-1]["report"]["ff_beta"]=.2
+        with self.assertRaisesRegex(RuntimeError,"V45_BETA_REPLAY"):
+            d.v45_curriculum_replay(dict(collections=seq))
+
+    def test_v45_drift_unsaturated_where_v44_had_no_gradient(self):
+        # V4.4 hit its cap on 53-69% of controls, so worse tracking cost nothing more.
+        n=1;z=np.zeros((n,29),np.float32);one=np.ones(n,np.float32);o2=np.ones((n,2),np.float32)
+        args=lambda tr:(np,np.full((n,2),.22,np.float32),np.full((n,2),.9,np.float32),tr,.3*one,.3*o2,.3*o2,
+            .1*one,.1*one,0*one,0*one,0*o2,z,z,z,z,np.ones(29,np.float32),-np.ones(29,np.float32),
+            np.ones(29,np.float32),np.zeros(n),np.ones(n),np.ones(n,bool),np.zeros(n,bool))
+        tr=np.array([[.15**2,.05**2,.2**2]],np.float32)
+        new,_=d.v45_reward(*args(tr));old,_=d.v44_reward(*args(tr))
+        pos=lambda p,w:sum(float(p[k][0]) for k in w if w[k]>0)
+        self.assertGreater(-old["tracking_drift"][0],3*pos(old,d.V44_WEIGHTS))
+        self.assertLess(-new["tracking_drift"][0],.5*-old["tracking_drift"][0])
+        self.assertLess(new["tracking_drift"][0],0.)
+        oldworse,_=d.v44_reward(*args(tr*2))
+        self.assertEqual(oldworse["tracking_drift"][0],old["tracking_drift"][0])
+        worse,_=d.v45_reward(*args(tr*2));self.assertLess(worse["tracking_drift"][0],new["tracking_drift"][0])
+        self.assertLessEqual(d.a.DT*sum(w for w in d.V45_WEIGHTS.values() if w>0),.060001)
+
+    def test_v45_scalar_sample_and_beta_tamper(self):
+        m,sample,lo,hi,ref=v45_synthetic(4,64,.4)
+        ok,summary,stats=d.v45_reduce(m,4,64)
+        self.assertTrue(ok);self.assertEqual(stats["max_streak"],64)
+        self.assertTrue(d.v45_sample_ok(sample,m,lo,hi,hi,ref,.4))
+        self.assertFalse(d.v45_sample_ok(sample,m,lo,hi,hi,ref,.5))
+        self.assertFalse(d.v45_reduce(dict(m,reward=m["reward"]+.01),4,64)[0])
+        self.assertFalse(d.v45_sample_ok(dict(sample,effective=sample["effective"]+.1),m,lo,hi,hi,ref,.4))
+
+    def test_v45_population_reduction_archive_and_tamper(self):
+        m,sample,lo,hi,ref=v45_synthetic(8192,32,.2)
+        row=next(r for r in d.v45_schedule() if r["kind"]=="collect")
+        class Jax:
+            @staticmethod
+            def device_get(x):return x
+        k=dict(lp_check=lambda p,x:(0.,True))
+        with TemporaryDirectory() as tmp, patch.object(d,"read_constants",return_value=(None,np.ones((29,2),np.float32))), \
+             patch.object(d,"coordinated_bounds",return_value=(lo,hi)),patch.object(d,"v45_arm_ref_action",return_value=ref):
+            slot=Path(tmp);(slot/"plan.json").write_text("{}")
+            ok,rep=d.v45_archive_collection(dict(jax=Jax),k,None,slot,row["index"],"collect",dict(m=m,sample=sample),.2)
+            self.assertTrue(ok);rep=json.loads(json.dumps(rep))
+            self.assertEqual(rep["summary"]["charged_controls"],1024*32)
+            self.assertEqual(rep["population"]["summary"]["charged_controls"],8192*32)
+            self.assertTrue(d.v45_collection_replay(slot,row,rep))
+            self.assertFalse(d.v45_collection_replay(slot,row,dict(rep,ff_beta=.3)))
+            self.assertFalse(d.v45_collection_replay(slot,row,dict(rep,population=dict(rep["population"],ok=False))))
+        # A fault in a lane outside the archived subset still fails closed.
+        m["target_error"][4000,3]=1.
+        with TemporaryDirectory() as tmp, patch.object(d,"read_constants",return_value=(None,np.ones((29,2),np.float32))), \
+             patch.object(d,"coordinated_bounds",return_value=(lo,hi)),patch.object(d,"v45_arm_ref_action",return_value=ref):
+            slot=Path(tmp);(slot/"plan.json").write_text("{}")
+            self.assertFalse(d.v45_archive_collection(dict(jax=Jax),k,None,slot,row["index"],"collect",dict(m=m,sample=sample),.2)[0])
+
+    def test_v45_complete_1280_update_ledger_replay(self):
+        ent=29.*(math.log(.20)+.5*math.log(2.*math.pi*math.e));el=-d.V45_ENTROPY_COST*ent
+        m=dict(loss=.2+el,policy_loss=.1,value_loss=.1,entropy=ent,entropy_loss=el,
+               diagnostic_approx_kl=.005,diagnostic_clip_fraction=.05,
+               log_std_min=math.log(.10),log_std_max=math.log(.20))
+        with TemporaryDirectory() as tmp, patch.object(d,"v45_collection_replay",return_value=True), \
+             patch.object(d,"v45_curriculum_replay",return_value={}):
+            slot=Path(tmp);ledger=d.V45Ledger(slot);lr=d.V45_INITIAL_LR;adam=0;vals=[]
+            for row in d.v45_schedule():
+                if row["index"]==2:
+                    d.terrain.record(slot/"typed_restore.json",{"verified":True})
+                    d.terrain.record(slot/"preflight_pass.json",dict(status="PASS",controls=262400,optimizer_updates=0,
+                        receipts=[d.terrain.receipt(d.train.evpath(slot,i,"result")) for i in range(2)],
+                        typed_restore=d.terrain.receipt(slot/"typed_restore.json")))
+                if row["kind"]!="sgd":
+                    vals=[];i=ledger.begin(row["kind"],row["rollout"]);ledger.end(i,True,{});continue
+                # Odd rollout: soft stop must jump straight to the next collect.
+                if row["rollout"]==3 and row["pass_id"]>=2:
+                    if row["pass_id"]==2 and row["minibatch"]==0:
+                        lr=ledger.soft_stop(dict(m,diagnostic_approx_kl=.022),1.,True,lr);vals=[]
+                    continue
+                _,used=d.v45_decision(m,1.,True,lr);vals.append(.005)
+                nxt,mean=d.v45_after_update(used,vals,row["minibatch"]==7)
+                if row["minibatch"]==7:vals=[]
+                i=ledger.begin("sgd",row["rollout"],row["pass_id"],row["minibatch"]);adam+=1
+                ledger.end(i,True,dict(adam=adam,grad_norm=1.,loss=m,gradient_finite=True,learning_rate_before=lr,
+                    learning_rate=used,next_learning_rate=nxt,pass_mean_kl=mean));lr=nxt
+            s,_=d.v45_ledger_replay(slot)
+            self.assertTrue(s["complete"]);self.assertEqual(s["charged_controls"],d.V45_PHYSICAL)
+            self.assertEqual(s["training_transitions"],10485760)
+            self.assertEqual(s["optimizer_updates"],1280-16)
+
+    def test_consumed_v45_slot_blocks_gpu(self):
+        with TemporaryDirectory() as tmp:
+            slot=Path(tmp).resolve()
+            with patch.object(d,"V45_SLOT",slot),patch.object(d.terrain,"STORAGE",slot), \
+                 patch.object(d.rt,"FREE_RESERVE",0),patch.object(d,"v45_admission",return_value=({},b"",{},{})), \
+                 patch.object(d.rt,"gpu_sample") as gpu:
+                with self.assertRaisesRegex(RuntimeError,"PPO_SLOT_CONSUMED"):
+                    d.train.supervise(Path("x"),"h",route=d.v45_route())
+                gpu.assert_not_called()
+
+    @unittest.skipUnless(os.getenv("LM44_COORD_TRAIN_EVAL"),"exact consumed V4.4-COORD 1263-file archive")
+    def test_actual_v44_coord_evidence_and_v45_admission(self):
+        slot=Path(os.environ["LM44_COORD_TRAIN_EVAL"]).resolve()
+        proof,oldraw=d.retained_v44(slot)
+        self.assertEqual(proof["manifest_sha256"],d.V44_RUN_MANIFEST)
+        self.assertEqual(proof["roles"],{"BEST":"V44_10","FINAL":"V44_12"})
+        self.assertEqual(proof["ledger"]["optimizer_updates"],480)
+        oldplan=json.loads(oldraw);current=dict(head="a"*40,tree="b"*40);run_head=d.V44_RUN_HEAD
+        def old(hp,hd):
+            self.assertEqual(hd,run_head);return oldplan,b"host",{},{}
+        def bad(hp,hd):return dict(oldplan,training_authorized=False),b"host",{},{}
+        with patch.object(d,"retained_v44",return_value=(proof,oldraw)),patch.object(d.rt,"assert_host"), \
+             patch.object(d,"source_check",return_value=current):
+            with patch.object(d,"v44_admission",new=old):
+                plan,_,_,_=d.v45_admission(Path("host.json"),current["head"])
+            self.assertEqual(plan["schema"],d.V45_SCHEMA)
+            self.assertEqual(plan["prior_v44_coord"],proof)
+            self.assertEqual(plan["training"]["optimizer_updates_authorized"],1280)
+            json.loads(d.terrain.canonical(plan))
+            with patch.object(d,"v44_admission",new=bad), \
+                 self.assertRaisesRegex(RuntimeError,"V45_PRIOR_V44_PLAN_PIN"):
+                d.v45_admission(Path("host.json"),current["head"])
+
 if __name__=="__main__":unittest.main()

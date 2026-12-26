@@ -426,11 +426,11 @@ def admission(host_path,head,phase="d0"):
 
 
 def source_check(head,phase="d0"):
-    need(phase in ("d0","d1","coord","coord_train","coord_v43","coord_v44"),"COORD_PHASE")
+    need(phase in ("d0","d1","coord","coord_train","coord_v43","coord_v44","coord_v45"),"COORD_PHASE")
     root=rt.ROOT
     parent,tree={"d0":(PARENT,TREE),"d1":(D0_HEAD,D0_TREE),"coord":(D1_HEAD,D1_TREE),
                  "coord_train":(COORD_HEAD,COORD_TREE),"coord_v43":(COORD_RUN_HEAD,COORD_RUN_TREE),
-                 "coord_v44":(V43_RUN_HEAD,V43_RUN_TREE)}[phase]
+                 "coord_v44":(V43_RUN_HEAD,V43_RUN_TREE),"coord_v45":(V44_RUN_HEAD,V44_RUN_TREE)}[phase]
     need(rt.git(root,"symbolic-ref","--short","HEAD")==rt.BRANCH
          and rt.git(root,"rev-parse","HEAD")==head
          and rt.git(root,"rev-list","--parents","-n","1",head).split()==[head,parent]
@@ -3650,6 +3650,1007 @@ def v44_worker(slot,token):
     return v.clone(train.worker,ns)(slot,token,route=v44_route())
 
 
+# V4.5 COORD: retention-gated IK feed-forward curriculum + whole-body residual PPO.
+# Frozen R38 always receives the unmodified physical observation (V4.4 masking
+# was rejected). The known arm displacement is supplied by a scalar blend that
+# only advances after a validation gate; PPO spends its KL budget on legs,
+# waist and arm trim. Every prior route and replay function stays intact.
+V44_RUN_HEAD="1c14cfdf8e573efeeda60406a9427d631d97d1e5"
+V44_RUN_TREE="23a1e039b26f1ac9496a39910d114f90bda11c53"
+V44_RUN_MANIFEST="cd1b5bdad329de9d05e9d48a6598c76d2e90412e0d446c57389b93bb68a83719"
+V44_RUN_PLAN_SHA="1642c9a85fe60f5efaa738171d346dc6ff93f1713ebe9007d56a133dd701fc63"
+V44_RUN_TERMINAL_SHA="42c18125fab3f3a23844c51bc2b82e375dbbaff5e841f3e6d357e26e999d5286"
+V44_RUN_TRAINING_SHA="30718fef3ae96ac90efb893ceb68fa9ad842882ad8ccecca0a16777e5b8c37e7"
+V44_RUN_BEST_SHA="e08f26bf4717d7a39e71a97a805dd6126895ee5b34f53bc53b5217d595175a0f"
+V44_RUN_FINAL_SHA="fd67a3fe27eb21ea01a3a1e34b65b8156554c004e1a490c6ee4ae166d8b1021c"
+
+V45_SCHEMA="IARL_LM2_A_V45_COORD_PREFLIGHT_PPO_MATCHED_ONCE_1"
+V45_SLOT=terrain.STORAGE/("iarl_lm2-a_v45_coord_once_"+a.LM2_HOST_SHA256)
+V45_CAP_RAD=(.15,)*15+(.625,)*14
+V45_STD_INIT=(.20,)*15+(.10,)*14
+V45_STD_MIN=V44_STD_MIN
+V45_STD_MAX=V44_STD_MAX
+V45_ACTOR_WIDTHS=(103,256,128,29)
+V45_CRITIC_WIDTHS=(216,256,128,1)
+V45_ROLLOUTS=40
+V45_PASSES=4
+V45_MINIBATCHES=8
+V45_VALIDATE_EVERY=2
+V45_UPDATES_PER_ROLLOUT=V45_PASSES*V45_MINIBATCHES
+V45_ATTEMPTS=V45_ROLLOUTS*V45_UPDATES_PER_ROLLOUT
+V45_TRANSITIONS=V45_ROLLOUTS*cp_ppo.CAP
+V45_VALIDATION_CONTROLS=V45_ROLLOUTS//V45_VALIDATE_EVERY*2048
+V45_MATCHED_RESERVE=3072
+V45_PHYSICAL=COORD_PREFLIGHT+V45_TRANSITIONS+V45_VALIDATION_CONTROLS+V45_MATCHED_RESERVE
+V45_WATCHDOG=5400
+V45_INITIAL_LR=V44_INITIAL_LR
+V45_CRITIC_LR=V44_CRITIC_LR
+V45_GAMMA=V44_GAMMA
+V45_GAE_LAMBDA=V44_GAE_LAMBDA
+V45_VALUE_COEF=V44_VALUE_COEF
+V45_ENTROPY_COST=V44_ENTROPY_COST
+V45_REWARD_SCALING=V44_REWARD_SCALING
+# Feed-forward curriculum. One noise-floor pair is lost even by R38 vs R38 on
+# identical seeds, and V4.3 micro-residuals retained 12..15, hence 12 not 16.
+# Lost tracking holds beta so the legs keep learning there; only falls retreat.
+V45_BETA_STEP=.10
+V45_BETA_MAX=1.
+V45_ADVANCE_RETAINED=12
+V45_ADVANCE_SURVIVED=15
+V45_RETREAT_SURVIVED=14
+V45_BEST_MIN_BETA=.50
+# Arm trim authority follows beta, so PPO cannot move the arms ahead of the gate.
+V45_ARM_TRIM_FLOOR=.10
+# Full population is reduced in process; first/last 512 lanes (both clock
+# phases) are archived for independent replay.
+V45_LANES=8192
+V45_ARCHIVE_HALF=512
+V45_ARCHIVE_LANES=2*V45_ARCHIVE_HALF
+V45_HOLD_RAMP=V44_HOLD_RAMP
+V45_TRACK_SIGMA=(.15,.15,.25)
+V45_POS_SIGMAS_M=V44_POS_SIGMAS_M
+V45_TILT_SIGMAS_DEG=V44_TILT_SIGMAS_DEG
+V45_REL_SIGMA_M=V44_REL_SIGMA_M
+V45_HEIGHT_SIGMA_M=V44_HEIGHT_SIGMA_M
+V45_DRIFT_CAP=V44_DRIFT_CAP
+V45_WEIGHTS=dict(bilateral=1.35,pose_align=.80,hold=.70,stability=.15,
+                 tracking_drift=-.30,lower_residual=-.08,arm_residual=-.005,
+                 target_rate=-.02,torque_reserve=-.05,target_excess=-.50)
+V45_SCALARS=V44_SCALARS
+V45_GROUPS=V44_GROUPS
+v45_cmd_ik_proximity=v44_cmd_ik_proximity
+v45_arm_ref_action=v44_arm_ref_action
+v45_valid_lr=v44_valid_lr
+v45_after_update=v44_after_update
+v45_decision=v44_decision
+need(tuple(V45_WEIGHTS)==tuple(V44_WEIGHTS) and V45_MINIBATCHES==V44_MINIBATCHES
+     and sum(w for w in V45_WEIGHTS.values() if w>0)<=3.000001,"V45_CONSTANTS")
+
+
+def retained_v44(slot=None):
+    """Authenticate consumed 1263-file V4.4-COORD PPO slot before V4.5 plan/run."""
+    slot=V44_SLOT if slot is None else Path(slot)
+    need(slot.resolve()==slot and slot.is_dir() and not slot.is_symlink(),"V45_RETAINED_SLOT")
+    files=sorted(slot.iterdir())
+    need(len(files)==1263 and all(f.is_file() and not f.is_symlink() for f in files),"V45_RETAINED_FILES")
+    manifest={f.name:terrain.receipt(f) for f in files}
+    need(terrain.sha(terrain.canonical(manifest))==V44_RUN_MANIFEST
+         and manifest["plan.json"]["sha256"]==V44_RUN_PLAN_SHA
+         and manifest["terminal.json"]["sha256"]==V44_RUN_TERMINAL_SHA
+         and manifest["training.json"]["sha256"]==V44_RUN_TRAINING_SHA,"V45_RETAINED_MANIFEST")
+    raw=(slot/"plan.json").read_bytes();plan=json.loads(raw)
+    t=json.loads((slot/"terminal.json").read_bytes())
+    tr_rep=json.loads((slot/"training.json").read_bytes())
+    done=json.loads((slot/"worker_complete.json").read_bytes())
+    claim=json.loads((slot/"claim.json").read_bytes());worker=json.loads((slot/"worker_claim.json").read_bytes())
+    ledger,_=v44_ledger_replay(slot)
+    cps=v44_checkpoints(slot)
+    rev=v44_review_summary(slot)
+    need(plan["source"]==dict(head=V44_RUN_HEAD,tree=V44_RUN_TREE)
+         and plan["schema"]==V44_SCHEMA
+         and terrain.canonical(plan["training"])==terrain.canonical(v44_run_contract())
+         and claim["plan_sha256"]==worker["plan_sha256"]==t["plan_sha256"]==V44_RUN_PLAN_SHA
+         and t["status"]=="COMPLETE_TRAINING" and t["worker_rc"]==0 and t["error"] is None
+         and not t["scientific_acceptance"] and t["parent_selected"] is None
+         and not t["matched_eval_authorized"]
+         and all(t[k]==v_ for k,v_ in ledger.items())
+         and ledger["complete"] and ledger["accounting_verified"]
+         and ledger["charged_controls"]==V44_PHYSICAL
+         and ledger["training_transitions"]==V44_TRANSITIONS
+         and ledger["optimizer_attempts"]==ledger["optimizer_updates"]==V44_ATTEMPTS
+         and ledger["skipped_optimizer_slots"]==ledger["soft_stops"]==0
+         and ledger["hard_gradient_stop"] is None
+         and done==dict(status="COMPLETE_TRAINING",training=manifest["training.json"])
+         and tr_rep["ledger"]==ledger and tr_rep["checkpoints"]==cps and tr_rep["pilot_review"]==rev
+         and [c["label"] for c in cps]==["V44_10","V44_12"]
+         and cps[0]["policy"]["sha256"]==V44_RUN_BEST_SHA
+         and cps[1]["policy"]["sha256"]==V44_RUN_FINAL_SHA
+         and rev["roles"]=={"BEST":"V44_10","FINAL":"V44_12"}
+         and rev["disposition"]=="HOLD_C1"
+         and rev["tracking"]=={"R38":16,"V44_10":7,"V44_12":8}
+         and not rev["scientific_acceptance"] and not rev["continuation_authorized"],"V45_PRIOR_V44_LEDGER")
+    return dict(manifest_sha256=V44_RUN_MANIFEST,plan_sha256=V44_RUN_PLAN_SHA,
+                terminal=manifest["terminal.json"],training=manifest["training.json"],
+                ledger=ledger,roles=rev["roles"],policy_pins=dict(R38=a.R38_POLICY_SHA256,
+                V44_10=V44_RUN_BEST_SHA,V44_12=V44_RUN_FINAL_SHA),
+                disposition=rev["disposition"]),raw
+
+
+def v45_action(xp,base_action,residual,lo,hi,beta):
+    """Lower/waist authority 0.15 rad + arm trim 0.625*max(beta,0.1) rad around the blended base.
+    Zero residual equals base_action; existing base target excess can never increase.
+    """
+    need(base_action.shape==residual.shape and base_action.shape[-1]==29
+         and lo.shape==hi.shape==(29,),"V45_ACTION_SHAPE")
+    cap=xp.asarray(V45_CAP_RAD,dtype=base_action.dtype)/.5
+    scale=xp.maximum(xp.asarray(beta,dtype=base_action.dtype),xp.asarray(V45_ARM_TRIM_FLOOR,dtype=base_action.dtype))
+    offset=cap*xp.clip(residual,-1.,1.)
+    offset=xp.concatenate((offset[...,:15],scale*offset[...,15:]),axis=-1)
+    return xp.clip(base_action+offset,xp.minimum(lo,base_action),xp.maximum(hi,base_action))
+
+
+def v45_feedforward(xp,raw,arm_ref_action,beta):
+    """Blend only the 14 frozen-R38 arm commands toward the pinned IK reference.
+    beta=0 is bit-exact R38; legs and waist are never touched here.
+    """
+    need(raw.shape[-1]==29 and arm_ref_action.shape==(14,),"V45_FF_SHAPE")
+    arm=raw[...,15:]
+    return xp.concatenate((raw[...,:15],arm+beta*(arm_ref_action-arm)),axis=-1)
+
+
+def v45_next_beta(beta,rows):
+    """Pure, replayable curriculum rule on the 16 deterministic validation rows."""
+    need(0<=beta<=V45_BETA_MAX and len(rows)==16,"V45_BETA_DOMAIN")
+    survived=sum(bool(r["survived"]) for r in rows)
+    retained=sum(bool(r["tracking_pass"]) for r in rows)
+    if survived>=V45_ADVANCE_SURVIVED and retained>=V45_ADVANCE_RETAINED:step=V45_BETA_STEP
+    elif survived<V45_RETREAT_SURVIVED:step=-V45_BETA_STEP
+    else:step=0.
+    return round(min(V45_BETA_MAX,max(0.,beta+step)),6)
+
+
+def v45_init(jax,xp,key):
+    p=v43_init(jax,xp,key)
+    return dict(p,policy=dict(p["policy"],log_std=xp.asarray(np.log(V45_STD_INIT),xp.float32),
+                              ff_beta=xp.zeros((1,),xp.float32)))
+
+
+def v45_with_beta(xp,params,beta):
+    # Not trainable: absent from the objective, so its Adam delta is exactly 0.
+    return dict(params,policy=dict(params["policy"],ff_beta=xp.full((1,),beta,xp.float32)))
+
+
+def v45_stagger(jax,xp,fresh,warm):
+    """Lanes 0..4095 start at clock 0, 4096..8191 continue the preflight physics
+    at clock 32, so each PPO batch covers both halves of the 64-control episode.
+    Only simulator state is reused: no preflight sample enters Adam.
+    """
+    h=V45_LANES//2
+    def mix(x,y):
+        need(x.shape==y.shape and x.dtype==y.dtype,"V45_STAGGER_TREE")
+        return xp.concatenate((x[:h],y[h:]),axis=0) if x.shape[:1]==(V45_LANES,) else x
+    return jax.tree_util.tree_map(mix,fresh,warm)
+
+
+def v45_reward(xp,error,tilt,tracking2,orientation,posture_lr,cmd_ik_lr,rel_error,height_diff,
+               torso_vz,torso_wxy2,foot_dvz_lr,base_action,action,previous_action,
+               force,caps,lo,hi,streak,preclock,valid,terminal):
+    """Symmetric bimanual C1 acquisition + zero-lag IK command guidance + retention drift guard.
+    Replaces V2 delta on top of original LM2 native reward. Positive sum <= 0.06/control.
+    """
+    shape=error.shape[:-1]
+    need(error.shape==tilt.shape==posture_lr.shape==cmd_ik_lr.shape==foot_dvz_lr.shape==shape+(2,)
+         and tracking2.shape==shape+(3,)
+         and all(x.shape==shape+(29,) for x in (base_action,action,previous_action,force))
+         and caps.shape==lo.shape==hi.shape==(29,)
+         and all(x.shape==shape for x in (orientation,rel_error,height_diff,torso_vz,torso_wxy2,
+                                          streak,preclock,valid,terminal)),"V45_REWARD_SHAPE")
+    p=.5/(1.+(error/V45_POS_SIGMAS_M[0])**2)+.5/(1.+(error/V45_POS_SIGMAS_M[1])**2)
+    t=(.5/(1.+(tilt/math.radians(V45_TILT_SIGMAS_DEG[0]))**2)
+       +.5/(1.+(tilt/math.radians(V45_TILT_SIGMAS_DEG[1]))**2))
+    quality=.25*p+.25*t+.5*p*t
+    sig2=xp.asarray(V45_TRACK_SIGMA,dtype=error.dtype)**2
+    scaled_tr=tracking2/sig2
+    track=xp.exp(-xp.mean(scaled_tr,axis=-1))
+    gate=xp.all((error<=.15)&(tilt<=math.radians(30.)),axis=-1)
+    next_streak=xp.where(valid & ~terminal & gate,xp.where(preclock==0,0,streak)+1,0)
+    bi=lambda x:.65*xp.mean(x,axis=-1)+.35*xp.min(x,axis=-1)
+    arm_guide=.5*xp.clip(bi(posture_lr),0.,1.)+.5*xp.clip(bi(cmd_ik_lr),0.,1.)
+    geom=.5/(1.+(rel_error/V45_REL_SIGMA_M)**2)+.5/(1.+(height_diff/V45_HEIGHT_SIGMA_M)**2)
+    pose_align=(.35*xp.clip(orientation,0.,1.)+.40*arm_guide+.25*geom)*track
+    torso_stab=xp.exp(-2.*torso_vz**2-.5*torso_wxy2)
+    foot_stab=xp.exp(-5.*xp.mean(foot_dvz_lr**2,axis=-1))
+    stability=(.5*torso_stab+.5*foot_stab)*track
+    rate=xp.where((preclock==0)[...,None],0.,.5*(action-previous_action))
+    residual=.5*(action-base_action)
+    excess=xp.maximum(xp.maximum(lo-action,action-hi),0.)
+    normalized_force=xp.abs(force)/caps
+    drift=xp.minimum(scaled_tr[...,0]+scaled_tr[...,1]+.5*scaled_tr[...,2],V45_DRIFT_CAP)
+    raw=dict(bilateral=bi(quality)*track,
+             pose_align=pose_align,
+             hold=xp.clip(next_streak/V45_HOLD_RAMP,0.,1.)*track,
+             stability=stability,
+             tracking_drift=drift,
+             lower_residual=xp.mean(residual[...,:15]**2,axis=-1),
+             arm_residual=xp.mean(residual[...,15:]**2,axis=-1),
+             target_rate=xp.sum(rate**2,axis=-1),
+             torque_reserve=xp.mean(xp.maximum(normalized_force-.8,0.)**2,axis=-1),
+             target_excess=xp.sum(excess**2,axis=-1))
+    parts={k:xp.where(valid & (~terminal if w>0 else True),a.DT*w*raw[k],0.)
+           for k,w in V45_WEIGHTS.items()}
+    return parts,next_streak
+
+
+def v45_run_contract():
+    return dict(schema=V45_SCHEMA,
+                parent=dict(policy_sha256=a.R38_POLICY_SHA256,
+                    fullstate_sha256=a.R38_FULLSTATE_SHA256,
+                    normalizer_count=a.R38_NORMALIZER_COUNT,
+                    prior_coord_not_resumed=True),
+                consumed_v44_coord=dict(head=V44_RUN_HEAD,tree=V44_RUN_TREE,
+                    manifest_sha256=V44_RUN_MANIFEST,plan_sha256=V44_RUN_PLAN_SHA,
+                    terminal_sha256=V44_RUN_TERMINAL_SHA,training_sha256=V44_RUN_TRAINING_SHA,
+                    disposition="HOLD_C1"),
+                base="freeze_actor_and_normalizer_on_unmodified_physical_prestate",
+                base_observation_arm_nominalization=dict(enabled_for_candidate_only=False,
+                    rejected_by_v44_evidence=True),
+                arm_feedforward=dict(kind="scalar_blend_raw_R38_arm_command_to_pinned_IK",
+                    beta_initial=0.,beta_step=V45_BETA_STEP,beta_max=V45_BETA_MAX,
+                    advance=dict(min_survived=V45_ADVANCE_SURVIVED,min_retained=V45_ADVANCE_RETAINED),
+                    retreat=dict(below_survived=V45_RETREAT_SURVIVED),
+                    decided_only_by="deterministic_validation_rows",trainable=False,
+                    stored_in_policy_bytes=True,arm_trim_scale="max(beta,floor)",arm_trim_floor=V45_ARM_TRIM_FLOOR,best_checkpoint_min_beta=V45_BEST_MIN_BETA),
+                clock_stagger=dict(fresh_reset_lanes=[0,V45_LANES//2],
+                    preflight_physics_lanes=[V45_LANES//2,V45_LANES],
+                    preflight_samples_enter_adam=False),
+                trace_archive=dict(population_lanes=V45_LANES,archived_lanes=V45_ARCHIVE_LANES,
+                    selection="first_and_last_512",preflight_full=True,
+                    population_reduced_in_process=True,population_array_digests=True),
+                residual_actor="separate_29_dim_trainable_distribution_zero_mean_init",
+                latent_distribution=dict(kind="diagonal_normal_then_tanh",
+                    initial_std=list(V45_STD_INIT),
+                    log_std_bounds=[math.log(V45_STD_MIN),math.log(V45_STD_MAX)],
+                    mean_head_init="zero",sample_storage="pre_tanh_z",deterministic_zero_only=True),
+                ppo_likelihood="sampled_latent_residual_pre_mapping_not_effective_action",
+                action_history="effective_action",
+                residual_caps_rad=list(V45_CAP_RAD),
+                action_scale_rad=.5,
+                limit_rule="no_new_or_increased_base_target_excess",
+                reward=dict(weights=V45_WEIGHTS,positive_cap_per_control=.06,
+                    position_sigmas_m=list(V45_POS_SIGMAS_M),
+                    tilt_sigmas_deg=list(V45_TILT_SIGMAS_DEG),
+                    rel_sigma_m=V45_REL_SIGMA_M,height_sigma_m=V45_HEIGHT_SIGMA_M,
+                    cmd_ik_sigma_rad=V44_CMD_IK_SIGMA_RAD,
+                    tracking_sigma=list(V45_TRACK_SIGMA),
+                    tracking_drift_cap=V45_DRIFT_CAP,
+                    bimanual_symmetry_mix=dict(mean=.65,min=.35),
+                    base="original_LM2_native_reward_without_V2_delta",
+                    hold_ramp_controls=int(V45_HOLD_RAMP),hold_min_dwell_controls=1,
+                    quality_mix=dict(position=.25,tilt=.25,joint=.5),
+                    pose_align_mix=dict(orientation_so3=.35,arm_posture_and_cmd_ik=.40,bimanual_geometry=.25),
+                    stability_mix=dict(torso_vel=.50,foot_impact=.50),
+                    terminal_positive_zero=True,fixed_ik_aux=False,ik_feedforward_in_base=True,lower_teacher_aux=False),
+                stage=v.stage("C1"),
+                strict_evaluation=contract("d1")["stage"],
+                prospective_preflight=dict(controls_cap=COORD_PREFLIGHT,gradient_controls=262144,
+                    lifecycle_controls=256,optimizer_updates=0,authorized=True),
+                prospective_pilot=dict(authorized=True,rollouts=V45_ROLLOUTS,
+                    passes_per_rollout=V45_PASSES,minibatches=V45_MINIBATCHES,
+                    training_transitions=V45_TRANSITIONS,
+                    optimizer_attempt_cap=V45_ATTEMPTS,
+                    validation_controls_cap=V45_VALIDATION_CONTROLS,
+                    matched_controls_cap=V45_MATCHED_RESERVE,
+                    total_controls_cap=V45_TRANSITIONS+V45_VALIDATION_CONTROLS+V45_MATCHED_RESERVE,
+                    validation_seeds=list(COORD_VAL_SEEDS),matched_seeds=list(COORD_TEST_SEEDS),
+                    horizon=64,validation_every_rollouts=V45_VALIDATE_EVERY,checkpoint_roles=["BEST","FINAL"],
+                    matched_unique_policies=True,
+                    lr_initial=V45_INITIAL_LR,lr_min=V44_MIN_LR,lr_max=V44_MAX_LR,
+                    critic_lr_floor=V45_CRITIC_LR,
+                    kl_low=V44_LOW_KL,kl_reduce=V44_REDUCE_KL,
+                    kl_reduce_factor=V44_REDUCE_FACTOR,kl_soft_factor=V44_SOFT_FACTOR,
+                    kl_pass_growth=V44_PASS_GROWTH,
+                    kl_soft=cp_kl.SOFT_KL,kl_hard=cp_kl.HARD_KL),
+                architecture=dict(actor=list(V45_ACTOR_WIDTHS),critic=list(V45_CRITIC_WIDTHS),
+                    hidden="tanh",zero_output_heads=True,normalizer="frozen_R38_no_updates",
+                    value_loss_coefficient=V45_VALUE_COEF,policy_clip=.2,
+                    gamma=V45_GAMMA,gae_lambda=V45_GAE_LAMBDA,
+                    reward_scaling=V45_REWARD_SCALING,entropy_cost=V45_ENTROPY_COST,
+                    max_grad_norm=1.),
+                evaluation_charge="reserve_3072_once_unique_policies_actual_controls_reported",
+                seeds=dict(preflight_and_init=26021421,pilot=a.TRAIN_SEED),
+                evaluation_profile="physical_C1_deterministic_V2_reward_telemetry_only",
+                training_conditional_on="verified_native_preflight",
+                native_controls_authorized=V45_PHYSICAL,
+                optimizer_updates_authorized=V45_ATTEMPTS,
+                runtime_authorized=True,training_authorized=True,
+                matched_eval_authorized=True,continuation_authorized=False,
+                training_transitions=0,
+                watchdog_seconds=V45_WATCHDOG,gpu_cap_mib=rt.GPU_CAP,
+                output_cap=terrain.OUTPUT_CAP,log_cap=rt.LOG_CAP,
+                free_reserve=rt.FREE_RESERVE,gpu_scheduling="owner_manual_no_process_probe")
+
+
+def v45_admission(host_path,head):
+    current=source_check(head,"coord_v45")
+    proof,oldraw=retained_v44()
+    oldsource=dict(head=V44_RUN_HEAD,tree=V44_RUN_TREE)
+    prior_plan,raw,files,env=v.clone(v44_admission,dict(vars(sys.modules[__name__]),
+                source_check=lambda h,p:oldsource if h==V44_RUN_HEAD and p=="coord_v44" else None))(
+                    host_path,V44_RUN_HEAD)
+    need(terrain.canonical(prior_plan)==oldraw
+         and terrain.sha(oldraw)==V44_RUN_PLAN_SHA,"V45_PRIOR_V44_PLAN_PIN")
+    plan=dict(prior_plan,source=current,schema=V45_SCHEMA,
+              prior_v44_coord=proof,prior_v44_plan_sha256=V44_RUN_PLAN_SHA,
+              training=v45_run_contract(),runtime_authorized=True,training_authorized=True,
+              matched_eval_authorized=True,continuation_authorized=False,
+              scientific_acceptance=False,parent_selected=None,
+              optimizer_updates=0,training_transitions=0)
+    return plan,raw,files,env
+
+
+def v45_schedule():
+    def row(kind,r,controls=0,p=None,m=None):
+        return dict(kind=kind,rollout=r,physical_controls=controls,optimizer_attempts=int(kind=="sgd"),
+                    pass_id=p,minibatch=m)
+    rows=[row("lifecycle",0,256),row("preflight",0,262144)]
+    for r in range(1,V45_ROLLOUTS+1):
+        rows.append(row("collect",r,262144))
+        rows.extend(row("sgd",r,p=p,m=m) for p in range(V45_PASSES) for m in range(V45_MINIBATCHES))
+        if r%V45_VALIDATE_EVERY==0:rows.append(row("validation",r,2048))
+    rows.append(row("matched",V45_ROLLOUTS,3072))
+    return [dict(index=i,**row) for i,row in enumerate(rows)]
+
+
+_v45_ns=dict(vars(cp_kl),INITIAL_LR=V45_INITIAL_LR,MIN_LR=V44_MIN_LR,
+             valid_lr=v45_valid_lr,after_update=v45_after_update,
+             schedule=v45_schedule,decision=v45_decision,
+             PHYSICAL=V45_PHYSICAL,ATTEMPTS=V45_ATTEMPTS,
+             obj=SimpleNamespace(ROLLOUTS=V45_ROLLOUTS))
+_v45_ns["stop_record"]=v.clone(cp_kl.stop_record,_v45_ns)
+class V45Ledger(train.Ledger):
+    def __init__(self,slot):
+        super().__init__(slot,v45_schedule())
+        need(not cp_kl.hard_path(slot).exists(),"V45_LEDGER_EXISTS")
+    soft_stop=v.clone(cp_kl.Ledger.soft_stop,_v45_ns)
+    hard_stop=v.clone(cp_kl.Ledger.hard_stop,_v45_ns)
+
+
+def v45_kernels(api,native,env,wrap_ns,nets,base_parts,lo,hi,arm_ref_action):
+    jax,xp,ox=api["jax"],api["jp"],api["optax"]
+    norm,base_actor,_=base_parts
+    default=xp.asarray(native._default_pose)
+    caps=xp.max(xp.abs(native._lm2_caps),axis=-1)
+    arm_ref=xp.asarray(arm_ref_action,xp.float32)
+    dist=nets.parametric_action_distribution
+    def base(obs):
+        return jax.lax.stop_gradient(dist.mode(nets.policy_network.apply(norm,base_actor,obs)))
+    l,h=xp.asarray(lo),xp.asarray(hi)
+    cap=xp.asarray(V45_CAP_RAD,xp.float32)
+    boundary=v.clone(cp_ppo.boundary_audit,dict(vars(cp_ppo),b=SimpleNamespace(
+        CACHE=b.CACHE,TERMINAL_FIELDS=wrap_ns["TERMINAL_FIELDS"])))
+    tx=ox.chain(ox.clip_by_global_norm(1.),ox.scale_by_adam())
+    def collector(n,t,lifecycle=False):
+        @jax.jit
+        def collect(params,state,streak,key):
+            def tick(carry,_):
+                s,old_streak,k=carry;k,sub=jax.random.split(k)
+                prev_done=s.done!=0
+                clock=xp.where(prev_done,0,s.info["steps"]).astype(xp.float32)
+                old_streak=xp.where(prev_done,0,old_streak)
+                prev=s.info["last_act"];old_foot=s.data.sensordata[:,native._foot_linvel_sensor_adr][:,:,2]
+                raw=base(s.obs);ba=v45_feedforward(xp,raw,arm_ref,params["policy"]["ff_beta"]);mu,ls=v43_actor(xp,params["policy"],s.obs,norm)
+                z=mu if lifecycle else mu+xp.exp(ls)*jax.random.normal(sub,mu.shape,mu.dtype)
+                lp=residual_log_prob(xp,z,mu,ls)
+                act=v45_action(xp,ba,xp.tanh(z),l,h,params["policy"]["ff_beta"])
+                post=env.step(s,act);i=post.info
+                err=xp.stack([i["lm2_left_error"],i["lm2_right_error"]],-1)
+                tilt=xp.stack([i["lm2_left_tilt"],i["lm2_right_tilt"]],-1)
+                tr=xp.stack([post.metrics["terrain_tracking_"+k_+"2"] for k_ in ("x","y","yaw")],-1)
+                posture=xp.stack([i["lm2_v2_left_posture"],i["lm2_v2_right_posture"]],-1)
+                cmd_ik=v45_cmd_ik_proximity(xp,act,arm_ref)
+                foot_dvz=i["coord_foot_z"]-old_foot
+                valid=(i["lm2_valid"]==1)&(i["terrain_valid"]==1)
+                term=i["lm2_terminal"]==1
+                force=i["coord_force"]
+                parts,st=v45_reward(xp,err,tilt,tr,i["lm2_orientation"],posture,cmd_ik,
+                                    i["v43_rel_error"],i["v43_height_diff"],
+                                    i["coord_torso_vz"],i["coord_torso_wxy2"],foot_dvz,
+                                    ba,act,prev,force,caps,l,h,old_streak,clock,valid,term)
+                reward=i["lm2_native_reward"]+sum(parts.values())
+                excess=lambda u:xp.maximum(xp.maximum(l-u,u-h),0.)
+                rate=xp.where((clock==0)[:,None],0.,.5*(act-prev))
+                res_rad=.5*(act-ba)
+                m={k_:(1-post.done if k_=="discount" else i[k_]) for k_ in pre.MASKS}
+                m.update(clock=clock,previous_streak=old_streak,streak=st,
+                    error_l=err[:,0],error_r=err[:,1],tilt_l=tilt[:,0],tilt_r=tilt[:,1],
+                    tracking_x2=tr[:,0],tracking_y2=tr[:,1],tracking_yaw2=tr[:,2],
+                    orientation=i["lm2_orientation"],posture_l=posture[:,0],posture_r=posture[:,1],
+                    cmd_ik_l=cmd_ik[:,0],cmd_ik_r=cmd_ik[:,1],
+                    rel_error=i["v43_rel_error"],height_diff=i["v43_height_diff"],
+                    native_reward=i["lm2_native_reward"],reward=reward,
+                    torso_vz=i["coord_torso_vz"],torso_wxy2=i["coord_torso_wxy2"],
+                    foot_dvz_l=foot_dvz[:,0],foot_dvz_r=foot_dvz[:,1],
+                    joint_excess=post.metrics["terrain_joint_excess"],ctrl_excess=post.metrics["terrain_ctrl_excess"],
+                    map_excess_increase=xp.max(xp.maximum(excess(act)-excess(ba),0.),-1),
+                    target_error=xp.max(xp.abs(i["coord_target"]-(default+.5*act)),-1),
+                    history_error=xp.maximum(xp.max(xp.abs(i["coord_current"]-act),-1),
+                                            xp.max(xp.abs(i["coord_previous"]-prev),-1)),
+                    base_identity_error=xp.max(xp.abs(v45_action(xp,ba,xp.zeros_like(ba),l,h,params["policy"]["ff_beta"])-ba),-1),
+                    residual_cap_excess=xp.max(xp.maximum(xp.abs(res_rad)-cap,0.),-1),
+                    lower_residual_mse=xp.mean(res_rad[:,:15]**2,-1),
+                    arm_residual_mse=xp.mean(res_rad[:,15:]**2,-1),
+                    rate_sum=xp.sum(rate**2,-1),
+                    reserve_mse=xp.mean(xp.maximum(xp.abs(force)/caps-.8,0.)**2,-1),
+                    target_excess_sum=xp.sum(excess(act)**2,-1),log_prob=lp,
+                    valid_boundary=boundary(jax,xp,s,post) if lifecycle else xp.ones_like(reward),
+                    base_action_max=xp.max(xp.abs(ba),-1),residual_action_max=xp.max(xp.abs(act),-1))
+                m.update({"part_"+k_:x for k_,x in parts.items()})
+                m={k_:xp.asarray(x,xp.float32) for k_,x in m.items()}
+                row=dict(obs=s.obs,next_obs=post.obs,z=z,old_lp=lp,m=m,
+                         sample=dict(raw=raw[:16],base=ba[:16],effective=act[:16],previous=prev[:16],force=force[:16],
+                                     mu=mu[:16],log_std=ls[:16],z=z[:16]))
+                return (post,st,k),row
+            (state,streak,_),trace=jax.lax.scan(tick,(state,streak,key),None,length=t)
+            return state,streak,jax.tree_util.tree_map(lambda x:xp.swapaxes(x,0,1),trace)
+        return collect
+    @jax.jit
+    def lp_check(params,data):
+        mu,ls=v43_actor(xp,params["policy"],data["obs"],norm)
+        lp=residual_log_prob(xp,data["z"],mu,ls)
+        return xp.max(xp.abs(lp-data["old_lp"])),b.finite_tree(jax,xp,(data,lp))
+    def objective(params,batch):
+        baseline=coord_critic(xp,params["value"],batch["obs"],norm)
+        bootstrap=coord_critic(xp,params["value"],{k_:x[:,-1] for k_,x in batch["next_obs"].items()},norm)
+        tr=batch["truncation"];term=(1-batch["discount"])*(1-tr)
+        vs,adv=api["losses"].compute_gae(truncation=tr.T,termination=term.T,
+            rewards=(V45_REWARD_SCALING*batch["reward"]).T,values=baseline.T,
+            bootstrap_value=bootstrap,lambda_=V45_GAE_LAMBDA,discount=V45_GAMMA)
+        vs=jax.lax.stop_gradient(vs.T);adv=jax.lax.stop_gradient(adv.T)
+        adv=(adv-xp.mean(adv))/(xp.std(adv)+1e-8)
+        mu,ls=v43_actor(xp,params["policy"],batch["obs"],norm)
+        lp=residual_log_prob(xp,batch["z"],mu,ls)
+        logratio=lp-batch["old_lp"];ratio=xp.exp(logratio)
+        pl=-xp.mean(xp.minimum(ratio*adv,xp.clip(ratio,.8,1.2)*adv))
+        vl=V45_VALUE_COEF*xp.mean((baseline-vs)**2)
+        ent=xp.mean(v43_entropy(xp,ls))
+        el=-V45_ENTROPY_COST*ent
+        total=pl+vl+el
+        return total,dict(loss=total,policy_loss=pl,value_loss=vl,
+            entropy=ent,entropy_loss=el,
+            diagnostic_approx_kl=xp.mean(xp.expm1(logratio)-logratio),
+            diagnostic_clip_fraction=xp.mean(xp.abs(ratio-1.)>.2),
+            log_std_min=xp.min(ls),log_std_max=xp.max(ls))
+    @jax.jit
+    def gradient(params,batch):
+        (loss,m),grads=jax.value_and_grad(objective,has_aux=True)(params,batch)
+        gn=ox.global_norm(grads)
+        head=grads["policy"]["layers"]["2"]
+        channels=xp.sqrt(xp.sum(head["w"]**2,axis=0)+head["b"]**2)
+        return grads,m,gn,b.finite_tree(jax,xp,(loss,m,grads,gn)),channels
+    @jax.jit
+    def update(params,opt,grads,lr):
+        delta,nxt=tx.update(grads,opt)
+        val_lr=xp.maximum(lr,xp.asarray(V45_CRITIC_LR,xp.float32))
+        scaled=dict(policy=jax.tree_util.tree_map(lambda x:-lr*x,delta["policy"]),
+                    value=jax.tree_util.tree_map(lambda x:-val_lr*x,delta["value"]))
+        p=ox.apply_updates(params,scaled)
+        p=dict(p,policy=dict(p["policy"],log_std=xp.clip(p["policy"]["log_std"],
+               math.log(V45_STD_MIN),math.log(V45_STD_MAX))))
+        return p,nxt,cp_ppo.adam_counter(api,nxt),b.finite_tree(jax,xp,(scaled,p,nxt))
+    return dict(base=base,reset=jax.jit(env.reset),collect=collector(8192,32),
+                lifecycle=collector(4,64,True),tx=tx,gradient=gradient,update=update,lp_check=lp_check)
+
+
+def v45_reduce(m,n,t):
+    need(set(m)==set(V45_SCALARS) and all(x.shape==(n,t) and x.dtype==np.float32 and np.isfinite(x).all()
+                for x in m.values()),"V45_TRACE_SCHEMA")
+    summary=cp_ppo.mask_summary({k:m[k] for k in pre.MASKS},n,t)
+    clock=m["clock"];st=m["streak"];prior_=m["previous_streak"]
+    term=m["lm2_terminal"]==1;valid=m["lm2_valid"]==1
+    err=np.stack([m["error_l"],m["error_r"]],-1);tilt=np.stack([m["tilt_l"],m["tilt_r"]],-1)
+    tracking=np.stack([m["tracking_x2"],m["tracking_y2"],m["tracking_yaw2"]],-1)
+    posture=np.stack([m["posture_l"],m["posture_r"]],-1)
+    cmd_ik=np.stack([m["cmd_ik_l"],m["cmd_ik_r"]],-1)
+    foot_dvz=np.stack([m["foot_dvz_l"],m["foot_dvz_r"]],-1)
+    p=.5/(1+(err/V45_POS_SIGMAS_M[0])**2)+.5/(1+(err/V45_POS_SIGMAS_M[1])**2)
+    q=(.5/(1+(tilt/math.radians(V45_TILT_SIGMAS_DEG[0]))**2)
+       +.5/(1+(tilt/math.radians(V45_TILT_SIGMAS_DEG[1]))**2))
+    quality=.25*p+.25*q+.5*p*q
+    sig2=np.asarray(V45_TRACK_SIGMA,np.float32)**2
+    scaled_tr=tracking/sig2
+    track=np.exp(-np.mean(scaled_tr,axis=-1))
+    gate=np.all((err<=.15)&(tilt<=math.radians(30.)),axis=-1)
+    want=np.where(valid&~term&gate,np.where(clock==0,0,prior_)+1,0)
+    bi=lambda x:.65*np.mean(x,-1)+.35*np.min(x,-1)
+    arm_guide=.5*np.clip(bi(posture),0.,1.)+.5*np.clip(bi(cmd_ik),0.,1.)
+    geom=.5/(1+(m["rel_error"]/V45_REL_SIGMA_M)**2)+.5/(1+(m["height_diff"]/V45_HEIGHT_SIGMA_M)**2)
+    pose_align=(.35*np.clip(m["orientation"],0.,1.)+.40*arm_guide+.25*geom)*track
+    stability=(.5*np.exp(-2.*m["torso_vz"]**2-.5*m["torso_wxy2"])
+               +.5*np.exp(-5.*np.mean(foot_dvz**2,-1)))*track
+    drift=np.minimum(scaled_tr[...,0]+scaled_tr[...,1]+.5*scaled_tr[...,2],V45_DRIFT_CAP)
+    raw=dict(bilateral=bi(quality)*track,
+             pose_align=pose_align,
+             hold=np.clip(want/V45_HOLD_RAMP,0.,1.)*track,
+             stability=stability,
+             tracking_drift=drift,
+             lower_residual=m["lower_residual_mse"],
+             arm_residual=m["arm_residual_mse"],
+             target_rate=m["rate_sum"],
+             torque_reserve=m["reserve_mse"],
+             target_excess=m["target_excess_sum"])
+    ok=summary["all_valid"] and np.all(m["lm2_command_id"]==0) and np.all(m["valid_boundary"]==1)
+    ok &= bool(np.all((clock>=0)&(clock<64)&(clock==np.floor(clock))) and np.all((prior_>=0)&(prior_<=clock))
+        and np.all(st==want) and np.all((clock!=0)|(prior_==0)) and np.all((clock!=0)|(m["rate_sum"]==0))
+        and np.all(err>=0) and np.all((tilt>=0)&(tilt<=math.pi+1e-6)) and np.all(tracking>=0)
+        and np.all((m["orientation"]>=0)&(m["orientation"]<=1.000001))
+        and np.all((posture>=0)&(posture<=1.000001))
+        and np.all((cmd_ik>=0)&(cmd_ik<=1.000001))
+        and np.all(m["rel_error"]>=0) and np.all(m["height_diff"]>=0))
+    if t>1:
+        done=m["discount"][:,:-1]==0
+        ok &= bool(np.all(clock[:,1:]==np.where(done,0,clock[:,:-1]+1))
+                   and np.all(prior_[:,1:]==np.where(done,0,st[:,:-1])))
+    expected={k:np.where(valid&(~term if w>0 else True),a.DT*w*raw[k],0.) for k,w in V45_WEIGHTS.items()}
+    ok &= all(np.all(raw[k]>=0) and np.allclose(m["part_"+k],x,rtol=0,atol=2e-6) for k,x in expected.items())
+    pos=sum(m["part_"+k] for k,w in V45_WEIGHTS.items() if w>0)
+    ok &= bool(np.all(pos<=.060001) and np.allclose(m["reward"],m["native_reward"]+sum(m["part_"+k] for k in V45_WEIGHTS),rtol=0,atol=2e-6))
+    ok &= all(np.all((m[k]>=0)&(m[k]<=2e-6)) for k in ("map_excess_increase","target_error","history_error",
+                                                       "base_identity_error","residual_cap_excess"))
+    ok &= bool(np.all(m["base_identity_error"]==0) and np.all(m["base_action_max"]<=1.000001)
+               and np.all(m["residual_action_max"]<=1.000001) and np.all(m["torso_wxy2"]>=0))
+    stats=dict(bilateral_gate_controls=int((gate&valid&~term).sum()),
+               settled_gate_controls=int((gate&valid&~term&(clock>=32)).sum()),
+               max_streak=int(st.max()),mean_reward=float(np.mean(m["reward"],dtype=np.float64)),
+               mean_torso_vz2=float(np.mean(m["torso_vz"].astype(np.float64)**2)),
+               mean_torso_wxy2=float(np.mean(m["torso_wxy2"],dtype=np.float64)),
+               mean_foot_dvz2=[float(np.mean(m[k].astype(np.float64)**2)) for k in ("foot_dvz_l","foot_dvz_r")],
+               max_target_excess=float(m["ctrl_excess"].max()),max_actual_joint_excess=float(m["joint_excess"].max()))
+    return bool(ok),summary,stats
+
+
+def v45_sample_ok(sample,m,lo,hi,caps,arm_ref_action,beta):
+    n=min(16,m["clock"].shape[0]);t=m["clock"].shape[1]
+    need(set(sample)=={"raw","base","effective","previous","force","mu","log_std","z"} and
+         all(x.shape==(n,t,29) and x.dtype==np.float32 and np.isfinite(x).all() for x in sample.values()),"V45_SAMPLE")
+    b0=sample["base"];act=sample["effective"];z=sample["z"]
+    if not np.all((sample["log_std"]>=math.log(V45_STD_MIN)-1e-6)&(sample["log_std"]<=math.log(V45_STD_MAX)+1e-6)):
+        return False
+    ref=np.asarray(arm_ref_action,np.float32)
+    if not np.allclose(v45_feedforward(np,sample["raw"],ref,np.float32(beta)),b0,atol=2e-6,rtol=0):return False
+    if not np.allclose(v45_action(np,b0,np.tanh(z),lo,hi,np.float32(beta)),act,atol=2e-6,rtol=0):return False
+    lp=residual_log_prob(np,z,sample["mu"],sample["log_std"])
+    if not np.allclose(lp,m["log_prob"][:n],atol=2e-4,rtol=0):return False
+    cmd_ik=v45_cmd_ik_proximity(np,act,np.asarray(arm_ref_action,np.float32))
+    obs_cmd_ik=np.stack([m["cmd_ik_l"][:n],m["cmd_ik_r"][:n]],-1)
+    if not np.allclose(cmd_ik,obs_cmd_ik,atol=2e-6,rtol=0):return False
+    parts,st=v45_reward(np,np.stack([m["error_l"][:n],m["error_r"][:n]],-1),
+        np.stack([m["tilt_l"][:n],m["tilt_r"][:n]],-1),
+        np.stack([m["tracking_x2"][:n],m["tracking_y2"][:n],m["tracking_yaw2"][:n]],-1),
+        m["orientation"][:n],np.stack([m["posture_l"][:n],m["posture_r"][:n]],-1),
+        obs_cmd_ik,m["rel_error"][:n],m["height_diff"][:n],m["torso_vz"][:n],m["torso_wxy2"][:n],
+        np.stack([m["foot_dvz_l"][:n],m["foot_dvz_r"][:n]],-1),
+        b0,act,sample["previous"],sample["force"],caps,lo,hi,m["previous_streak"][:n],
+        m["clock"][:n],m["lm2_valid"][:n]==1,m["lm2_terminal"][:n]==1)
+    return bool(np.array_equal(st,m["streak"][:n]) and all(np.allclose(x,m["part_"+k][:n],atol=2e-6,rtol=0) for k,x in parts.items()))
+
+
+def v45_archive_shape(kind):
+    return {"lifecycle":(4,64),"preflight":(V45_LANES,32),"collect":(V45_ARCHIVE_LANES,32)}[kind]
+
+
+def v45_collection_replay(slot,row,report):
+    if row["kind"] in ("validation","matched"):return coord_eval_replay(slot,row,report)
+    n,t=v45_archive_shape(row["kind"])
+    m={}
+    need(len(report["pins"])==len(V45_GROUPS),"V45_TRACE_GROUPS")
+    for j,(keys,pin) in enumerate(zip(V45_GROUPS,report["pins"])):
+        name=f"v45_{row['index']:04d}_{j:02d}.npz"
+        need(pin["name"]==name,"V45_TRACE_NAME")
+        x=load_npz(slot/name,pin);need(set(x)==set(keys),"V45_TRACE_KEYS");m.update(x)
+    name=f"v45_sample_{row['index']:04d}.npz";pin=report["sample"]
+    need(pin["name"]==name,"V45_SAMPLE_NAME")
+    sample=load_npz(slot/name,pin)
+    plan=json.loads((slot/"plan.json").read_bytes());lo,hi=coordinated_bounds(plan)
+    caps=np.max(np.abs(read_constants(slot,plan)[1]),axis=-1)
+    ok,summary,stats=v45_reduce(m,n,t)
+    need(summary==report["summary"] and stats==report["physical"],"V45_TRACE_REPLAY")
+    ok &= v45_sample_ok(sample,m,lo,hi,caps,v45_arm_ref_action(plan),report["ff_beta"])
+    ok &= bool(report["finite"] is True and math.isfinite(report["lp_error"]) and report["lp_error"]<=2e-4)
+    if row["kind"]=="collect":
+        q=report["population"]
+        ok &= bool(q["ok"] is True and q["lanes"]==V45_LANES and q["summary"]["all_valid"]
+                   and q["summary"]["charged_controls"]==cp_ppo.CAP
+                   and set(q["array_sha256"])==set(V45_SCALARS)
+                   and q["archived_lanes"]==[[0,V45_ARCHIVE_HALF],[V45_LANES-V45_ARCHIVE_HALF,V45_LANES]])
+    else:ok &= bool("population" not in report and report["ff_beta"]==0.)
+    if row["kind"]=="lifecycle":
+        ok &= bool(np.any((m["truncation"]==1)&(m["clock"]==63)) and
+                   np.all(sample["z"]==0) and np.all(sample["base"]==sample["effective"]))
+    if row["kind"]=="preflight":
+        p=report["probe"];ch=np.asarray(p["channels"])
+        ok &= bool(np.all(sample["mu"]==0) and np.allclose(sample["log_std"],np.log(np.asarray(V45_STD_INIT,np.float32)),atol=1e-6,rtol=0))
+        ok &= bool(p["adam"]==0 and p["normalizer_count"]==a.R38_NORMALIZER_COUNT
+                   and p["finite"] is True and len(p["gradient_lanes"])==1024 and len(set(p["gradient_lanes"]))==1024
+                   and all(type(i)==int and 0<=i<8192 for i in p["gradient_lanes"])
+                   and ch.shape==(29,) and np.isfinite(ch).all() and np.all(ch>1e-10)
+                   and v45_decision(p["metrics"],p["grad_norm"],p["finite"],V45_INITIAL_LR)[0]=="UPDATE"
+                   and p["metrics"]["diagnostic_approx_kl"]<=.005 and cp_v4.gae_ok(p["gae"]))
+    else:need("probe" not in report,"V45_UNEXPECTED_PROBE")
+    return bool(ok)
+
+
+def v45_archive_collection(api,k,params,slot,idx,kind,data,beta,probe=None):
+    n,t=(4,64) if kind=="lifecycle" else (8192,32)
+    lp,finite=api["jax"].device_get(k["lp_check"](params,data))
+    m={key:np.asarray(x,np.float32) for key,x in data["m"].items()}
+    full_ok,summary,stats=v45_reduce(m,n,t);population=None
+    if kind=="collect":
+        population=dict(ok=full_ok,lanes=n,summary=summary,physical=stats,
+            archived_lanes=[[0,V45_ARCHIVE_HALF],[n-V45_ARCHIVE_HALF,n]],
+            array_sha256={key:terrain.sha(np.ascontiguousarray(x).tobytes()) for key,x in m.items()})
+        m={key:np.concatenate((x[:V45_ARCHIVE_HALF],x[-V45_ARCHIVE_HALF:])) for key,x in m.items()}
+        _,summary,stats=v45_reduce(m,V45_ARCHIVE_LANES,t)
+    pins=[cp_archive.archive(slot,f"v45_{idx:04d}_{j:02d}.npz",**{key:m[key] for key in keys})
+          for j,keys in enumerate(V45_GROUPS)]
+    pin=cp_archive.archive(slot,f"v45_sample_{idx:04d}.npz",**{key:np.asarray(x,np.float32)
+                                                           for key,x in data["sample"].items()})
+    report=dict(pins=pins,sample=pin,summary=summary,physical=stats,finite=bool(finite),lp_error=float(lp),
+                ff_beta=float(beta))
+    if population is not None:report["population"]=population
+    if probe is not None:report["probe"]=probe
+    row=v45_schedule()[idx]
+    return v45_collection_replay(slot,row,report),report
+
+
+def v45_eval_api(api,plan,nets,base_parts,lo,hi):
+    from brax.envs.wrappers.training import EpisodeWrapper
+    jax,xp=api["jax"],api["jp"];norm,actor,_=base_parts
+    arm_ref=xp.asarray(v45_arm_ref_action(plan),xp.float32)
+    def inference(p,deterministic=True):
+        need(deterministic,"V45_EVAL_DETERMINISTIC")
+        learner,enabled=p
+        def act(obs,key):
+            ba_ref=nets.parametric_action_distribution.mode(nets.policy_network.apply(norm,actor,obs))
+            ba=v45_feedforward(xp,ba_ref,arm_ref,learner["ff_beta"])
+            mu,_=v43_actor(xp,learner,obs,norm)
+            corrected=v45_action(xp,ba,xp.tanh(mu),xp.asarray(lo),xp.asarray(hi),learner["ff_beta"])
+            return xp.where(enabled,corrected,ba_ref),{}
+        return act
+    cache=[]
+    for g,kind in enumerate(("pose","nominal")):
+        cfg=api["locomotion"].get_default_config(api["ENV"])
+        need(cfg.reward_config.to_dict()==plan["checkpoints"]["parent_reward"] and cfg.push_config.enable
+             and float(cfg.action_scale)==.5,"V45_EVAL_CONFIG")
+        cfg.push_config.enable=False
+        native=b.build(rt.ROOT,cfg,plan["geometry"],reset_kind=kind,fixed_command=(0.,0.,0.),
+                       reward_profile=a.REWARD_PROFILE_HELD)
+        inv=abi.compiled_inventory(native.mj_model,plan["mechanics"])
+        need(terrain.sha(terrain.canonical(inv))==INV_SHA,"V45_EVAL_INVENTORY")
+        env=EpisodeWrapper(native,episode_length=a.HORIZON,action_repeat=1)
+        job=coord_eval_jobs(next(row for row in v45_schedule() if row["kind"]=="validation"),["R38","CANDIDATE"])[g*2]
+        default,caps,acaps,alim=map(xp.asarray,(native._default_pose,native._lm2_caps,native._lm2_act_caps,native._lm2_act_limited))
+        def make(env,job,default,caps,acaps,alim):
+            def run(p,s):
+                return previous_eval.native_run(jax,xp,env,inference,p,s,job,default,caps,acaps,alim)
+            return jax.jit(jax.vmap(env.reset)),jax.jit(run)
+        cache.append(make(env,job,default,caps,acaps,alim))
+    return cache
+
+
+def v45_write_snapshot(api,slot,rollout,params,opt,adam,lr,key):
+    jax,ser=api["jax"],api["serialization"]
+    need(int(jax.device_get(cp_ppo.adam_counter(api,opt)))==adam
+         and 0<adam<=rollout*V45_UPDATES_PER_ROLLOUT,"V45_SNAPSHOT_ADAM")
+    tag=f"V45_{rollout}";pol=coord_actor_bytes(api,params["policy"])
+    state=dict(params=params,optimizer_state=opt,key=key,adam=adam,rollout=rollout,
+               training_transitions=rollout*cp_ppo.CAP,normalizer_count=a.R38_NORMALIZER_COUNT,learning_rate=lr)
+    full=ser.to_bytes(state)
+    need(max(len(pol),len(full))<=rt.LOG_CAP,"V45_SNAPSHOT_CAP")
+    pn=f"policy_{tag}.msgpack";fn=f"fullstate_{tag}.msgpack"
+    p=dict(name=pn,**terrain.write(slot/pn,pol));f=dict(name=fn,**terrain.write(slot/fn,full))
+    terrain.exact(jax,np,params["policy"],ser.from_bytes(params["policy"],terrain.read_pinned(slot/pn,p)),"V45_POLICY_TYPED")
+    terrain.exact(jax,np,state,ser.from_bytes(state,terrain.read_pinned(slot/fn,f)),"V45_FULL_TYPED")
+    return dict(label=tag,rollout=rollout,policy=p,fullstate=f,adam=adam,
+                training_transitions=rollout*cp_ppo.CAP,
+                normalizer_count=a.R38_NORMALIZER_COUNT,parent_policy_sha256=a.R38_POLICY_SHA256,
+                learning_rate=lr,resume_authorized=False,
+                ff_beta=round(float(np.asarray(jax.device_get(params["policy"]["ff_beta"]))[0]),6),format="R38_frozen_true_obs_ik_feedforward_v45_residual_actor")
+
+
+def v45_snapshot_verify(slot,cp,ledger_adam,lr,beta):
+    rr=cp["rollout"];need(1<=rr<=V45_ROLLOUTS and cp["label"]==f"V45_{rr}"
+         and cp["policy"]["name"]==f"policy_V45_{rr}.msgpack"
+         and cp["fullstate"]["name"]==f"fullstate_V45_{rr}.msgpack"
+         and cp["training_transitions"]==rr*cp_ppo.CAP
+         and cp["adam"]==ledger_adam and cp["learning_rate"]==lr and not cp["resume_authorized"]
+         and cp["normalizer_count"]==a.R38_NORMALIZER_COUNT
+         and cp["parent_policy_sha256"]==a.R38_POLICY_SHA256
+         and cp["format"]=="R38_frozen_true_obs_ik_feedforward_v45_residual_actor"
+         and cp["ff_beta"]==beta,"V45_SNAPSHOT_RECEIPT")
+    pol,full=(rt._unpack(terrain.read_pinned(slot/cp[k]["name"],cp[k])) for k in ("policy","fullstate"))
+    def layers(x,widths):
+        need(set(x)=={"0","1","2"},"V45_SNAPSHOT_LAYERS")
+        for i,(n,m) in enumerate(zip(widths,widths[1:])):
+            z=x[str(i)];need(set(z)=={"w","b"},"V45_SNAPSHOT_LAYER")
+            rt._f32(z["w"],(n,m),"V45_W");rt._f32(z["b"],(m,),"V45_B")
+    need(set(pol)=={"layers","log_std","ff_beta"},"V45_SNAPSHOT_ACTOR")
+    need(abs(float(rt._f32(pol["ff_beta"],(1,),"V45_BETA")[0])-beta)<=1e-6,"V45_SNAPSHOT_BETA")
+    layers(pol["layers"],V45_ACTOR_WIDTHS);ls=rt._f32(pol["log_std"],(29,),"V45_STD")
+    need(np.all((ls>=math.log(V45_STD_MIN)-1e-6)&(ls<=math.log(V45_STD_MAX)+1e-6)),"V45_SNAPSHOT_STD")
+    need(set(full)=={"params","optimizer_state","key","adam","rollout","training_transitions",
+                    "normalizer_count","learning_rate"} and int(full["adam"])==ledger_adam
+         and full["rollout"]==rr and full["training_transitions"]==rr*cp_ppo.CAP
+         and full["normalizer_count"]==a.R38_NORMALIZER_COUNT and full["learning_rate"]==lr,"V45_FULLSTATE")
+    rt.tree_exact(pol,full["params"]["policy"],"V45_POLICY_FULL")
+    layers(full["params"]["value"],V45_CRITIC_WIDTHS)
+    need(set(full["params"])=={"policy","value"} and np.asarray(full["key"]).shape==(2,)
+         and np.asarray(full["key"]).dtype==np.uint32,"V45_FULL_KEY")
+    def adam_states(x):
+        if not isinstance(x,dict):return []
+        if set(x)=={"count","mu","nu"}:return [x]
+        return [c for y in x.values() for c in adam_states(y)]
+    states=adam_states(full["optimizer_state"])
+    need(len(states)==1 and int(np.asarray(states[0]["count"]))==ledger_adam,"V45_FULL_ADAM")
+    def moments(x,y):
+        if isinstance(y,dict):
+            need(isinstance(x,dict) and set(x)==set(y),"V45_MOMENT_TREE")
+            for k in y:moments(x[k],y[k])
+        else:rt._f32(x,np.asarray(y).shape,"V45_MOMENT")
+    for moment in ("mu","nu"):moments(states[0][moment],full["params"])
+    return cp
+
+
+_v45_replay=v.clone(cp_kl.replay,_v45_ns)
+def v45_curriculum_replay(detail):
+    """Re-derive beta for every collection from prior validation rows only."""
+    beta=0.;by={}
+    for x in detail["collections"]:
+        kind=x["row"]["kind"]
+        if kind=="validation":beta=v45_next_beta(beta,x["report"]["review"]["rows"]["CANDIDATE"])
+        elif kind!="matched":
+            need(x["report"]["ff_beta"]==beta,"V45_BETA_REPLAY")
+            by[x["row"]["rollout"]]=beta
+    return by
+
+
+def v45_ledger_replay(slot):
+    ledger,detail=_v45_replay(slot,collection_replay=v45_collection_replay)
+    if train.evpath(slot,2,"dispatch").exists():
+        p=json.loads((slot/"preflight_pass.json").read_bytes())
+        need(p==dict(status="PASS",controls=262400,optimizer_updates=0,
+                  receipts=[terrain.receipt(train.evpath(slot,i,"result")) for i in range(2)],
+                  typed_restore=terrain.receipt(slot/"typed_restore.json")),"V45_PREFLIGHT_RECEIPT")
+    v45_curriculum_replay(detail)
+    return ledger,detail
+
+
+def v45_replay_ledger(slot):
+    return v45_ledger_replay(slot)[0]
+
+
+def v45_best_final(slot,detail):
+    best=final=None;rank=None;betas=v45_curriculum_replay(detail)
+    val=[x for x in detail["collections"] if x["row"]["kind"]=="validation"]
+    for info in val:
+        r=info["row"]["rollout"];report=info["report"]
+        if betas[r]<V45_BEST_MIN_BETA and r!=V45_ROLLOUTS:
+            need(not (slot/f"snapshot_{r:04d}.json").exists(),"V45_INELIGIBLE_SNAPSHOT");continue
+        rows=report["review"]["rows"]["CANDIDATE"];newrank=cp_checkpoints.score(rows)
+        improved=rank is None or newrank>rank
+        path=slot/f"snapshot_{r:04d}.json"
+        if improved or r==V45_ROLLOUTS:
+            saved=json.loads(path.read_bytes());cp=saved["checkpoint"]
+            sgd=[x["report"] for x in detail["sgd"] if x["row"]["rollout"]<=r]
+            adam=len(sgd)
+            soft=[x for x in detail["soft"] if x["row"]["rollout"]<=r]
+            latest_sgd=max([x for x in detail["sgd"] if x["row"]["rollout"]<=r],key=lambda z:z["row"]["index"],default=None)
+            latest_soft=max(soft,key=lambda z:z["row"]["index"],default=None)
+            lr=(latest_soft["next_learning_rate"] if latest_soft and (not latest_sgd or
+                  latest_soft["row"]["index"]>latest_sgd["row"]["index"]) else
+                  latest_sgd["report"]["next_learning_rate"] if latest_sgd else V45_INITIAL_LR)
+            need(saved["rank"]==list(newrank) and cp["policy"]["sha256"]==report["policy_pins"]["CANDIDATE"],
+                 "V45_SNAPSHOT_RANK")
+            v45_snapshot_verify(slot,cp,adam,lr,betas[r])
+            if improved:rank,best=newrank,cp
+            if r==V45_ROLLOUTS:final=cp
+        else:need(not path.exists(),"V45_UNEXPECTED_SNAPSHOT")
+    return best,final
+
+
+def v45_checkpoints(slot):
+    ledger,detail=v45_ledger_replay(slot);need(ledger["complete"],"V45_CHECKPOINT_LEDGER")
+    best,final=v45_best_final(slot,detail);need(best is not None and final is not None,"V45_MISSING_SNAPSHOT")
+    roles=json.loads((slot/"best_final.json").read_bytes())
+    need(roles==coord_selected_roles(best,final),"V45_ROLE_REPLAY")
+    prefix=dict(ledger,charged_controls=ledger["charged_controls"]-3072,
+                dispatched_events=ledger["dispatched_events"]-1,completed_events=ledger["completed_events"]-1,complete=False)
+    need(json.loads((slot/"core_complete.json").read_bytes())==dict(status="PPO_CORE_COMPLETE",
+         ledger=prefix,checkpoints=[best,final],continuation_authorized=False),"V45_CORE_RECEIPT")
+    return [best,final]
+
+
+def v45_review_summary(slot):
+    ledger,detail=v45_ledger_replay(slot);need(ledger["complete"],"V45_REVIEW_INCOMPLETE")
+    matched=[x["report"] for x in detail["collections"] if x["row"]["kind"]=="matched"]
+    need(len(matched)==1,"V45_MATCHED_COUNT")
+    r=matched[0]
+    return dict(ff_beta_by_rollout={str(i):x for i,x in v45_curriculum_replay(detail).items()},
+                roles=r["roles"],tracking=r["review"]["tracking"],c1=r["review"]["c1"],physical=r["review"]["physical"],
+                actual_matched_dispatch_controls=r["actual_dispatched_controls"],
+                actual_matched_active_controls=r["review"]["actual_active_controls"],
+                actual_matched_valid_controls=r["review"]["actual_valid_controls"],
+                disposition="C1_PASS_REVIEW" if any(r["review"]["c1"][m]["review_ready"] for m in r["modes"] if m!="R38") else "HOLD_C1",
+                scientific_acceptance=False,continuation_authorized=False)
+
+
+def v45_fit(api,plan,slot,ledger):
+    import inspect
+    from brax.training import distribution
+    need(rt.NATIVE_AUTHORIZED and plan["schema"]==V45_SCHEMA and plan["training_authorized"]
+         and plan["runtime_authorized"] and plan["matched_eval_authorized"]
+         and terrain.canonical(plan["training"])==terrain.canonical(v45_run_contract()),"V45_FIT_AUTH")
+    jax,xp,ser=api["jax"],api["jp"],api["serialization"];host=jax.device_get
+    cp_ppo.verify_stock(api["ppo_raw"])
+    for rel,mod in (("training/distribution.py",distribution),("training/agents/ppo/networks.py",api["networks"])):
+        path=Path(inspect.getfile(mod)).resolve();pin=plan["distribution_sources"][rel]
+        need(str(path)==pin["path"] and terrain.receipt(path)=={k:pin[k] for k in ("bytes","sha256")},"V45_DEP_PIN")
+    nets,base_parts=pre.typed_parent(api,plan);norm=base_parts[0]
+    frozen=terrain.sha(ser.to_bytes(base_parts))
+    native,env,ns=v43_environment(api,plan)
+    inv=abi.compiled_inventory(native.mj_model,plan["mechanics"])
+    need(terrain.sha(terrain.canonical(inv))==INV_SHA and int(native._config.episode_length)==1000,"V45_INVENTORY")
+    terrain.record(slot/"compiled_inventory.json",inv)
+    terrain.record(slot/"constants.json",dict(default=np.asarray(native._default_pose).tolist(),
+                    caps=np.asarray(native._lm2_caps).tolist(),
+                    acaps=np.asarray(native._lm2_act_caps).tolist(),
+                    alim=np.asarray(native._lm2_act_limited).tolist()))
+    lo,hi=coordinated_bounds(plan)
+    need(plan["action_bounds"]==dict(lower=lo.tolist(),upper=hi.tolist()),"V45_BOUNDS_PIN")
+    arm_ref=v45_arm_ref_action(plan)
+    k=v45_kernels(api,native,env,ns,nets,base_parts,lo,hi,arm_ref)
+    initkey=jax.random.PRNGKey(26021421);key,sub=jax.random.split(initkey)
+    params=v45_init(jax,xp,sub);opt=k["tx"].init(params)
+    need(int(host(cp_ppo.adam_counter(api,opt)))==0,"V45_FRESH_ADAM")
+    terrain.record(slot/"typed_restore.json",dict(verified=True,base_policy_sha256=a.R38_POLICY_SHA256,
+        base_fullstate_sha256=a.R38_FULLSTATE_SHA256,normalizer_count=a.R38_NORMALIZER_COUNT,
+        parent_typed_digest=frozen,adam=0,optimizer_updates=0))
+    def reset(n,key):
+        s=k["reset"](jax.random.split(key,n))
+        need(np.all(host(s.info["lm2_valid"])==1) and np.all(host(s.info["steps"])==0)
+             and np.all(host(s.info["lm2_command_id"])==0) and np.all(host(s.info["last_act"])==0)
+             and np.all(host(s.info["last_last_act"])==0)
+             and all(np.all(host(s.info[g])==1) for g in pre.GATES),"V45_RESET")
+        abi.check_observation(host(s.obs),np.asarray(host(s.info["command"])))
+        if n==8192:
+            pose=np.asarray(host(s.info["lm2_pose_seed"]))
+            need(0<pose.sum()<8192,"V45_RESET_EXPOSURE")
+        return s,xp.zeros((n,),xp.float32)
+    def first_prestate(s,data):
+        terrain.exact(jax,np,s.obs,{k_:x[:,0] for k_,x in data["obs"].items()},"V45_ACTUAL_PRESTATE")
+    def gradients(p,batch):
+        g,m,gn,finite,ch=k["gradient"](p,batch)
+        return g,{key_:float(x) for key_,x in host(m).items()},float(host(gn)),bool(host(finite)),np.asarray(host(ch))
+    # Lifecycle identity, actual wrapper time limit + restoration and 0 Adam.
+    key,rk,ck=jax.random.split(key,3);state,st=reset(4,rk)
+    idx=ledger.begin("lifecycle",0);_,_,data=k["lifecycle"](params,state,st,ck)
+    first_prestate(state,data)
+    good,rec=v45_archive_collection(api,k,params,slot,idx,"lifecycle",data,0.)
+    ledger.end(idx,good,rec);need(good,"V45_LIFECYCLE_GATE")
+    del data,state,st
+    key,rk,ck,pk=jax.random.split(key,4);state,st=reset(8192,rk)
+    idx=ledger.begin("preflight",0);warm,warm_st,data=k["collect"](params,state,st,ck)
+    first_prestate(state,data)
+    m={key_:np.asarray(x,np.float32) for key_,x in data["m"].items()}
+    lp,finite=host(k["lp_check"](params,data))
+    need(v45_reduce(m,8192,32)[0] and bool(finite) and float(lp)<=2e-4,"V45_PREFLIGHT_TRANSITION")
+    ids=jax.random.permutation(pk,xp.arange(8192))[:1024]
+    slim=coord_loss_data(data);batch=jax.tree_util.tree_map(lambda x:x[ids],slim)
+    grads,metrics,gn,finite,channels=gradients(params,batch)
+    probe=dict(metrics=metrics,grad_norm=gn,finite=finite,channels=channels.tolist(),
+               adam=int(host(cp_ppo.adam_counter(api,opt))),
+               normalizer_count=int(host(norm.count)),gae=cp_v4.gae_probe(api),
+               gradient_lanes=np.asarray(host(ids)).tolist())
+    good,rec=v45_archive_collection(api,k,params,slot,idx,"preflight",data,0.,probe)
+    ledger.end(idx,good,rec);need(good,"V45_PREFLIGHT_GRADIENT")
+    need(terrain.sha(ser.to_bytes(base_parts))==frozen and int(host(cp_ppo.adam_counter(api,opt)))==0,
+         "V45_PREFLIGHT_FROZEN")
+    for i in range(2):
+        row=v45_schedule()[i];res=json.loads(train.evpath(slot,i,"result").read_bytes())
+        need(res["ok"] and res["dispatch"]==terrain.receipt(train.evpath(slot,i,"dispatch"))
+             and v45_collection_replay(slot,row,res["report"]),"V45_PREFLIGHT_REPLAY")
+    terrain.record(slot/"preflight_pass.json",dict(status="PASS",controls=262400,optimizer_updates=0,
+                  receipts=[terrain.receipt(train.evpath(slot,i,"result")) for i in range(2)],
+                  typed_restore=terrain.receipt(slot/"typed_restore.json")))
+    print("LM2_V45_COORD_PREFLIGHT_PASS",flush=True)
+    del data,slim,batch,grads,state,st,m
+    # Fresh independent pilot stream. Preflight samples never enter Adam.
+    key,rk=jax.random.split(jax.random.PRNGKey(a.TRAIN_SEED));state,st=reset(8192,rk)
+    state=v45_stagger(jax,xp,state,warm);st=v45_stagger(jax,xp,st,warm_st);del warm,warm_st
+    clocks=np.asarray(host(state.info["steps"]));clocks=np.where(np.asarray(host(state.done))!=0,0,clocks)
+    need(np.all(clocks[:V45_LANES//2]==0) and np.mean(clocks[V45_LANES//2:]==32)>.9,"V45_STAGGER_CLOCK")
+    adam=0;lr=V45_INITIAL_LR;beta=0.
+    selector=cp_checkpoints.BestFinal(slot,COORD_VAL_SEEDS,COORD_TEST_SEEDS,V45_ROLLOUTS)
+    eval_api=v45_eval_api(api,plan,nets,base_parts,lo,hi)
+    for rollout in range(1,V45_ROLLOUTS+1):
+        key,ck=jax.random.split(key)
+        params=v45_with_beta(xp,params,beta)
+        idx=ledger.begin("collect",rollout);prestate=state;state,st,data=k["collect"](params,state,st,ck)
+        first_prestate(prestate,data);del prestate
+        good,rec=v45_archive_collection(api,k,params,slot,idx,"collect",data,beta)
+        ledger.end(idx,good,rec);need(good,"V45_COLLECTION")
+        slim=coord_loss_data(data);del data
+        for p in range(V45_PASSES):
+            key,pk=jax.random.split(key)
+            ids=jax.random.permutation(pk,xp.arange(8192,dtype=xp.int32)).reshape(V45_MINIBATCHES,1024)
+            need(cp_archive.permutation_ok(np.asarray(host(ids))),"V45_PERMUTATION")
+            vals=[];soft=False
+            for minibatch in range(V45_MINIBATCHES):
+                batch=jax.tree_util.tree_map(lambda x:x[ids[minibatch]],slim)
+                grads,m,gn,finite,_=gradients(params,batch)
+                action,used=v45_decision(m,gn,finite,lr)
+                if action.startswith("HARD"):
+                    ledger.hard_stop(m,gn,finite,lr);raise RuntimeError("V45_"+action)
+                if action=="SOFT_STOP":
+                    lr=ledger.soft_stop(m,gn,finite,lr);soft=True;break
+                vals.append(m["diagnostic_approx_kl"])
+                nxt,mean=v45_after_update(used,vals,minibatch==V45_MINIBATCHES-1)
+                idx=ledger.begin("sgd",rollout,p,minibatch)
+                p_next,opt_next,count,ok=k["update"](params,opt,grads,xp.asarray(used,xp.float32))
+                count=int(host(count));good=bool(host(ok)) and count==adam+1
+                ledger.end(idx,good,dict(adam=count,grad_norm=gn,loss=m,gradient_finite=finite,
+                    learning_rate_before=lr,learning_rate=used,next_learning_rate=nxt,pass_mean_kl=mean))
+                need(good,"V45_ADAM");params,opt,adam,lr=p_next,opt_next,count,nxt
+            if soft:break
+        del slim,batch,grads
+        need(adam>0 and terrain.sha(ser.to_bytes(base_parts))==frozen and int(host(norm.count))==a.R38_NORMALIZER_COUNT,
+             "V45_FROZEN_AFTER_ROLLOUT")
+        if rollout%V45_VALIDATE_EVERY:continue
+        row=v45_schedule()[ledger.index]
+        digest=terrain.sha(coord_actor_bytes(api,params["policy"]))
+        review=coord_run_eval(api,slot,ledger,row,["R38","CANDIDATE"],
+                    dict(R38=params["policy"],CANDIDATE=params["policy"]),
+                    dict(R38=a.R38_POLICY_SHA256,CANDIDATE=digest),eval_api)
+        rows=review["rows"]["CANDIDATE"]
+        if beta>=V45_BEST_MIN_BETA or rollout==V45_ROLLOUTS:
+            selector.observe(rollout,rows,lambda r:v45_write_snapshot(api,slot,r,params,opt,adam,lr,key))
+        print("LM2_V45_COORD_ROLLOUT",rollout,f"/{V45_ROLLOUTS}","adam",adam,"lr",lr,"beta",beta,
+              "survived",sum(r["survived"] for r in rows),"retained",review["tracking"]["CANDIDATE"],flush=True)
+        beta=v45_next_beta(beta,rows)
+    del state,st
+    led,detail=v45_ledger_replay(slot)
+    need(ledger.index==len(v45_schedule())-1 and led["accounting_verified"] and
+         led["charged_controls"]==V45_PHYSICAL-3072 and led["training_transitions"]==V45_TRANSITIONS and
+         led["optimizer_updates"]==adam and led["skipped_optimizer_slots"]+adam==V45_ATTEMPTS,"V45_CORE_COMPLETE")
+    best,final=v45_best_final(slot,detail)
+    need(best==selector.best and final==selector.final and best is not None and final is not None,"V45_BEST_FINAL")
+    roles=coord_selected_roles(best,final)
+    terrain.record(slot/"core_complete.json",dict(status="PPO_CORE_COMPLETE",ledger=led,checkpoints=[best,final],
+                   continuation_authorized=False))
+    terrain.record(slot/"best_final.json",roles)
+    modes=["R38"]+list(dict.fromkeys(roles["roles"].values()))
+    actors={"R38":params["policy"]}
+    for cp in (best,final):
+        if cp["label"] in modes:
+            raw=terrain.read_pinned(slot/cp["policy"]["name"],cp["policy"])
+            actors[cp["label"]]=ser.from_bytes(params["policy"],raw)
+            need(terrain.sha(coord_actor_bytes(api,actors[cp["label"]]))==cp["policy"]["sha256"],"V45_EVAL_TYPED_READ")
+    coord_run_eval(api,slot,ledger,v45_schedule()[ledger.index],modes,actors,roles["policy_pins"],eval_api,roles["roles"])
+    need(terrain.sha(ser.to_bytes(base_parts))==frozen,"V45_FINAL_FROZEN")
+    return [best,final]
+
+
+def v45_route():
+    return SimpleNamespace(RUNTIME_GO=True,SLOT=V45_SLOT,PHYSICAL=V45_PHYSICAL,ATTEMPTS=V45_ATTEMPTS,
+        WATCHDOG=V45_WATCHDOG,WORKER_MODULE="research.loco_manipulation.lm2_a_v42_d0",
+        admission=v45_admission,Ledger=V45Ledger,replay_ledger=v45_replay_ledger,
+        checkpoints=v45_checkpoints,review_summary=v45_review_summary)
+
+
+def v45_worker(slot,token):
+    ns=dict(vars(train),ppo=SimpleNamespace(**{**vars(cp_ppo),"train":v45_fit}))
+    return v.clone(train.worker,ns)(slot,token,route=v45_route())
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     group=parser.add_mutually_exclusive_group(required=True)
@@ -3659,7 +4660,7 @@ def main(argv=None):
     group.add_argument("--worker",type=Path,help=argparse.SUPPRESS)
     parser.add_argument("--host-plan",type=Path);parser.add_argument("--expected-head")
     parser.add_argument("--token",help=argparse.SUPPRESS)
-    parser.add_argument("--phase",choices=("d0","d1","coord","coord_train","coord_v43","coord_v44"),default="d0")
+    parser.add_argument("--phase",choices=("d0","d1","coord","coord_train","coord_v43","coord_v44","coord_v45"),default="d0")
     args=parser.parse_args(argv)
     rt.assert_host()
     need(args.phase!="coord" or args.plan,"COORD_HOST_ONLY_NO_NATIVE")
@@ -3668,7 +4669,19 @@ def main(argv=None):
         if args.worker==COORD_SLOT:return coord_worker(args.worker,args.token)
         if args.worker==V43_SLOT:return v43_worker(args.worker,args.token)
         if args.worker==V44_SLOT:return v44_worker(args.worker,args.token)
+        if args.worker==V45_SLOT:return v45_worker(args.worker,args.token)
         return worker(args.worker,args.token,args.phase)
+    if args.phase=="coord_v45":
+        need(args.host_plan is not None and args.expected_head is not None,"V45_RUN_ARGS")
+        if args.plan:
+            plan,_,_,_=v45_admission(args.host_plan,args.expected_head)
+            print(terrain.canonical(dict(status="HOST_V45_COORD_CONDITIONAL_PPO_PLAN_COMPLETE",
+                source=plan["source"],plan_sha256=terrain.sha(terrain.canonical(plan)),
+                consumed_v44_coord=plan["prior_v44_coord"],
+                contract=plan["training"],native_controls=0,optimizer_updates=0,training_transitions=0)).decode(),end="")
+            return
+        need(args.run_training,"V45_RUN_MODE")
+        return train.supervise(args.host_plan,args.expected_head,route=v45_route())
     if args.phase=="coord_v44":
         need(args.host_plan is not None and args.expected_head is not None,"V44_RUN_ARGS")
         if args.plan:
