@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""LM2-A V6.1: carry a real free tray while standing, walking and being pushed. Parent policy: LP1.
+"""LM2-A V6.2: carry a real free tray while standing, walking and being pushed. Base: LP1, continued from V6.1.
 
 LP1 (iarl-v1-recovery, lateral_push.py) replaces R38 as the locomotion base. Its leg and waist outputs keep driving the
 robot; its arm outputs are replaced by a level tray posture plus a small arm network. Everything is then trained together
 with a tray that is held by contact and friction only. The actor uses the usual 103 proprioceptive values; the tray state
 is seen by the critic and the reward only (SteadyTray base stage, before the frozen object residual).
 
+V6.1 held the tray but hardly followed commands (sideways 0.3 m/s gave 0.01). Its speed reward was too easy to earn while
+standing. V6.2 rewards the average velocity error over about half a second, which body sway does not hide.
+
 Physics runs on CPU MuJoCo threads, the networks on JAX, as in lateral_push.py. The same code path is used by the tests,
 the rehearsal and the Lab run.
 
   python tray_carry.py check --lp1 P.npz --scene DIR
-  python tray_carry.py train --lp1 P.npz --scene DIR --out DIR --steps 80e6
+  python tray_carry.py train --lp1 P.npz --scene DIR --out DIR [--policy V61.npz] --steps 160e6
   python tray_carry.py eval  --lp1 P.npz --scene DIR [--policy Q.npz]
 """
 from __future__ import annotations
@@ -19,9 +22,10 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 import numpy as np
 
-DT, SUBSTEPS, ACT, OBS, PRIV = .02, 10, 29, 103, 122
+DT, SUBSTEPS, ACT, OBS, PRIV = .02, 10, 29, 103, 125
 PI2 = 2 * np.pi
-SCHEMA = 'IARL_LM2_A_V61_TRAY_CARRY_1'
+SCHEMA = 'IARL_LM2_A_V62_TRAY_CARRY_1'
+SCHEMA_V61 = 'IARL_LM2_A_V61_TRAY_CARRY_1'   # same actor; its critic lacks the three average-error inputs
 LP1_SHA = '878ffc141e800ecf4f7591ba3bcaf752ffd605a94c34e8e0b87274e210a45ad6'
 SCENE_SHA = {'lm2_scene.xml': '12a3d477eebe756b40e28cf8a1f7b6edfeceb2dbf38a08a5b7eca2ae4dfa04b5',
              'lm2_robot.xml': '9d379a9044f591c64ef5fc17e1f4c722691e9be8792fb1222e117e1f3e63995a'}
@@ -38,15 +42,18 @@ ARM_TARGET = np.array([.08436, -.0333, -.29924, .08375, .09722, -.62878 - WAIST,
 LP1_ARM_Q = np.array([.01872, -.02883, -.00468, .0106, .01796, -.0017, .02809, .00559, -.00772, -.00264, -.00279, .00285, -.03305, .02342])
 LP1_ARM_A = np.array([.03035, -.02944, -.00153, -.00841, .03783, -.25875, .09077, .00082, -.0512, -.01567, -.03669, .01393, -.34088, .01186])
 ARM_SCALE = .5
+# The leg network under-reacts to small commands (measured on V6.1). It is shown gain * c + offset * tanh(c / .03), limited.
+CMD_GAIN, CMD_OFFSET, CMD_MAX = np.array([1.7, 1.5, 1.4]), np.array([0., .35, .35]), np.array([1., 1., 1.5])
+AVERAGE = .04     # per control: about 0.5 s
 BODY = DEFAULT[:15] + np.r_[np.zeros(14), WAIST]
 REL0 = np.array([.010, 0.])
 NOISE = np.r_[np.full(3, .1), np.full(3, .2), np.full(3, .05), np.zeros(3), np.full(29, .03), np.full(29, 1.5), np.zeros(33)]
 STD, STD_RANGE = (.10, .06), (.05, .30)
-FULL = dict(push=.8, vx=(-.2, .5), vy=.2, wz=.4)     # task limits at level 1
+FULL = dict(push=.8, vx=(-.3, .6), vy=.3, wz=.6)     # task limits at level 1
 DROP = dict(tilt=45., slide=.12, below=.08)
 SUITES = dict(stand=dict(cmd=(0, 0, 0), push=0.), stand_push=dict(cmd=(0, 0, 0), push=.5), walk02=dict(cmd=(.2, 0, 0), push=0.),
-              walk04=dict(cmd=(.4, 0, 0), push=0.), walk04_push=dict(cmd=(.4, 0, 0), push=.5), turn=dict(cmd=(.2, 0, .3), push=0.),
-              side=dict(cmd=(0, .15, 0), push=0.))
+              walk04=dict(cmd=(.4, 0, 0), push=0.), walk04_push=dict(cmd=(.4, 0, 0), push=.5), turn=dict(cmd=(.2, 0, .4), push=0.),
+              side=dict(cmd=(0, .2, 0), push=0.), back=dict(cmd=(-.2, 0, 0), push=0.))
 
 
 def need(ok, what):
@@ -79,9 +86,11 @@ def save_policy(path, params, mean, std, meta):
 
 
 def load_policy(path):
-    z = np.load(path, allow_pickle=False); need(json.loads(str(z['meta']))['schema'] == SCHEMA, 'POLICY_SCHEMA')
+    z = np.load(path, allow_pickle=False); schema = json.loads(str(z['meta']))['schema']; need(schema in (SCHEMA, SCHEMA_V61), 'POLICY_SCHEMA')
     get = lambda n, k: [(z[f'{n}__{i}__w'], z[f'{n}__{i}__b']) for i in range(k)]
-    return dict(base=get('base', 4), arm=get('arm', 3), value=get('value', 3), log_std=z['log_std'])
+    p = dict(base=get('base', 4), arm=get('arm', 3), value=get('value', 3), log_std=z['log_std'])
+    if schema == SCHEMA_V61: w, b = p['value'][0]; p['value'][0] = (np.r_[w, np.zeros((3, w.shape[1]), w.dtype)], b)
+    return p
 
 
 # ---- networks (xp = numpy or jax.numpy) -------------------------------------------------------------------------
@@ -96,7 +105,8 @@ def latent(xp, p, o, mean, std):
     """15 leg/waist latents from the LP1 network, 14 arm latents from the arm network."""
     n = o.shape[0]; moved = (xp.abs(o[:, 70:99]).sum(1, keepdims=True) > 0).astype(o.dtype)
     row = lambda v: xp.broadcast_to(xp.asarray(v, o.dtype), (n, 14))
-    seen = xp.concatenate([o[:, :26], o[:, 26:27] - WAIST, row(LP1_ARM_Q), o[:, 41:56], row(np.zeros(14)), o[:, 70:85], row(LP1_ARM_A) * moved, o[:, 99:]], 1)
+    v = lambda a: xp.asarray(a, o.dtype); c = o[:, 9:12]; c = xp.clip(v(CMD_GAIN) * c + v(CMD_OFFSET) * xp.tanh(c / v(.03)), -v(CMD_MAX), v(CMD_MAX))
+    seen = xp.concatenate([o[:, :9], c, o[:, 12:26], o[:, 26:27] - WAIST, row(LP1_ARM_Q), o[:, 41:56], row(np.zeros(14)), o[:, 70:85], row(LP1_ARM_A) * moved, o[:, 99:]], 1)
     swish = lambda x: x / (1 + xp.exp(-xp.clip(x, -60, 60)))
     return xp.concatenate([mlp(swish, p['base'], (seen - mean) / std)[:, :15], mlp(xp.tanh, p['arm'], (o - mean) / std)], 1)
 
@@ -166,7 +176,7 @@ class Carry:
         u = r.uniform(-1, 1, (256, 3)) * reset_vel; V = np.zeros((256, 41)); S = np.zeros((256, m.nsensordata))
         V[:, :2], V[:, 5] = u[:, :2], u[:, 2]; V[:, 35] = u[:, 0] - u[:, 2] * self.q0[37]; V[:, 36] = u[:, 1] + u[:, 2] * self.q0[36]; V[:, 40] = u[:, 2]
         for i in range(256): d.qpos[:], d.qvel[:] = self.q0, V[i]; mj.mj_forward(m, d); S[i] = d.sensordata
-        self.pool = V, S; self.level = 1.; k = dict(q=43, v=41, w=41, s=m.nsensordata, seen=ACT, last=ACT, cmd=3, want=3)
+        self.pool = V, S; self.level = 1.; k = dict(q=43, v=41, w=41, s=m.nsensordata, seen=ACT, last=ACT, cmd=3, want=3, err=3)
         for a_, b in k.items(): setattr(self, a_, np.zeros((n, b)))
         self.t = np.zeros(n, int); self.start = np.zeros(n, int); self.next_push = np.zeros(n, int); self.dphase = np.zeros(n); self.fixed = None
         self.reset(np.ones(n, bool))
@@ -175,14 +185,15 @@ class Carry:
         k = int(m.sum())
         if not k: return
         r, L = self.rng, self.level; i = r.integers(0, 256, k); self.q[m] = self.q0; self.v[m] = self.pool[0][i]; self.s[m] = self.pool[1][i]; self.w[m] = 0
-        self.seen[m] = self.last[m] = self.cmd[m] = 0; self.t[m] = 0; self.dphase[m] = PI2 * DT * r.uniform(1.25, 1.5, k)
+        self.seen[m] = self.last[m] = self.cmd[m] = self.err[m] = 0; self.t[m] = 0; self.dphase[m] = PI2 * DT * r.uniform(1.25, 1.5, k)
         self.start[m] = r.integers(25, 100, k); self.next_push[m] = r.integers(50, 250, k)
         self.want[m] = self.command(k) if self.fixed is None else self.fixed[m]
 
     def command(self, k):
         r, L = self.rng, self.level; lo, hi = FULL['vx']
         c = np.stack([r.uniform(lo, hi, k), r.uniform(-1, 1, k) * FULL['vy'], r.uniform(-1, 1, k) * FULL['wz']], 1) * L
-        c[r.random(k) < .25] = 0; line = r.random(k) < .4; c[line, 1:] = 0; return c
+        u = r.random(k)   # 20% stand, 30% straight, 15% sideways, 15% turn on the spot, 20% mixed
+        c[u < .5, 1:] = 0; c[u < .2] = 0; c[(u >= .5) & (u < .65)] *= [0, 1, 0]; c[(u >= .65) & (u < .8)] *= [0, 0, 1]; return c
 
     def push(self, size, lanes, angle=None):
         a = self.rng.uniform(0, PI2, len(lanes)) if angle is None else angle; self.v[lanes, 0] += size * np.cos(a); self.v[lanes, 1] += size * np.sin(a)
@@ -196,12 +207,12 @@ class Carry:
         up = np.c_[2 * (tx * tz + tw * ty), 2 * (ty * tz - tw * tx), 1 - 2 * (tx * tx + ty * ty)]
         return dict(o=np.c_[S[:, a['lv']], S[:, a['gy']], g, self.cmd, q[:, 7:36] - DEFAULT, v[:, 6:35]], rel=rot(q[:, 36:39] - pad), up=rot(up),
                     tv=rot(v[:, 35:38] - v[:, :3]), tw=v[:, 38:41], pads=np.c_[S[:, a['zl']], S[:, a['zr']]], torso=S[:, a['tz']][:, 2],
-                    h=q[:, 2], below=pad[:, 2] - q[:, 38])
+                    h=q[:, 2], below=pad[:, 2] - q[:, 38], err=self.err)
 
     def observe(self, f=None):
         f = self.features() if f is None else f; ph = np.maximum(self.t - 1, 0) * self.dphase
         ph = np.c_[np.cos(ph), np.cos(ph + np.pi), np.sin(ph), np.sin(ph + np.pi)]; o = np.c_[f['o'], self.seen, ph]
-        p = np.c_[o, 10 * f['rel'], f['up'], f['tv'], f['tw'], f['pads'], f['h']]
+        p = np.c_[o, 10 * f['rel'], f['up'], f['tv'], f['tw'], f['pads'], f['h'], 5 * f['err']]
         return (o + self.noise * NOISE * self.rng.uniform(-1, 1, o.shape)).astype(np.float32), p.astype(np.float32)
 
     def step(self, action):
@@ -216,6 +227,7 @@ class Carry:
         x = out[:, -1]; bad = ~np.isfinite(x).all(1) | (np.abs(np.nan_to_num(x[:, 44:])).max(1) > 200)
         if bad.any(): x = x.copy(); x[bad] = np.r_[0, self.q0, np.zeros(41)]
         self.q, self.v, self.s = x[:, 1:44].copy(), x[:, 44:].copy(), np.nan_to_num(sen[:, -1]); self.t += 1; f = self.features()
+        self.err += AVERAGE * (f['o'][:, [0, 1, 5]] - self.cmd - self.err)   # f['err'] is this array
         r, lost, fall, k = reward(f, action, prev); fall |= bad; lost &= ~fall
         r = np.where(fall, -3., np.where(lost, -1.5, r)); return r.astype(np.float32), lost, fall, (self.t >= 1000) & ~fall & ~lost, k
 
@@ -224,7 +236,8 @@ def reward(f, action, previous):
     o = f['o']; e = o[:, :2] - o[:, 9:11]; v2 = (e ** 2).sum(1); w2 = (o[:, 5] - o[:, 11]) ** 2; deg = 180 / np.pi
     tilt = deg * np.arccos(np.clip(f['up'][:, 2], -1, 1)); pads = deg * np.arccos(np.clip(f['pads'][:, [2, 5]], -1, 1)).max(1)
     slide = np.linalg.norm(f['rel'][:, :2] - REL0, axis=1); hub = lambda x: np.where(x <= 1, x, 2 * np.sqrt(np.maximum(x, 1)) - 1)
-    r = (1.5 + 1. * np.exp(-v2 / .2 ** 2) + .5 * np.exp(-w2 / .35 ** 2) + .5 * np.exp(-(1 - f['torso']) / .02) + 1.5 * np.exp(-(tilt / 10) ** 2)
+    m = np.abs(f['err']); track = 1.5 * np.exp(-(m[:, 0] ** 2 + m[:, 1] ** 2) / .08 ** 2) + .75 * np.exp(-(m[:, 2] / .12) ** 2) - 3. * (m[:, 0] + m[:, 1]) - 1.5 * m[:, 2]
+    r = (2. + track + .5 * np.exp(-v2 / .2 ** 2) + .25 * np.exp(-w2 / .35 ** 2) + .5 * np.exp(-(1 - f['torso']) / .02) + 1.5 * np.exp(-(tilt / 10) ** 2)
          + 1. * np.exp(-(slide / .03) ** 2) + .5 * np.exp(-(pads / 12) ** 2) + .3 * np.exp(-(f['tw'][:, :2] ** 2).sum(1)) - .5 * hub((slide / .03) ** 2)
          - .2 * hub((f['tv'][:, :2] ** 2).sum(1) / .15 ** 2) - .05 * ((action - previous) ** 2).sum(1) - .6 * hub(v2 / .25 ** 2) - .15 * hub(w2 / .35 ** 2))
     lost = (tilt > DROP['tilt']) | (slide > DROP['slide']) | (f['below'] > DROP['below']); fall = (f['h'] < .5) | (f['torso'] < .5)
@@ -259,7 +272,10 @@ def evaluate(files, policy, threads, lanes=32, T=1000, seed=7001, tray=(.2, .4),
     return out
 
 
-def score(ev): return sum(r['held'] - 2 * r['falls'] for r in ev.values()) - .01 * sum(r.get('tilt_mean', 45.) for r in ev.values())
+def score(ev):
+    """Tray held, no falls, and commands followed: 0.1 m/s or 0.1 rad/s of mean error costs 10% of a suite."""
+    miss = sum(r['lanes'] * min(1., float(np.abs(r.get('mean_error', [1, 1, 1])).sum())) for r in ev.values())
+    return sum(r['held'] - 2 * r['falls'] for r in ev.values()) - miss - .01 * sum(r.get('tilt_mean', 45.) for r in ev.values())
 
 
 def numpy_policy(p, mean, std): return lambda o: np.tanh(latent(np, p, o, mean, std))
@@ -275,7 +291,7 @@ def import_jax():
 
 def train(a):
     jax = import_jax(); import jax.numpy as jp, optax
-    files = load_scene(a.scene); base, mean, std = load_lp1(a.lp1); params = load_policy(a.policy) if a.policy else init_params(base, a.seed)
+    files = load_scene(a.scene); base, mean, std = load_lp1(a.lp1); params = load_policy(a.policy) if a.policy else init_params(base, a.seed); start = sha(a.policy) if a.policy else LP1_SHA
     out = Path(a.out); out.mkdir(parents=True); log = open(out / 'train.jsonl', 'x')
     def emit(tag, row): log.write(json.dumps({tag: row}) + '\n'); log.flush(); print('TRAY_' + tag.upper(), json.dumps(row), flush=True)
     to = lambda t: jax.tree_util.tree_map(jp.asarray, t); params = to(params); parent = to([tuple(l) for l in base]); M, S = jp.asarray(mean), jp.asarray(std)
@@ -307,9 +323,9 @@ def train(a):
     def check(steps):
         nonlocal best
         pn = jax.tree_util.tree_map(np.asarray, params); f = out / f'tray_{steps:010d}.npz'; ev = evaluate(files, lambda x: np.asarray(mean_j(params, x)), a.threads, a.eval_lanes)
-        save_policy(f, pn, mean, std, dict(steps=steps, level=E.level)); v = score(ev); emit('eval', dict(policy=f.name, score=round(v, 2), level=round(E.level, 2), suites=ev))
+        save_policy(f, pn, mean, std, dict(steps=steps, level=E.level, start=start)); v = score(ev); emit('eval', dict(policy=f.name, score=round(v, 2), level=round(E.level, 2), suites=ev))
         if best is None or v > best[0]: best = (v, f.name, ev)
-        (out / 'result.json').write_text(json.dumps(dict(schema=SCHEMA, best=best[1], best_sha256=sha(out / best[1]), eval=best[2], steps=steps, wall_s=round(time.time() - t0),
+        (out / 'result.json').write_text(json.dumps(dict(schema=SCHEMA, start=start, best=best[1], best_sha256=sha(out / best[1]), eval=best[2], steps=steps, wall_s=round(time.time() - t0),
                                                          args={k: str(v) for k, v in vars(a).items()}), indent=2))
     while steps < a.steps and time.time() - t0 < 3600 * a.max_hours:
         if steps >= next_eval: check(steps); next_eval += a.eval_every
@@ -346,12 +362,14 @@ def train(a):
     emit('final', dict(policy=best[1], suites=final, hard=hard, acceptance=verdict))
 
 
-LIMITS = dict(stand=.95, stand_push=.80, walk02=.90, walk04=.90)
+LIMITS = dict(stand=.95, stand_push=.90, walk02=.95, walk04=.95, walk04_push=.80, turn=.95, side=.95)
+TRACK = dict(walk02=(0, .07), walk04=(0, .10), turn=(2, .15), side=(1, .08))     # largest mean error on the commanded axis
 
 
 def accept(ev):
     """Fixed before the Lab run. Other suites are reported only."""
-    c = {f'{k}_held': ev[k]['held'] >= v * ev[k]['lanes'] for k, v in LIMITS.items()}; c.update({f'{k}_falls': ev[k]['falls'] <= (.10 if SUITES[k]['push'] else .03) * ev[k]['lanes'] for k in LIMITS})
+    c = {f'{k}_held': ev[k]['held'] >= v * ev[k]['lanes'] for k, v in LIMITS.items()}; c.update({f'{k}_falls': ev[k]['falls'] <= (LIMITS[k] < .95 and 1 - LIMITS[k] or .03) * ev[k]['lanes'] for k in LIMITS})
+    c.update({f'{k}_tracking': abs(ev[k].get('mean_error', [9, 9, 9])[i]) <= v for k, (i, v) in TRACK.items()})
     c['tilt'] = all(ev[k].get('tilt_p95', 90.) <= 15. for k in LIMITS); return dict(checks=c, passed=bool(all(c.values())))
 
 
@@ -359,9 +377,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('command', choices=('check', 'train', 'eval')); p.add_argument('--lp1', required=True); p.add_argument('--scene', required=True); p.add_argument('--policy'); p.add_argument('--out')
     f = lambda n, t, d: p.add_argument('--' + n, type=t, default=d)
-    f('threads', int, os.cpu_count()); f('seed', int, 0); f('steps', float, 80e6); f('envs', int, 4096); f('unroll', int, 48); f('epochs', int, 4); f('minibatches', int, 16)
-    f('gamma', float, .99); f('lam', float, .95); f('entropy', float, 1e-3); f('keep', float, .05); f('critic-warmup', int, 5); f('level', float, .4); f('raise-below', float, 4.)
-    f('eval-every', float, 4e6); f('eval-lanes', int, 64); f('final-lanes', int, 256); f('max-hours', float, 6.)
+    f('threads', int, os.cpu_count()); f('seed', int, 0); f('steps', float, 160e6); f('envs', int, 4096); f('unroll', int, 48); f('epochs', int, 4); f('minibatches', int, 16)
+    f('gamma', float, .99); f('lam', float, .95); f('entropy', float, 1e-3); f('keep', float, .05); f('critic-warmup', int, 5); f('level', float, .7); f('raise-below', float, 4.)
+    f('eval-every', float, 8e6); f('eval-lanes', int, 64); f('final-lanes', int, 256); f('max-hours', float, 6.)
     a = p.parse_args()
     if a.command == 'check': a.steps, a.envs, a.unroll, a.eval_lanes, a.final_lanes, a.critic_warmup, a.eval_every = 3 * 256 * 8, 256, 8, 4, 8, 1, 1e12
     if a.command == 'eval':

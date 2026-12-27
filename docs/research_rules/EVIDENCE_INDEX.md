@@ -2009,3 +2009,6 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 - V6.0 archive `iarl_lm2-a-v60-tray-ppo_native_qYz7vs.tar.gz` (`1,021,888` B, SHA256 `1547dad84c1af350659751498d1f0c025f5a1e46a9490f3765c2a751f1e72bfa`), source `b9b09ee794a575b68eba12aa559766cde6d0b86a`, plan `2450aead47af0a01ba86e1a515596f47c0cc1dabb5bb3ccdb4e4c5fe9b78042c`, `0` updates.
 - V6.1 inputs: LP1 `policy_0058097664.npz` `878ffc141e800ecf4f7591ba3bcaf752ffd605a94c34e8e0b87274e210a45ad6` from `iarl_lateral_push_train_cd9XRY9Q`; `lm2_scene.xml` / `lm2_robot.xml` from the V5.1 slot (SHA256 pinned in the program).
 - V6.1 rehearsal checkpoint (not delivered to the Lab, not a Lab result): SHA256 `ef05eefb953fb432909a6cf8a957997120f975f8f3520ad91ec90feab841cbcc`.
+
+## 2026-12-27 ICT — V6.1 passes its tray gates but ignores small commands; V6.2 continues it
+- V6.1 archive `iarl_tray_carry_train_evibXtyO.tar.gz` (`31,598,689` B, SHA256 `d5d110f294eb975c2c7ba129f54ef81a10cf0bf9187297d741bc4ba79548f8a4`); best `tray_0072155136.npz` SHA256 `fcfd45a7ef2c9bc1ba84d0258545e5fda9254264bbd4cd005b7ea2501277cae1`; start policy of V6.2, checked by `tray_carry.sh`.

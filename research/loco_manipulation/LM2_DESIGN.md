@@ -1799,3 +1799,18 @@ Verification: unit tests with the actual V5.1 archive, exact agreement of reward
 **Known weak points.** Real speed is low: command `0.4` gives about `0.23` m/s, `0.2` gives `0.10`. Pushes while walking still cause falls. The tray above `0.5` kg slips when standing.
 
 **Next.** Pass: freeze this policy and train the object residual (SteadyTray). Walking with pushes below `80%`: extend first. New files are used instead of the V4-V6 module, whose one-use slot routes stay unchanged for replay.
+
+## 2026-12-27 ICT — V6.1 passes its tray gates but ignores small commands; V6.2 continues it
+
+**V6.1 speed response** (CPU re-evaluation of the Lab policy, command -> measured; LP1 without tray in brackets): forward `0.4 -> 0.245` (`0.363`), backward `-0.2 -> -0.054` (`-0.126`), sideways `0.3 -> 0.010` (`0.149`), turn `0.3 -> 0.035` (`0.196`) rad/s. The V6.1 results `side 256/256` and `turn 256/256` therefore say little about moving sideways or turning.
+
+**Changes in V6.2.**
+1. The leg network is shown `gain * c + offset * tanh(c / 0.03)`, limited to `1, 1, 1.5`; the arm network and the critic see the real command. This alone, with no training, brings the mean error at `0.4` m/s from `-0.157` to `-0.005`, sideways `0.2` m/s from `-0.20` to `-0.04`, tray held `48/48` and `46/48`.
+2. Reward on the velocity error averaged over about 0.5 s. The V6.1 reward used the instantaneous error, where body sway hides a missing `0.15` m/s.
+3. More sideways and turning commands, wider speed ranges, three average-error inputs for the critic, policy selection also by tracking.
+
+**Acceptance, fixed before the Lab run** (256 lanes, 20 s): tray held `>=95%` for standing, `0.2` and `0.4` m/s, turn (`0.2` m/s and `0.4` rad/s) and sideways (`0.2` m/s); `>=90%` standing with `0.5` m/s pushes; `>=80%` walking `0.4` m/s with `0.5` m/s pushes. Falls at most `3%`, `10%` and `20%` respectively. Tilt P95 `<=15` deg. Mean error on the commanded axis at most `0.07` (`0.2` m/s), `0.10` (`0.4` m/s), `0.08` (sideways), `0.15` rad/s (turn).
+
+**Rehearsal** (`4 M` steps, 48 lanes, selection seed, not independent): `46..48` held in all suites except walking with pushes `38`; sideways error `-0.11`, above its limit. Training is stable, but the rehearsal does not show that these two gates will pass.
+
+**Next.** Pass: freeze and train the object residual (SteadyTray). Otherwise treat the failing gate only.

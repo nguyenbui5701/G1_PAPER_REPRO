@@ -15,7 +15,7 @@ def fake():
 
 def feat(**k):
     f = dict(o=np.zeros((1, 70)), rel=np.array([[.01, 0, .01]]), up=np.array([[0, 0, 1.]]), tv=np.zeros((1, 3)), tw=np.zeros((1, 3)),
-             pads=np.array([[0, 0, 1., 0, 0, 1.]]), torso=np.ones(1), h=np.array([.75]), below=np.array([-.01])); f.update(k); return f
+             pads=np.array([[0, 0, 1., 0, 0, 1.]]), torso=np.ones(1), h=np.array([.75]), below=np.array([-.01]), err=np.zeros((1, 3))); f.update(k); return f
 
 
 class Host(unittest.TestCase):
@@ -32,26 +32,41 @@ class Host(unittest.TestCase):
         q = o.copy(); q[:, 6] += 1; self.assertGreater(np.abs(T.latent(np, p, q, m, s)[:, :15] - z[:, :15]).max(), 1e-4)
         u = T.joint_target(np.zeros((2, 29))); np.testing.assert_allclose(u[0], np.r_[T.BODY, T.ARM_TARGET])
 
+    def test_command_shown_to_legs(self):
+        p, m, s = fake(); got = []
+        def spy(xp, w, x): got.append(x); return T_mlp(xp, w, x)
+        T_mlp, o = T.mlp, np.zeros((4, 103), np.float32); o[1, 9:12] = .4, .2, .4; o[2, 9:12] = -.2, -.2, -.4; o[3, 9:12] = 9, 9, 9
+        T.mlp = spy
+        try: T.latent(np, p, o, m, s)
+        finally: T.mlp = T_mlp
+        legs, arms = got[0][:, 9:12], got[1][:, 9:12]; np.testing.assert_array_equal(arms, o[:, 9:12]); self.assertEqual(np.abs(legs[0]).max(), 0.)
+        np.testing.assert_allclose(legs[1], [.68, .65, .91], atol=1e-3); np.testing.assert_allclose(legs[2], [-.34, -.65, -.91], atol=1e-3); np.testing.assert_allclose(legs[3], T.CMD_MAX)
+
     def test_reward_and_failures(self):
         z = np.zeros((1, 29)); r, lost, fall, k = T.reward(feat(), z, z); self.assertGreater(r[0], .1); self.assertFalse(lost[0] or fall[0])
         for c, want in ((dict(rel=np.array([[.2, 0, 0]])), (1, 0)), (dict(below=np.array([.1])), (1, 0)), (dict(up=np.array([[1., 0, 0]])), (1, 0)),
                         (dict(h=np.array([.4])), (0, 1)), (dict(torso=np.array([.3])), (0, 1))):
             _, l, f, _ = T.reward(feat(**c), z, z); self.assertEqual((bool(l[0]), bool(f[0])), tuple(map(bool, want)))
-        o = np.zeros((1, 70)); o[0, 9] = .4; slow = T.reward(feat(o=o), z, z)[0][0]; o = o.copy(); o[0, 0] = .4; self.assertGreater(T.reward(feat(o=o), z, z)[0][0], slow)
+        o = np.zeros((1, 70)); o[0, 9] = .4; slow = T.reward(feat(o=o, err=np.array([[-.4, 0, 0]])), z, z)[0][0]; o = o.copy(); o[0, 0] = .4; self.assertGreater(T.reward(feat(o=o), z, z)[0][0], slow + .03)
+        for axis in range(3):   # ignoring a small command must cost clearly more than sway does
+            e = np.zeros((1, 3)); e[0, axis] = .15; self.assertLess(T.reward(feat(err=e), z, z)[0][0], r[0] - .01)
 
     def test_policy_file(self):
         p, m, s = fake()
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / 'p.npz'; T.save_policy(f, p, m, s, dict(steps=1)); q = T.load_policy(f); a, b = T.flatten(p), T.flatten(q); self.assertEqual(set(a), set(b))
             for k in a: np.testing.assert_array_equal(a[k], b[k])
+            z = dict(np.load(f)); z['meta'] = json.dumps(dict(schema=T.SCHEMA_V61)); z['value__0__w'] = z['value__0__w'][:122]; g = Path(d) / 'v61.npz'; np.savez(g, **z); v = T.load_policy(g)
+            self.assertEqual(v['value'][0][0].shape, (T.PRIV, 256)); np.testing.assert_array_equal(v['value'][0][0][:122], p['value'][0][0][:122]); self.assertEqual(np.abs(v['value'][0][0][122:]).max(), 0)
             with self.assertRaises(FileExistsError): T.save_policy(f, p, m, s, {})
             with self.assertRaisesRegex(RuntimeError, 'LP1_FILE_CHANGED'): T.load_lp1(f)
 
     def test_acceptance(self):
-        good = {k: dict(lanes=100, held=100, falls=0, tilt_p95=8.) for k in T.SUITES}; self.assertTrue(T.accept(good)['passed'])
+        good = {k: dict(lanes=100, held=100, falls=0, tilt_p95=8., mean_error=[0, 0, 0]) for k in T.SUITES}; self.assertTrue(T.accept(good)['passed'])
         for k, v in (('held', 50), ('falls', 9), ('tilt_p95', 40.)):
             bad = json.loads(json.dumps(good)); bad['walk04'][k] = v; self.assertFalse(T.accept(bad)['passed'])
-        side = json.loads(json.dumps(good)); side['side']['held'] = 0; self.assertTrue(T.accept(side)['passed'])
+        still = json.loads(json.dumps(good)); still['side']['mean_error'][1] = -.2; self.assertFalse(T.accept(still)['passed']); self.assertLess(T.score({k: dict(v, tilt_mean=1.) for k, v in still.items()}), T.score({k: dict(v, tilt_mean=1.) for k, v in good.items()}))
+        back = json.loads(json.dumps(good)); back['back']['held'] = 0; self.assertTrue(T.accept(back)['passed'])
 
 
 @PHYSICS
@@ -76,6 +91,11 @@ class Physics(unittest.TestCase):
         E = T.Carry(self.files, 4, 2, tray=(.3, .3), grip=(1e-4, 1e-4), vary=False); E.fixed = np.tile((.4, 0., 0.), (4, 1)); E.reset(np.ones(4, bool)); gone = np.zeros(4, bool)
         for _ in range(400): gone |= E.step(self.pol(E.observe()[0]))[1]
         self.assertTrue(gone.all())
+
+    @unittest.skipUnless(os.getenv('TRAY_V61'), 'needs TRAY_V61')
+    def test_v61_start_follows_commands(self):
+        r = T.evaluate(self.files, T.numpy_policy(T.load_policy(os.environ['TRAY_V61']), self.m, self.s), 2, lanes=8, T=400, suites={k: T.SUITES[k] for k in ('walk04', 'side')})
+        self.assertGreaterEqual(r['walk04']['held'], 7); self.assertLess(abs(r['walk04']['mean_error'][0]), .08); self.assertLess(abs(r['side']['mean_error'][1]), .12)
 
     def test_command_line_end_to_end(self):
         """The Lab entry point itself: training, evaluation, files."""
