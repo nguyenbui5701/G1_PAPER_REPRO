@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Single reusable owner launcher, independent CPU/GPU environments, no idle probe.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+phase=${1:-}; action=${2:-status}; head=${3:-}
+store=${CMUL_STORAGE:-/data/nguyenbui/iarl}
+sha=066af231e5388ebedf4bab31627aa159051c9a4bfe3cd08c2bfd30d5fe3d1094
+lab=/home/labrobot/nguyenbui/humanoid/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1
+unset PYTHONPATH PYTHONHOME
+case "$phase" in
+  cm2) py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
+       args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}")
+       permission=CM2_3072_0SGD;;
+  ul2) py=${CMUL_PY_UL:-}
+       src=${CMUL_UL_SOURCE:-$store/ULTRA_146ddd5}
+       args=(--ul-source "$src" --clip "${CMUL_UL_CLIP:-$store/cmul_host_inputs/ul2_motion/sub10_smallbox_011_072_092_078_080_080_080.pt}" --teacher "${CMUL_UL_TEACHER:-$src/ultra/weights/teacher_ultra_inference.pth}")
+       permission=UL2_828_0SGD;;
+  *) echo 'Usage: launch.sh {cm2|ul2} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
+esac
+slot="$store/iarl_${phase}_native_once_$sha"
+case "$action" in
+ status) echo "CMUL_SLOT=$slot"; if [[ -f "$slot/terminal.json" ]]; then cat "$slot/terminal.json"; elif [[ -d "$slot" ]]; then echo 'CLAIMED_NO_TERMINAL: do not retry'; else echo 'UNCLAIMED'; fi; exit 0;;
+ bundle)
+   [[ -f "$slot/terminal.json" ]] || { echo 'No terminal: retain partial slot, no retry.' >&2; exit 2; }
+   output=$(mktemp "$store/iarl_${phase}_native_XXXXXX.tar.gz")
+   shopt -s nullglob
+   files=("$(basename "$slot")")
+   for f in "$store"/iarl_"${phase}"_outer_"$sha"_*.log "$store"/iarl_"${phase}"_outer_"$sha"_*.log.receipt.json; do files+=("$(basename "$f")"); done
+   tar -C "$store" -czf "$output" -- "${files[@]}"
+   sha256sum "$output"; echo "CMUL_ARCHIVE=$output"; exit 0;;
+esac
+[[ -n "$py" && -x "$py" ]] || { echo 'Set CMUL_PY_UL to the executable in the official Isaac Gym Python 3.8 environment, or CMUL_PY_CM to existing MuJoCo 3.2.7 Python.' >&2; exit 2; }
+if [[ "$action" == fetch-clip && "$phase" == ul2 ]]; then
+  exec "$py" -B -m research.cmul.host_audit fetch-ul-clip --output-dir "$(dirname "${args[3]}")" --confirm-noncommercial-permission
+fi
+[[ "$head" =~ ^[a-f0-9]{40}$ ]] || { echo 'Exact 40-character reviewed HEAD required.' >&2; exit 2; }
+cmd=("$py" -B -m research.cmul.native_eval "$action" "$phase" --expected-head "$head" --output-root "$store" "${args[@]}")
+case "$action" in
+ plan|read) exec "${cmd[@]}";;
+ run)
+   [[ "${4:-}" == "$permission" ]] || { echo "Requires explicit $permission" >&2; exit 2; }
+   [[ ! -e "$slot" ]] || { echo "Slot already exists: no retry" >&2; exit 2; }
+   log=$(mktemp "$store/iarl_${phase}_outer_${sha}_XXXXXX.log")
+   echo "CMUL_SLOT=$slot"
+   set +e
+   "${cmd[@]}" --approve "$permission" 2>&1 | (ulimit -f 16384; tee "$log")
+   rcs=("${PIPESTATUS[@]}")
+   set -e
+   "$py" -B - "$log" "${rcs[0]}" "${rcs[1]}" <<'PY'
+import hashlib,json,os,sys
+p,rc,tee=sys.argv[1:]
+with open(p,"rb") as f: raw=f.read()
+with open(p+".receipt.json","x") as f:
+    json.dump(dict(status="CAPTURE_COMPLETE" if int(rc)==int(tee)==0 else "CAPTURE_STOP",
+                   producer_rc=int(rc),tee_rc=int(tee),bytes=len(raw),sha256=hashlib.sha256(raw).hexdigest()),f,sort_keys=True)
+    f.write("\n");f.flush();os.fsync(f.fileno())
+PY
+   [[ "${rcs[0]}" == 0 && "${rcs[1]}" == 0 ]];;
+ *) echo "Invalid action: $action" >&2; exit 2;;
+esac
