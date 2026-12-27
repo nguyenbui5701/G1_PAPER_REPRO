@@ -9,10 +9,10 @@ lab=/home/labrobot/nguyenbui/humanoid/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1
 unset PYTHONPATH PYTHONHOME
 case "$phase" in
-  cm2|cm2-r1|cm2-r2|cm2-r3) py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
+  cm2|cm2-r1|cm2-r2|cm2-r3|cm2-r4) py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
        args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}")
        permission=CM2_3072_0SGD
-       if [[ "$phase" == cm2-r1 || "$phase" == cm2-r2 || "$phase" == cm2-r3 ]]; then
+       if [[ "$phase" == cm2-r1 || "$phase" == cm2-r2 || "$phase" == cm2-r3 || "$phase" == cm2-r4 ]]; then
          sha=17e2f1d450e40390a07905ec63a1ff1a1a1bd3e56f22f26ab35b70c21772204d
          permission=CM2R1_WORKER_FIX_640_0SGD
          if [[ "$phase" == cm2-r2 ]]; then
@@ -21,6 +21,9 @@ case "$phase" in
          elif [[ "$phase" == cm2-r3 ]]; then
            sha=d9aeaa1ef404d6a850ea0412a42ed483ea42392b7e229a0944acccff5de52a55
            permission=CM2R3_512_0SGD
+         elif [[ "$phase" == cm2-r4 ]]; then
+           sha=8aa1e5085b0c1d333c55417619488fe340646e23c479330e1c98aea100db8867
+           permission=CM2R4_512_0SGD
          fi
          # Same pinned M37 Python/overlay stack as Recovery and LM, CPU only.
          export CUDA_VISIBLE_DEVICES="" JAX_PLATFORMS=cpu JAX_ENABLE_X64=0
@@ -28,12 +31,12 @@ case "$phase" in
          unset LD_LIBRARY_PATH PYTHONOPTIMIZE JAX_PLATFORM_NAME XLA_FLAGS JAX_COMPILATION_CACHE_DIR
          unset XLA_PYTHON_CLIENT_MEM_FRACTION XLA_PYTHON_CLIENT_ALLOCATOR
        fi;;
-  ul2|ul2b|ul2b-r1|ul2b-r2|ul2b-r3)
-       if [[ "$phase" == ul2b || "$phase" == ul2b-r1 || "$phase" == ul2b-r2 || "$phase" == ul2b-r3 ]]; then
+  ul2|ul2b|ul2b-r1|ul2b-r2|ul2b-r3|ul2b-r4)
+       if [[ "$phase" == ul2b || "$phase" == ul2b-r1 || "$phase" == ul2b-r2 || "$phase" == ul2b-r3 || "$phase" == ul2b-r4 ]]; then
          py=${CMUL_PY_ULB:-$lab/.venv_m37_jax0435_mjx327/bin/python}
          sha=b9d27343963dc483e9c1331645509098be8d29e9e9b03db06d1ad38c24cb18b1
          permission=UL2B_828_0SGD
-         if [[ "$phase" == ul2b-r1 || "$phase" == ul2b-r2 || "$phase" == ul2b-r3 ]]; then
+         if [[ "$phase" == ul2b-r1 || "$phase" == ul2b-r2 || "$phase" == ul2b-r3 || "$phase" == ul2b-r4 ]]; then
            py=${CMUL_PY_ULB:-$store/.venv_ul2b/bin/python}
            sha=a27ea69b9c4b74701ef25aad0110de33c4e81407407cad6965f2487757e26d73
            permission=UL2BR1_1024_0SGD
@@ -43,6 +46,9 @@ case "$phase" in
            elif [[ "$phase" == ul2b-r3 ]]; then
              sha=5bbb0844d190f799e989a2cf6d2660911070761a3457e342a9b914e47175acfa
              permission=UL2BR3_64_0SGD
+           elif [[ "$phase" == ul2b-r4 ]]; then
+             sha=a02f58fb6473e81cd65969823bd9f0855c0f0a85899a4fd2000edcd299d34eb5
+             permission=UL2BR4_128_0SGD
            fi
          fi
          export CUDA_VISIBLE_DEVICES=""
@@ -53,7 +59,7 @@ case "$phase" in
        src=${CMUL_UL_SOURCE:-$store/ULTRA_146ddd5}
        args=(--ul-source "$src" --clip "${CMUL_UL_CLIP:-$store/cmul_host_inputs/ul2_motion/sub10_smallbox_011_072_092_078_080_080_080.pt}" --teacher "${CMUL_UL_TEACHER:-$src/ultra/weights/teacher_ultra_inference.pth}")
        ;;
-  *) echo 'Usage: launch.sh {cm2|cm2-r1|cm2-r2|cm2-r3|ul2|ul2b|ul2b-r1|ul2b-r2|ul2b-r3} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
+  *) echo 'Usage: launch.sh {cm2|cm2-r1|cm2-r2|cm2-r3|cm2-r4|ul2|ul2b|ul2b-r1|ul2b-r2|ul2b-r3|ul2b-r4} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
 esac
 slot="$store/iarl_${phase}_native_once_$sha"
 case "$action" in
@@ -68,7 +74,7 @@ case "$action" in
    sha256sum "$output"; echo "CMUL_ARCHIVE=$output"; exit 0;;
 esac
 # Status/bundle above remain independent of Python or Lab overlay availability.
-if [[ "$phase" == cm2-r1 || "$phase" == cm2-r2 || "$phase" == cm2-r3 ]]; then
+if [[ "$phase" == cm2-r1 || "$phase" == cm2-r2 || "$phase" == cm2-r3 || "$phase" == cm2-r4 ]]; then
   base=${lab%/*}
   paths=(
     "$base/G1_M3_11E_PPO_CLOUDPICKLE_OVERLAY_V1/overlays/cloudpickle_20261107_111524_3962615"
@@ -83,7 +89,7 @@ if [[ "$phase" == cm2-r1 || "$phase" == cm2-r2 || "$phase" == cm2-r3 ]]; then
   export PYTHONPATH="$(IFS=:; echo "${paths[*]}")"
 fi
 [[ -n "$py" && -x "$py" ]] || { echo 'Set CMUL_PY_UL for Isaac Gym Python 3.8, CMUL_PY_CM for MuJoCo 3.2.7, or CMUL_PY_ULB for CPU MuJoCo 3.2.7 with trimesh 4.5.3.' >&2; exit 2; }
-if [[ "$action" == fetch-clip && ( "$phase" == ul2 || "$phase" == ul2b || "$phase" == ul2b-r1 || "$phase" == ul2b-r2 || "$phase" == ul2b-r3 ) ]]; then
+if [[ "$action" == fetch-clip && ( "$phase" == ul2 || "$phase" == ul2b || "$phase" == ul2b-r1 || "$phase" == ul2b-r2 || "$phase" == ul2b-r3 || "$phase" == ul2b-r4 ) ]]; then
   exec "$py" -B -m research.cmul.host_audit fetch-ul-clip --output-dir "$(dirname "${args[3]}")" --confirm-noncommercial-permission
 fi
 [[ "$head" =~ ^[a-f0-9]{40}$ ]] || { echo 'Exact 40-character reviewed HEAD required.' >&2; exit 2; }

@@ -67,6 +67,7 @@ HORIZON=207
 CAP=828
 KP=np.array([40.179238,99.098428,40.179238,99.098428,28.501246,28.501246,40.179238,99.098428,40.179238,99.098428,28.501246,28.501246,40.179238,28.501246,28.501246,14.250623,14.250623,14.250623,14.250623,14.250623,16.778327,16.778327,14.250623,14.250623,14.250623,14.250623,14.250623,16.778327,16.778327],np.float32)
 KD=np.array([2.557890,6.308802,2.557890,6.308802,1.814446,1.814446,2.557890,6.308802,2.557890,6.308802,1.814446,1.814446,2.557890,1.814446,1.814446,.907223,.907223,.907223,.907223,.907223,1.068142,1.068142,.907223,.907223,.907223,.907223,.907223,1.068142,1.068142],np.float32)
+ARMATURE=np.array([.010178,.025102,.010178,.025102,.007219,.007219,.010178,.025102,.010178,.025102,.007219,.007219,.010178,.007219,.007219,.003610,.003610,.003610,.003610,.003610,.004250,.004250,.003610,.003610,.003610,.003610,.003610,.004250,.004250],np.float32)
 # Explicitly held new backend, old CM2 and UL2-A receipt unchanged.
 def contract():
     return dict(schema="IARL_UL2B_MJ_NATIVE_1",upstream="146ddd5f63987f9b41304b368e40f69990e63ec2",
@@ -133,6 +134,24 @@ def r3_contract():
         teacher_mask="source_sim2sim_only",history_second_lookahead="current_q_qd")
 
 def r3_contract_sha():return h.sha(h.canonical(r3_contract()))
+
+R4_MODES=("ISAAC_MECH_REF_VEL_OBJ0","ISAAC_MECH_GROUNDED_ZERO_VEL_OBJ0")
+R4_R3_OBS_SHA="c1e9e5d24f6f4ce221522dfeb7d1bb562ec46f55530fbf841020f436561f38d2"
+R4_GROUNDED_CLEARANCE_M=1e-4
+
+def r4_contract():
+    return dict(schema="IARL_UL2B_MJ_NATIVE_R4",parent=r3_contract_sha(),
+        r3_archive_sha256="2563d19d1005a54419d1404af8f0f096b7d7d59aa5ae1df296f8b651e9535346",
+        r3_obs_sha256=R4_R3_OBS_SHA,modes=list(R4_MODES),horizon=64,episodes=2,controls_cap=128,
+        upstream_source="146ddd5f63987f9b41304b368e40f69990e63ec2",
+        physics_dt=DT,control_dt=DT*SUB,substeps=SUB,
+        dof_armature=ARMATURE.tolist(),dof_damping=0.,dof_frictionloss=0.,
+        reset_object_z_offset_m=0.,grounded_target_foot_clearance_m=R4_GROUNDED_CLEARANCE_M,
+        noise=False,target_mapping="original_3x_raw_no_new_projection",
+        teacher_mask="full_no_dr",history_second_lookahead="consistent_prev_q_qd",
+        guard=contract()["guard"],optimizer_updates=0,training_transitions=0,runtime_authorized=False)
+
+def r4_contract_sha():return h.sha(h.canonical(r4_contract()))
 
 def mapped_target(mode,raw,q,qd,previous,lim):
     """Pure position treatment; no changes to actual joint state, gains or caps.
@@ -263,7 +282,12 @@ def pinned_material(args,plan,*,native=True):
     robot_source=(u/"ultra/sim2sim_teacher.py").read_text()
     need("scaled_actions = raw_action * 3.0" in robot_source and "self.torque_limits.astype(np.float32) * 0.8" in robot_source,"PD_SOURCE")
     src=(u/"ultra/env/tasks/humanoid_g1.py").read_bytes()
-    need(np.allclose(h.literal_assignment(src,"stiffness"),KP,rtol=0,atol=1e-5) and np.allclose(h.literal_assignment(src,"damping"),KD,rtol=0,atol=1e-5),"PD_GAINS")
+    need(np.allclose(h.literal_assignment(src,"stiffness"),KP,rtol=0,atol=1e-5)
+         and np.allclose(h.literal_assignment(src,"damping"),KD,rtol=0,atol=1e-5)
+         and np.allclose(h.literal_assignment(src,"armature"),ARMATURE,rtol=0,atol=1e-6),"PD_GAINS")
+    if getattr(args,"phase",None)=="ul2b-r4":
+        urdf_root=ET.fromstring((u/"ultra/data/assets/g1/g1_29dof.urdf").read_bytes())
+        need(all(j.find("dynamics") is None for j in urdf_root.findall("joint") if j.get("type")=="revolute"),"URDF_ZERO_DYNAMICS")
     return material
 
 def build_model(args,material):
@@ -281,7 +305,8 @@ def build_model(args,material):
     ET.SubElement(b,"freejoint",dict(name="ul2b_object_free"))
     ET.SubElement(b,"geom",dict(name="ul2b_object_geom",type="mesh",mesh="ul2b_object_mesh",contype="1",conaffinity="1",
                   density="25",friction="0.6 0.01 0.01",solimp="0.99 0.99 0.01",solref="0.01 1"))
-    dt=R2_DT if getattr(args,"phase",None) in ("ul2b-r2","ul2b-r3") else DT
+    phase=getattr(args,"phase",None);r4=phase=="ul2b-r4"
+    dt=R2_DT if phase in ("ul2b-r2","ul2b-r3") else DT
     if dt!=DT:x.find("option").set("timestep",repr(dt))
     xml=ET.tostring(x,encoding="unicode");m=mj.MjModel.from_xml_string(xml)
     clip,model,norm,amp,order,lim,eff=material
@@ -297,6 +322,13 @@ def build_model(args,material):
          and np.all(m.jnt_limited[jids]) and np.all(m.jnt_actfrclimited[jids]) and np.all(m.actuator_ctrllimited)
          and np.all(m.actuator_ctrlrange[:,1]>=cap) and np.all(m.actuator_ctrlrange[:,0]<=-cap)
          and m.opt.timestep==dt and m.opt.gravity[2]==-9.81,"NATIVE_LIMITS_CLOCK")
+    if r4:
+        m.dof_armature[jvel]=ARMATURE.astype(np.float64)
+        m.dof_damping[jvel]=0.
+        m.dof_frictionloss[jvel]=0.
+        mj.mj_setConst(m,mj.MjData(m))
+        need(np.allclose(m.dof_armature[jvel],ARMATURE,rtol=0,atol=1e-7)
+             and np.all(m.dof_damping[jvel]==0) and np.all(m.dof_frictionloss[jvel]==0),"R4_ISAAC_JOINT_MECHANICS")
     mesh=trimesh.load(opath,process=False,force="mesh");points,_=trimesh.sample.sample_surface_even(mesh,count=256,seed=2024)
     need(0<len(points)<=256,"SURFACE_POINTS")
     points=(points-np.mean(mesh.vertices,axis=0)).astype(np.float32)
@@ -308,12 +340,27 @@ def build_model(args,material):
     need(all(x>=-1 for x in gbody) and sum(v==39 for v in gbody)==1,"GEOM_MAP")
     hand_geoms=[i for i,b in enumerate(gbody) if b in HANDS and m.geom_contype[i]!=0]
     need(len(hand_geoms)==2,"HAND_COLLISION_GEOMETRY")
+    r4_meta={}
+    if r4:
+        ground_gid=mj.mj_name2id(m,mj.mjtObj.mjOBJ_GEOM,"ground")
+        foot_gids=[i for i,b in enumerate(gbody) if b in (6,7,13,14) and (m.geom_contype[i]!=0 or m.geom_conaffinity[i]!=0)]
+        need(ground_gid>=0 and len(foot_gids)>=2,"R4_FOOT_GEOMS")
+        d0=mj.MjData(m);reset(mj,m,d0,clip,jpos,jvel,native_lim,r4_mode=R4_MODES[0]);fromto=np.zeros(6,np.float64)
+        foot_clear=min(float(mj.mj_geomDistance(m,d0,int(ground_gid),int(g),1.,fromto)) for g in foot_gids)
+        need(0.<foot_clear<.05,"R4_INITIAL_FOOT_CLEARANCE")
+        grounded_offset=-(foot_clear-R4_GROUNDED_CLEARANCE_M)
+        reset(mj,m,d0,clip,jpos,jvel,native_lim,r4_mode=R4_MODES[1],grounded_offset=grounded_offset)
+        grounded_clear=min(float(mj.mj_geomDistance(m,d0,int(ground_gid),int(g),1.,fromto)) for g in foot_gids)
+        need(5e-5<=grounded_clear<=2e-4 and not contacts(mj,m,d0,gbody)[0],"R4_GROUNDED_FOOT_CLEARANCE")
+        r4_meta=dict(dof_frictionloss=m.dof_frictionloss[jvel].tolist(),
+                     initial_foot_clearance_m=foot_clear,grounded_root_z_offset_m=float(grounded_offset),
+                     grounded_foot_clearance_m=grounded_clear)
     inv=dict(mujoco=mj.__version__,trimesh=trimesh.__version__,model_sha256=h.sha(xml.encode()),body_names=list(BODY_NAMES),
              geom_body=gbody,geom_names=[m.geom(i).name for i in range(m.ngeom)],joint_names=order,joint_ranges=native_lim.tolist(),
              effort=eff.tolist(),kp=KP.tolist(),kd=KD.tolist(),object_mass=float(m.body_mass[obj]),object_inertia=m.body_inertia[obj].tolist(),
              object_com=m.body_ipos[obj].tolist(),object_points_sha256=h.sha(points.astype("<f4").tobytes()),physics_dt=dt,
              robot_mass=float(m.body_mass[ids].sum()),dof_damping=m.dof_damping[jvel].tolist(),dof_armature=m.dof_armature[jvel].tolist(),
-             body_mass=m.body_mass[ids].tolist(),object=OBJECT,hand_geoms=hand_geoms,control_dt=dt*SUB,object_geom=int(gbody.index(39)))
+             body_mass=m.body_mass[ids].tolist(),object=OBJECT,hand_geoms=hand_geoms,control_dt=dt*SUB,object_geom=int(gbody.index(39)),**r4_meta)
     return mj,m,ids,obj,jpos,jvel,points,inv,xml
 
 def pose_state(mj,m,d,ids,obj,jpos,jvel,net):
@@ -329,7 +376,8 @@ def pose_state(mj,m,d,ids,obj,jpos,jvel,net):
     need(r.shape==(630,) and np.isfinite(r).all(),"ACTUAL_STATE")
     return r
 
-def reset(mj,m,d,clip,jpos,jvel,lim,*,sim_reset=False):
+def reset(mj,m,d,clip,jpos,jvel,lim,*,sim_reset=False,r4_mode=None,grounded_offset=0.):
+    need(not (sim_reset and r4_mode is not None),"RESET_MODE_CONFLICT")
     ref=clip[0]
     mj.mj_resetData(m,d)
     d.qpos[:3]=ref[:3];d.qpos[3:7]=ref[3:7][[3,0,1,2]]
@@ -339,13 +387,25 @@ def reset(mj,m,d,clip,jpos,jvel,lim,*,sim_reset=False):
     d.qvel[35:38]=ref[78:81];d.qvel[38:41]=rotate(qinv(ref[74:78]),ref[81:84])
     if sim_reset:
         d.qpos[2]+=.01;d.qpos[38]=ref[73];d.qvel[:]=0.
+    elif r4_mode is not None:
+        need(r4_mode in R4_MODES and math.isfinite(grounded_offset),"R4_RESET_MODE")
+        d.qpos[38]=ref[73]
+        if r4_mode==R4_MODES[1]:
+            need(-.05<=grounded_offset<0.,"R4_GROUNDED_OFFSET")
+            d.qpos[2]+=grounded_offset;d.qvel[:]=0.
     d.ctrl[:]=0.;mj.mj_forward(m,d)
     need(d.time==0 and np.isfinite(d.qpos).all() and np.isfinite(d.qvel).all(),"RESET")
 
-def reset_reference_matches(v,ref,lim,sim_reset=False):
+def reset_reference_matches(v,ref,lim,sim_reset=False,*,r4_mode=None,grounded_offset=0.):
+    need(not (sim_reset and r4_mode is not None),"RESET_MATCH_CONFLICT")
     root=ref[:13].copy();obj=ref[71:84].copy();qvel=ref[42:71]
     if sim_reset:
         root[2]+=.01;root[7:13]=0.;obj[7:13]=0.;qvel=np.zeros(29)
+    elif r4_mode is not None:
+        need(r4_mode in R4_MODES and math.isfinite(grounded_offset),"R4_RESET_MATCH_MODE")
+        if r4_mode==R4_MODES[1]:
+            need(-.05<=grounded_offset<0.,"R4_GROUNDED_MATCH_OFFSET")
+            root[2]+=grounded_offset;root[7:13]=0.;obj[7:13]=0.;qvel=np.zeros(29)
     else:obj[2]+=.1
     return (np.allclose(v[:13],root,atol=1e-4,rtol=0)
         and np.allclose(v[13:42],np.clip(ref[13:42],lim[:,0],lim[:,1]),atol=1e-5,rtol=0)
@@ -421,16 +481,56 @@ def r3_archived_actor_preview(args,model,norm,order,lim,eff):
         waist_applied_pd_estimate_after=np.clip(torque_new,-eff*.8,eff*.8)[:,joint_ids].tolist(),
         counterfactual_physics=False)
 
+def r4_archived_actor_preview(args,model,norm,order,lim,eff,points,clip):
+    """Compare unmasked full teacher obs vs archived R3 masked source-demo obs on R3 prestates.
+    Teacher-forward evidence only, NOT a counterfactual physics rollout.
+    """
+    from . import native_eval as n
+    path=n.slot_path(args.output_root,"ul2b-r3")/"episode_00"/"observations.npz"
+    need(path.is_file() and n.raw_sha(path)==R4_R3_OBS_SHA,"R4_RETAINED_R3_OBS_PIN")
+    with np.load(path,allow_pickle=False) as z:
+        obs=z["obs"];saved=z["action"];pre=z["pre_state"];pre_net=z["pre_net"]
+    need(obs.shape==(8,4052) and saved.shape==(8,29) and pre.shape==(8,630) and pre_net.shape==(8,39,3)
+         and all(x.dtype==np.float32 and np.isfinite(x).all() for x in (obs,saved,pre,pre_net)),"R4_RETAINED_R3_ABI")
+    original=np.stack([h.forward(model,norm,o[None])[1][0] for o in obs])
+    need(np.allclose(original,saved,atol=2e-6,rtol=0),"R4_RETAINED_R3_ACTOR_REPLAY")
+    prev_q=np.zeros(29,np.float32);prev_qd=prev_q.copy();last_act=prev_q.copy();full_obs=[]
+    for k in range(8):
+        full_obs.append(observation(pre[k],pre_net[k],clip[k+1],clip[k+16],last_act,prev_q,prev_qd,points,sim2sim=False))
+        prev_q=pre[k,13:42].copy();prev_qd=pre[k,42:71].copy();last_act=saved[k].copy()
+    full_obs=np.stack(full_obs)
+    new=np.stack([h.forward(model,norm,o[None])[1][0] for o in full_obs])
+    parity=max(float(np.max(np.abs(a-actor64(model,norm,o)))) for a,o in zip(new,full_obs))
+    need(parity<=2e-4,"R4_NEW_ACTOR_REPLAY")
+    target_old=3.*original.astype(float);target_new=3.*new.astype(float)
+    q=pre[:,13:42];qd=pre[:,42:71]
+    torque_old=(target_old-q)*KP-qd*KD;torque_new=(target_new-q)*KP-qd*KD
+    joint_ids=[order.index(x) for x in ("waist_pitch_joint","waist_roll_joint")]
+    def excess(t):return float(max(0.,np.max(lim[:,0]-t),np.max(t-lim[:,1])))
+    return dict(archive_obs_sha256=R4_R3_OBS_SHA,controls=8,
+        changed_feature_count=int(np.any(np.abs(full_obs-obs)>1e-8,axis=0).sum()),
+        old_actor_max_abs=float(np.max(np.abs(original-saved))),new_actor64_max_abs=parity,
+        action_delta_rms_by_control=np.sqrt(np.mean((new-original)**2,axis=1)).tolist(),
+        target_excess_rad_before=excess(target_old),target_excess_rad_after=excess(target_new),
+        waist_joints=[order[i] for i in joint_ids],waist_target_before=target_old[:,joint_ids].tolist(),
+        waist_target_after=target_new[:,joint_ids].tolist(),
+        waist_applied_pd_estimate_before=np.clip(torque_old,-eff*.8,eff*.8)[:,joint_ids].tolist(),
+        waist_applied_pd_estimate_after=np.clip(torque_new,-eff*.8,eff*.8)[:,joint_ids].tolist(),
+        counterfactual_physics=False)
+
 def preflight(args,plan,*,native=True):
     mat=pinned_material(args,plan,native=native)
     pack=build_model(args,mat);mj,m,ids,obj,jpos,jvel,points,inv,xml=pack
-    r2=getattr(args,"phase",None) in ("ul2b-r2","ul2b-r3")
-    r3=getattr(args,"phase",None)=="ul2b-r3"
-    d=mj.MjData(m);reset(mj,m,d,mat[0],jpos,jvel,np.asarray(inv["joint_ranges"]),sim_reset=r2)
+    phase=getattr(args,"phase",None)
+    r2=phase in ("ul2b-r2","ul2b-r3");r3=phase=="ul2b-r3";r4=phase=="ul2b-r4"
+    d=mj.MjData(m)
+    reset(mj,m,d,mat[0],jpos,jvel,np.asarray(inv["joint_ranges"]),sim_reset=r2,
+          r4_mode=R4_MODES[1] if r4 else None,grounded_offset=inv.get("grounded_root_z_offset_m",0.))
     _,(net,pair,floor,other)=contacts(mj,m,d,inv["geom_body"])
     v=pose_state(mj,m,d,ids,obj,jpos,jvel,net[:39])
     clip,model,norm,_,order,lim,eff=mat
-    need(reset_reference_matches(v,clip[0],lim,r2),"RESET_REFERENCE")
+    need(reset_reference_matches(v,clip[0],lim,r2,r4_mode=R4_MODES[1] if r4 else None,
+         grounded_offset=inv.get("grounded_root_z_offset_m",0.)),"RESET_REFERENCE")
     zeros=np.zeros(29,np.float32)
     need(guard(v[:13],v[13:42],np.asarray(inv["joint_ranges"]),zeros,eff*.8,net)[0] is None,"PRECHECK_RESET_GUARD")
     obs=observation(v,net[:39],clip[1],clip[16],zeros,zeros,zeros,points)
@@ -449,6 +549,11 @@ def preflight(args,plan,*,native=True):
                     root_z_offset_m=float(v[2]-clip[0,2]),object_z_offset_m=float(v[73]-clip[0,73]),
                     r2_observation_modes=[R3_MODE] if r3 else list(R2_MODES),exact_control_dt=float(m.opt.timestep*SUB)) if r2 else {}),
                 **(dict(archived_actor_preview=r3_archived_actor_preview(args,model,norm,order,lim,eff)) if r3 else {}),
+                **(dict(r4_modes=list(R4_MODES),isaac_armature_verified=True,
+                    grounded_root_z_offset_m=inv["grounded_root_z_offset_m"],
+                    initial_foot_clearance_m=inv["initial_foot_clearance_m"],
+                    grounded_foot_clearance_m=inv["grounded_foot_clearance_m"],
+                    archived_actor_preview=r4_archived_actor_preview(args,model,norm,order,lim,eff,points,clip)) if r4 else {}),
                 reset_body_position_rmse_m=float(np.sqrt(np.mean(np.sum((v[84:201].reshape(39,3)-clip[0,84:201].reshape(39,3))**2,axis=1)))))
 
 def reader_material(args,plan):
@@ -462,24 +567,26 @@ def episode(args,plan,ep):
     clip,model,norm,amp,order,lim,eff=mat
     mj,m,ids,obj,jpos,jvel,points,inv,xml=build_model(args,mat)
     lim=np.asarray(inv["joint_ranges"]);cap=eff*.8
-    r3=args.phase=="ul2b-r3";r2=args.phase=="ul2b-r2" or r3;dt=R2_DT if r2 else DT
-    d=mj.MjData(m);reset(mj,m,d,clip,jpos,jvel,lim,sim_reset=r2)
+    r4=args.phase=="ul2b-r4";r3=args.phase=="ul2b-r3";r2=args.phase=="ul2b-r2" or r3;dt=R2_DT if r2 else DT
+    grounded_off=inv.get("grounded_root_z_offset_m",0.)
+    d=mj.MjData(m);reset(mj,m,d,clip,jpos,jvel,lim,sim_reset=r2,r4_mode=args.mode if r4 else None,grounded_offset=grounded_off)
     init_records,(net,pair,floor,other)=contacts(mj,m,d,inv["geom_body"])
     v=pose_state(mj,m,d,ids,obj,jpos,jvel,net[:39])
     reason,_,_,_=guard(v[:13],v[13:42],lim,np.zeros(29),cap,net)
     need(reason is None,"INITIAL_GUARD")
     n.write_new(ep/"compiled.json",inv)
     reset_info=dict(state=v.tolist(),net=net.tolist(),contacts=init_records,qpos=d.qpos.tolist(),qvel=d.qvel.tolist(),clock=0,
-                    source_reset_object_z_offset_m=0. if r2 else .1,reference_frame=0)
+                    source_reset_object_z_offset_m=0. if (r2 or r4) else .1,reference_frame=0,
+                    **(dict(root_z_offset_m=grounded_off if args.mode==R4_MODES[1] else 0.) if r4 else {}))
     n.episode_init(ep)
     last_action=np.zeros(29,np.float32);prev_q=last_action.copy();prev_qd=last_action.copy()
     miss=np.zeros(2,np.int64);snapshots=[];end="HORIZON"
     gbody=inv["geom_body"]
-    r1=args.phase=="ul2b-r1"
-    mode=args.mode if r1 or r2 else "ORIGINAL"
+    r1=args.phase=="ul2b-r1";diag=r1 or r2 or r4
+    mode=args.mode if diag else "ORIGINAL"
     previous=v[13:42].astype(np.float64).copy()
     # Final real frame 207 is last post-state; lookahead past the real clip holds final reference exactly.
-    for k in range(R1_HORIZON if r1 or r2 else HORIZON):
+    for k in range(R1_HORIZON if diag else HORIZON):
         pre=v.copy();pre_net=net[:39].astype(np.float32)
         obs=observation(pre,pre_net,clip[min(k+1,207)],clip[min(k+16,207)],last_action,prev_q,prev_qd,points,sim2sim=r2 and (mode==R2_MODES[1] or r3),source_ref_pos=r3)
         raw,aa,_=h.forward(model,norm,obs[None]);a=aa[0]
@@ -492,7 +599,7 @@ def episode(args,plan,ep):
         effective=(target/3.).astype(np.float32) if r1 and mode!="ORIGINAL" else a.copy()
         treatment=dict(raw_target=raw_target.tolist(),mapped_target=target.tolist(),
                        previous_target=previous.tolist(),effective_action=effective.tolist(),
-                       intervened=(np.abs(target-raw_target)>1e-8).tolist()) if r1 or r2 else {}
+                       intervened=(np.abs(target-raw_target)>1e-8).tolist()) if diag else {}
         n.step_begin(ep,k,a)
         tr=[];term=None;stop_stats=None
         for sub in range(SUB):
@@ -514,7 +621,7 @@ def episode(args,plan,ep):
                            q=qafter.tolist(),qd=qdafter.tolist(),torque=actual.tolist(),contact_records=rec,
                            pair_normal_N=pair.tolist(),object_floor_normal_N=float(floor),object_other_normal_N=float(other),
                            root_height=float(root[2]),root_tilt=tilt,joint_excess=gap,force_excess=fx,
-                           **(dict(requested_torque=requested.tolist()) if r1 or r2 else {})))
+                           **(dict(requested_torque=requested.tolist()) if diag else {})))
             if term:break
         mj.mj_forward(m,d)
         v=pose_state(mj,m,d,ids,obj,jpos,jvel,net[:39])
@@ -531,7 +638,7 @@ def episode(args,plan,ep):
     with path.open("xb") as f:
         np.savez_compressed(f,**{k:np.stack([s[k] for s in snapshots]) for k in snapshots[0]})
         f.flush();os.fsync(f.fileno())
-    n.episode_end(ep,end,reset_info,dict(observations_sha256=n.raw_sha(path),clip_sha256=h.CLIP_SHA,contract_sha256=r3_contract_sha() if r3 else r2_contract_sha() if r2 else r1_contract_sha() if r1 else contract_sha(),
+    n.episode_end(ep,end,reset_info,dict(observations_sha256=n.raw_sha(path),clip_sha256=h.CLIP_SHA,contract_sha256=r4_contract_sha() if r4 else r3_contract_sha() if r3 else r2_contract_sha() if r2 else r1_contract_sha() if r1 else contract_sha(),
                    hand_object_pair_force_available=True,physics_time_s=sum(r["substeps"] for r in n.read_journal(ep))*dt))
 
 def replay_episode(ep,dispatch,rows,res,summary,material):
@@ -541,10 +648,11 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
     lim=np.asarray(inv["joint_ranges"]);cap=eff*.8
     import json
     need(json.loads((ep/"compiled.json").read_bytes())==inv,"COMPILED_REPLAY")
-    r1=dispatch["mode"] in R1_MODES
+    r1=dispatch["mode"] in R1_MODES;r4=dispatch["mode"] in R4_MODES
     r3=dispatch["mode"]==R3_MODE;r2=dispatch["mode"] in R2_MODES or r3;dt=R2_DT if r2 else DT
-    mode=dispatch["mode"] if r1 or r2 else "ORIGINAL"
-    need(res["extra"]["contract_sha256"]==(r3_contract_sha() if r3 else r2_contract_sha() if r2 else r1_contract_sha() if r1 else contract_sha()) and res["extra"]["clip_sha256"]==h.CLIP_SHA,"CONTRACT_REPLAY")
+    diag=r1 or r2 or r4
+    mode=dispatch["mode"] if diag else "ORIGINAL"
+    need(res["extra"]["contract_sha256"]==(r4_contract_sha() if r4 else r3_contract_sha() if r3 else r2_contract_sha() if r2 else r1_contract_sha() if r1 else contract_sha()) and res["extra"]["clip_sha256"]==h.CLIP_SHA,"CONTRACT_REPLAY")
     path=ep/"observations.npz"
     need(n.raw_sha(path)==res["extra"]["observations_sha256"],"OBS_PIN")
     with zipfile.ZipFile(path) as z:need(sum(x.file_size for x in z.infolist())<=16*1024**2,"TRACE_SIZE")
@@ -557,7 +665,10 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
     reset=res["reset"];q0=np.asarray(reset["state"],np.float32);net,*_=contact_summary(reset["contacts"],inv["geom_body"])
     need(np.array_equal(net,np.asarray(reset["net"])) and np.array_equal(q0,a["pre_state"][0])
          and np.array_equal(net[:39].astype(np.float32),a["pre_net"][0]) and reset["clock"]==0,"RESET_LEDGER")
-    need(reset_reference_matches(q0,clip[0],lim,r2),"RESET_REFERENCE")
+    grounded_off=inv.get("grounded_root_z_offset_m",0.)
+    if r4:
+        need(reset.get("root_z_offset_m")==(grounded_off if mode==R4_MODES[1] else 0.),"R4_RESET_OFFSET_LEDGER")
+    need(reset_reference_matches(q0,clip[0],lim,r2,r4_mode=mode if r4 else None,grounded_offset=grounded_off),"RESET_REFERENCE")
     need(guard(q0[:13],q0[13:42],lim,np.zeros(29),cap,net)[0] is None,"RESET_REPLAY_GUARD")
     prev_q=np.zeros(29,np.float32);prev_qd=prev_q.copy();last_action=prev_q.copy();miss=np.zeros(2,np.int64)
     clocks=0;holds=[];bilat_expected=bilat_actual=0;peak=np.zeros(2);mask_d=[];object_errors=[];orient=[];body=[];root=[];joint=[];floor_counts=0;target_excess_max=0.;n_full=0
@@ -578,7 +689,7 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
         raw_target=3*action.astype(np.float64)
         target=mapped_target(mode,raw_target,pre[13:42],pre[42:71],previous,lim) if r1 else raw_target
         effective=(target/3.).astype(np.float32) if r1 and mode!="ORIGINAL" else action
-        if r1 or r2:
+        if diag:
             changed=np.abs(target-raw_target)>1e-8
             need(np.array_equal(raw_target,r["raw_target"]) and np.array_equal(previous,r["previous_target"])
                  and np.allclose(target,r["mapped_target"],atol=1e-12,rtol=0)
@@ -596,7 +707,7 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
             qbefore=np.asarray(s["q"]);qdbefore=np.asarray(s["qd"])
             need(np.isfinite(qbefore).all() and np.isfinite(qdbefore).all(),"SUBSTEP_FINITE")
             requested=(target-qb)*KP-qd*KD
-            if r1 or r2:need(np.allclose(requested,s["requested_torque"],rtol=0,atol=1e-10),"R1_REQUESTED_TORQUE_REPLAY")
+            if diag:need(np.allclose(requested,s["requested_torque"],rtol=0,atol=1e-10),"R1_REQUESTED_TORQUE_REPLAY")
             tau=np.asarray(s["torque"]);need(np.allclose(tau,np.clip(requested,-cap,cap),rtol=0,atol=1e-5),"PD_REPLAY")
             net,pair,floor,other=contact_summary(s["contact_records"],inv["geom_body"])
             need(np.allclose(np.r_[pair,floor,other],np.r_[s["pair_normal_N"],s["object_floor_normal_N"],s["object_other_normal_N"]],atol=1e-8,rtol=0),"PAIR_REPLAY")
@@ -625,7 +736,7 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
             root.append(float(np.linalg.norm(post[:3]-ref[:3])))
             body.append(float(np.mean(np.sum((post[84:201].reshape(39,3)-ref[84:201].reshape(39,3))**2,axis=1))))
             joint.append(float(np.mean((post[13:42]-ref[13:42])**2)))
-            if r1 or r2:frame_errors.append(dict(frame=k+1,body_sq=body[-1],joint_sq=joint[-1],
+            if diag:frame_errors.append(dict(frame=k+1,body_sq=body[-1],joint_sq=joint[-1],
                                            root_sq=root[-1]**2,object_sq=object_errors[-1]**2))
         prev_q=pre[13:42];prev_qd=pre[42:71];last_action=effective;previous=target.copy();post_prev=post;net_prev=a["post_net"][k]
     rms=lambda x:math.sqrt(float(np.mean(np.square(x)))) if x else None
@@ -638,7 +749,10 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
                    object_height_max_m=float(a["post_state"][:,73].max()),max_action_target_excess_rad=target_excess_max,
                    mean_offline_mask_action_delta_rms=float(np.mean(mask_d)),actor_parity_verified=True,observation_recomputed=True,
                    grasp_success=None)
-    if r1 or r2:
+    if diag:
+        hist_sem=(("raw_full_isaac_mech_grounded_zero_vel" if mode==R4_MODES[1] else "raw_full_isaac_mech_ref_vel") if r4 else
+                  ("raw_sim2sim_source_demo_ref_pos" if r3 else "raw_sim2sim_second_current" if mode==R2_MODES[1] else "raw_full_history") if r2 else
+                  "effective_target_div_3" if mode!="ORIGINAL" else "raw_original")
         summary.update(raw_target_excess_max_rad=raw_excess_max,intervention_controls_by_joint=dict(zip(order,interventions.tolist())),
-                       matched_frame_errors=frame_errors,history_semantics=("raw_sim2sim_source_demo_ref_pos" if r3 else "raw_sim2sim_second_current" if mode==R2_MODES[1] else "raw_full_history") if r2 else "effective_target_div_3" if mode!="ORIGINAL" else "raw_original")
+                       matched_frame_errors=frame_errors,history_semantics=hist_sem)
     return summary

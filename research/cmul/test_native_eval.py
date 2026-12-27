@@ -91,16 +91,17 @@ class NativeContract(unittest.TestCase):
             with mock.patch.dict(os.environ,vals,clear=True):
                 self.assertEqual(n.child_environment("cm2-r2","test")["PYTHONPATH"],vals["PYTHONPATH"])
                 self.assertNotIn("PYTHONPATH",n.child_environment("ul2b-r2","test"))
-            for phase in ("ul2b-r2","ul2b-r3"):
+            for phase in ("ul2b-r2","ul2b-r3","ul2b-r4"):
                 ul2=invoke(phase)
                 self.assertEqual(ul2.returncode,0,ul2.stderr)
                 self.assertNotIn("PYTHONPATH",json.loads(ul2.stdout))
-            cm3=invoke("cm2-r3")
-            self.assertEqual(cm3.returncode,0,cm3.stderr)
-            self.assertEqual(json.loads(cm3.stdout)["PYTHONPATH"],vals["PYTHONPATH"])
-            with mock.patch.dict(os.environ,vals,clear=True):
-                self.assertEqual(n.child_environment("cm2-r3","test")["PYTHONPATH"],vals["PYTHONPATH"])
-                self.assertNotIn("PYTHONPATH",n.child_environment("ul2b-r3","test"))
+            for cm_phase,ul_phase in (("cm2-r3","ul2b-r3"),("cm2-r4","ul2b-r4")):
+                cm_out=invoke(cm_phase)
+                self.assertEqual(cm_out.returncode,0,cm_out.stderr)
+                self.assertEqual(json.loads(cm_out.stdout)["PYTHONPATH"],vals["PYTHONPATH"])
+                with mock.patch.dict(os.environ,vals,clear=True):
+                    self.assertEqual(n.child_environment(cm_phase,"test")["PYTHONPATH"],vals["PYTHONPATH"])
+                    self.assertNotIn("PYTHONPATH",n.child_environment(ul_phase,"test"))
             overlays[0].rmdir()
             self.assertIn("CMUL_CM_R38_OVERLAY_MISSING",invoke("cm2-r1").stderr)
             self.assertEqual(invoke("cm2-r1","status").returncode,0)
@@ -302,7 +303,7 @@ class R1Contract(unittest.TestCase):
 
     def test_new_routes_preserve_legacy_pins_and_budget(self):
         from subprocess import check_output
-        for phase,cap,count in (("cm2-r1",640,5),("ul2b-r1",1024,16),("cm2-r2",512,4),("ul2b-r2",128,2),("cm2-r3",512,4),("ul2b-r3",64,1)):
+        for phase,cap,count in (("cm2-r1",640,5),("ul2b-r1",1024,16),("cm2-r2",512,4),("ul2b-r2",128,2),("cm2-r3",512,4),("ul2b-r3",64,1),("cm2-r4",512,4),("ul2b-r4",128,2)):
             ds=n.schedule(phase,self.plan)
             self.assertEqual((len(ds),sum(x["horizon"] for x in ds)),(count,cap))
             sha=n.phase_sha(phase)
@@ -397,7 +398,7 @@ class R1Contract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(n,"cm_compile",side_effect=compile_), \
              mock.patch.object(n,"cm_r38_material",return_value=parent), \
              mock.patch.object(n,"cm_contacts",return_value=contacts),mock.patch.object(n,"cm_sensors",return_value=sensor):
-            for phase,dispatch in [(p,d) for p in ("cm2-r1","cm2-r2","cm2-r3") for d in n.schedule(p,self.plan)]:
+            for phase,dispatch in [(p,d) for p in ("cm2-r1","cm2-r2","cm2-r3","cm2-r4") for d in n.schedule(p,self.plan)]:
                 ep=Path(tmp)/(phase+str(dispatch["index"]));ep.mkdir()
                 n.cm_episode(NS(phase=phase,mode=dispatch["mode"]),self.plan,ep)
                 rows=n.read_journal(ep)
@@ -408,6 +409,13 @@ class R1Contract(unittest.TestCase):
                 self.assertEqual(summary["physics_substeps"],1280)
                 self.assertTrue(summary["actor_parity_verified"])
                 self.assertEqual(summary["reason"],"HORIZON")
+            ep4=Path(tmp)/"cm2-r40";d4=n.schedule("cm2-r4",self.plan)[0]
+            j=ep4/"journal.jsonl";events=[json.loads(x) for x in j.read_text().splitlines()]
+            events[1]["previous_feedback_force_N"]=1.5
+            j.write_bytes(b"".join(n.h.canonical(x) for x in events))
+            p=ep4/"result.json";res=json.loads(p.read_text());res["journal_sha256"]=n.raw_sha(j);p.write_bytes(n.h.canonical(res))
+            with self.assertRaisesRegex(RuntimeError,"CM_R4_FORCE_HISTORY_REPLAY"):
+                n.replay_episode("cm2-r4",ep4,d4,self.plan,cm_inventory=(inv,parent))
     def test_cm_r1_replay_partial_and_rehashed_action_rejection(self):
         plan=self.plan["cm2"];dispatch=n.schedule("cm2-r1",self.plan)[0]
         inv=dict(jnt_range=[[-4,4]]*30,jnt_actfrcrange=[[-1000,1000]]*30)
@@ -448,11 +456,25 @@ class R1Contract(unittest.TestCase):
         for index in (0,1):self._ul_replay_treatment("ul2b-r2",index)
     def test_ul_r3_replay_source_demo_and_tamper(self):
         self._ul_replay_treatment("ul2b-r3",0)
+    def test_ul_r4_replay_isaac_mech_and_tamper(self):
+        rows=[self._ul_replay_treatment("ul2b-r4",index) for index in (0,1)]
+        comp=n.ul_r1_comparison(rows,r4=True)
+        self.assertEqual(len(comp),1)
+        self.assertEqual(comp[0]["baseline_mode"],self.b.R4_MODES[0])
+        self.assertEqual(comp[0]["mode"],self.b.R4_MODES[1])
+        self.assertEqual(comp[0]["overlap_full_controls"],1)
     def _ul_replay_treatment(self,phase,index):
         b=self.b;v,net,points=UL2BContract().scene()
-        r3=phase=="ul2b-r3";r2=phase=="ul2b-r2" or r3
+        r4=phase=="ul2b-r4";r3=phase=="ul2b-r3";r2=phase=="ul2b-r2" or r3;diag_raw=r2 or r4
+        grounded_off=-.0245
         ref=v.copy()
-        if r2:ref[2]-=.01
+        if r4:
+            ref[7:13]=.05;ref[42:71]=.1;ref[78:84]=.02
+            if index==0:
+                v[7:13]=ref[7:13];v[42:71]=ref[42:71];v[78:84]=ref[78:84]
+            else:
+                ref[2]-=grounded_off
+        elif r2:ref[2]-=.01
         else:ref[73]-=.1
         clip=np.tile(ref,(208,1))
         model={}
@@ -461,16 +483,17 @@ class R1Contract(unittest.TestCase):
                 key=f"a2c_network.{kind}_mlp.{k}"
                 model[key+".weight"]=np.zeros((1,dim),np.float32);model[key+".bias"]=np.zeros(1,np.float32)
         model["a2c_network.mu.weight"]=np.zeros((29,1),np.float32)
-        model["a2c_network.mu.bias"]=np.full(29,.2 if r2 else .5,np.float32)
+        model["a2c_network.mu.bias"]=np.full(29,.2 if diag_raw else .5,np.float32)
         model["a2c_network.value.weight"]=np.zeros((1,1),np.float32);model["a2c_network.value.bias"]=np.zeros(1,np.float32)
         norm=dict(running_mean=np.zeros(4052),running_var=np.ones(4052))
         lim=np.tile([-1.,1.],(29,1));eff=np.ones(29)*100
-        inv=dict(joint_ranges=lim.tolist(),geom_body=[])
+        inv=dict(joint_ranges=lim.tolist(),geom_body=[],**(dict(grounded_root_z_offset_m=grounded_off) if r4 else {}))
         mat=(clip,model,norm,None,[str(i) for i in range(29)],lim,eff)
         dispatch=n.schedule(phase,self.plan)[index];mode=dispatch["mode"]
-        self.assertEqual(mode,b.R3_MODE if r3 else b.R2_MODES[index] if r2 else "JOINT_AWARE_RATE")
-        zeros=np.zeros(29,np.float32);prev_q=zeros.copy();prev_qd=zeros.copy();history=zeros.copy();previous=zeros.astype(float)
-        reset=dict(state=v.tolist(),net=np.zeros((40,3)).tolist(),contacts=[],clock=0)
+        self.assertEqual(mode,b.R4_MODES[index] if r4 else b.R3_MODE if r3 else b.R2_MODES[index] if r2 else "JOINT_AWARE_RATE")
+        zeros=np.zeros(29,np.float32);prev_q=zeros.copy();prev_qd=zeros.copy();history=zeros.copy();previous=v[13:42].astype(float).copy()
+        reset=dict(state=v.tolist(),net=np.zeros((40,3)).tolist(),contacts=[],clock=0,
+                   **(dict(root_z_offset_m=grounded_off if index==1 else 0.) if r4 else {}))
         snapshots=[];clocks=0;miss=np.zeros(2,np.int64)
         with tempfile.TemporaryDirectory() as tmp:
             ep=Path(tmp);n.write_new(ep/"compiled.json",inv);n.episode_init(ep)
@@ -478,7 +501,7 @@ class R1Contract(unittest.TestCase):
                 pre=v.copy();obs=b.observation(pre,net,clip[k+1],clip[k+16],history,prev_q,prev_qd,points,sim2sim=r2 and (index==1 or r3),source_ref_pos=r3)
                 raw=b.h.forward(model,norm,obs[None])[1][0];rt=3*raw.astype(float)
                 q=pre[13:42].astype(float);qd=pre[42:71].astype(float)
-                target=rt if r2 else b.mapped_target(mode,rt,q,qd,previous,lim);effective=raw if r2 else (target/3.).astype(np.float32)
+                target=rt if diag_raw else b.mapped_target(mode,rt,q,qd,previous,lim);effective=raw if diag_raw else (target/3.).astype(np.float32)
                 requested=(target-q)*b.KP-qd*b.KD;tau=np.clip(requested,-eff*.8,eff*.8)
                 tr=[];post=pre.copy()
                 if k:post[2]=.2;post[86]=.2
@@ -502,16 +525,25 @@ class R1Contract(unittest.TestCase):
                 prev_q=pre[13:42];prev_qd=pre[42:71];history=effective;previous=target;v=post
             path=ep/"observations.npz";np.savez_compressed(path,**{k:np.stack([x[k] for x in snapshots]) for k in snapshots[0]})
             n.episode_end(ep,"ROOT_GUARD",reset,dict(observations_sha256=n.raw_sha(path),clip_sha256=b.h.CLIP_SHA,
-                contract_sha256=b.r3_contract_sha() if r3 else b.r2_contract_sha() if r2 else b.r1_contract_sha()))
+                contract_sha256=b.r4_contract_sha() if r4 else b.r3_contract_sha() if r3 else b.r2_contract_sha() if r2 else b.r1_contract_sha()))
             row=n.replay_episode(phase,ep,dispatch,self.plan,ul_material=(mat,points,inv))
             self.assertEqual((row["actual_controls"],row["valid_full_controls"]),(2,1))
-            self.assertEqual(row["history_semantics"],("raw_sim2sim_source_demo_ref_pos" if r3 else "raw_sim2sim_second_current" if index==1 else "raw_full_history") if r2 else "effective_target_div_3")
+            expect_sem=(("raw_full_isaac_mech_grounded_zero_vel" if index==1 else "raw_full_isaac_mech_ref_vel") if r4 else
+                        ("raw_sim2sim_source_demo_ref_pos" if r3 else "raw_sim2sim_second_current" if index==1 else "raw_full_history") if r2 else
+                        "effective_target_div_3")
+            self.assertEqual(row["history_semantics"],expect_sem)
+            if r4:
+                p=ep/"result.json";orig_res=p.read_bytes();res=json.loads(orig_res);res["reset"]["root_z_offset_m"]=-.01;p.write_bytes(n.h.canonical(res))
+                with self.assertRaisesRegex(RuntimeError,"R4_RESET_OFFSET_LEDGER"):
+                    n.replay_episode(phase,ep,dispatch,self.plan,ul_material=(mat,points,inv))
+                p.write_bytes(orig_res)
             j=ep/"journal.jsonl";events=[json.loads(x) for x in j.read_text().splitlines()]
             events[1]["mapped_target"][14]+=.01
             j.write_bytes(b"".join(n.h.canonical(x) for x in events))
             p=ep/"result.json";res=json.loads(p.read_text());res["journal_sha256"]=n.raw_sha(j);p.write_bytes(n.h.canonical(res))
             with self.assertRaisesRegex(RuntimeError,"TARGET_HISTORY_REPLAY"):
                 n.replay_episode(phase,ep,dispatch,self.plan,ul_material=(mat,points,inv))
+            return row
 
     def test_r2_feedback_and_source_protocol(self):
         b=self.b;lim=np.tile([-2.,2.],(29,1));raw=np.zeros(29,np.float32)
@@ -622,5 +654,82 @@ class R1Contract(unittest.TestCase):
         self.assertEqual(len(out),3);self.assertEqual(out[0]["overlap_full_controls"],7)
         self.assertAlmostEqual(out[0]["candidate_rmse"]["joint"],.2)
         self.assertEqual(out[0]["candidate_full_controls"],64)
+    def test_r4_pd_force_admittance_touch_cap_and_guards(self):
+        lim=np.tile([-2.,2.],(29,1));raw=np.zeros(29,np.float32)
+        ids=[15,18];anchor=np.array([.2,.3]);previous=.22
+        prior=anchor-np.array([1.,n.CM_R4_ELBOW_RATIO])*previous
+        # Pre-contact touch cap limits step to .003 rad when gap < 4 mm and force == 0.
+        t_near,_,r_near,_=n.cm_r4_target("R38_CONTACT_ON",70,raw,np.zeros(29),lim,previous,
+                                         .002,.002,0.,0.,*ids,anchor,prior)
+        self.assertAlmostEqual(r_near-previous,n.CM_R4_TOUCH_STEP)
+        np.testing.assert_allclose(anchor-t_near[ids],np.array([1.,n.CM_R4_ELBOW_RATIO])*r_near)
+        # Rising contact force (f_pred = 2*4.5 - 1.0 = 8.0 > 5.0 N) damps inward motion gently.
+        _,_ ,r_rise,_=n.cm_r4_target("R38_CONTACT_ON",71,raw,np.zeros(29),lim,previous,
+                                     .0002,.0005,4.5,1.,*ids,anchor,prior)
+        self.assertAlmostEqual(r_rise-previous,n.CM_R4_KF_OUT*(n.CM_R4_FORCE-8.))
+        # Falling contact force (f_pred = max(0, 2*2.0 - 4.5) = 0.0 < 5.0 N) advances before contact loss.
+        _,_,r_fall,_=n.cm_r4_target("R38_CONTACT_ON",72,raw,np.zeros(29),lim,previous,
+                                    .0005,.0002,2.,4.5,*ids,anchor,prior)
+        self.assertAlmostEqual(r_fall-previous,n.CM_R4_KF_IN*n.CM_R4_FORCE)
+        # Contact in OFF immediately retreats by full slew step; shoulder cap stays .28 rad.
+        _,_,r_off,_=n.cm_r4_target("R38_CONTACT_OFF",72,raw,np.zeros(29),lim,previous,
+                                   .001,.001,.5,0.,*ids,anchor,prior)
+        self.assertAlmostEqual(r_off,previous-.01)
+        _,_,r_cap,_=n.cm_r4_target("R38_REACH_NO_OBJECT",72,raw,np.zeros(29),lim,.278,
+                                   .03,.03,0.,0.,*ids,anchor,anchor-np.array([1.,.75])*.278)
+        self.assertAlmostEqual(r_cap,n.CM_R3_MAX)
+        self.assertEqual(n.cm_r4_contract()["shoulder_max_rad"],.28)
+        self.assertEqual(n.GUARDS["cm2-r4"],n.GUARDS["cm2"])
+        self.assertEqual(n.GUARDS["ul2b-r4"],n.GUARDS["ul2b"])
+        self.assertEqual(n.phase_sha("cm2-r3"),"d9aeaa1ef404d6a850ea0412a42ed483ea42392b7e229a0944acccff5de52a55")
+        self.assertEqual(n.phase_sha("ul2b-r3"),"5bbb0844d190f799e989a2cf6d2660911070761a3457e342a9b914e47175acfa")
+    def test_ul_r4_archived_preview_and_reset_reference(self):
+        from types import SimpleNamespace as NS
+        b=self.b;v,net,points=UL2BContract().scene()
+        lim=np.tile([-2.,2.],(29,1));eff=np.full(29,100.)
+        ref=v.copy();ref[7:13]=.2;ref[42:71]=.3;ref[78:84]=.4
+        v_ref=ref.copy()
+        self.assertTrue(b.reset_reference_matches(v_ref,ref,lim,r4_mode=b.R4_MODES[0]))
+        v_gnd=ref.copy();v_gnd[2]-=.0245;v_gnd[7:13]=0.;v_gnd[42:71]=0.;v_gnd[78:84]=0.
+        self.assertTrue(b.reset_reference_matches(v_gnd,ref,lim,r4_mode=b.R4_MODES[1],grounded_offset=-.0245))
+        with self.assertRaisesRegex(RuntimeError,"R4_GROUNDED_MATCH_OFFSET"):
+            b.reset_reference_matches(v_gnd,ref,lim,r4_mode=b.R4_MODES[1],grounded_offset=.01)
+        clip=np.tile(v,(32,1));clip[:,71]+=.15
+        model={}
+        for kind in ("actor","critic"):
+            for k,dim in ((0,4052),(2,1),(4,1)):
+                key=f"a2c_network.{kind}_mlp.{k}"
+                model[key+".weight"]=np.ones((1,dim),np.float32) if k else np.zeros((1,dim),np.float32)
+                model[key+".bias"]=np.zeros(1,np.float32)
+        model["a2c_network.actor_mlp.0.weight"][0,1777]=2.
+        model["a2c_network.mu.weight"]=np.ones((29,1),np.float32)
+        model["a2c_network.mu.bias"]=np.zeros(29,np.float32)
+        model["a2c_network.value.weight"]=np.zeros((1,1),np.float32)
+        model["a2c_network.value.bias"]=np.zeros(1,np.float32)
+        norm=dict(running_mean=np.zeros(4052),running_var=np.ones(4052))
+        pre=np.tile(v,(8,1));pre_net=np.tile(net,(8,1,1))
+        obs_r3=[];act_r3=[];pq=np.zeros(29,np.float32);pqd=pq.copy();la=pq.copy()
+        for k in range(8):
+            o=b.observation(pre[k],pre_net[k],clip[k+1],clip[k+16],la,pq,pqd,points,sim2sim=True,source_ref_pos=True)
+            a=b.h.forward(model,norm,o[None])[1][0]
+            obs_r3.append(o);act_r3.append(a);pq=pre[k,13:42].copy();pqd=pre[k,42:71].copy();la=a.copy()
+        obs_r3=np.stack(obs_r3);act_r3=np.stack(act_r3)
+        order=["waist_pitch_joint","waist_roll_joint"]+[str(i) for i in range(27)]
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);path=n.slot_path(root,"ul2b-r3")/"episode_00"/"observations.npz"
+            path.parent.mkdir(parents=True);np.savez_compressed(path,obs=obs_r3,action=act_r3,pre_state=pre,pre_net=pre_net)
+            args=NS(output_root=root)
+            with self.assertRaisesRegex(RuntimeError,"R4_RETAINED_R3_OBS_PIN"):
+                b.r4_archived_actor_preview(args,model,norm,order,lim,eff,points,clip)
+            with mock.patch.object(b,"R4_R3_OBS_SHA",n.raw_sha(path)):
+                result=b.r4_archived_actor_preview(args,model,norm,order,lim,eff,points,clip)
+                self.assertEqual(result["controls"],8)
+                self.assertGreater(result["changed_feature_count"],200)
+                self.assertTrue(all(x>.25 for x in result["action_delta_rms_by_control"]))
+                self.assertFalse(result["counterfactual_physics"])
+            np.savez_compressed(path,obs=obs_r3,action=act_r3+.1,pre_state=pre,pre_net=pre_net)
+            with mock.patch.object(b,"R4_R3_OBS_SHA",n.raw_sha(path)):
+                with self.assertRaisesRegex(RuntimeError,"R4_RETAINED_R3_ACTOR_REPLAY"):
+                    b.r4_archived_actor_preview(args,model,norm,order,lim,eff,points,clip)
 
 if __name__=="__main__":unittest.main()

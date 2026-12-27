@@ -1706,3 +1706,5 @@ Verified the received full bundle and both native archives by exact SHA; all CM2
 - CM2-R1 / UL2-B-R1 archive audit COMPLETE, physical gates HOLD; CM2-R2 / UL2-B-R2 source + CPU regression COMPLETE, Lab static plan and explicit one-use native GO PENDING. No automatic retry/PPO/LM or Recovery modification.
 
 - 2026-12-27 ICT — R2 scientific review complete, CM2-R3 and UL2-B-R3 source-only prepared, 30 host tests PASS and 1 optional external asset skipped; existing launcher and historical phase routes preserved. Separate owner native GO after exact-HEAD plans; 512/64 controls, 0 SGD; no PPO, no automatic progression.
+
+- 2026-12-27 ICT — R3 archive and substep/upstream review complete; CM2-R4 (8aa1e5085b0c1d333c55417619488fe340646e23c479330e1c98aea100db8867, 512 cap, 0 SGD) and UL2-B-R4 (a02f58fb6473e81cd65969823bd9f0855c0f0a85899a4fd2000edcd299d34eb5, 128 cap, 0 SGD) held in existing CMUL runner/backend/launcher/tests; 33 host tests PASS / 1 optional external asset skipped, R2/R3 archive replay exact. Pending owner exact-HEAD Lab plans and explicit one-use approvals CM2R4_512_0SGD / UL2BR4_128_0SGD; no PPO, no LM/Recovery changes.
