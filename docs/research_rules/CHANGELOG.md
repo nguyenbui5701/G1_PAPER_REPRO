@@ -1629,3 +1629,5 @@ Added contract-scoped variants and shared replay, no governance version change a
 - 2026-12-27 ICT: CM2-R1 worker loop index/excess variable collision fixed; all 640 synthetic controls and replay across five modes PASS, 24 host tests pass / 1 optional asset skipped. New execution revision and one-use owner token, old slot retained. Expose worker traceback tail on technical failure; unchanged scientific physics/action/gates, zero native/SGD by assistant.
 
 - 2026-12-27 ICT: R1 archive scientific review; additive CM2-R2/UL2-B-R2 held routes in existing CMUL runner and launcher, no change to old contract digests; static/CPU-only verification, no new native controls/SGD.
+
+- 2026-12-27 ICT: R2 archived evidence review, held R3 absolute two-joint reach and single ULTRA source-demo observation correction. Existing runner, backend, launcher and tests adapted, 30 host tests PASS /1 optional asset skipped, historical contract SHA and R2 replay preserved. No change to physical gates or LM/Recovery; no native or SGD.

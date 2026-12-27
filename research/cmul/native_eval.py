@@ -64,10 +64,17 @@ DEADLINE.update({"cm2-r2":900,"ul2b-r2":1800})
 PERMISSION.update({"cm2-r2":"CM2R2_512_0SGD","ul2b-r2":"UL2BR2_128_0SGD"})
 GUARDS["cm2-r2"]=dict(GUARDS["cm2"])
 GUARDS["ul2b-r2"]=dict(GUARDS["ul2"])
-CM_R38_PHASES=("cm2-r1","cm2-r2")
-UL_B_PHASES=("ul2b","ul2b-r1","ul2b-r2")
+# New diagnostics do not change the historical R1/R2 contracts or slots.
+for new,old,cap,permission in (("cm2-r3","cm2-r2",512,"CM2R3_512_0SGD"),
+                              ("ul2b-r3","ul2b-r2",64,"UL2BR3_64_0SGD")):
+    CAP[new]=cap; HORIZON[new]=HORIZON[old]; SUBSTEPS[new]=SUBSTEPS[old]
+    DT[new]=DT[old]; DEADLINE[new]=DEADLINE[old]; PERMISSION[new]=permission
+    GUARDS[new]=dict(GUARDS[old])
+CM_R38_PHASES=("cm2-r1","cm2-r2","cm2-r3")
+UL_B_PHASES=("ul2b","ul2b-r1","ul2b-r2","ul2b-r3")
 CM_PHASES=("cm2",)+CM_R38_PHASES
 CM_R2_MAX=.18
+CM_R3_MAX=.28 # prospective, simulation-only: archived FK estimate plus bounded reserve
 CM_R2_ELBOW_RATIO=.6
 # Frozen independently reviewed R1 stance, same deterministic seed; no rerun.
 CM_R2_STANCE=dict(survived=True,mode="R38_STANCE",root_tilt_max=3.3448086114182414,
@@ -158,12 +165,20 @@ def cm_r2_contract():
         force_target_N=CM_R1_FORCE,release_after_control=95,reach_hold_gap_max_m=.010,guard=GUARDS["cm2"],
         optimizer_updates=0,training_transitions=0,runtime_authorized=False)
 
+def cm_r3_contract():
+    return dict(cm_r2_contract(),schema="IARL_CM2_R38_CPU_R3",parent=phase_sha("cm2-r2"),
+        r2_archive_sha256="c190caec0222f6bdbff45cc2d2d1dcea27f8a786daadb20fd6bed352c575399d",
+        shoulder_max_rad=CM_R3_MAX,target_reference="last_settle_applied_shoulder_elbow",
+        treatment_controls=[16,95],release="slew_to_live_R38_raw_after_95",
+        max_treated_target_slew_rad_s=[CM_R1_SLEW,CM_R1_SLEW*CM_R2_ELBOW_RATIO])
+
 def schedule(phase, plan):
-    if phase=="cm2-r2":
+    if phase in ("cm2-r2","cm2-r3"):
         return [dict(index=i,seed=plan["cm2"]["seeds"][0],mode=m,horizon=128) for i,m in enumerate(CM_R1_MODES[1:])]
-    if phase=="ul2b-r2":
+    if phase in ("ul2b-r2","ul2b-r3"):
         from . import ul2b
-        return [dict(index=i,seed=plan["ul2"]["seeds"][0],mode=m,horizon=64) for i,m in enumerate(ul2b.R2_MODES)]
+        modes=ul2b.R2_MODES if phase=="ul2b-r2" else (ul2b.R3_MODE,)
+        return [dict(index=i,seed=plan["ul2"]["seeds"][0],mode=m,horizon=64) for i,m in enumerate(modes)]
     if phase=="cm2-r1":
         return [dict(index=i,seed=plan["cm2"]["seeds"][0],mode=m,horizon=128) for i,m in enumerate(CM_R1_MODES)]
     if phase=="ul2b-r1":
@@ -180,6 +195,10 @@ def schedule(phase, plan):
     return [dict(index=i,seed=s,mode=mode,horizon=207) for i,s in enumerate(plan["ul2"]["seeds"])]
 
 def phase_sha(phase):
+    if phase=="cm2-r3":return h.sha(h.canonical(cm_r3_contract()))
+    if phase=="ul2b-r3":
+        from . import ul2b
+        return ul2b.r3_contract_sha()
     if phase=="cm2-r2":return h.sha(h.canonical(cm_r2_contract()))
     if phase=="ul2b-r2":
         from . import ul2b
@@ -245,10 +264,10 @@ def admission(args, plan):
         cm_inputs(args,plan)
         if args.phase in CM_R38_PHASES:
             material=cm_r38_material(args)
-            backend=dict(backend_contract=cm_r2_contract() if args.phase=="cm2-r2" else cm_r1_contract(),parent=material["receipt"],static_preflight=cm_r1_preflight(args,plan,material))
+            backend=dict(backend_contract=cm_r3_contract() if args.phase=="cm2-r3" else cm_r2_contract() if args.phase=="cm2-r2" else cm_r1_contract(),parent=material["receipt"],static_preflight=cm_r1_preflight(args,plan,material))
     elif args.phase in UL_B_PHASES:
         from . import ul2b
-        backend=dict(backend_contract=ul2b.r2_contract() if args.phase=="ul2b-r2" else ul2b.r1_contract() if args.phase=="ul2b-r1" else ul2b.contract(),static_preflight=ul2b.preflight(args,plan))
+        backend=dict(backend_contract=ul2b.r3_contract() if args.phase=="ul2b-r3" else ul2b.r2_contract() if args.phase=="ul2b-r2" else ul2b.r1_contract() if args.phase=="ul2b-r1" else ul2b.contract(),static_preflight=ul2b.preflight(args,plan))
     else:ul_inputs(args,plan)
     return dict(schema="IARL_CMUL_NATIVE_ONCE_1",phase=args.phase,head=args.expected_head,host_sha256=phase_sha(args.phase),
                 episode_schedule=schedule(args.phase,plan),controls_cap=CAP[args.phase],optimizer_updates=0,training_transitions=0,
@@ -540,13 +559,13 @@ def cm_r1_target(mode,control,raw,default,lim,previous,gap,old_gap,force,joint_i
     # No clipping beyond the already native control-range semantics.
     return target,effective,residual,raw_target
 
-def cm_r2_target(mode,control,raw,default,lim,previous,gap,old_gap,force,joint_idx,elbow_idx):
+def cm_r2_target(mode,control,raw,default,lim,previous,gap,old_gap,force,joint_idx,elbow_idx,*,max_residual=CM_R2_MAX):
     """Measured-gap feedback; fixed allocation from archived local FK sensitivity.
     No external force, no change to lower-body action. Scalar residual state is
     replayable; cap and slew are diagnostic, not hardware-qualified limits.
     """
     need(mode in CM_R1_MODES and np.isfinite([previous,gap,old_gap,force]).all()
-         and 0<=previous<=CM_R2_MAX and force>=0 and joint_idx!=elbow_idx
+         and 0<=previous<=max_residual and force>=0 and joint_idx!=elbow_idx
          and all(isinstance(i,(int,np.integer)) and 0<=i<29 for i in (joint_idx,elbow_idx)),"CM_R2_MAP")
     step=CM_R1_SLEW*.02
     clearance=CM_R1_CLEAR if mode=="R38_CONTACT_OFF" else .002 if mode=="R38_REACH_NO_OBJECT" else -.002
@@ -556,13 +575,29 @@ def cm_r2_target(mode,control,raw,default,lim,previous,gap,old_gap,force,joint_i
         delta=float(np.clip(step*(CM_R1_FORCE-force)/CM_R1_FORCE,-step,step))
         if mode=="R38_CONTACT_OFF":delta=-step
     if control<16 or control>=96 or mode=="R38_STANCE":delta=-step
-    residual=float(np.clip(previous+delta,0.,CM_R2_MAX))
+    residual=float(np.clip(previous+delta,0.,max_residual))
     raw_target=(default+np.float32(.5)*raw).astype(np.float64)
     requested=raw_target.copy()
     requested[joint_idx]-=residual
     requested[elbow_idx]-=CM_R2_ELBOW_RATIO*residual
     target=np.clip(requested,lim[:,0],lim[:,1])
     return target,((target-default)/.5).astype(np.float32),residual,raw_target
+
+def cm_r3_target(mode,control,raw,default,lim,previous,gap,old_gap,force,joint_idx,elbow_idx,anchor,prior):
+    """Same R2 gap/force feedback, but on a settle-anchored absolute pair.
+    Replay reconstructs the anchor and last target from earlier journal rows.
+    All other 27 targets keep the live raw R38 mapping. Never bypass joint limits.
+    """
+    t,_,residual,raw_target=cm_r2_target(mode,control,raw,default,lim,previous,gap,old_gap,force,
+                                        joint_idx,elbow_idx,max_residual=CM_R3_MAX)
+    if control>=16:
+        ids=[joint_idx,elbow_idx]
+        need(anchor is not None and prior is not None and np.isfinite(anchor).all()
+             and np.isfinite(prior).all(),"CM_R3_ANCHOR")
+        scale=np.array([1.,CM_R2_ELBOW_RATIO]);step=.02*CM_R1_SLEW*scale
+        desired=anchor-scale*residual if control<96 else raw_target[ids]
+        t[ids]=np.clip(np.clip(desired,prior-step,prior+step),lim[ids,0],lim[ids,1])
+    return t,((t-default)/.5).astype(np.float32),residual,raw_target
 
 def cm_r1_preflight(args,plan,parent):
     # Compile and perform static reset FK/sensor/actor checks only, no mj_step.
@@ -629,7 +664,7 @@ def cm_episode(args,plan,ep):
              np.allclose(model.geom_size[hand,:2],[.05,.025],atol=1e-9,rtol=0),"CM_R1_HAND_GEOM")
         phase=np.array([0.,np.pi],np.float32);previous_history=np.zeros(29,np.float32)
         obs_phase=phase.copy();obs_history=previous_history.copy()
-        previous=0.;old_gap=None;force=0.
+        previous=0.;old_gap=None;force=0.;anchor=None;prior=None
     for k in range(128):
         detail={}
         if r1:
@@ -639,10 +674,16 @@ def cm_episode(args,plan,ep):
             center=data.geom_xpos[hand].copy();axis=data.geom_xmat[hand].reshape(3,3)[:,2].copy()
             gap=cm_hand_gap(plan["cm2"],center,axis)
             if old_gap is None:old_gap=gap
+            elbow_idx=plan["cm2"]["joint_names"].index("left_elbow_joint")
             target,effective,residual,raw_target=(
+                cm_r3_target(args.mode,k,raw,default,lim,previous,gap,old_gap,force,joint_idx,elbow_idx,anchor,prior)
+                    if args.phase=="cm2-r3" else
                 cm_r2_target(args.mode,k,raw,default,lim,previous,gap,old_gap,force,joint_idx,
                     plan["cm2"]["joint_names"].index("left_elbow_joint")) if args.phase=="cm2-r2"
                 else cm_r1_target(args.mode,k,raw,default,lim,previous,gap,old_gap,force,joint_idx))
+            if args.phase=="cm2-r3":
+                prior=target[[joint_idx,elbow_idx]].copy()
+                if k<16:anchor=prior.copy()
             detail=dict(sensors=sensors,obs=obs.tolist(),phase=obs_phase.tolist(),history=obs_history.tolist(),
                         raw_action=raw.tolist(),raw_target=raw_target.tolist(),effective_action=effective.tolist(),
                         residual_rad=residual,previous_residual_rad=previous,hand_center=center.tolist(),hand_axis=axis.tolist(),
@@ -963,7 +1004,7 @@ def replay_episode(phase,ep,dispatch,plan,ul_material=None,cm_inventory=None):
             default=parent["default"];phase_vec=np.array([0.,np.pi],np.float32)
             previous_history=np.zeros(29,np.float32)
             obs_phase=phase_vec.copy();obs_history=previous_history.copy()
-            old_gap=None;previous=0.;feedback=0.
+            old_gap=None;previous=0.;feedback=0.;anchor=None;prior=None
             pre_q=np.asarray(res["reset"]["qpos"]);pre_v=np.asarray(res["reset"]["qvel"])
             joint=plan["cm2"]["joint_names"].index(plan["cm2"]["changed_joint"])
             min_gap=float("inf");first_force=None;max_raw_excess=0.;reach_delta=0.;hold_gaps=[]
@@ -980,10 +1021,16 @@ def replay_episode(phase,ep,dispatch,plan,ul_material=None,cm_inventory=None):
                 need(np.allclose(raw,parent["act"](obs),rtol=0,atol=5e-6),"CM_R38_ACTOR_REPLAY")
                 hand_gap=cm_hand_gap(plan["cm2"],r["hand_center"],r["hand_axis"])
                 if old_gap is None:old_gap=hand_gap
+                elbow_idx=plan["cm2"]["joint_names"].index("left_elbow_joint")
                 target,effective,residual,raw_target=(
+                    cm_r3_target(source_mode,k,raw,default,limits,previous,hand_gap,old_gap,feedback,joint,elbow_idx,anchor,prior)
+                        if phase=="cm2-r3" else
                     cm_r2_target(source_mode,k,raw,default,limits,previous,hand_gap,old_gap,feedback,joint,
                         plan["cm2"]["joint_names"].index("left_elbow_joint")) if phase=="cm2-r2"
                     else cm_r1_target(source_mode,k,raw,default,limits,previous,hand_gap,old_gap,feedback,joint))
+                if phase=="cm2-r3":
+                    prior=target[[joint,elbow_idx]].copy()
+                    if k<16:anchor=prior.copy()
                 need(np.array_equal(raw_target,r["raw_target"]) and np.array_equal(effective,np.asarray(r["effective_action"],np.float32))
                      and np.allclose([hand_gap,old_gap,feedback,previous,residual],
                         [r["gap_A_m"],r["previous_gap_A_m"],r["feedback_force_N"],r["previous_residual_rad"],r["residual_rad"]],rtol=0,atol=1e-12),
@@ -1136,7 +1183,7 @@ def ul_r1_comparison(rows,*,r2=False):
     return pairs
 
 def cm_prefix_gate(phase,rows):
-    if phase=="cm2-r2":
+    if phase in ("cm2-r2","cm2-r3"):
         if rows and rows[-1]["mode"]=="R38_REACH_NO_OBJECT":
             gap=rows[-1]["hold_mean_gap_A_m"]
             if gap is None or gap>.010:return False
@@ -1144,6 +1191,11 @@ def cm_prefix_gate(phase,rows):
     return cm_r1_gate(rows)
 
 def disposition(phase,rows):
+    if phase=="cm2-r3":
+        result=disposition("cm2-r2",rows)
+        return result.replace("R2","R3")
+    if phase=="ul2b-r3":
+        return disposition("ul2b-r2",rows).replace("R2","R3")
     if phase=="cm2-r2":
         if len(rows)<4 or not all(r["survived"] for r in rows):
             return "HOLD_CM_R2_REACH_OR_SAFETY"
@@ -1304,7 +1356,7 @@ def supervise(args,plan):
               physics_substeps=sum(r["physics_substeps"] for r in rows),optimizer_updates=0,training_transitions=0,
               scientific_acceptance=False,continuation_authorized=False,disposition=disposition(args.phase,rows) if complete else "HOLD_TECHNICAL",
               error=error,elapsed_seconds=time.monotonic()-started,peak_sampled_gpu_mib=peak if args.phase=="ul2" else None)
-    if args.phase in CM_R38_PHASES+("ul2b-r1","ul2b-r2"):
+    if args.phase in CM_R38_PHASES+("ul2b-r1","ul2b-r2","ul2b-r3"):
         term.update(controls_cap=CAP[args.phase],undispatched_controls=CAP[args.phase]-charged)
         if args.phase in CM_R38_PHASES:term["scientific_prefix_stop"]=bool(gated_prefix)
     write_new(slot/"evaluation.json",dict(episodes=rows,**term,**(comparison if complete else {})))

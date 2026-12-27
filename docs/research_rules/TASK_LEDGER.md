@@ -1704,3 +1704,5 @@ Verified the received full bundle and both native archives by exact SHA; all CM2
 - [ ] Obtain failed worker.log/journal or archive (old slot immutable); owner manually authorizes new exact-HEAD technical-correction slot, 640 cap/0 SGD, then review real native evidence.
 
 - CM2-R1 / UL2-B-R1 archive audit COMPLETE, physical gates HOLD; CM2-R2 / UL2-B-R2 source + CPU regression COMPLETE, Lab static plan and explicit one-use native GO PENDING. No automatic retry/PPO/LM or Recovery modification.
+
+- 2026-12-27 ICT — R2 scientific review complete, CM2-R3 and UL2-B-R3 source-only prepared, 30 host tests PASS and 1 optional external asset skipped; existing launcher and historical phase routes preserved. Separate owner native GO after exact-HEAD plans; 512/64 controls, 0 SGD; no PPO, no automatic progression.
