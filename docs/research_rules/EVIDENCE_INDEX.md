@@ -2068,3 +2068,7 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
   - checkpoints/policy_CM3_S4_FINAL.npz: 112078 B, SHA256 5fbaea0c6d3e65609c58aab04bc94c29a9987d5d7f1d54ac9ad91c7b405adce3 (Rollout 60 post-SGD, 3,777 Adam; CPU eval PASS: ON dw=15/8.51N, OOD+ dw=14/16.15N, OOD- dw=14/16.82N, OFF fp=0, ON==WRONG trace 6078ee26563573ef).
   - outer/iarl_cm3-s4_outer_6ae03036c3449e676e102d1a8fa7040d5dd4824abd48d5c502c15da30135a05b_M6gQFP.log: 326 B, SHA256 4a81a7d63a86f07e964e40ba54c5f0ef20096350b1dbd2fc30bccc5ef4925d57; receipt: 154 B, SHA256 6c2290b51ef05d9e4bd0308d60ae337071c7d17b420263b2d8dd4fba75ad982c.
   - Single-part CM3 milestone formally CLOSED / PASSED. Next milestone: CM4 (multi-part bimanual ContactMimic + dynamic push on frozen LP1).
+
+
+- 2026-12-28 ICT, CM4-S1 held implementation (parent CM3-S4 closure HEAD `16fde86978bd5a2b7b6799ac796f36e7ad5a9920`):
+  - Held contract `cm4-s1`: `7ad63b1ef3c14c96c8712b2613e8a4200d56585ff4519289cefb6b56b2c1c3b1` (`8,388,608` transitions, `<=4,096` Adam, `2.0 kg / 60 N*s/m` dynamic sliding bimanual cart, 7-mode CPU `iter=50/20` eval, token `CM4S1_8M_4096SGD`, `runtime_authorized=false`) in `research/cmul/{cm4.py,CM4_DESIGN.md,test_cm4.py,launch.sh}`; no native CM4-S1 evidence yet.

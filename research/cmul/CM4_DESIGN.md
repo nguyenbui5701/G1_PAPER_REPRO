@@ -1,0 +1,46 @@
+# CM4 — Multi-Part Bimanual ContactMimic + Dynamic Object Push PPO (HELD)
+
+Status: **CM4-S1 HELD IMPLEMENTATION READY (`runtime_authorized = false`, `0` native runs / `0` SGD executed locally)**.
+Parent milestone: **`CM3-S4 PASS_REVIEW`** (`6ae03036...`, archive `8da71fe6...`, `HEAD 16fde86`).
+Branch: `experiment/iarl-v1-cm-ul-native`. Implemented in `research/cmul/cm4.py`, `research/cmul/test_cm4.py`, and `research/cmul/launch.sh` (leaving `cm3.py`, `native_eval.py`, `ul2b.py`, `host_audit.py`, `host_plan.json`, `LM`, and `Recovery` untouched).
+
+---
+
+## 1. Scientific Scope & Extension Beyond `CM3-S4`
+
+`CM3-S4` proved whole-body contact-conditioned residual PPO on frozen `LP1` for a single fixed target (`left_hand ↔ Part A`, `dwell = 15 >= 10`, `8.51 N`, `0` OFF fp, OOD `±2 cm` PASS). `CM4-S1` advances directly toward full ContactMimic manipulation by introducing **two coupled capabilities in one clean policy**:
+
+1. **True Multi-Part Bimanual Contact-Command Switching ($\bar{c}_t \in \{[0,0], [1,0], [0,1], [1,1]\}$):**
+   - `left_hand_collision ↔ cm2_part_A` (left handle `[0.2586, +0.2173, 0.6848] m`)
+   - `right_hand_collision ↔ cm2_part_B` (mirror-symmetric right handle `[0.2586, -0.2173, 0.6848] m`)
+   - Any cross-hand contact (`left_hand ↔ Part B`, `right_hand ↔ Part A`), uncommanded-hand contact, torso/arm/leg contact, or robot self-collision is strictly rejected as `UNINTENDED_CONTACT`.
+2. **Real Dynamic Object Pushing (Passive 1-DOF Sliding Bimanual Push-Bar `cm4_cart`):**
+   - Both handles (`cm2_part_A`, `cm2_part_B`) are mounted rigidly on a passive dynamic MuJoCo body `cm4_cart` (`mass = 2.0 kg`, unactuated X-axis slide joint `damping = 60.0 N·s/m`, `nq = 37`, `nv = 36`, `nu = 29` unchanged).
+   - Pressing with one hand at `5–6 N` moves the cart at `~9 cm/s` (`~5–6 cm` over the 32-step hold); pressing with both hands at `~11 N` moves the cart at `~18 cm/s` (`~9–12 cm`). Because the object physically slides away under applied force, the robot MUST coordinate both arms AND whole-body forward lean to maintain sustained `10/10` substep contact across the hold window.
+
+---
+
+## 2. Architecture, Observation Space & Proven `CM3-S4` Optimization Stack
+
+- **Frozen Locomotion Parent:** `LP1` (`policy_0058097664.npz`, `103D → 29D tanh`, slicing `qpos[7:36]` and `qvel[6:35]` strictly).
+- **Proprioception-Only Bimanual Actor (`131D = 103D LP1 + 28D cmd_skip`, zero privileged forces):**
+  - `28D` command/target skip vector: time-varying `c_bar_t` (`2D`, active ONLY in `[64, 96)`), `mode_intent` (`2D`), per-hand `on_approach_alpha` (`2D`, ramps `0 → 1` over `t=16..55` strictly on commanded hand(s)), live dynamic pelvis-frame `Part A` & `left_hand→A` (`6D`), live dynamic `Part B` & `right_hand→B` (`6D`), cart `(x, vx)` (`2D`), `cue` (`3D`), root `drift` (`3D`), and `clock` (`2D`).
+  - `cm4_cmd_skip` MLP: `131 → 192`, `192+28 → 96`, `96+28 → 29` (zero-initialized output head = exact `LP1` identity at step 0).
+  - Symmetric bimanual residual caps `CM4_RES_CAP_RAD = [0.15]*12 + [0.20]*3 + [0.45]*7 + [0.45]*7` with causal EMA filter `β = 0.40` (identical in MJX training & CPU eval).
+- **Privileged Critic (`141D = 131D + 10D`, training only):** adds `pair_LA, pair_RB, unwanted, self_f, gap_LA, gap_RB, foot_L, foot_R, cart_x, cart_vx` (`141 → 192 → 96 → 1`).
+- **6 Balanced Training Modes (`N_ENVS = 1024`):** `CONTACT_OFF` (`18%`), `LEFT_ONLY` (`20%`), `RIGHT_ONLY` (`20%`), `BOTH_PUSH` (`20%`), `PERTURBED_MULTI` (`12%`, `x_0 ∈ [-2.5, +2.0] cm`, split `1/3 L / 1/3 R / 1/3 B`), `NO_OBJECT` (`10%`, cart at `x = +10 m`).
+- **Optimization (`CM3-S4` proven stack):** `reward_scale = 0.02`, finite-horizon GAE, separate Actor (`clip 0.5`, KL-adaptive `6e-4 ∈ [1.5e-4, 2e-3]`) & Critic (`clip 1.0`, `3e-3`), gentle symmetric `std` (`0.10 / 0.12 / 0.16 / 0.16`, `min 0.02`, `entropy = 5e-4`), fall-only training termination (`~all_fin | rz < 0.55 | tilt > 35°`), `64` rollouts = `8,388,608` transitions, `<= 4,096` Adam updates (`4 × 16`), `5,400 s` deadline.
+
+---
+
+## 3. Mandatory Live Solver Parity & Independent CPU MuJoCo Pass Gate
+
+1. **Live Bimanual Dynamic Solver Parity Gate (0 Adam updates):** Before Rollout 1, runs a scripted symmetric bimanual push on CPU (`iter=50/20`) vs MJX (`iter=8/8`), verifying `Part A/B` position error `< 1e-5 m`, `0` CPU zero-force substeps, `<= 10%` MJX zero-force rate on BOTH hands, mean force parity `<= 2.5 N` on BOTH hands, cart displacement parity `<= 1 mm`, and `cpu_cart_disp >= 1.0 cm`.
+2. **Independent Native CPU MuJoCo 3.2.7 Eval (`iter=50/20`, 7 modes × 128 controls on `BEST` & `FINAL`):**
+   - Robot safety guards identical to `GUARDS["cm2"]` (`root_z >= 0.55 m`, `tilt <= 35°`, `jnt_ex <= 0.001 rad`, `frc_ex <= 0.05 Nm`, `unsupported < 0.10 s`, `unwanted <= 1 N`, `self <= 1 N`), per-part cap `<= 20 N`, bimanual total cap `<= 25 N`.
+   - **`CM4_S1_BIMANUAL_PUSH_PASS_REVIEW` requires ALL 5 core modes surviving `128/128` with `0` violations AND:**
+     - `CM4_CONTACT_OFF`: `fp_L == 0`, `fp_R == 0`, `|cart_disp| < 2 mm`
+     - `CM4_LEFT_PUSH`: `hold_dwell_L >= 10`, `fp_R == 0`, `pair_RB_peak < 1 N`, `cart_disp >= 2.5 cm`
+     - `CM4_RIGHT_PUSH`: `hold_dwell_R >= 10`, `fp_L == 0`, `pair_LA_peak < 1 N`, `cart_disp >= 2.5 cm`
+     - `CM4_BOTH_PUSH`: `hold_dwell_both >= 10` (simultaneous 10/10 on BOTH hands), `cart_disp >= 5.0 cm`
+   - Plus 2 OOD bimanual dynamic push modes (`CM4_OOD_BOTH_PLUS` `+2 cm`, `CM4_OOD_BOTH_MINUS` `-2 cm`) logged & verified.
