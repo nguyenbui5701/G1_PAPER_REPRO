@@ -39,8 +39,10 @@ class CM3ContractAndMathTests(unittest.TestCase):
         self.assertEqual(c2["parent_s1_sha256"], cm3.s1_contract_sha())
         self.assertEqual(c1["parent_cm2_r11_sha256"], n.phase_sha("cm2-r11"))
         self.assertEqual(c1["guard"], n.GUARDS["cm2"])
-        self.assertEqual(cm3.permission_token("cm3-s1"), "CM3S1_65536_0SGD")
-        self.assertEqual(cm3.permission_token("cm3-s2"), "CM3S2_4M_512SGD")
+        self.assertEqual(cm3.permission_token("cm3-s1"), "CM3S1_FIX_65536_0SGD")
+        self.assertEqual(cm3.permission_token("cm3-s2"), "CM3S2_FIX_4M_512SGD")
+        self.assertNotEqual(cm3.s2_contract_sha(), cm3.FAILED_S2_SLOT_SHA)
+        self.assertEqual(c1["supersedes_failed_s2_slot_sha256"], cm3.FAILED_S2_SLOT_SHA)
         launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
         self.assertIn(cm3.s1_contract_sha(), launch_txt)
         self.assertIn(cm3.s2_contract_sha(), launch_txt)
@@ -271,6 +273,33 @@ class CM3ContractAndMathTests(unittest.TestCase):
             bad_rows = [dict(r) for r in rows]
             bad_rows[2]["false_positive_controls"] = 1
             self.assertEqual(cm3.cpu_eval_disposition(bad_rows), "HOLD_CM3_CONTACT_PPO")
+
+    def test_load_lp1_raw_exact_npz_schema(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "policy_0058097664.npz"
+            rng = np.random.default_rng(42)
+            # Test 5-layer LP1 schema (mean_state, std_state, policy__hidden_0..4__kernel/bias)
+            widths = (103, 64, 64, 64, 32, 58)
+            arrays = dict(
+                mean_state=np.zeros(103, dtype=np.float32),
+                std_state=np.ones(103, dtype=np.float32),
+            )
+            for i, (din, dout) in enumerate(zip(widths, widths[1:])):
+                arrays[f"policy__hidden_{i}__kernel"] = (rng.standard_normal((din, dout)) * 0.05).astype(np.float32)
+                arrays[f"policy__hidden_{i}__bias"] = np.zeros(dout, dtype=np.float32)
+            np.savez(p, **arrays)
+            raw = p.read_bytes()
+            fake_pin = dict(n.CM_LP1_PIN, bytes=len(raw), sha256=n.h.sha(raw))
+            fake_plan = (dict(default_pose=np.zeros(29, dtype=np.float32)), {})
+            with mock.patch.dict(n.CM_LP1_PIN, fake_pin), mock.patch.object(n.h, "r38_plan", return_value=fake_plan):
+                mat = cm3._load_lp1_raw(NS(lp1_policy=p, d1=Path(td)))
+            self.assertEqual(len(mat["layers"]), 5)
+            self.assertEqual(mat["norm"]["mean"]["state"].shape, (103,))
+            self.assertEqual(mat["norm"]["std"]["state"].shape, (103,))
+            self.assertEqual(mat["default"].shape, (29,))
+            out = mat["act"](np.zeros(103, dtype=np.float32))
+            self.assertEqual(out.shape, (29,))
+            self.assertTrue(np.all(np.isfinite(out)))
 
     def test_launcher_cm3_routes_and_status(self):
         launcher = n.ROOT / "research/cmul/launch.sh"
