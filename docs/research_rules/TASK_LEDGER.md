@@ -1731,3 +1731,6 @@ Verified the received full bundle and both native archives by exact SHA; all CM2
 
 
 - 2026-12-27 ICT — CM3-S2 STOP_TECHNICAL (1.05 s, 0 SGD, KeyError norm_mean; failed slot 6bbe6d5e... immutable) fixed via execution_revision=lp1_npz_key_fix delegating to native_eval.cm_lp1_material + dynamic n_layers + plan-time LP1 check; fresh slots cm3-s1 (f23219480da4c323bd6f80c7501c1cac114bc7cb967aae7ec524c01f33f652bc, CM3S1_FIX_65536_0SGD) and cm3-s2 (4f2a584c5d28afb3600244cc83f55147907c436b47e76109dcea11d8a3c272f4, CM3S2_FIX_4M_512SGD); 55 host tests PASS / 1 optional skipped.
+
+
+- 2026-12-27 ICT — CM3-S2 STOP_TECHNICAL (46 s, 1001 MiB GPU, 0 SGD; LP1/MJX/1024-env reset PASS; PARITY_MOCAP_POS caught zero mocap_quat in mjx.make_data; failed slot 4f2a584c... immutable) fixed via execution_revision=mocap_quat_identity_fix; fresh slots cm3-s1 (a73213aeb434737e5113b96c1f80aec4d3992900a03445ae3b125fa6f82ef347, CM3S1_R2_65536_0SGD) and cm3-s2 (40d95883310a2aa69e1a023f8f301647c282a1be4aa05aeb542e9782284a7e11, CM3S2_R2_4M_512SGD).

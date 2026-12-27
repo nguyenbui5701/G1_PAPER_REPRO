@@ -1767,3 +1767,6 @@ CM2-R1 Lab plan hit JAX CUDA namespace import fault before native; UL2-B-R1 stat
 
 
 - 2026-12-27 ICT: CM3-S2 failed slot 6bbe6d5e... (STOP_TECHNICAL in 1.05 s, 0 SGD, 0 transitions, KeyError 'norm_mean') retained immutable; fixed cm3._load_lp1_raw to delegate to native_eval.cm_lp1_material (mean_state/std_state/policy__hidden_i__kernel/bias, dynamic n_layers, validated in plan admission). Fresh slots cm3-s1 (f2321948..., CM3S1_FIX_65536_0SGD) and cm3-s2 (4f2a584c..., CM3S2_FIX_4M_512SGD); 55 host tests PASS / 1 optional skipped.
+
+
+- 2026-12-27 ICT: CM3-S2 slot 4f2a584c... passed LP1 loader, MJX put_model, 1024-env GPU reset_batch (1001 MiB), LP1 JAX parity & zero-init identity before fail-closed CM3_PARITY_MOCAP_POS caught mjx.make_data zero mocap_quat (0 transitions, 0 SGD, retained immutable). Fixed base_data mocap_quat=[[1,0,0,0]]; fresh slots cm3-s1 (a73213ae..., CM3S1_R2_65536_0SGD) and cm3-s2 (40d95883..., CM3S2_R2_4M_512SGD).

@@ -1656,3 +1656,6 @@ Added contract-scoped variants and shared replay, no governance version change a
 
 
 - 2026-12-27 ICT: Fixed CM3 LP1 .npz key bug (KeyError norm_mean in 1.05 s STOP_TECHNICAL slot 6bbe6d5e..., 0 SGD, retained immutable) by delegating cm3._load_lp1_raw to native_eval.cm_lp1_material with dynamic n_layers, validating LP1 inside plan admission, syncing qacc_warmstart in parity probe, and issuing fresh slots cm3-s1 (CM3S1_FIX_65536_0SGD) / cm3-s2 (CM3S2_FIX_4M_512SGD). Added synthetic LP1 .npz regression test; 55 host tests PASS / 1 optional skipped.
+
+
+- 2026-12-27 ICT: Fixed MJX base_data mocap_quat=[0,0,0,0] -> [[1,0,0,0]] caught by fail-closed PARITY_MOCAP_POS on GPU slot 4f2a584c... (46 s, 1001 MiB, 0 SGD, LP1 + 1024-env MJX reset verified, failed slot retained immutable). Issued fresh slots cm3-s1 (CM3S1_R2_65536_0SGD) and cm3-s2 (CM3S2_R2_4M_512SGD).

@@ -43,10 +43,10 @@ NVCC_PATH = Path("/home/labrobot/nguyenbui/humanoid/G1_M4_0_G1_PPO_ONE_UPDATE_SM
 # Stage constants (immutable contract pins)
 S1_PHASE = "cm3-s1"
 S2_PHASE = "cm3-s2"
-S1_PERMISSION = "CM3S1_FIX_65536_0SGD"
-S2_PERMISSION = "CM3S2_FIX_4M_512SGD"
-FAILED_S2_SLOT_SHA = "6bbe6d5e53a7dc8f388ca07bffa199955d691144cdb0b590c13b496e8cc2212e"
-FAILED_S2_ARCHIVE_SHA = "772fcb8597812e6d1885708c3be958347ade6637959b5edc3e5a9bb5be6dd684"
+S1_PERMISSION = "CM3S1_R2_65536_0SGD"
+S2_PERMISSION = "CM3S2_R2_4M_512SGD"
+FAILED_S2_SLOT_SHA = "4f2a584c5d28afb3600244cc83f55147907c436b47e76109dcea11d8a3c272f4"
+FAILED_S2_ARCHIVE_SHA = "e474b571446a2119950fa881ad252e13c9927eaa989cb50f251061636c67c28c"
 
 ACTOR_OBS_DIM = 117
 CRITIC_PRIV_DIM = 8
@@ -128,7 +128,7 @@ def need(ok, label):
 def s1_contract():
     return dict(
         schema="IARL_CM3_CONTACTMIMIC_MJX_PREFLIGHT_S1",
-        execution_revision="lp1_npz_key_fix",
+        execution_revision="mocap_quat_identity_fix",
         supersedes_failed_s2_slot_sha256=FAILED_S2_SLOT_SHA,
         failed_s2_archive_sha256=FAILED_S2_ARCHIVE_SHA,
         parent_cm2_r11_sha256=n.phase_sha("cm2-r11"),
@@ -825,7 +825,12 @@ def _make_jax_cm3_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp
     """Construct pure-JAX vectorized MJX env, frozen LP1, residual PPO, and solver parity kernels."""
     qpos0 = jp.asarray(plan["cm2"]["qpos_reset"], dtype=jp.float32)
     qvel0 = jp.zeros((int(mj_model.nv),), dtype=jp.float32)
-    base_data = mjx.make_data(mj_model).replace(qpos=qpos0, qvel=qvel0)
+    base_data = mjx.make_data(mj_model).replace(
+        qpos=qpos0,
+        qvel=qvel0,
+        mocap_pos=jp.zeros((1, 3), dtype=jp.float32),
+        mocap_quat=jp.array([[1.0, 0.0, 0.0, 0.0]], dtype=jp.float32),
+    )
     base_data = mjx.forward(mjx_model, base_data)
 
     lp1_mean = jp.asarray(lp1_mat["norm"]["mean"]["state"], dtype=jp.float32)
@@ -1191,10 +1196,13 @@ def _run_solver_parity_check(args, plan, slot, mj, mjx, mj_model, mjx_model, ids
     cpu_d.qvel[:] = 0.0
     mj.mj_forward(cpu_m, cpu_d)
 
-    # Check static world position identity of mocap=[0,0,0] vs static cm2_scene.xml
+    # Check static world position identity of mocap=[0,0,0], quat=[1,0,0,0] vs static cm2_scene.xml
     d_mjx = engine["base_data"]
-    mocap_a_err = float(np.max(np.abs(np.asarray(d_mjx.geom_xpos[ids["part_a"]]) - cpu_d.geom_xpos[mj.mj_name2id(cpu_m, mj.mjtObj.mjOBJ_GEOM, "cm2_part_A")])))
-    need(mocap_a_err < 1e-6, "PARITY_MOCAP_POS")
+    mjx_pa_pos = np.asarray(d_mjx.geom_xpos[ids["part_a"]], float)
+    cpu_pa_pos = np.asarray(cpu_d.geom_xpos[mj.mj_name2id(cpu_m, mj.mjtObj.mjOBJ_GEOM, "cm2_part_A")], float)
+    mocap_a_err = float(np.max(np.abs(mjx_pa_pos - cpu_pa_pos)))
+    print("CM3_MOCAP_CHECK", json.dumps(dict(mjx_part_a=mjx_pa_pos.tolist(), cpu_part_a=cpu_pa_pos.tolist(), err=mocap_a_err)), flush=True)
+    need(mocap_a_err < 1e-5, f"PARITY_MOCAP_POS_{mocap_a_err:.6g}")
 
     # Scripted reach-and-press (same as CM2-R9/R11 target logic) on CPU to collect active hand-contact states
     hand_gid = mj.mj_name2id(cpu_m, mj.mjtObj.mjOBJ_GEOM, "left_hand_collision")

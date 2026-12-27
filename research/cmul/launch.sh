@@ -15,11 +15,11 @@ case "$phase" in
        module=research.cmul.cm3
        args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}" --lp1-policy "${CMUL_LP1_POLICY:-$store/iarl_lateral_push_train_cd9XRY9Q/run/policy_0058097664.npz}")
        if [[ "$phase" == cm3-s1 ]]; then
-         sha=f23219480da4c323bd6f80c7501c1cac114bc7cb967aae7ec524c01f33f652bc
-         permission=CM3S1_FIX_65536_0SGD
+         sha=a73213aeb434737e5113b96c1f80aec4d3992900a03445ae3b125fa6f82ef347
+         permission=CM3S1_R2_65536_0SGD
        else
-         sha=4f2a584c5d28afb3600244cc83f55147907c436b47e76109dcea11d8a3c272f4
-         permission=CM3S2_FIX_4M_512SGD
+         sha=40d95883310a2aa69e1a023f8f301647c282a1be4aa05aeb542e9782284a7e11
+         permission=CM3S2_R2_4M_512SGD
        fi
        export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
        unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH

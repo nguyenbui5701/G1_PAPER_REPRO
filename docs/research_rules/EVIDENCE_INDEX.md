@@ -2037,3 +2037,6 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 
 
 - 2026-12-27 ICT, CM3-S2 STOP_TECHNICAL (HEAD d1dc3ced94584e08940923038c5d96c834b231be): iarl_cm3-s2_native_CzOu6k.tar.gz, 2818 bytes, SHA256 772fcb8597812e6d1885708c3be958347ade6637959b5edc3e5a9bb5be6dd684, failed slot iarl_cm3-s2_native_once_6bbe6d5e53a7dc8f388ca07bffa199955d691144cdb0b590c13b496e8cc2212e retained immutable (1.05 s, 0 transitions, 0 SGD, CM3_NVCC PASS, KeyError norm_mean). Superseded by execution_revision=lp1_npz_key_fix: cm3-s1 f23219480da4c323bd6f80c7501c1cac114bc7cb967aae7ec524c01f33f652bc and cm3-s2 4f2a584c5d28afb3600244cc83f55147907c436b47e76109dcea11d8a3c272f4.
+
+
+- 2026-12-27 ICT, CM3-S2 STOP_TECHNICAL (HEAD d329fb1be938d9fb3c5c0b267ff736f687c71ffe): iarl_cm3-s2_native_CXlrf0.tar.gz, 17177 bytes, SHA256 e474b571446a2119950fa881ad252e13c9927eaa989cb50f251061636c67c28c, failed slot iarl_cm3-s2_native_once_4f2a584c5d28afb3600244cc83f55147907c436b47e76109dcea11d8a3c272f4 retained immutable (46.00 s, 0 transitions, 0 SGD, 1001 MiB GPU, LP1/MJX/1024-env reset PASS, CM3_PARITY_MOCAP_POS). Superseded by execution_revision=mocap_quat_identity_fix: cm3-s1 a73213aeb434737e5113b96c1f80aec4d3992900a03445ae3b125fa6f82ef347 and cm3-s2 40d95883310a2aa69e1a023f8f301647c282a1be4aa05aeb542e9782284a7e11.
