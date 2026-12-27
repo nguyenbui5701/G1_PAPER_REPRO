@@ -1731,3 +1731,26 @@ Read-out: (a) true view fails and mean view retains in the screens -> observatio
 Verification: CPU regression with actual V4.3/V4.4/V4.5 archives and an uncommitted end-to-end JAX CPU run of `v50_fit` (24 rollouts, Brax `512/256/64` actor, synthetic dynamics loosely matched to D1): held-out tracking `16/16` at `beta 0.7`, against `8/16` for the V4.5 design in the same synthetic setting. This exercises software and learning dynamics only; it is not physical evidence. No MJX, GPU or real R38 checkpoint was executed.
 
 Differences from the paper: object-free, fixed arm reference instead of learned tray contact, own rewards, short horizon, no pushes. No replication claim.
+
+## 2026-12-27 ICT — V5.0-STAGE2 evidence review & V5.1-STAGE2 continuation with population evaluation
+
+Authenticated `iarl_lm2-a-v50-stage2-ppo_native_oOxlAy.tar.gz` (`290,047,845` B, SHA256 `6664cdaa28e4e1235459f0ef6a183e3a1fa693eea239878452eb08c0ec54a098`), 5,053-file manifest `60e8e3663ebdffe6e2b9ff26540ee11663759d5382402bca03dcc7e1ca301666`, source `6d5a8d11142d649c90d5c2a8f1f895b564113eae`: `COMPLETE_TRAINING` / `HOLD_C1`, `21,286,144` controls, `1,920/1,920` Adam, survival `16/16`, held posture (gate occupancy and streak) `13/16`, tracking pairs `R38/V50_80 = 16/11`, strict C1 passes `10/16`. `3,179.7` s, peak `5,047` MiB.
+
+Findings:
+1. First non-zero C1 holding in this line. Held-out holder RMSE `9.18/9.82` cm pose and `10.62/11.61` cm nominal, tilt P95 `25.1/24.2` and `27.3/26.8` deg. Validation hold passes at `beta 0.8` rose `3 -> 14` of `16` and tracking pairs `2 -> 10` over rollouts 52-80, without a plateau. Read-out (b) of V5.0 applies: extend.
+2. Zero-SGD screens at `beta 0.7`: true arm observation keeps `0/16` pairs and drifts forward (`0.36` m/s x RMSE pose), mean view keeps `1/16` pairs but holds C1 geometry in `13/16` episodes with x RMSE `0.09` m/s. Observation coupling explains most of the forward drift. The mean view did not win the pre-registered score, so training used the true view and learned around it.
+3. The remaining pair failures are mostly yaw-rate RMSE (`4/5` matched), caused by sway (per-episode sd `0.11..0.24` rad/s) with a small mean drift, not divergence.
+4. **The strict per-pair retention gate has almost no power for a policy with independent step timing.** Permuting the R38 episodes within each reset cohort retains on average `11.0..11.3` of `16`, with `P(16/16) <= 5e-5`. Cross-lane permutation overstates noise somewhat for nominal resets because initial states differ. V5.0 obtains `11`. Pooled over validation and matched survivors (`n=31`), candidate minus R38 mean RMSE is x `+0.001`, y `-0.021`, yaw `+0.017` (95% interval `0.004..0.030`): lateral tracking is better, yaw slightly worse.
+5. One validation lane (seed `26021514`) still falls; frozen R38 itself nearly falls there (x RMSE about `0.6` m/s).
+
+V5.1-STAGE2 (`--phase stage2_v51`, slot `iarl_lm2-a_v51_stage2_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731`):
+- warm start from `V50_80` policy and critic with fresh Adam, fixed `beta 0.8`, yaw tracking sigma `0.25 -> 0.18` rad/s, `100` rollouts x `3` passes (`26,214,400` transitions, `<=2,400` Adam), then matched evaluation and a pre-registered `128`-pair population screen on new seeds.
+- The parent is re-authenticated through the full V5.0 slot, exact fullstate and policy bytes. Owner direction of 2026-12-27 authorizes this continuation; Adam moments are not resumed.
+- Population screen, fixed before training: 64 pose + 64 nominal pairs, seeds `26022001..26022128`. Each cohort needs candidate falls `<=` R38 falls `+1`, held posture in at least `80%` of episodes, and an upper 95% limit of the mean paired tracking-RMSE difference within `(0.02, 0.02, 0.03)`.
+- This screen supplements the strict C1 gate, which is still computed and reported unchanged. It cannot by itself accept C1 or start Stage 3; that decision belongs to the Owner.
+- A fall of the frozen R38 reference on an evaluation seed is now reported as evidence rather than aborting the run.
+- Controls cap `26,545,408`, `9000` s watchdog, 256 replayable lanes per rollout.
+
+Read-out: population pass in both cohorts -> propose Stage 3 (freeze this policy, add tray and object residual) to the Owner; hold passes but yaw fails -> address yaw sway only; nominal falls exceed R38 -> recovery training before Stage 3. Success is not predicted.
+
+Verification: CPU regression with actual V4.3/V4.4/V4.5/V5.0 archives, population runner driven by recorded V5.0 native traces, exact restore of the real `V50_80` fullstate, and an uncommitted 10-rollout JAX CPU run of `v51_fit` on synthetic dynamics. No MJX or GPU was executed in the workspace.

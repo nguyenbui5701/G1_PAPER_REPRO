@@ -1992,3 +1992,9 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 - plan `63a8403dcff6060a3117e4bb2d8aea80396d5c023b1e06de07302e63bb5af086`, terminal `aca25cd3af15f972a49aef378d90e1f89a17567cea8206fcfeb51e6677e29496`, training `ddfe97b0ebe2a4e3d0a2e03417c16433d4bb9683c073ffefea2cabe5c6ecaea4`.
 - `BEST=FINAL=V45_40` policy `59cbc3c14f04cc1e871064af51dec0aaa4c81dd8b7dafc6602873f5b6c7c0112`, fullstate `afa770385254530b5bb8e63569c2028f577c63b8c93ca2007ff0130b3cd805b8` (unqualified, not resumed).
 - V5.0-STAGE2 route `--phase stage2_v50`, slot `iarl_lm2-a_v50_stage2_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731`, cap `21,286,144` controls / `1,920` Adam.
+
+## 2026-12-27 ICT — V5.0-STAGE2 native evidence & V5.1-STAGE2 pins
+- Archive `iarl_lm2-a-v50-stage2-ppo_native_oOxlAy.tar.gz` (`290,047,845` B, SHA256 `6664cdaa28e4e1235459f0ef6a183e3a1fa693eea239878452eb08c0ec54a098`); outer log SHA256 `cb2615edf3d889bd8a6aaf7579d1f0dae2c304e8c828c7b92b149a7428babbe7`; manifest `60e8e3663ebdffe6e2b9ff26540ee11663759d5382402bca03dcc7e1ca301666` (`5,053` files); source `6d5a8d11142d649c90d5c2a8f1f895b564113eae` / tree `9b9b4dd64c9c4c42a89de66520ff3ebdd85246ca`.
+- plan `9c19f429e3a55883b9a875687293e7b9935c6fcc7ad59944be8bac3531745b02`, terminal `ab6f60f6d557e724e8a4d989731a63d7ffd8ac9464aa0d5526d89c0dd67b55c2`, training `5f195384776c8ebb66cc9c992d56e09ef6c5c56b8b071195978b19f2aec9d708`.
+- `BEST=FINAL=V50_80` policy `d33f3ff6af30eb260b4174ed71b497244e7724588a6897c7753b6bbfc5fd65cf`, fullstate `8e841a8f4a7b6d09ce9978b47b3cbafdab90714c0c1a77dc85d6a90e4e9f95ba`; warm-start parent of V5.1, not accepted.
+- V5.1-STAGE2 route `--phase stage2_v51`, slot `iarl_lm2-a_v51_stage2_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731`, cap `26,545,408` controls / `2,400` Adam.

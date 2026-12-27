@@ -1299,4 +1299,148 @@ class Stage2V50Tests(unittest.TestCase):
             with patch.object(d,"v45_admission",new=bad),self.assertRaisesRegex(RuntimeError,"V50_PRIOR_V45_PLAN_PIN"):
                 d.v50_admission(Path("h"),current["head"])
 
+def v51_synthetic(n,t,beta):
+    """Self-consistent numpy trace: zero residual around the blended base."""
+    m={k:np.zeros((n,t),np.float32) for k in d.V51_SCALARS}
+    for k in d.pre.GATES+("terrain_valid","discount","valid_boundary","orientation","posture_l","posture_r"):
+        m[k].fill(1)
+    m["clock"][:]=np.arange(t);m["previous_streak"][:]=np.arange(t);m["streak"][:]=np.arange(1,t+1)
+    if t==64:m["truncation"][:,-1]=1;m["discount"][:,-1]=0
+    ref=np.full(14,-.5,np.float32);raw=np.zeros((n,t,29),np.float32);raw[...,15:]=.2
+    base=d.v51_feedforward(np,raw,ref,np.float32(beta)).astype(np.float32)
+    prev=np.concatenate((np.zeros((n,1,29),np.float32),base[:,:-1]),1)
+    ls=np.broadcast_to(np.log(np.asarray(d.V50_STD_INIT,np.float32)),raw.shape).astype(np.float32)
+    lo=-np.ones(29,np.float32);hi=-lo;zero=np.zeros_like(raw)
+    ik=d.v51_cmd_ik_proximity(np,base,ref);m["cmd_ik_l"],m["cmd_ik_r"]=ik[...,0],ik[...,1]
+    m["rate_sum"]=np.where(m["clock"]==0,0.,np.sum((.5*(base-prev))**2,-1)).astype(np.float32)
+    parts,_=d.v51_reward(np,np.zeros((n,t,2),np.float32),np.zeros((n,t,2),np.float32),np.zeros((n,t,3),np.float32),
+        m["orientation"],np.ones((n,t,2),np.float32),ik,m["rel_error"],m["height_diff"],m["torso_vz"],
+        m["torso_wxy2"],np.zeros((n,t,2),np.float32),base,base,prev,zero,hi,lo,hi,m["previous_streak"],
+        m["clock"],m["lm2_valid"]==1,m["lm2_terminal"]==1)
+    for k,x in parts.items():m["part_"+k]=x.astype(np.float32)
+    m["reward"]=sum(parts.values()).astype(np.float32)
+    m["log_prob"]=d.residual_log_prob(np,zero,zero,ls).astype(np.float32)
+    q=min(16,n)
+    sample={k:x[:q] for k,x in dict(raw=raw,base=base,effective=base,previous=prev,force=zero,mu=zero,
+                                    log_std=ls,z=zero).items()}
+    return m,sample,lo,hi,ref
+
+
+def v51_reviews(modes=("R38","V51_100"),shift=0.,falls=0,hold=64,seed=0):
+    rng=np.random.default_rng(seed);out=[];k=0
+    for _ in range(8):
+        rows={m:[] for m in modes}
+        for i in range(16):
+            kind="pose" if i<8 else "nominal";base=rng.normal([.05,.05,.17],.01);good=(k//2)%64<hold
+            for m in modes:
+                cand=m!="R38";x=base+rng.normal([shift]*3,.02) if cand else base
+                rows[m].append(dict(reset_kind=kind,survived=not(cand and k<falls),tracking_pass=False,
+                    c1_settled_controls=32 if good else 0,c1_settled_streak=32 if good else 0,
+                    metrics=dict(tracking_rmse=x.tolist())))
+            k+=1
+        out.append(dict(rows=rows))
+    return out
+
+
+class Stage2V51Tests(unittest.TestCase):
+    def test_v51_schedule_contract_and_seed_isolation(self):
+        rows=d.v51_schedule();c=d.v51_run_contract();json.loads(d.terrain.canonical(c))
+        self.assertEqual(len(rows),2+100*(1+24)+20+1+8)
+        self.assertEqual(sum(r["physical_controls"] for r in rows),d.V51_PHYSICAL)
+        self.assertEqual(sum(r["optimizer_attempts"] for r in rows),2400)
+        self.assertEqual([r["kind"] for r in rows[-9:]],["matched"]+["population"]*8)
+        seeds=[x for q in d.V51_POPULATION_SEEDS for x in q]
+        self.assertEqual(len(set(seeds)),128)
+        self.assertFalse(set(seeds)&(set(d.COORD_VAL_SEEDS)|set(d.COORD_TEST_SEEDS)))
+        for k,r in enumerate(rows[-8:]):
+            jobs=d.v51_jobs(r)(r,["R38","V51_100"])
+            self.assertEqual([x["seed"] for j in jobs if j["mode"]=="R38" for x in j["conditions"]],list(d.V51_POPULATION_SEEDS[k]))
+        self.assertIs(d.v51_jobs(rows[-9]),d.coord_eval_jobs)
+        self.assertFalse(c["population"]["replaces_strict_c1"]);self.assertFalse(c["continuation_authorized"])
+        self.assertEqual(c["strict_evaluation"],d.v50_run_contract()["strict_evaluation"])
+
+    def test_v51_population_rule(self):
+        f=lambda **k:d.v51_population_review(v51_reviews(**k))["by_mode"]["V51_100"]
+        self.assertTrue(f()["passed"])
+        self.assertFalse(f(shift=.04)["passed"])
+        x=f(falls=6);self.assertFalse(x["passed"]);self.assertFalse(x["cohorts"]["pose"]["checks"]["falls"])
+        self.assertFalse(f(hold=40)["passed"])
+        self.assertFalse(d.v51_population_review(v51_reviews())["replaces_strict_c1"])
+        with self.assertRaisesRegex(RuntimeError,"V51_POPULATION_BATCHES"):d.v51_population_review(v51_reviews()[:7])
+
+    def test_v51_scalar_sample_population_and_tamper(self):
+        m,sample,lo,hi,ref=v51_synthetic(4,64,.8)
+        self.assertTrue(d.v51_reduce(m,4,64)[0]);self.assertTrue(d.v51_sample_ok(sample,m,lo,hi,hi,ref,.8))
+        self.assertFalse(d.v51_sample_ok(sample,m,lo,hi,hi,ref,.7))
+        m,sample,lo,hi,ref=v51_synthetic(8192,32,.8);row=next(r for r in d.v51_schedule() if r["kind"]=="collect")
+        api=dict(jax=d.SimpleNamespace(device_get=lambda x:x));k=dict(lp_check=lambda p,x:(0.,True))
+        for fault in (False,True):
+            if fault:m["target_error"][4000,3]=1.
+            with TemporaryDirectory() as tmp, patch.object(d,"read_constants",return_value=(None,np.ones((29,2),np.float32))), \
+                 patch.object(d,"coordinated_bounds",return_value=(lo,hi)),patch.object(d,"v51_arm_ref_action",return_value=ref):
+                slot=Path(tmp);(slot/"plan.json").write_text("{}")
+                ok,rep=d.v51_archive_collection(api,k,None,slot,row["index"],"collect",dict(m=m,sample=sample),.8,0.)
+                self.assertEqual(ok,not fault);self.assertEqual(rep["summary"]["charged_controls"],256*32)
+
+    def test_v51_posture_replay(self):
+        x=lambda b,q:dict(collections=[dict(row=dict(kind="collect",rollout=1),report=dict(ff_beta=b,arm_view=q))])
+        self.assertEqual(d.v51_curriculum_replay(x(.8,0.)),({1:.8},0.))
+        for bad in (x(.7,0.),x(.8,1.)):
+            with self.assertRaisesRegex(RuntimeError,"V51_POSTURE_REPLAY"):d.v51_curriculum_replay(bad)
+
+    def test_consumed_v51_slot_blocks_gpu(self):
+        with TemporaryDirectory() as tmp:
+            slot=Path(tmp).resolve()
+            with patch.object(d,"V51_SLOT",slot),patch.object(d.terrain,"STORAGE",slot), \
+                 patch.object(d.rt,"FREE_RESERVE",0),patch.object(d,"v51_admission",return_value=({},b"",{},{})), \
+                 patch.object(d.rt,"gpu_sample") as gpu:
+                with self.assertRaisesRegex(RuntimeError,"PPO_SLOT_CONSUMED"):
+                    d.train.supervise(Path("x"),"h",route=d.v51_route())
+                gpu.assert_not_called()
+
+    @unittest.skipUnless(os.getenv("LM50_STAGE2_EVAL"),"exact consumed V5.0-STAGE2 5053-file archive")
+    def test_actual_v50_evidence_and_v51_admission(self):
+        slot=Path(os.environ["LM50_STAGE2_EVAL"]).resolve();proof,oldraw=d.retained_v50(slot)
+        self.assertEqual(proof["parent_checkpoint"]["label"],"V50_80")
+        self.assertEqual(proof["ledger"]["optimizer_updates"],1920)
+        oldplan=json.loads(oldraw);current=dict(head="a"*40,tree="b"*40)
+        with patch.object(d,"retained_v50",return_value=(proof,oldraw)),patch.object(d.rt,"assert_host"), \
+             patch.object(d,"source_check",return_value=current):
+            def old(hp,hd):return oldplan,b"host",{},{}
+            def bad(hp,hd):return dict(oldplan,training_authorized=False),b"host",{},{}
+            with patch.object(d,"v50_admission",new=old):plan,_,_,_=d.v51_admission(Path("h"),current["head"])
+            self.assertEqual(plan["schema"],d.V51_SCHEMA);json.loads(d.terrain.canonical(plan))
+            with patch.object(d,"v50_admission",new=bad),self.assertRaisesRegex(RuntimeError,"V51_PRIOR_V50_PLAN_PIN"):
+                d.v51_admission(Path("h"),current["head"])
+
+    @unittest.skipUnless(os.getenv("LM50_STAGE2_EVAL"),"exact consumed V5.0-STAGE2 5053-file archive")
+    def test_population_runner_on_actual_v50_traces(self):
+        """Drive the real cloned runner with recorded native traces, no simulator."""
+        old=Path(os.environ["LM50_STAGE2_EVAL"]).resolve();src=2026
+        rec=json.loads((old/f"event_{src:04d}_result.json").read_bytes())["report"]
+        load=lambda n:dict(np.load(old/n));NS=d.SimpleNamespace
+        resets=[load(f"coord_eval_{src:04d}_reset_{g}.npz") for g in range(2)]
+        order=[load(f"coord_eval_{src:04d}_trace_{i:02d}.npz") for i in range(4)]
+        def init(g):
+            w=resets[g];z=np.zeros(8);info=dict(phase_dt=w["phase_dt"],phase=w["phase"],steps=z,last_act=z,last_last_act=z)
+            info.update({k:np.ones(8) for k in d.pre.GATES});return NS(g=g,done=z,info=info)
+        feed=iter(order);api=dict(jax=NS(block_until_ready=lambda x:x,random=NS(PRNGKey=lambda s:np.array([0,s]))),jp=np)
+        ea=[(lambda keys,g=g:init(g),lambda p,s:next(feed)) for g in range(2)]
+        witness=lambda s:{k:v for k,v in resets[s.g].items() if k not in ("phase","phase_dt")}
+        for kind in ("matched","population"):
+            row=next(r for r in d.v51_schedule() if r["kind"]==kind);feed=iter(order)
+            with TemporaryDirectory() as tmp, patch.object(d,"full_digest",lambda j,s:"0"*64),patch.object(d.prior,"reset_witness",witness):
+                slot=Path(tmp)
+                for n in ("plan.json","constants.json","compiled_inventory.json","best_final.json"):(slot/n).write_bytes((old/n).read_bytes())
+                ledger=NS(begin=lambda k,r:row["index"],end=lambda i,ok,rep:setattr(ledger,"out",(ok,rep)))
+                roles=rec["roles"];modes=["R38","V50_80"]
+                review=d.v51_run_eval(api,slot,ledger,row,modes,{m:None for m in modes},rec["policy_pins"],ea,roles)
+                self.assertTrue(ledger.out[0]);rep=json.loads(json.dumps(ledger.out[1]))
+                self.assertTrue(d.v51_collection_replay(slot,row,rep))
+                seeds=[x["seed"] for x in review["rows"]["V50_80"]]
+                self.assertEqual(seeds,list(d.COORD_TEST_SEEDS if kind=="matched" else d.V51_POPULATION_SEEDS[0]))
+                self.assertEqual(review["tracking"]["V50_80"],11)
+                with self.assertRaises(RuntimeError):
+                    d.v51_collection_replay(slot,row,dict(rep,roles={"BEST":"R38","FINAL":"R38"}))
+
 if __name__=="__main__":unittest.main()
