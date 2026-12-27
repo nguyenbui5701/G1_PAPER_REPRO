@@ -426,11 +426,11 @@ def admission(host_path,head,phase="d0"):
 
 
 def source_check(head,phase="d0"):
-    need(phase in ("d0","d1","coord","coord_train","coord_v43","coord_v44","coord_v45"),"COORD_PHASE")
+    need(phase in ("d0","d1","coord","coord_train","coord_v43","coord_v44","coord_v45","stage2_v50"),"COORD_PHASE")
     root=rt.ROOT
     parent,tree={"d0":(PARENT,TREE),"d1":(D0_HEAD,D0_TREE),"coord":(D1_HEAD,D1_TREE),
                  "coord_train":(COORD_HEAD,COORD_TREE),"coord_v43":(COORD_RUN_HEAD,COORD_RUN_TREE),
-                 "coord_v44":(V43_RUN_HEAD,V43_RUN_TREE),"coord_v45":(V44_RUN_HEAD,V44_RUN_TREE)}[phase]
+                 "coord_v44":(V43_RUN_HEAD,V43_RUN_TREE),"coord_v45":(V44_RUN_HEAD,V44_RUN_TREE),"stage2_v50":(V45_RUN_HEAD,V45_RUN_TREE)}[phase]
     need(rt.git(root,"symbolic-ref","--short","HEAD")==rt.BRANCH
          and rt.git(root,"rev-parse","HEAD")==head
          and rt.git(root,"rev-list","--parents","-n","1",head).split()==[head,parent]
@@ -4651,6 +4651,1083 @@ def v45_worker(slot,token):
     return v.clone(train.worker,ns)(slot,token,route=v45_route())
 
 
+# V5.0 STAGE2: SteadyTray Stage 2 analogue. V4.2-V4.5 froze R38, a Stage-1
+# style base that never trained with raised arms, and asked a small residual to
+# repair it. The paper fine-tunes the base in the holding posture and freezes it
+# only afterwards. Here a trainable copy of the R38 actor drives legs and waist,
+# the arms follow the wrist-sag-compensated IK reference, and the original R38
+# stays frozen as limit reference, retention baseline and provenance parent.
+V45_RUN_HEAD="5fed2529f780706dcc3526a43b6a608dfbc3f6f5"
+V45_RUN_TREE="be428c6511846b2914a1b1f180f4c865fdba710e"
+V45_RUN_MANIFEST="37c3e25d63897e3689baff579cd8b09b715e5bc79b914c8a0d15eea48b277302"
+V45_RUN_PLAN_SHA="63a8403dcff6060a3117e4bb2d8aea80396d5c023b1e06de07302e63bb5af086"
+V45_RUN_TERMINAL_SHA="aca25cd3af15f972a49aef378d90e1f89a17567cea8206fcfeb51e6677e29496"
+V45_RUN_TRAINING_SHA="ddfe97b0ebe2a4e3d0a2e03417c16433d4bb9683c073ffefea2cabe5c6ecaea4"
+V45_RUN_FINAL_SHA="59cbc3c14f04cc1e871064af51dec0aaa4c81dd8b7dafc6602873f5b6c7c0112"
+
+V50_SCHEMA="IARL_LM2_A_V50_STAGE2_PREFLIGHT_PPO_MATCHED_ONCE_1"
+V50_SLOT=terrain.STORAGE/("iarl_lm2-a_v50_stage2_once_"+a.LM2_HOST_SHA256)
+# Legs/waist: direct tanh policy output, so 1.0 rad is only the largest possible
+# distance between two normalized commands. Arms keep the trim authority.
+V50_CAP_RAD=(1.,)*15+(.625,)*14
+V50_STD_INIT=(.12,)*15+(.10,)*14
+V50_STD_MIN=V44_STD_MIN
+V50_STD_MAX=V44_STD_MAX
+V50_BASE_WIDTHS=(103,512,256,64,58)
+V50_ACTOR_WIDTHS=(103,256,128,14)
+V50_CRITIC_WIDTHS=(216,256,128,1)
+V50_ROLLOUTS=80
+V50_PASSES=3
+V50_MINIBATCHES=8
+V50_VALIDATE_EVERY=4
+V50_UPDATES_PER_ROLLOUT=V50_PASSES*V50_MINIBATCHES
+V50_ATTEMPTS=V50_ROLLOUTS*V50_UPDATES_PER_ROLLOUT
+V50_TRANSITIONS=V50_ROLLOUTS*cp_ppo.CAP
+# (beta, arm view): view 0 = true observation, view 1 = R38 normalizer mean on
+# the 42 arm channels (V4.4 used raw zeros, which R38 never saw on average).
+V50_DIAGNOSTICS=((.4,0.),(.4,1.),(.7,0.),(.7,1.))
+V50_VIEW_MARGIN=4
+V50_VALIDATION_CONTROLS=(V50_ROLLOUTS//V50_VALIDATE_EVERY+len(V50_DIAGNOSTICS))*2048
+V50_MATCHED_RESERVE=3072
+V50_PHYSICAL=COORD_PREFLIGHT+V50_TRANSITIONS+V50_VALIDATION_CONTROLS+V50_MATCHED_RESERVE
+V50_WATCHDOG=7200
+V50_INITIAL_LR=5.0e-5
+V50_MIN_LR=1.0e-5
+V50_MAX_LR=2.0e-4
+V50_CRITIC_LR=V44_CRITIC_LR
+V50_GAMMA=V44_GAMMA
+V50_GAE_LAMBDA=V44_GAE_LAMBDA
+V50_VALUE_COEF=V44_VALUE_COEF
+V50_ENTROPY_COST=V44_ENTROPY_COST
+V50_REWARD_SCALING=V44_REWARD_SCALING
+V50_BETA_INIT=.20
+V50_BETA_STEP=.10
+V50_BETA_MAX=.80
+V50_ADVANCE_RETAINED=12
+V50_ADVANCE_SURVIVED=15
+V50_RETREAT_SURVIVED=14
+V50_HOLD_LIMIT=1
+V50_BEST_MIN_BETA=.60
+V50_ARM_TRIM_FLOOR=.10
+# V4.5 lost 5/8 nominal but 1/8 pose lanes; default resets are 75% pose.
+V50_POSE_FRACTION_MAX=.30
+V50_RESET_DRAWS=12
+# Measured settled q-target on wrist pitch in V4.5 (both sides, sd <= .012 rad).
+V50_WRIST_PITCH_COMP_RAD=-.145
+V50_LANES=8192
+V50_ARCHIVE_HALF=256
+V50_ARCHIVE_LANES=2*V50_ARCHIVE_HALF
+V50_HOLD_RAMP=V44_HOLD_RAMP
+V50_TRACK_SIGMA=(.15,.15,.25)
+V50_POS_SIGMAS_M=V44_POS_SIGMAS_M
+V50_TILT_SIGMAS_DEG=V44_TILT_SIGMAS_DEG
+V50_REL_SIGMA_M=V44_REL_SIGMA_M
+V50_HEIGHT_SIGMA_M=V44_HEIGHT_SIGMA_M
+V50_WEIGHTS=dict(V45_WEIGHTS)
+V50_SCALARS=V44_SCALARS
+V50_GROUPS=V44_GROUPS
+v50_cmd_ik_proximity=v44_cmd_ik_proximity
+v50_feedforward=v45_feedforward
+
+
+def v50_drift(xp,x):
+    """Huber in normalized squared error: quadratic near zero, linear in speed
+    above one sigma. Never saturates, unlike the V4.4/V4.5 cap during recovery."""
+    return xp.where(x<=1.,x,2.*xp.sqrt(xp.maximum(x,1.))-1.)
+
+
+def v50_arm_ref_action(plan):
+    """Pinned IK command plus constant wrist-pitch sag compensation, in limits."""
+    ref=np.array(v44_arm_ref_action(plan),np.float32)
+    names=plan["mechanics"]["joints"][15:]
+    idx=[5,12]
+    need(len(names)==14,"V50_ARM_NAMES")
+    if any("_joint" in n for n in names):
+        need(all("wrist_pitch" in names[i] for i in idx) and sum("wrist_pitch" in n for n in names)==2,"V50_WRIST_ORDER")
+    ref[idx]+=V50_WRIST_PITCH_COMP_RAD/.5
+    lo,hi=coordinated_bounds(plan)
+    need(np.all((ref>=lo[15:])&(ref<=hi[15:])),"V50_WRIST_LIMIT")
+    return ref
+
+
+def retained_v45(slot=None):
+    """Authenticate consumed 3252-file V4.5-COORD PPO slot before V5.0 plan/run."""
+    slot=V45_SLOT if slot is None else Path(slot)
+    need(slot.resolve()==slot and slot.is_dir() and not slot.is_symlink(),"V50_RETAINED_SLOT")
+    files=sorted(slot.iterdir())
+    need(len(files)==3252 and all(f.is_file() and not f.is_symlink() for f in files),"V50_RETAINED_FILES")
+    manifest={f.name:terrain.receipt(f) for f in files}
+    need(terrain.sha(terrain.canonical(manifest))==V45_RUN_MANIFEST
+         and manifest["plan.json"]["sha256"]==V45_RUN_PLAN_SHA
+         and manifest["terminal.json"]["sha256"]==V45_RUN_TERMINAL_SHA
+         and manifest["training.json"]["sha256"]==V45_RUN_TRAINING_SHA,"V50_RETAINED_MANIFEST")
+    raw=(slot/"plan.json").read_bytes();plan=json.loads(raw)
+    t=json.loads((slot/"terminal.json").read_bytes())
+    tr_rep=json.loads((slot/"training.json").read_bytes())
+    done=json.loads((slot/"worker_complete.json").read_bytes())
+    claim=json.loads((slot/"claim.json").read_bytes());worker=json.loads((slot/"worker_claim.json").read_bytes())
+    ledger,_=v45_ledger_replay(slot)
+    cps=v45_checkpoints(slot)
+    rev=v45_review_summary(slot)
+    need(plan["source"]==dict(head=V45_RUN_HEAD,tree=V45_RUN_TREE)
+         and plan["schema"]==V45_SCHEMA
+         and terrain.canonical(plan["training"])==terrain.canonical(v45_run_contract())
+         and claim["plan_sha256"]==worker["plan_sha256"]==t["plan_sha256"]==V45_RUN_PLAN_SHA
+         and t["status"]=="COMPLETE_TRAINING" and t["worker_rc"]==0 and t["error"] is None
+         and not t["scientific_acceptance"] and t["parent_selected"] is None
+         and not t["matched_eval_authorized"]
+         and all(t[k]==v_ for k,v_ in ledger.items())
+         and ledger["complete"] and ledger["accounting_verified"]
+         and ledger["charged_controls"]==V45_PHYSICAL
+         and ledger["training_transitions"]==V45_TRANSITIONS
+         and ledger["optimizer_attempts"]==ledger["optimizer_updates"]==V45_ATTEMPTS
+         and ledger["skipped_optimizer_slots"]==ledger["soft_stops"]==0
+         and ledger["hard_gradient_stop"] is None
+         and done==dict(status="COMPLETE_TRAINING",training=manifest["training.json"])
+         and tr_rep["ledger"]==ledger and tr_rep["checkpoints"]==cps and tr_rep["pilot_review"]==rev
+         and [c["label"] for c in cps]==["V45_40","V45_40"]
+         and cps[0]["policy"]["sha256"]==V45_RUN_FINAL_SHA
+         and cps[1]["policy"]["sha256"]==V45_RUN_FINAL_SHA
+         and rev["roles"]=={"BEST":"V45_40","FINAL":"V45_40"}
+         and rev["disposition"]=="HOLD_C1"
+         and rev["tracking"]=={"R38":16,"V45_40":10}
+         and not rev["scientific_acceptance"] and not rev["continuation_authorized"],"V50_PRIOR_V45_LEDGER")
+    return dict(manifest_sha256=V45_RUN_MANIFEST,plan_sha256=V45_RUN_PLAN_SHA,
+                terminal=manifest["terminal.json"],training=manifest["training.json"],
+                ledger=ledger,roles=rev["roles"],policy_pins=dict(R38=a.R38_POLICY_SHA256,
+                V45_40=V45_RUN_FINAL_SHA),
+                disposition=rev["disposition"]),raw
+
+
+def v50_action(xp,base_action,squashed,lo,hi,beta):
+    """Legs/waist take the policy output itself; arms are a trim around the
+    blended reference. Frozen R38 output still bounds any target-limit excess.
+    """
+    need(base_action.shape==squashed.shape and base_action.shape[-1]==29
+         and lo.shape==hi.shape==(29,),"V50_ACTION_SHAPE")
+    cap=xp.asarray(V50_CAP_RAD,dtype=base_action.dtype)[15:]/.5
+    scale=xp.maximum(xp.asarray(beta,dtype=base_action.dtype),xp.asarray(V50_ARM_TRIM_FLOOR,dtype=base_action.dtype))
+    want=xp.concatenate((squashed[...,:15],base_action[...,15:]+scale*cap*xp.clip(squashed[...,15:],-1.,1.)),axis=-1)
+    return xp.clip(want,xp.minimum(lo,base_action),xp.maximum(hi,base_action))
+
+
+def v50_view(xp,obs,norm,view):
+    """Observation for the leg/waist network only. view=0 is the exact input."""
+    state=obs["state"];mask=xp.asarray(V44_ARM_STATE_MASK,dtype=state.dtype)
+    return {**obs,"state":xp.where(view>.5,state*mask+norm.mean["state"]*(1.-mask),state)}
+
+
+def v50_actor(xp,apply,p,obs,norm):
+    """Latent mean: trainable R38 copy for 15 lower/waist DOFs, small net for arms."""
+    legs=apply(norm,p["base"],v50_view(xp,obs,norm,p["arm_view"]))[...,:15]
+    x=(obs["state"]-norm.mean["state"])/norm.std["state"]
+    mu=xp.concatenate((legs,coord_net(xp,p["layers"],x)),axis=-1)
+    return mu,xp.broadcast_to(xp.clip(p["log_std"],math.log(V50_STD_MIN),math.log(V50_STD_MAX)),mu.shape)
+
+
+def v50_init(jax,xp,key,base_actor):
+    p=v43_init(jax,xp,key);ka,_=jax.random.split(key);keys=jax.random.split(ka,3)
+    layers={str(i):dict(w=(xp.zeros((n,m),xp.float32) if i==2 else
+            jax.random.normal(keys[i],(n,m),xp.float32)/math.sqrt(n)),b=xp.zeros((m,),xp.float32))
+            for i,(n,m) in enumerate(zip(V50_ACTOR_WIDTHS,V50_ACTOR_WIDTHS[1:]))}
+    # Independent buffers: the frozen parent must never alias a trained leaf.
+    base=jax.tree_util.tree_map(lambda x:xp.array(x,copy=True),base_actor)
+    return dict(p,policy=dict(base=base,layers=layers,log_std=xp.asarray(np.log(V50_STD_INIT),xp.float32),
+                              ff_beta=xp.zeros((1,),xp.float32),arm_view=xp.zeros((1,),xp.float32)))
+
+
+def v50_with(xp,params,beta,view):
+    return dict(params,policy=dict(params["policy"],ff_beta=xp.full((1,),beta,xp.float32),
+                                   arm_view=xp.full((1,),view,xp.float32)))
+
+
+def v50_next_beta(state,rows):
+    """(beta, holds) -> next. Tracking loss holds once, then the posture advances
+    anyway because Stage 2 must train there; only falls retreat."""
+    beta,held=state
+    need(0<=beta<=V50_BETA_MAX and len(rows)==16,"V50_BETA_DOMAIN")
+    survived=sum(bool(r["survived"]) for r in rows)
+    retained=sum(bool(r["tracking_pass"]) for r in rows)
+    if survived<V50_RETREAT_SURVIVED:return round(max(V50_BETA_INIT,beta-V50_BETA_STEP),6),0
+    if survived>=V50_ADVANCE_SURVIVED and (retained>=V50_ADVANCE_RETAINED or held>=V50_HOLD_LIMIT):
+        return round(min(V50_BETA_MAX,beta+V50_BETA_STEP),6),0
+    return beta,held+1
+
+
+def v50_choose_view(diagnostics):
+    """Pre-registered rule on the four zero-SGD screens. Falls count double."""
+    need(len(diagnostics)==len(V50_DIAGNOSTICS),"V50_DIAGNOSTIC_COUNT")
+    score={0.:0,1.:0}
+    for (_,view),rows in zip(V50_DIAGNOSTICS,diagnostics):
+        score[view]+=sum(bool(r["survived"])+bool(r["tracking_pass"]) for r in rows)
+    return 1. if score[1.]>=score[0.]+V50_VIEW_MARGIN else 0.
+
+
+def v50_mix_resets(jax,xp,draw,key):
+    """Lane-wise replacement of pose resets by fresh nominal ones, zero controls."""
+    key,sub=jax.random.split(key);state=draw(sub)
+    for _ in range(V50_RESET_DRAWS):
+        if float(jax.device_get(xp.mean(state.info["lm2_pose_seed"])))<=V50_POSE_FRACTION_MAX:break
+        key,sub=jax.random.split(key);other=draw(sub)
+        take=(state.info["lm2_pose_seed"]==1)&(other.info["lm2_pose_seed"]==0)
+        def mix(x,y):
+            need(x.shape==y.shape and x.dtype==y.dtype,"V50_RESET_TREE")
+            return xp.where(take.reshape((-1,)+(1,)*(x.ndim-1)),y,x) if x.shape[:1]==take.shape else x
+        state=jax.tree_util.tree_map(mix,state,other)
+    return state
+
+
+def v50_stagger(jax,xp,fresh,warm):
+    """Lanes 0..4095 start at clock 0, 4096..8191 continue the preflight physics
+    at clock 32, so each PPO batch covers both halves of the 64-control episode.
+    Only simulator state is reused: no preflight sample enters Adam.
+    """
+    h=V50_LANES//2
+    def mix(x,y):
+        need(x.shape==y.shape and x.dtype==y.dtype,"V50_STAGGER_TREE")
+        return xp.concatenate((x[:h],y[h:]),axis=0) if x.shape[:1]==(V50_LANES,) else x
+    return jax.tree_util.tree_map(mix,fresh,warm)
+
+
+def v50_reward(xp,error,tilt,tracking2,orientation,posture_lr,cmd_ik_lr,rel_error,height_diff,
+               torso_vz,torso_wxy2,foot_dvz_lr,base_action,action,previous_action,
+               force,caps,lo,hi,streak,preclock,valid,terminal):
+    """Symmetric bimanual C1 acquisition + zero-lag IK command guidance + retention drift guard.
+    Replaces V2 delta on top of original LM2 native reward. Positive sum <= 0.06/control.
+    """
+    shape=error.shape[:-1]
+    need(error.shape==tilt.shape==posture_lr.shape==cmd_ik_lr.shape==foot_dvz_lr.shape==shape+(2,)
+         and tracking2.shape==shape+(3,)
+         and all(x.shape==shape+(29,) for x in (base_action,action,previous_action,force))
+         and caps.shape==lo.shape==hi.shape==(29,)
+         and all(x.shape==shape for x in (orientation,rel_error,height_diff,torso_vz,torso_wxy2,
+                                          streak,preclock,valid,terminal)),"V50_REWARD_SHAPE")
+    p=.5/(1.+(error/V50_POS_SIGMAS_M[0])**2)+.5/(1.+(error/V50_POS_SIGMAS_M[1])**2)
+    t=(.5/(1.+(tilt/math.radians(V50_TILT_SIGMAS_DEG[0]))**2)
+       +.5/(1.+(tilt/math.radians(V50_TILT_SIGMAS_DEG[1]))**2))
+    quality=.25*p+.25*t+.5*p*t
+    sig2=xp.asarray(V50_TRACK_SIGMA,dtype=error.dtype)**2
+    scaled_tr=tracking2/sig2
+    track=xp.exp(-xp.mean(scaled_tr,axis=-1))
+    gate=xp.all((error<=.15)&(tilt<=math.radians(30.)),axis=-1)
+    next_streak=xp.where(valid & ~terminal & gate,xp.where(preclock==0,0,streak)+1,0)
+    bi=lambda x:.65*xp.mean(x,axis=-1)+.35*xp.min(x,axis=-1)
+    arm_guide=.5*xp.clip(bi(posture_lr),0.,1.)+.5*xp.clip(bi(cmd_ik_lr),0.,1.)
+    geom=.5/(1.+(rel_error/V50_REL_SIGMA_M)**2)+.5/(1.+(height_diff/V50_HEIGHT_SIGMA_M)**2)
+    pose_align=(.35*xp.clip(orientation,0.,1.)+.40*arm_guide+.25*geom)*track
+    torso_stab=xp.exp(-2.*torso_vz**2-.5*torso_wxy2)
+    foot_stab=xp.exp(-5.*xp.mean(foot_dvz_lr**2,axis=-1))
+    stability=(.5*torso_stab+.5*foot_stab)*track
+    rate=xp.where((preclock==0)[...,None],0.,.5*(action-previous_action))
+    residual=.5*(action-base_action)
+    excess=xp.maximum(xp.maximum(lo-action,action-hi),0.)
+    normalized_force=xp.abs(force)/caps
+    drift=v50_drift(xp,scaled_tr[...,0]+scaled_tr[...,1]+.5*scaled_tr[...,2])
+    raw=dict(bilateral=bi(quality)*track,
+             pose_align=pose_align,
+             hold=xp.clip(next_streak/V50_HOLD_RAMP,0.,1.)*track,
+             stability=stability,
+             tracking_drift=drift,
+             lower_residual=xp.mean(residual[...,:15]**2,axis=-1),
+             arm_residual=xp.mean(residual[...,15:]**2,axis=-1),
+             target_rate=xp.sum(rate**2,axis=-1),
+             torque_reserve=xp.mean(xp.maximum(normalized_force-.8,0.)**2,axis=-1),
+             target_excess=xp.sum(excess**2,axis=-1))
+    parts={k:xp.where(valid & (~terminal if w>0 else True),a.DT*w*raw[k],0.)
+           for k,w in V50_WEIGHTS.items()}
+    return parts,next_streak
+
+
+def v50_run_contract():
+    return dict(schema=V50_SCHEMA,
+                parent=dict(policy_sha256=a.R38_POLICY_SHA256,fullstate_sha256=a.R38_FULLSTATE_SHA256,
+                    normalizer_count=a.R38_NORMALIZER_COUNT,prior_coord_not_resumed=True),
+                consumed_v45_coord=dict(head=V45_RUN_HEAD,tree=V45_RUN_TREE,manifest_sha256=V45_RUN_MANIFEST,
+                    plan_sha256=V45_RUN_PLAN_SHA,terminal_sha256=V45_RUN_TERMINAL_SHA,
+                    training_sha256=V45_RUN_TRAINING_SHA,disposition="HOLD_C1"),
+                paper_basis=dict(reference="SteadyTray arXiv 2603.10306",stage="2_analogue_object_free",
+                    followed=["warm_start_from_locomotion_base","base_trainable_in_holding_posture",
+                              "freeze_only_after_stage2"],
+                    differs=["no_tray_or_object","arm_reference_feedforward","mujoco_g1_r38_base",
+                             "64_control_horizon","own_reward_terms"]),
+                original_r38="frozen_reference_for_limits_retention_and_provenance",
+                trainable=dict(legs_waist="copy_of_R38_actor_first_15_means",arms="small_trim_network",
+                    normalizer="frozen_R38_no_updates",critic="fresh"),
+                latent_distribution=dict(kind="diagonal_normal_then_tanh",initial_std=list(V50_STD_INIT),
+                    log_std_bounds=[math.log(V50_STD_MIN),math.log(V50_STD_MAX)],sample_storage="pre_tanh_z"),
+                residual_caps_rad=list(V50_CAP_RAD),arm_trim_floor=V50_ARM_TRIM_FLOOR,action_scale_rad=.5,
+                limit_rule="no_new_or_increased_base_target_excess",action_history="effective_action",
+                wrist_pitch_compensation_rad=V50_WRIST_PITCH_COMP_RAD,
+                diagnostics=dict(sgd=0,settings=[list(x) for x in V50_DIAGNOSTICS],view_margin=V50_VIEW_MARGIN,
+                    seeds="validation_only",rule="mean_view_if_survived_plus_retained_score_exceeds_true_view"),
+                curriculum=dict(beta_initial=V50_BETA_INIT,beta_step=V50_BETA_STEP,beta_max=V50_BETA_MAX,
+                    advance=[V50_ADVANCE_SURVIVED,V50_ADVANCE_RETAINED],retreat_below_survived=V50_RETREAT_SURVIVED,
+                    hold_limit=V50_HOLD_LIMIT,best_checkpoint_min_beta=V50_BEST_MIN_BETA),
+                resets=dict(pose_fraction_max=V50_POSE_FRACTION_MAX,max_draws=V50_RESET_DRAWS,controls=0,
+                    clock_stagger=True,preflight_samples_enter_adam=False),
+                trace_archive=dict(population_lanes=V50_LANES,archived_lanes=V50_ARCHIVE_LANES,
+                    selection="first_and_last_256",preflight_full=True,population_array_digests=True),
+                reward=dict(weights=V50_WEIGHTS,positive_cap_per_control=.06,base="original_LM2_native_reward_without_V2_delta",
+                    tracking_sigma=list(V50_TRACK_SIGMA),tracking_drift="huber_unsaturated",
+                    position_sigmas_m=list(V50_POS_SIGMAS_M),tilt_sigmas_deg=list(V50_TILT_SIGMAS_DEG),
+                    hold_ramp_controls=int(V50_HOLD_RAMP),terminal_positive_zero=True),
+                stage=v.stage("C1"),strict_evaluation=contract("d1")["stage"],
+                preflight=dict(controls_cap=COORD_PREFLIGHT,optimizer_updates=0),
+                pilot=dict(rollouts=V50_ROLLOUTS,passes_per_rollout=V50_PASSES,minibatches=V50_MINIBATCHES,
+                    validation_every_rollouts=V50_VALIDATE_EVERY,training_transitions=V50_TRANSITIONS,
+                    optimizer_attempt_cap=V50_ATTEMPTS,validation_controls_cap=V50_VALIDATION_CONTROLS,
+                    matched_controls_cap=V50_MATCHED_RESERVE,validation_seeds=list(COORD_VAL_SEEDS),
+                    matched_seeds=list(COORD_TEST_SEEDS),horizon=64,checkpoint_roles=["BEST","FINAL"],
+                    lr_initial=V50_INITIAL_LR,lr_min=V50_MIN_LR,lr_max=V50_MAX_LR,critic_lr_floor=V50_CRITIC_LR,
+                    kl_low=V44_LOW_KL,kl_reduce=V44_REDUCE_KL,kl_soft=cp_kl.SOFT_KL,
+                    kl_above_hard="skip_update_and_halve_lr"),
+                architecture=dict(lower=list(V50_BASE_WIDTHS),arms=list(V50_ACTOR_WIDTHS),critic=list(V50_CRITIC_WIDTHS),
+                    value_loss_coefficient=V50_VALUE_COEF,policy_clip=.2,gamma=V50_GAMMA,gae_lambda=V50_GAE_LAMBDA,
+                    reward_scaling=V50_REWARD_SCALING,entropy_cost=V50_ENTROPY_COST,max_grad_norm=1.),
+                seeds=dict(preflight_and_init=26021421,pilot=a.TRAIN_SEED),
+                native_controls_authorized=V50_PHYSICAL,optimizer_updates_authorized=V50_ATTEMPTS,
+                runtime_authorized=True,training_authorized=True,matched_eval_authorized=True,
+                continuation_authorized=False,training_transitions=0,watchdog_seconds=V50_WATCHDOG,
+                gpu_cap_mib=rt.GPU_CAP,output_cap=terrain.OUTPUT_CAP,log_cap=rt.LOG_CAP,
+                free_reserve=rt.FREE_RESERVE,gpu_scheduling="owner_manual_no_process_probe")
+
+
+def v50_admission(host_path,head):
+    current=source_check(head,"stage2_v50")
+    proof,oldraw=retained_v45()
+    oldsource=dict(head=V45_RUN_HEAD,tree=V45_RUN_TREE)
+    prior_plan,raw,files,env=v.clone(v45_admission,dict(vars(sys.modules[__name__]),
+                source_check=lambda h,p:oldsource if h==V45_RUN_HEAD and p=="coord_v45" else None))(
+                    host_path,V45_RUN_HEAD)
+    need(terrain.canonical(prior_plan)==oldraw
+         and terrain.sha(oldraw)==V45_RUN_PLAN_SHA,"V50_PRIOR_V45_PLAN_PIN")
+    plan=dict(prior_plan,source=current,schema=V50_SCHEMA,
+              prior_v45_coord=proof,prior_v45_plan_sha256=V45_RUN_PLAN_SHA,
+              training=v50_run_contract(),runtime_authorized=True,training_authorized=True,
+              matched_eval_authorized=True,continuation_authorized=False,
+              scientific_acceptance=False,parent_selected=None,
+              optimizer_updates=0,training_transitions=0)
+    return plan,raw,files,env
+
+
+def v50_schedule():
+    def row(kind,r,controls=0,p=None,m=None):
+        return dict(kind=kind,rollout=r,physical_controls=controls,optimizer_attempts=int(kind=="sgd"),
+                    pass_id=p,minibatch=m)
+    rows=[row("lifecycle",0,256),row("preflight",0,262144)]
+    rows.extend(row("validation",0,2048) for _ in V50_DIAGNOSTICS)
+    for r in range(1,V50_ROLLOUTS+1):
+        rows.append(row("collect",r,262144))
+        rows.extend(row("sgd",r,p=p,m=m) for p in range(V50_PASSES) for m in range(V50_MINIBATCHES))
+        if r%V50_VALIDATE_EVERY==0:rows.append(row("validation",r,2048))
+    rows.append(row("matched",V50_ROLLOUTS,3072))
+    return [dict(index=i,**row) for i,row in enumerate(rows)]
+
+
+def v50_valid_lr(lr):
+    return isinstance(lr,(int,float)) and math.isfinite(lr) and V50_MIN_LR<=lr<=V50_MAX_LR
+
+
+def v50_after_update(lr,values,last):
+    need(v50_valid_lr(lr) and 0<len(values)<=V50_MINIBATCHES and all(math.isfinite(x) for x in values),"V50_PASS")
+    if not last:return lr,None
+    need(len(values)==V50_MINIBATCHES,"V50_PASS_SIZE")
+    mean=math.fsum(values)/len(values)
+    return (min(V50_MAX_LR,lr*V44_PASS_GROWTH) if mean<V44_LOW_KL else lr),mean
+
+
+def v50_decision(m,gn,finite,lr):
+    """V4.4 validity checks. A finite KL above the hard line skips the rest of the
+    rollout before any update and halves the LR; it does not waste the slot."""
+    need(v50_valid_lr(lr),"V50_LR_DOMAIN")
+    action,_=v44_decision(m,gn,finite,min(V44_MAX_LR,max(V44_MIN_LR,lr)))
+    if action=="HARD_INVALID":return action,lr
+    q=m["diagnostic_approx_kl"]
+    if q>cp_kl.HARD_KL:return "SOFT_STOP",max(V50_MIN_LR,lr*.5)
+    if q>=cp_kl.SOFT_KL:return "SOFT_STOP",max(V50_MIN_LR,lr*V44_SOFT_FACTOR)
+    return "UPDATE",max(V50_MIN_LR,lr*V44_REDUCE_FACTOR) if q>V44_REDUCE_KL else lr
+
+
+_v50_ns=dict(vars(cp_kl),INITIAL_LR=V50_INITIAL_LR,MIN_LR=V50_MIN_LR,
+             valid_lr=v50_valid_lr,after_update=v50_after_update,
+             schedule=v50_schedule,decision=v50_decision,
+             PHYSICAL=V50_PHYSICAL,ATTEMPTS=V50_ATTEMPTS,
+             obj=SimpleNamespace(ROLLOUTS=V50_ROLLOUTS))
+_v50_ns["stop_record"]=v.clone(cp_kl.stop_record,_v50_ns)
+class V50Ledger(train.Ledger):
+    def __init__(self,slot):
+        super().__init__(slot,v50_schedule())
+        need(not cp_kl.hard_path(slot).exists(),"V50_LEDGER_EXISTS")
+    soft_stop=v.clone(cp_kl.Ledger.soft_stop,_v50_ns)
+    hard_stop=v.clone(cp_kl.Ledger.hard_stop,_v50_ns)
+
+
+def v50_kernels(api,native,env,wrap_ns,nets,base_parts,lo,hi,arm_ref_action):
+    jax,xp,ox=api["jax"],api["jp"],api["optax"]
+    norm,base_actor,_=base_parts
+    default=xp.asarray(native._default_pose)
+    caps=xp.max(xp.abs(native._lm2_caps),axis=-1)
+    arm_ref=xp.asarray(arm_ref_action,xp.float32)
+    dist=nets.parametric_action_distribution
+    def base(obs):
+        return jax.lax.stop_gradient(dist.mode(nets.policy_network.apply(norm,base_actor,obs)))
+    actor=lambda p,obs:v50_actor(xp,nets.policy_network.apply,p,obs,norm)
+    l,h=xp.asarray(lo),xp.asarray(hi)
+    cap=xp.asarray(V50_CAP_RAD,xp.float32)
+    boundary=v.clone(cp_ppo.boundary_audit,dict(vars(cp_ppo),b=SimpleNamespace(
+        CACHE=b.CACHE,TERMINAL_FIELDS=wrap_ns["TERMINAL_FIELDS"])))
+    tx=ox.chain(ox.clip_by_global_norm(1.),ox.scale_by_adam())
+    def collector(n,t,lifecycle=False):
+        @jax.jit
+        def collect(params,state,streak,key):
+            def tick(carry,_):
+                s,old_streak,k=carry;k,sub=jax.random.split(k)
+                prev_done=s.done!=0
+                clock=xp.where(prev_done,0,s.info["steps"]).astype(xp.float32)
+                old_streak=xp.where(prev_done,0,old_streak)
+                prev=s.info["last_act"];old_foot=s.data.sensordata[:,native._foot_linvel_sensor_adr][:,:,2]
+                raw=base(s.obs);ba=v50_feedforward(xp,raw,arm_ref,params["policy"]["ff_beta"]);mu,ls=actor(params["policy"],s.obs)
+                z=mu if lifecycle else mu+xp.exp(ls)*jax.random.normal(sub,mu.shape,mu.dtype)
+                lp=residual_log_prob(xp,z,mu,ls)
+                act=v50_action(xp,ba,xp.tanh(z),l,h,params["policy"]["ff_beta"])
+                post=env.step(s,act);i=post.info
+                err=xp.stack([i["lm2_left_error"],i["lm2_right_error"]],-1)
+                tilt=xp.stack([i["lm2_left_tilt"],i["lm2_right_tilt"]],-1)
+                tr=xp.stack([post.metrics["terrain_tracking_"+k_+"2"] for k_ in ("x","y","yaw")],-1)
+                posture=xp.stack([i["lm2_v2_left_posture"],i["lm2_v2_right_posture"]],-1)
+                cmd_ik=v50_cmd_ik_proximity(xp,act,arm_ref)
+                foot_dvz=i["coord_foot_z"]-old_foot
+                valid=(i["lm2_valid"]==1)&(i["terrain_valid"]==1)
+                term=i["lm2_terminal"]==1
+                force=i["coord_force"]
+                parts,st=v50_reward(xp,err,tilt,tr,i["lm2_orientation"],posture,cmd_ik,
+                                    i["v43_rel_error"],i["v43_height_diff"],
+                                    i["coord_torso_vz"],i["coord_torso_wxy2"],foot_dvz,
+                                    ba,act,prev,force,caps,l,h,old_streak,clock,valid,term)
+                reward=i["lm2_native_reward"]+sum(parts.values())
+                excess=lambda u:xp.maximum(xp.maximum(l-u,u-h),0.)
+                rate=xp.where((clock==0)[:,None],0.,.5*(act-prev))
+                res_rad=.5*(act-ba)
+                m={k_:(1-post.done if k_=="discount" else i[k_]) for k_ in pre.MASKS}
+                m.update(clock=clock,previous_streak=old_streak,streak=st,
+                    error_l=err[:,0],error_r=err[:,1],tilt_l=tilt[:,0],tilt_r=tilt[:,1],
+                    tracking_x2=tr[:,0],tracking_y2=tr[:,1],tracking_yaw2=tr[:,2],
+                    orientation=i["lm2_orientation"],posture_l=posture[:,0],posture_r=posture[:,1],
+                    cmd_ik_l=cmd_ik[:,0],cmd_ik_r=cmd_ik[:,1],
+                    rel_error=i["v43_rel_error"],height_diff=i["v43_height_diff"],
+                    native_reward=i["lm2_native_reward"],reward=reward,
+                    torso_vz=i["coord_torso_vz"],torso_wxy2=i["coord_torso_wxy2"],
+                    foot_dvz_l=foot_dvz[:,0],foot_dvz_r=foot_dvz[:,1],
+                    joint_excess=post.metrics["terrain_joint_excess"],ctrl_excess=post.metrics["terrain_ctrl_excess"],
+                    map_excess_increase=xp.max(xp.maximum(excess(act)-excess(ba),0.),-1),
+                    target_error=xp.max(xp.abs(i["coord_target"]-(default+.5*act)),-1),
+                    history_error=xp.maximum(xp.max(xp.abs(i["coord_current"]-act),-1),
+                                            xp.max(xp.abs(i["coord_previous"]-prev),-1)),
+                    base_identity_error=xp.max(xp.abs(v50_action(xp,ba,xp.concatenate((ba[:,:15],xp.zeros_like(ba[:,15:])),-1),l,h,params["policy"]["ff_beta"])-ba),-1),
+                    residual_cap_excess=xp.max(xp.maximum(xp.abs(res_rad)-cap,0.),-1),
+                    lower_residual_mse=xp.mean(res_rad[:,:15]**2,-1),
+                    arm_residual_mse=xp.mean(res_rad[:,15:]**2,-1),
+                    rate_sum=xp.sum(rate**2,-1),
+                    reserve_mse=xp.mean(xp.maximum(xp.abs(force)/caps-.8,0.)**2,-1),
+                    target_excess_sum=xp.sum(excess(act)**2,-1),log_prob=lp,
+                    valid_boundary=boundary(jax,xp,s,post) if lifecycle else xp.ones_like(reward),
+                    base_action_max=xp.max(xp.abs(ba),-1),residual_action_max=xp.max(xp.abs(act),-1))
+                m.update({"part_"+k_:x for k_,x in parts.items()})
+                m={k_:xp.asarray(x,xp.float32) for k_,x in m.items()}
+                row=dict(obs=s.obs,next_obs=post.obs,z=z,old_lp=lp,m=m,
+                         sample=dict(raw=raw[:16],base=ba[:16],effective=act[:16],previous=prev[:16],force=force[:16],
+                                     mu=mu[:16],log_std=ls[:16],z=z[:16]))
+                return (post,st,k),row
+            (state,streak,_),trace=jax.lax.scan(tick,(state,streak,key),None,length=t)
+            return state,streak,jax.tree_util.tree_map(lambda x:xp.swapaxes(x,0,1),trace)
+        return collect
+    @jax.jit
+    def lp_check(params,data):
+        mu,ls=actor(params["policy"],data["obs"])
+        lp=residual_log_prob(xp,data["z"],mu,ls)
+        return xp.max(xp.abs(lp-data["old_lp"])),b.finite_tree(jax,xp,(data,lp))
+    def objective(params,batch):
+        baseline=coord_critic(xp,params["value"],batch["obs"],norm)
+        bootstrap=coord_critic(xp,params["value"],{k_:x[:,-1] for k_,x in batch["next_obs"].items()},norm)
+        tr=batch["truncation"];term=(1-batch["discount"])*(1-tr)
+        vs,adv=api["losses"].compute_gae(truncation=tr.T,termination=term.T,
+            rewards=(V50_REWARD_SCALING*batch["reward"]).T,values=baseline.T,
+            bootstrap_value=bootstrap,lambda_=V50_GAE_LAMBDA,discount=V50_GAMMA)
+        vs=jax.lax.stop_gradient(vs.T);adv=jax.lax.stop_gradient(adv.T)
+        adv=(adv-xp.mean(adv))/(xp.std(adv)+1e-8)
+        mu,ls=actor(params["policy"],batch["obs"])
+        lp=residual_log_prob(xp,batch["z"],mu,ls)
+        logratio=lp-batch["old_lp"];ratio=xp.exp(logratio)
+        pl=-xp.mean(xp.minimum(ratio*adv,xp.clip(ratio,.8,1.2)*adv))
+        vl=V50_VALUE_COEF*xp.mean((baseline-vs)**2)
+        ent=xp.mean(v43_entropy(xp,ls))
+        el=-V50_ENTROPY_COST*ent
+        total=pl+vl+el
+        return total,dict(loss=total,policy_loss=pl,value_loss=vl,
+            entropy=ent,entropy_loss=el,
+            diagnostic_approx_kl=xp.mean(xp.expm1(logratio)-logratio),
+            diagnostic_clip_fraction=xp.mean(xp.abs(ratio-1.)>.2),
+            log_std_min=xp.min(ls),log_std_max=xp.max(ls))
+    @jax.jit
+    def gradient(params,batch):
+        (loss,m),grads=jax.value_and_grad(objective,has_aux=True)(params,batch)
+        gn=ox.global_norm(grads)
+        head=grads["policy"]["layers"]["2"];low=grads["policy"]["base"]["params"]["hidden_3"]
+        channels=xp.concatenate((xp.sqrt(xp.sum(low["kernel"]**2,axis=0)+low["bias"]**2)[:15],
+                                 xp.sqrt(xp.sum(head["w"]**2,axis=0)+head["b"]**2)))
+        return grads,m,gn,b.finite_tree(jax,xp,(loss,m,grads,gn)),channels
+    @jax.jit
+    def update(params,opt,grads,lr):
+        delta,nxt=tx.update(grads,opt)
+        val_lr=xp.maximum(lr,xp.asarray(V50_CRITIC_LR,xp.float32))
+        scaled=dict(policy=jax.tree_util.tree_map(lambda x:-lr*x,delta["policy"]),
+                    value=jax.tree_util.tree_map(lambda x:-val_lr*x,delta["value"]))
+        p=ox.apply_updates(params,scaled)
+        p=dict(p,policy=dict(p["policy"],log_std=xp.clip(p["policy"]["log_std"],
+               math.log(V50_STD_MIN),math.log(V50_STD_MAX))))
+        return p,nxt,cp_ppo.adam_counter(api,nxt),b.finite_tree(jax,xp,(scaled,p,nxt))
+    return dict(base=base,reset=jax.jit(env.reset),collect=collector(8192,32),
+                lifecycle=collector(4,64,True),tx=tx,gradient=gradient,update=update,lp_check=lp_check)
+
+
+def v50_reduce(m,n,t):
+    need(set(m)==set(V50_SCALARS) and all(x.shape==(n,t) and x.dtype==np.float32 and np.isfinite(x).all()
+                for x in m.values()),"V50_TRACE_SCHEMA")
+    summary=cp_ppo.mask_summary({k:m[k] for k in pre.MASKS},n,t)
+    clock=m["clock"];st=m["streak"];prior_=m["previous_streak"]
+    term=m["lm2_terminal"]==1;valid=m["lm2_valid"]==1
+    err=np.stack([m["error_l"],m["error_r"]],-1);tilt=np.stack([m["tilt_l"],m["tilt_r"]],-1)
+    tracking=np.stack([m["tracking_x2"],m["tracking_y2"],m["tracking_yaw2"]],-1)
+    posture=np.stack([m["posture_l"],m["posture_r"]],-1)
+    cmd_ik=np.stack([m["cmd_ik_l"],m["cmd_ik_r"]],-1)
+    foot_dvz=np.stack([m["foot_dvz_l"],m["foot_dvz_r"]],-1)
+    p=.5/(1+(err/V50_POS_SIGMAS_M[0])**2)+.5/(1+(err/V50_POS_SIGMAS_M[1])**2)
+    q=(.5/(1+(tilt/math.radians(V50_TILT_SIGMAS_DEG[0]))**2)
+       +.5/(1+(tilt/math.radians(V50_TILT_SIGMAS_DEG[1]))**2))
+    quality=.25*p+.25*q+.5*p*q
+    sig2=np.asarray(V50_TRACK_SIGMA,np.float32)**2
+    scaled_tr=tracking/sig2
+    track=np.exp(-np.mean(scaled_tr,axis=-1))
+    gate=np.all((err<=.15)&(tilt<=math.radians(30.)),axis=-1)
+    want=np.where(valid&~term&gate,np.where(clock==0,0,prior_)+1,0)
+    bi=lambda x:.65*np.mean(x,-1)+.35*np.min(x,-1)
+    arm_guide=.5*np.clip(bi(posture),0.,1.)+.5*np.clip(bi(cmd_ik),0.,1.)
+    geom=.5/(1+(m["rel_error"]/V50_REL_SIGMA_M)**2)+.5/(1+(m["height_diff"]/V50_HEIGHT_SIGMA_M)**2)
+    pose_align=(.35*np.clip(m["orientation"],0.,1.)+.40*arm_guide+.25*geom)*track
+    stability=(.5*np.exp(-2.*m["torso_vz"]**2-.5*m["torso_wxy2"])
+               +.5*np.exp(-5.*np.mean(foot_dvz**2,-1)))*track
+    drift=v50_drift(np,scaled_tr[...,0]+scaled_tr[...,1]+.5*scaled_tr[...,2])
+    raw=dict(bilateral=bi(quality)*track,
+             pose_align=pose_align,
+             hold=np.clip(want/V50_HOLD_RAMP,0.,1.)*track,
+             stability=stability,
+             tracking_drift=drift,
+             lower_residual=m["lower_residual_mse"],
+             arm_residual=m["arm_residual_mse"],
+             target_rate=m["rate_sum"],
+             torque_reserve=m["reserve_mse"],
+             target_excess=m["target_excess_sum"])
+    ok=summary["all_valid"] and np.all(m["lm2_command_id"]==0) and np.all(m["valid_boundary"]==1)
+    ok &= bool(np.all((clock>=0)&(clock<64)&(clock==np.floor(clock))) and np.all((prior_>=0)&(prior_<=clock))
+        and np.all(st==want) and np.all((clock!=0)|(prior_==0)) and np.all((clock!=0)|(m["rate_sum"]==0))
+        and np.all(err>=0) and np.all((tilt>=0)&(tilt<=math.pi+1e-6)) and np.all(tracking>=0)
+        and np.all((m["orientation"]>=0)&(m["orientation"]<=1.000001))
+        and np.all((posture>=0)&(posture<=1.000001))
+        and np.all((cmd_ik>=0)&(cmd_ik<=1.000001))
+        and np.all(m["rel_error"]>=0) and np.all(m["height_diff"]>=0))
+    if t>1:
+        done=m["discount"][:,:-1]==0
+        ok &= bool(np.all(clock[:,1:]==np.where(done,0,clock[:,:-1]+1))
+                   and np.all(prior_[:,1:]==np.where(done,0,st[:,:-1])))
+    expected={k:np.where(valid&(~term if w>0 else True),a.DT*w*raw[k],0.) for k,w in V50_WEIGHTS.items()}
+    ok &= all(np.all(raw[k]>=0) and np.allclose(m["part_"+k],x,rtol=0,atol=2e-6) for k,x in expected.items())
+    pos=sum(m["part_"+k] for k,w in V50_WEIGHTS.items() if w>0)
+    ok &= bool(np.all(pos<=.060001) and np.allclose(m["reward"],m["native_reward"]+sum(m["part_"+k] for k in V50_WEIGHTS),rtol=0,atol=2e-6))
+    ok &= all(np.all((m[k]>=0)&(m[k]<=2e-6)) for k in ("map_excess_increase","target_error","history_error",
+                                                       "base_identity_error","residual_cap_excess"))
+    ok &= bool(np.all(m["base_identity_error"]==0) and np.all(m["base_action_max"]<=1.000001)
+               and np.all(m["residual_action_max"]<=1.000001) and np.all(m["torso_wxy2"]>=0))
+    stats=dict(bilateral_gate_controls=int((gate&valid&~term).sum()),
+               settled_gate_controls=int((gate&valid&~term&(clock>=32)).sum()),
+               max_streak=int(st.max()),mean_reward=float(np.mean(m["reward"],dtype=np.float64)),
+               mean_torso_vz2=float(np.mean(m["torso_vz"].astype(np.float64)**2)),
+               mean_torso_wxy2=float(np.mean(m["torso_wxy2"],dtype=np.float64)),
+               mean_foot_dvz2=[float(np.mean(m[k].astype(np.float64)**2)) for k in ("foot_dvz_l","foot_dvz_r")],
+               max_target_excess=float(m["ctrl_excess"].max()),max_actual_joint_excess=float(m["joint_excess"].max()))
+    return bool(ok),summary,stats
+
+
+def v50_sample_ok(sample,m,lo,hi,caps,arm_ref_action,beta):
+    n=min(16,m["clock"].shape[0]);t=m["clock"].shape[1]
+    need(set(sample)=={"raw","base","effective","previous","force","mu","log_std","z"} and
+         all(x.shape==(n,t,29) and x.dtype==np.float32 and np.isfinite(x).all() for x in sample.values()),"V50_SAMPLE")
+    b0=sample["base"];act=sample["effective"];z=sample["z"]
+    if not np.all((sample["log_std"]>=math.log(V50_STD_MIN)-1e-6)&(sample["log_std"]<=math.log(V50_STD_MAX)+1e-6)):
+        return False
+    ref=np.asarray(arm_ref_action,np.float32)
+    if not np.allclose(v50_feedforward(np,sample["raw"],ref,np.float32(beta)),b0,atol=2e-6,rtol=0):return False
+    if not np.allclose(v50_action(np,b0,np.tanh(z),lo,hi,np.float32(beta)),act,atol=2e-6,rtol=0):return False
+    lp=residual_log_prob(np,z,sample["mu"],sample["log_std"])
+    if not np.allclose(lp,m["log_prob"][:n],atol=2e-4,rtol=0):return False
+    cmd_ik=v50_cmd_ik_proximity(np,act,np.asarray(arm_ref_action,np.float32))
+    obs_cmd_ik=np.stack([m["cmd_ik_l"][:n],m["cmd_ik_r"][:n]],-1)
+    if not np.allclose(cmd_ik,obs_cmd_ik,atol=2e-6,rtol=0):return False
+    parts,st=v50_reward(np,np.stack([m["error_l"][:n],m["error_r"][:n]],-1),
+        np.stack([m["tilt_l"][:n],m["tilt_r"][:n]],-1),
+        np.stack([m["tracking_x2"][:n],m["tracking_y2"][:n],m["tracking_yaw2"][:n]],-1),
+        m["orientation"][:n],np.stack([m["posture_l"][:n],m["posture_r"][:n]],-1),
+        obs_cmd_ik,m["rel_error"][:n],m["height_diff"][:n],m["torso_vz"][:n],m["torso_wxy2"][:n],
+        np.stack([m["foot_dvz_l"][:n],m["foot_dvz_r"][:n]],-1),
+        b0,act,sample["previous"],sample["force"],caps,lo,hi,m["previous_streak"][:n],
+        m["clock"][:n],m["lm2_valid"][:n]==1,m["lm2_terminal"][:n]==1)
+    return bool(np.array_equal(st,m["streak"][:n]) and all(np.allclose(x,m["part_"+k][:n],atol=2e-6,rtol=0) for k,x in parts.items()))
+
+
+def v50_archive_shape(kind):
+    return {"lifecycle":(4,64),"preflight":(V50_LANES,32),"collect":(V50_ARCHIVE_LANES,32)}[kind]
+
+
+def v50_collection_replay(slot,row,report):
+    if row["kind"] in ("validation","matched"):return coord_eval_replay(slot,row,report)
+    n,t=v50_archive_shape(row["kind"])
+    m={}
+    need(len(report["pins"])==len(V50_GROUPS),"V50_TRACE_GROUPS")
+    for j,(keys,pin) in enumerate(zip(V50_GROUPS,report["pins"])):
+        name=f"v50_{row['index']:04d}_{j:02d}.npz"
+        need(pin["name"]==name,"V50_TRACE_NAME")
+        x=load_npz(slot/name,pin);need(set(x)==set(keys),"V50_TRACE_KEYS");m.update(x)
+    name=f"v50_sample_{row['index']:04d}.npz";pin=report["sample"]
+    need(pin["name"]==name,"V50_SAMPLE_NAME")
+    sample=load_npz(slot/name,pin)
+    plan=json.loads((slot/"plan.json").read_bytes());lo,hi=coordinated_bounds(plan)
+    caps=np.max(np.abs(read_constants(slot,plan)[1]),axis=-1)
+    ok,summary,stats=v50_reduce(m,n,t)
+    need(summary==report["summary"] and stats==report["physical"],"V50_TRACE_REPLAY")
+    ok &= v50_sample_ok(sample,m,lo,hi,caps,v50_arm_ref_action(plan),report["ff_beta"])
+    ok &= bool(report["finite"] is True and math.isfinite(report["lp_error"]) and report["lp_error"]<=2e-4)
+    if row["kind"]=="collect":
+        q=report["population"]
+        ok &= bool(q["ok"] is True and q["lanes"]==V50_LANES and q["summary"]["all_valid"]
+                   and q["summary"]["charged_controls"]==cp_ppo.CAP
+                   and set(q["array_sha256"])==set(V50_SCALARS)
+                   and q["archived_lanes"]==[[0,V50_ARCHIVE_HALF],[V50_LANES-V50_ARCHIVE_HALF,V50_LANES]])
+    else:ok &= bool("population" not in report and report["ff_beta"]==0. and report["arm_view"]==0.)
+    if row["kind"]=="lifecycle":
+        ok &= bool(np.any((m["truncation"]==1)&(m["clock"]==63)) and
+                   np.array_equal(sample["z"],sample["mu"]) and np.all(sample["z"][...,15:]==0)
+                   and np.allclose(sample["base"],sample["effective"],atol=1e-5,rtol=0))
+    if row["kind"]=="preflight":
+        p=report["probe"];ch=np.asarray(p["channels"])
+        ok &= bool(np.all(sample["mu"][...,15:]==0)
+                   and np.allclose(np.tanh(sample["mu"][...,:15]),sample["raw"][...,:15],atol=1e-5,rtol=0) and np.allclose(sample["log_std"],np.log(np.asarray(V50_STD_INIT,np.float32)),atol=1e-6,rtol=0))
+        ok &= bool(p["adam"]==0 and p["normalizer_count"]==a.R38_NORMALIZER_COUNT
+                   and p["finite"] is True and len(p["gradient_lanes"])==1024 and len(set(p["gradient_lanes"]))==1024
+                   and all(type(i)==int and 0<=i<8192 for i in p["gradient_lanes"])
+                   and ch.shape==(29,) and np.isfinite(ch).all() and np.all(ch>1e-10)
+                   and v50_decision(p["metrics"],p["grad_norm"],p["finite"],V50_INITIAL_LR)[0]=="UPDATE"
+                   and p["metrics"]["diagnostic_approx_kl"]<=.005 and cp_v4.gae_ok(p["gae"]))
+    else:need("probe" not in report,"V50_UNEXPECTED_PROBE")
+    return bool(ok)
+
+
+def v50_archive_collection(api,k,params,slot,idx,kind,data,beta,view,probe=None):
+    n,t=(4,64) if kind=="lifecycle" else (8192,32)
+    lp,finite=api["jax"].device_get(k["lp_check"](params,data))
+    m={key:np.asarray(x,np.float32) for key,x in data["m"].items()}
+    full_ok,summary,stats=v50_reduce(m,n,t);population=None
+    if kind=="collect":
+        population=dict(ok=full_ok,lanes=n,summary=summary,physical=stats,
+            archived_lanes=[[0,V50_ARCHIVE_HALF],[n-V50_ARCHIVE_HALF,n]],
+            array_sha256={key:terrain.sha(np.ascontiguousarray(x).tobytes()) for key,x in m.items()})
+        m={key:np.concatenate((x[:V50_ARCHIVE_HALF],x[-V50_ARCHIVE_HALF:])) for key,x in m.items()}
+        _,summary,stats=v50_reduce(m,V50_ARCHIVE_LANES,t)
+    pins=[cp_archive.archive(slot,f"v50_{idx:04d}_{j:02d}.npz",**{key:m[key] for key in keys})
+          for j,keys in enumerate(V50_GROUPS)]
+    pin=cp_archive.archive(slot,f"v50_sample_{idx:04d}.npz",**{key:np.asarray(x,np.float32)
+                                                           for key,x in data["sample"].items()})
+    report=dict(pins=pins,sample=pin,summary=summary,physical=stats,finite=bool(finite),lp_error=float(lp),
+                ff_beta=float(beta),arm_view=float(view))
+    if population is not None:report["population"]=population
+    if probe is not None:report["probe"]=probe
+    row=v50_schedule()[idx]
+    return v50_collection_replay(slot,row,report),report
+
+
+def v50_eval_api(api,plan,nets,base_parts,lo,hi):
+    from brax.envs.wrappers.training import EpisodeWrapper
+    jax,xp=api["jax"],api["jp"];norm,actor,_=base_parts
+    arm_ref=xp.asarray(v50_arm_ref_action(plan),xp.float32)
+    def inference(p,deterministic=True):
+        need(deterministic,"V50_EVAL_DETERMINISTIC")
+        learner,enabled=p
+        def act(obs,key):
+            ba_ref=nets.parametric_action_distribution.mode(nets.policy_network.apply(norm,actor,obs))
+            ba=v50_feedforward(xp,ba_ref,arm_ref,learner["ff_beta"])
+            mu,_=v50_actor(xp,nets.policy_network.apply,learner,obs,norm)
+            corrected=v50_action(xp,ba,xp.tanh(mu),xp.asarray(lo),xp.asarray(hi),learner["ff_beta"])
+            return xp.where(enabled,corrected,ba_ref),{}
+        return act
+    cache=[]
+    for g,kind in enumerate(("pose","nominal")):
+        cfg=api["locomotion"].get_default_config(api["ENV"])
+        need(cfg.reward_config.to_dict()==plan["checkpoints"]["parent_reward"] and cfg.push_config.enable
+             and float(cfg.action_scale)==.5,"V50_EVAL_CONFIG")
+        cfg.push_config.enable=False
+        native=b.build(rt.ROOT,cfg,plan["geometry"],reset_kind=kind,fixed_command=(0.,0.,0.),
+                       reward_profile=a.REWARD_PROFILE_HELD)
+        inv=abi.compiled_inventory(native.mj_model,plan["mechanics"])
+        need(terrain.sha(terrain.canonical(inv))==INV_SHA,"V50_EVAL_INVENTORY")
+        env=EpisodeWrapper(native,episode_length=a.HORIZON,action_repeat=1)
+        job=coord_eval_jobs(next(row for row in v50_schedule() if row["kind"]=="validation"),["R38","CANDIDATE"])[g*2]
+        default,caps,acaps,alim=map(xp.asarray,(native._default_pose,native._lm2_caps,native._lm2_act_caps,native._lm2_act_limited))
+        def make(env,job,default,caps,acaps,alim):
+            def run(p,s):
+                return previous_eval.native_run(jax,xp,env,inference,p,s,job,default,caps,acaps,alim)
+            return jax.jit(jax.vmap(env.reset)),jax.jit(run)
+        cache.append(make(env,job,default,caps,acaps,alim))
+    return cache
+
+
+def v50_write_snapshot(api,slot,rollout,params,opt,adam,lr,key):
+    jax,ser=api["jax"],api["serialization"]
+    need(int(jax.device_get(cp_ppo.adam_counter(api,opt)))==adam
+         and 0<adam<=rollout*V50_UPDATES_PER_ROLLOUT,"V50_SNAPSHOT_ADAM")
+    tag=f"V50_{rollout}";pol=coord_actor_bytes(api,params["policy"])
+    state=dict(params=params,optimizer_state=opt,key=key,adam=adam,rollout=rollout,
+               training_transitions=rollout*cp_ppo.CAP,normalizer_count=a.R38_NORMALIZER_COUNT,learning_rate=lr)
+    full=ser.to_bytes(state)
+    need(max(len(pol),len(full))<=rt.LOG_CAP,"V50_SNAPSHOT_CAP")
+    pn=f"policy_{tag}.msgpack";fn=f"fullstate_{tag}.msgpack"
+    p=dict(name=pn,**terrain.write(slot/pn,pol));f=dict(name=fn,**terrain.write(slot/fn,full))
+    terrain.exact(jax,np,params["policy"],ser.from_bytes(params["policy"],terrain.read_pinned(slot/pn,p)),"V50_POLICY_TYPED")
+    terrain.exact(jax,np,state,ser.from_bytes(state,terrain.read_pinned(slot/fn,f)),"V50_FULL_TYPED")
+    return dict(label=tag,rollout=rollout,policy=p,fullstate=f,adam=adam,
+                training_transitions=rollout*cp_ppo.CAP,
+                normalizer_count=a.R38_NORMALIZER_COUNT,parent_policy_sha256=a.R38_POLICY_SHA256,
+                learning_rate=lr,resume_authorized=False,
+                ff_beta=round(float(np.asarray(jax.device_get(params["policy"]["ff_beta"]))[0]),6),
+                arm_view=float(np.asarray(jax.device_get(params["policy"]["arm_view"]))[0]),format="stage2_R38_actor_copy_finetuned_plus_arm_reference_trim")
+
+
+def v50_snapshot_verify(slot,cp,ledger_adam,lr,beta,view):
+    rr=cp["rollout"];need(1<=rr<=V50_ROLLOUTS and cp["label"]==f"V50_{rr}"
+         and cp["policy"]["name"]==f"policy_V50_{rr}.msgpack"
+         and cp["fullstate"]["name"]==f"fullstate_V50_{rr}.msgpack"
+         and cp["training_transitions"]==rr*cp_ppo.CAP
+         and cp["adam"]==ledger_adam and cp["learning_rate"]==lr and not cp["resume_authorized"]
+         and cp["normalizer_count"]==a.R38_NORMALIZER_COUNT
+         and cp["parent_policy_sha256"]==a.R38_POLICY_SHA256
+         and cp["format"]=="stage2_R38_actor_copy_finetuned_plus_arm_reference_trim"
+         and cp["ff_beta"]==beta and cp["arm_view"]==view,"V50_SNAPSHOT_RECEIPT")
+    pol,full=(rt._unpack(terrain.read_pinned(slot/cp[k]["name"],cp[k])) for k in ("policy","fullstate"))
+    def layers(x,widths):
+        need(set(x)=={"0","1","2"},"V50_SNAPSHOT_LAYERS")
+        for i,(n,m) in enumerate(zip(widths,widths[1:])):
+            z=x[str(i)];need(set(z)=={"w","b"},"V50_SNAPSHOT_LAYER")
+            rt._f32(z["w"],(n,m),"V50_W");rt._f32(z["b"],(m,),"V50_B")
+    need(set(pol)=={"base","layers","log_std","ff_beta","arm_view"},"V50_SNAPSHOT_ACTOR")
+    rt._network(pol["base"],V50_BASE_WIDTHS)
+    need(float(rt._f32(pol["arm_view"],(1,),"V50_VIEW")[0])==view,"V50_SNAPSHOT_VIEW")
+    need(abs(float(rt._f32(pol["ff_beta"],(1,),"V50_BETA")[0])-beta)<=1e-6,"V50_SNAPSHOT_BETA")
+    layers(pol["layers"],V50_ACTOR_WIDTHS);ls=rt._f32(pol["log_std"],(29,),"V50_STD")
+    need(np.all((ls>=math.log(V50_STD_MIN)-1e-6)&(ls<=math.log(V50_STD_MAX)+1e-6)),"V50_SNAPSHOT_STD")
+    need(set(full)=={"params","optimizer_state","key","adam","rollout","training_transitions",
+                    "normalizer_count","learning_rate"} and int(full["adam"])==ledger_adam
+         and full["rollout"]==rr and full["training_transitions"]==rr*cp_ppo.CAP
+         and full["normalizer_count"]==a.R38_NORMALIZER_COUNT and full["learning_rate"]==lr,"V50_FULLSTATE")
+    rt.tree_exact(pol,full["params"]["policy"],"V50_POLICY_FULL")
+    layers(full["params"]["value"],V50_CRITIC_WIDTHS)
+    need(set(full["params"])=={"policy","value"} and np.asarray(full["key"]).shape==(2,)
+         and np.asarray(full["key"]).dtype==np.uint32,"V50_FULL_KEY")
+    def adam_states(x):
+        if not isinstance(x,dict):return []
+        if set(x)=={"count","mu","nu"}:return [x]
+        return [c for y in x.values() for c in adam_states(y)]
+    states=adam_states(full["optimizer_state"])
+    need(len(states)==1 and int(np.asarray(states[0]["count"]))==ledger_adam,"V50_FULL_ADAM")
+    def moments(x,y):
+        if isinstance(y,dict):
+            need(isinstance(x,dict) and set(x)==set(y),"V50_MOMENT_TREE")
+            for k in y:moments(x[k],y[k])
+        else:rt._f32(x,np.asarray(y).shape,"V50_MOMENT")
+    for moment in ("mu","nu"):moments(states[0][moment],full["params"])
+    return cp
+
+
+_v50_replay=v.clone(cp_kl.replay,_v50_ns)
+def v50_curriculum_replay(detail):
+    """Re-derive the view and (beta, holds) of every collection from past rows only."""
+    state=(V50_BETA_INIT,0);view=0.;by={};diag=[]
+    for x in detail["collections"]:
+        kind,r=x["row"]["kind"],x["row"]["rollout"]
+        if kind=="validation":
+            rows=x["report"]["review"]["rows"]["CANDIDATE"]
+            if r==0:
+                diag.append(rows)
+                if len(diag)==len(V50_DIAGNOSTICS):view=v50_choose_view(diag)
+            else:state=v50_next_beta(state,rows)
+        elif kind=="collect":
+            need(len(diag)==len(V50_DIAGNOSTICS) and x["report"]["ff_beta"]==state[0]
+                 and x["report"]["arm_view"]==view,"V50_CURRICULUM_REPLAY")
+            by[r]=state[0]
+    return by,view
+
+
+def v50_ledger_replay(slot):
+    ledger,detail=_v50_replay(slot,collection_replay=v50_collection_replay)
+    if train.evpath(slot,2,"dispatch").exists():
+        p=json.loads((slot/"preflight_pass.json").read_bytes())
+        need(p==dict(status="PASS",controls=262400,optimizer_updates=0,
+                  receipts=[terrain.receipt(train.evpath(slot,i,"result")) for i in range(2)],
+                  typed_restore=terrain.receipt(slot/"typed_restore.json")),"V50_PREFLIGHT_RECEIPT")
+    v50_curriculum_replay(detail)
+    return ledger,detail
+
+
+def v50_replay_ledger(slot):
+    return v50_ledger_replay(slot)[0]
+
+
+def v50_best_final(slot,detail):
+    best=final=None;rank=None;(betas,view)=v50_curriculum_replay(detail)
+    val=[x for x in detail["collections"] if x["row"]["kind"]=="validation" and x["row"]["rollout"]>0]
+    for info in val:
+        r=info["row"]["rollout"];report=info["report"]
+        if betas[r]<V50_BEST_MIN_BETA and r!=V50_ROLLOUTS:
+            need(not (slot/f"snapshot_{r:04d}.json").exists(),"V50_INELIGIBLE_SNAPSHOT");continue
+        rows=report["review"]["rows"]["CANDIDATE"];newrank=cp_checkpoints.score(rows)
+        improved=rank is None or newrank>rank
+        path=slot/f"snapshot_{r:04d}.json"
+        if improved or r==V50_ROLLOUTS:
+            saved=json.loads(path.read_bytes());cp=saved["checkpoint"]
+            sgd=[x["report"] for x in detail["sgd"] if x["row"]["rollout"]<=r]
+            adam=len(sgd)
+            soft=[x for x in detail["soft"] if x["row"]["rollout"]<=r]
+            latest_sgd=max([x for x in detail["sgd"] if x["row"]["rollout"]<=r],key=lambda z:z["row"]["index"],default=None)
+            latest_soft=max(soft,key=lambda z:z["row"]["index"],default=None)
+            lr=(latest_soft["next_learning_rate"] if latest_soft and (not latest_sgd or
+                  latest_soft["row"]["index"]>latest_sgd["row"]["index"]) else
+                  latest_sgd["report"]["next_learning_rate"] if latest_sgd else V50_INITIAL_LR)
+            need(saved["rank"]==list(newrank) and cp["policy"]["sha256"]==report["policy_pins"]["CANDIDATE"],
+                 "V50_SNAPSHOT_RANK")
+            v50_snapshot_verify(slot,cp,adam,lr,betas[r],view)
+            if improved:rank,best=newrank,cp
+            if r==V50_ROLLOUTS:final=cp
+        else:need(not path.exists(),"V50_UNEXPECTED_SNAPSHOT")
+    return best,final
+
+
+def v50_checkpoints(slot):
+    ledger,detail=v50_ledger_replay(slot);need(ledger["complete"],"V50_CHECKPOINT_LEDGER")
+    best,final=v50_best_final(slot,detail);need(best is not None and final is not None,"V50_MISSING_SNAPSHOT")
+    roles=json.loads((slot/"best_final.json").read_bytes())
+    need(roles==coord_selected_roles(best,final),"V50_ROLE_REPLAY")
+    prefix=dict(ledger,charged_controls=ledger["charged_controls"]-3072,
+                dispatched_events=ledger["dispatched_events"]-1,completed_events=ledger["completed_events"]-1,complete=False)
+    need(json.loads((slot/"core_complete.json").read_bytes())==dict(status="PPO_CORE_COMPLETE",
+         ledger=prefix,checkpoints=[best,final],continuation_authorized=False),"V50_CORE_RECEIPT")
+    return [best,final]
+
+
+def v50_review_summary(slot):
+    ledger,detail=v50_ledger_replay(slot);need(ledger["complete"],"V50_REVIEW_INCOMPLETE")
+    matched=[x["report"] for x in detail["collections"] if x["row"]["kind"]=="matched"]
+    need(len(matched)==1,"V50_MATCHED_COUNT")
+    r=matched[0]
+    betas,view=v50_curriculum_replay(detail)
+    diag=[x["report"]["review"] for x in detail["collections"] if x["row"]["kind"]=="validation" and x["row"]["rollout"]==0]
+    return dict(ff_beta_by_rollout={str(i):x for i,x in betas.items()},arm_view=view,
+                diagnostics=[dict(beta=q[0],arm_view=q[1],retained=z["tracking"]["CANDIDATE"],
+                    survived=sum(bool(y["survived"]) for y in z["rows"]["CANDIDATE"]),physical=z["physical"])
+                    for q,z in zip(V50_DIAGNOSTICS,diag)],
+                roles=r["roles"],tracking=r["review"]["tracking"],c1=r["review"]["c1"],physical=r["review"]["physical"],
+                actual_matched_dispatch_controls=r["actual_dispatched_controls"],
+                actual_matched_active_controls=r["review"]["actual_active_controls"],
+                actual_matched_valid_controls=r["review"]["actual_valid_controls"],
+                disposition="C1_PASS_REVIEW" if any(r["review"]["c1"][m]["review_ready"] for m in r["modes"] if m!="R38") else "HOLD_C1",
+                scientific_acceptance=False,continuation_authorized=False)
+
+
+def v50_fit(api,plan,slot,ledger):
+    import inspect
+    from brax.training import distribution
+    need(rt.NATIVE_AUTHORIZED and plan["schema"]==V50_SCHEMA and plan["training_authorized"]
+         and plan["runtime_authorized"] and plan["matched_eval_authorized"]
+         and terrain.canonical(plan["training"])==terrain.canonical(v50_run_contract()),"V50_FIT_AUTH")
+    jax,xp,ser=api["jax"],api["jp"],api["serialization"];host=jax.device_get
+    cp_ppo.verify_stock(api["ppo_raw"])
+    for rel,mod in (("training/distribution.py",distribution),("training/agents/ppo/networks.py",api["networks"])):
+        path=Path(inspect.getfile(mod)).resolve();pin=plan["distribution_sources"][rel]
+        need(str(path)==pin["path"] and terrain.receipt(path)=={k:pin[k] for k in ("bytes","sha256")},"V50_DEP_PIN")
+    nets,base_parts=pre.typed_parent(api,plan);norm=base_parts[0]
+    frozen=terrain.sha(ser.to_bytes(base_parts))
+    native,env,ns=v43_environment(api,plan)
+    inv=abi.compiled_inventory(native.mj_model,plan["mechanics"])
+    need(terrain.sha(terrain.canonical(inv))==INV_SHA and int(native._config.episode_length)==1000,"V50_INVENTORY")
+    terrain.record(slot/"compiled_inventory.json",inv)
+    terrain.record(slot/"constants.json",dict(default=np.asarray(native._default_pose).tolist(),
+                    caps=np.asarray(native._lm2_caps).tolist(),
+                    acaps=np.asarray(native._lm2_act_caps).tolist(),
+                    alim=np.asarray(native._lm2_act_limited).tolist()))
+    lo,hi=coordinated_bounds(plan)
+    need(plan["action_bounds"]==dict(lower=lo.tolist(),upper=hi.tolist()),"V50_BOUNDS_PIN")
+    arm_ref=v50_arm_ref_action(plan)
+    k=v50_kernels(api,native,env,ns,nets,base_parts,lo,hi,arm_ref)
+    initkey=jax.random.PRNGKey(26021421);key,sub=jax.random.split(initkey)
+    params=v50_init(jax,xp,sub,base_parts[1]);opt=k["tx"].init(params)
+    need(int(host(cp_ppo.adam_counter(api,opt)))==0,"V50_FRESH_ADAM")
+    terrain.record(slot/"typed_restore.json",dict(verified=True,base_policy_sha256=a.R38_POLICY_SHA256,
+        base_fullstate_sha256=a.R38_FULLSTATE_SHA256,normalizer_count=a.R38_NORMALIZER_COUNT,
+        parent_typed_digest=frozen,adam=0,optimizer_updates=0))
+    def reset(n,key):
+        draw=lambda q:k["reset"](jax.random.split(q,n))
+        s=v50_mix_resets(jax,xp,draw,key) if n==V50_LANES else draw(key)
+        need(np.all(host(s.info["lm2_valid"])==1) and np.all(host(s.info["steps"])==0)
+             and np.all(host(s.info["lm2_command_id"])==0) and np.all(host(s.info["last_act"])==0)
+             and np.all(host(s.info["last_last_act"])==0)
+             and all(np.all(host(s.info[g])==1) for g in pre.GATES),"V50_RESET")
+        abi.check_observation(host(s.obs),np.asarray(host(s.info["command"])))
+        if n==8192:
+            pose=np.asarray(host(s.info["lm2_pose_seed"]))
+            need(0<pose.sum()<=V50_POSE_FRACTION_MAX*V50_LANES,"V50_RESET_EXPOSURE")
+        return s,xp.zeros((n,),xp.float32)
+    def first_prestate(s,data):
+        terrain.exact(jax,np,s.obs,{k_:x[:,0] for k_,x in data["obs"].items()},"V50_ACTUAL_PRESTATE")
+    def gradients(p,batch):
+        g,m,gn,finite,ch=k["gradient"](p,batch)
+        return g,{key_:float(x) for key_,x in host(m).items()},float(host(gn)),bool(host(finite)),np.asarray(host(ch))
+    # Lifecycle identity, actual wrapper time limit + restoration and 0 Adam.
+    key,rk,ck=jax.random.split(key,3);state,st=reset(4,rk)
+    idx=ledger.begin("lifecycle",0);_,_,data=k["lifecycle"](params,state,st,ck)
+    first_prestate(state,data)
+    good,rec=v50_archive_collection(api,k,params,slot,idx,"lifecycle",data,0.,0.)
+    ledger.end(idx,good,rec);need(good,"V50_LIFECYCLE_GATE")
+    del data,state,st
+    key,rk,ck,pk=jax.random.split(key,4);state,st=reset(8192,rk)
+    idx=ledger.begin("preflight",0);warm,warm_st,data=k["collect"](params,state,st,ck)
+    first_prestate(state,data)
+    m={key_:np.asarray(x,np.float32) for key_,x in data["m"].items()}
+    lp,finite=host(k["lp_check"](params,data))
+    need(v50_reduce(m,8192,32)[0] and bool(finite) and float(lp)<=2e-4,"V50_PREFLIGHT_TRANSITION")
+    ids=jax.random.permutation(pk,xp.arange(8192))[:1024]
+    slim=coord_loss_data(data);batch=jax.tree_util.tree_map(lambda x:x[ids],slim)
+    grads,metrics,gn,finite,channels=gradients(params,batch)
+    probe=dict(metrics=metrics,grad_norm=gn,finite=finite,channels=channels.tolist(),
+               adam=int(host(cp_ppo.adam_counter(api,opt))),
+               normalizer_count=int(host(norm.count)),gae=cp_v4.gae_probe(api),
+               gradient_lanes=np.asarray(host(ids)).tolist())
+    good,rec=v50_archive_collection(api,k,params,slot,idx,"preflight",data,0.,0.,probe)
+    ledger.end(idx,good,rec);need(good,"V50_PREFLIGHT_GRADIENT")
+    need(terrain.sha(ser.to_bytes(base_parts))==frozen and int(host(cp_ppo.adam_counter(api,opt)))==0,
+         "V50_PREFLIGHT_FROZEN")
+    for i in range(2):
+        row=v50_schedule()[i];res=json.loads(train.evpath(slot,i,"result").read_bytes())
+        need(res["ok"] and res["dispatch"]==terrain.receipt(train.evpath(slot,i,"dispatch"))
+             and v50_collection_replay(slot,row,res["report"]),"V50_PREFLIGHT_REPLAY")
+    terrain.record(slot/"preflight_pass.json",dict(status="PASS",controls=262400,optimizer_updates=0,
+                  receipts=[terrain.receipt(train.evpath(slot,i,"result")) for i in range(2)],
+                  typed_restore=terrain.receipt(slot/"typed_restore.json")))
+    print("LM2_V50_STAGE2_PREFLIGHT_PASS",flush=True)
+    del data,slim,batch,grads,state,st,m
+    # Fresh independent pilot stream. Preflight samples never enter Adam.
+    key,rk=jax.random.split(jax.random.PRNGKey(a.TRAIN_SEED));state,st=reset(8192,rk)
+    state=v50_stagger(jax,xp,state,warm);st=v50_stagger(jax,xp,st,warm_st);del warm,warm_st
+    clocks=np.asarray(host(state.info["steps"]));clocks=np.where(np.asarray(host(state.done))!=0,0,clocks)
+    need(np.all(clocks[:V50_LANES//2]==0) and np.mean(clocks[V50_LANES//2:]==32)>.9,"V50_STAGGER_CLOCK")
+    adam=0;lr=V50_INITIAL_LR;curriculum=(V50_BETA_INIT,0);beta=V50_BETA_INIT
+    selector=cp_checkpoints.BestFinal(slot,COORD_VAL_SEEDS,COORD_TEST_SEEDS,V50_ROLLOUTS)
+    eval_api=v50_eval_api(api,plan,nets,base_parts,lo,hi)
+    # Zero-SGD attribution screen on validation seeds, before any learning.
+    diag=[]
+    for db,dv in V50_DIAGNOSTICS:
+        probe_params=v50_with(xp,params,db,dv)["policy"];digest=terrain.sha(coord_actor_bytes(api,probe_params))
+        review=coord_run_eval(api,slot,ledger,v50_schedule()[ledger.index],["R38","CANDIDATE"],
+                    dict(R38=probe_params,CANDIDATE=probe_params),
+                    dict(R38=a.R38_POLICY_SHA256,CANDIDATE=digest),eval_api)
+        rows=review["rows"]["CANDIDATE"];diag.append(rows)
+        print("LM2_V50_DIAGNOSTIC beta",db,"view",dv,"survived",sum(r["survived"] for r in rows),
+              "retained",review["tracking"]["CANDIDATE"],flush=True)
+    view=v50_choose_view(diag);print("LM2_V50_VIEW",view,flush=True)
+    for rollout in range(1,V50_ROLLOUTS+1):
+        key,ck=jax.random.split(key)
+        params=v50_with(xp,params,beta,view)
+        idx=ledger.begin("collect",rollout);prestate=state;state,st,data=k["collect"](params,state,st,ck)
+        first_prestate(prestate,data);del prestate
+        good,rec=v50_archive_collection(api,k,params,slot,idx,"collect",data,beta,view)
+        ledger.end(idx,good,rec);need(good,"V50_COLLECTION")
+        slim=coord_loss_data(data);del data
+        for p in range(V50_PASSES):
+            key,pk=jax.random.split(key)
+            ids=jax.random.permutation(pk,xp.arange(8192,dtype=xp.int32)).reshape(V50_MINIBATCHES,1024)
+            need(cp_archive.permutation_ok(np.asarray(host(ids))),"V50_PERMUTATION")
+            vals=[];soft=False
+            for minibatch in range(V50_MINIBATCHES):
+                batch=jax.tree_util.tree_map(lambda x:x[ids[minibatch]],slim)
+                grads,m,gn,finite,_=gradients(params,batch)
+                action,used=v50_decision(m,gn,finite,lr)
+                if action.startswith("HARD"):
+                    ledger.hard_stop(m,gn,finite,lr);raise RuntimeError("V50_"+action)
+                if action=="SOFT_STOP":
+                    lr=ledger.soft_stop(m,gn,finite,lr);soft=True;break
+                vals.append(m["diagnostic_approx_kl"])
+                nxt,mean=v50_after_update(used,vals,minibatch==V50_MINIBATCHES-1)
+                idx=ledger.begin("sgd",rollout,p,minibatch)
+                p_next,opt_next,count,ok=k["update"](params,opt,grads,xp.asarray(used,xp.float32))
+                count=int(host(count));good=bool(host(ok)) and count==adam+1
+                ledger.end(idx,good,dict(adam=count,grad_norm=gn,loss=m,gradient_finite=finite,
+                    learning_rate_before=lr,learning_rate=used,next_learning_rate=nxt,pass_mean_kl=mean))
+                need(good,"V50_ADAM");params,opt,adam,lr=p_next,opt_next,count,nxt
+            if soft:break
+        del slim,batch,grads
+        need(adam>0 and terrain.sha(ser.to_bytes(base_parts))==frozen and int(host(norm.count))==a.R38_NORMALIZER_COUNT,
+             "V50_FROZEN_AFTER_ROLLOUT")
+        if rollout%V50_VALIDATE_EVERY:continue
+        row=v50_schedule()[ledger.index]
+        digest=terrain.sha(coord_actor_bytes(api,params["policy"]))
+        review=coord_run_eval(api,slot,ledger,row,["R38","CANDIDATE"],
+                    dict(R38=params["policy"],CANDIDATE=params["policy"]),
+                    dict(R38=a.R38_POLICY_SHA256,CANDIDATE=digest),eval_api)
+        rows=review["rows"]["CANDIDATE"]
+        if beta>=V50_BEST_MIN_BETA or rollout==V50_ROLLOUTS:
+            selector.observe(rollout,rows,lambda r:v50_write_snapshot(api,slot,r,params,opt,adam,lr,key))
+        print("LM2_V50_STAGE2_ROLLOUT",rollout,f"/{V50_ROLLOUTS}","adam",adam,"lr",lr,"beta",beta,
+              "survived",sum(r["survived"] for r in rows),"retained",review["tracking"]["CANDIDATE"],flush=True)
+        curriculum=v50_next_beta(curriculum,rows);beta=curriculum[0]
+    del state,st
+    led,detail=v50_ledger_replay(slot)
+    need(ledger.index==len(v50_schedule())-1 and led["accounting_verified"] and
+         led["charged_controls"]==V50_PHYSICAL-3072 and led["training_transitions"]==V50_TRANSITIONS and
+         led["optimizer_updates"]==adam and led["skipped_optimizer_slots"]+adam==V50_ATTEMPTS,"V50_CORE_COMPLETE")
+    best,final=v50_best_final(slot,detail)
+    need(best==selector.best and final==selector.final and best is not None and final is not None,"V50_BEST_FINAL")
+    roles=coord_selected_roles(best,final)
+    terrain.record(slot/"core_complete.json",dict(status="PPO_CORE_COMPLETE",ledger=led,checkpoints=[best,final],
+                   continuation_authorized=False))
+    terrain.record(slot/"best_final.json",roles)
+    modes=["R38"]+list(dict.fromkeys(roles["roles"].values()))
+    actors={"R38":params["policy"]}
+    for cp in (best,final):
+        if cp["label"] in modes:
+            raw=terrain.read_pinned(slot/cp["policy"]["name"],cp["policy"])
+            actors[cp["label"]]=ser.from_bytes(params["policy"],raw)
+            need(terrain.sha(coord_actor_bytes(api,actors[cp["label"]]))==cp["policy"]["sha256"],"V50_EVAL_TYPED_READ")
+    coord_run_eval(api,slot,ledger,v50_schedule()[ledger.index],modes,actors,roles["policy_pins"],eval_api,roles["roles"])
+    need(terrain.sha(ser.to_bytes(base_parts))==frozen,"V50_FINAL_FROZEN")
+    return [best,final]
+
+
+def v50_route():
+    return SimpleNamespace(RUNTIME_GO=True,SLOT=V50_SLOT,PHYSICAL=V50_PHYSICAL,ATTEMPTS=V50_ATTEMPTS,
+        WATCHDOG=V50_WATCHDOG,WORKER_MODULE="research.loco_manipulation.lm2_a_v42_d0",
+        admission=v50_admission,Ledger=V50Ledger,replay_ledger=v50_replay_ledger,
+        checkpoints=v50_checkpoints,review_summary=v50_review_summary)
+
+
+def v50_worker(slot,token):
+    ns=dict(vars(train),ppo=SimpleNamespace(**{**vars(cp_ppo),"train":v50_fit}))
+    return v.clone(train.worker,ns)(slot,token,route=v50_route())
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     group=parser.add_mutually_exclusive_group(required=True)
@@ -4660,7 +5737,7 @@ def main(argv=None):
     group.add_argument("--worker",type=Path,help=argparse.SUPPRESS)
     parser.add_argument("--host-plan",type=Path);parser.add_argument("--expected-head")
     parser.add_argument("--token",help=argparse.SUPPRESS)
-    parser.add_argument("--phase",choices=("d0","d1","coord","coord_train","coord_v43","coord_v44","coord_v45"),default="d0")
+    parser.add_argument("--phase",choices=("d0","d1","coord","coord_train","coord_v43","coord_v44","coord_v45","stage2_v50"),default="d0")
     args=parser.parse_args(argv)
     rt.assert_host()
     need(args.phase!="coord" or args.plan,"COORD_HOST_ONLY_NO_NATIVE")
@@ -4670,7 +5747,19 @@ def main(argv=None):
         if args.worker==V43_SLOT:return v43_worker(args.worker,args.token)
         if args.worker==V44_SLOT:return v44_worker(args.worker,args.token)
         if args.worker==V45_SLOT:return v45_worker(args.worker,args.token)
+        if args.worker==V50_SLOT:return v50_worker(args.worker,args.token)
         return worker(args.worker,args.token,args.phase)
+    if args.phase=="stage2_v50":
+        need(args.host_plan is not None and args.expected_head is not None,"V50_RUN_ARGS")
+        if args.plan:
+            plan,_,_,_=v50_admission(args.host_plan,args.expected_head)
+            print(terrain.canonical(dict(status="HOST_V50_COORD_CONDITIONAL_PPO_PLAN_COMPLETE",
+                source=plan["source"],plan_sha256=terrain.sha(terrain.canonical(plan)),
+                consumed_v45_coord=plan["prior_v45_coord"],
+                contract=plan["training"],native_controls=0,optimizer_updates=0,training_transitions=0)).decode(),end="")
+            return
+        need(args.run_training,"V50_RUN_MODE")
+        return train.supervise(args.host_plan,args.expected_head,route=v50_route())
     if args.phase=="coord_v45":
         need(args.host_plan is not None and args.expected_head is not None,"V45_RUN_ARGS")
         if args.plan:

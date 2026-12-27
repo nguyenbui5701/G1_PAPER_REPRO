@@ -1986,3 +1986,9 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 - Checkpoints (unqualified, not resumed): `BEST=V44_10` policy `e08f26bf4717d7a39e71a97a805dd6126895ee5b34f53bc53b5217d595175a0f`, fullstate `2a4e0ee6e116a313ae8c7ec05678461a7548d9b5510618efca9318262d72b7a4`; `FINAL=V44_12` policy `fd67a3fe27eb21ea01a3a1e34b65b8156554c004e1a490c6ee4ae166d8b1021c`, fullstate `b8acd72219d6ac7badd7282683eb4479bff4e1b2d6aaf1afc2ab4743c2f970cf`.
 - Correction: `V43_12` tilt P95 replays as `50.99/49.20` deg pose and `52.95/50.16` deg nominal.
 - V4.5-COORD route: `--phase coord_v45`, slot `iarl_lm2-a_v45_coord_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731`, cap `10,792,192` controls / `1,280` Adam.
+
+## 2026-12-27 ICT — V4.5-COORD native evidence & V5.0-STAGE2 pins
+- Archive `iarl_lm2-a-v45-coord-ppo_native_aooOoM.tar.gz` (`241,499,926` B, SHA256 `941a1c392e5b6510317e16990128f09452a3efeb1a9a65ddcb39a7b2da178e7d`); manifest `37c3e25d63897e3689baff579cd8b09b715e5bc79b914c8a0d15eea48b277302` (`3,252` files); source `5fed2529f780706dcc3526a43b6a608dfbc3f6f5` / tree `be428c6511846b2914a1b1f180f4c865fdba710e`.
+- plan `63a8403dcff6060a3117e4bb2d8aea80396d5c023b1e06de07302e63bb5af086`, terminal `aca25cd3af15f972a49aef378d90e1f89a17567cea8206fcfeb51e6677e29496`, training `ddfe97b0ebe2a4e3d0a2e03417c16433d4bb9683c073ffefea2cabe5c6ecaea4`.
+- `BEST=FINAL=V45_40` policy `59cbc3c14f04cc1e871064af51dec0aaa4c81dd8b7dafc6602873f5b6c7c0112`, fullstate `afa770385254530b5bb8e63569c2028f577c63b8c93ca2007ff0130b3cd805b8` (unqualified, not resumed).
+- V5.0-STAGE2 route `--phase stage2_v50`, slot `iarl_lm2-a_v50_stage2_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731`, cap `21,286,144` controls / `1,920` Adam.

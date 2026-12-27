@@ -1690,3 +1690,8 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 - V4.4-COORD archive replayed and reviewed: `HOLD_C1`. `DONE`
 - KL travel limit, drift saturation, clock alternation, gate noise floor and trace storage ceiling addressed in V4.5-COORD. `IMPLEMENTED`
 - V4.5-COORD plan/run/bundle on the Lab host. `PENDING_OWNER`
+
+## 2026-12-27 ICT — V4.5-COORD reviewed (HOLD_C1); V5.0-STAGE2 trainable-base posture fine-tune
+- V4.5-COORD archive replayed and reviewed: `HOLD_C1`, falsification (a). `DONE`
+- V5.0-STAGE2 trainable base, wrist compensation, screens and curriculum. `IMPLEMENTED`
+- V5.0-STAGE2 plan/run/bundle on the Lab host. `PENDING_OWNER`

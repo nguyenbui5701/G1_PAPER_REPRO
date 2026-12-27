@@ -1704,3 +1704,30 @@ V4.5-COORD (`--phase coord_v45`, slot `iarl_lm2-a_v45_coord_once_d7ba7d6bec0f1a5
 Falsification: (a) `beta` stalls below `0.5` -> `0.15` rad residual legs cannot absorb the arm shift within budget; (b) `beta >= 0.7` but holder RMSE above `15` cm -> tracking error or wrist sag dominates, not the command; (c) position passes but tilt P95 exceeds `30` deg -> isolate wrist (`Kp 2`) and pelvis tilt before any new budget. C1 success is not predicted.
 
 Verification: CPU regression with actual V4.3/V4.4 archives, plus an uncommitted end-to-end JAX 0.4.35 CPU run of `v45_fit` on a synthetic environment (40 rollouts, replay, checkpoints, roles). In a synthetic run loosely matched to the D1 disturbance, `beta` reached `0.7` with held-out tracking `11/16` (BEST) and `8/16` (FINAL); in a harsher one it stalled at `0.4`. These exercise the software and curriculum only and are not physical evidence. 277 CPU tests: 0 failures, 37 skips for absent historical fixtures. No MJX, GPU or real R38 checkpoint was executed in the workspace. Rollback by reviewed revert; never reuse the slot.
+
+## 2026-12-27 ICT — V4.5-COORD evidence review (HOLD_C1) & V5.0-STAGE2 (SteadyTray Stage 2 analogue)
+
+Authenticated `iarl_lm2-a-v45-coord-ppo_native_aooOoM.tar.gz` (`241,499,926` B, SHA256 `941a1c392e5b6510317e16990128f09452a3efeb1a9a65ddcb39a7b2da178e7d`), 3,252-file manifest `37c3e25d63897e3689baff579cd8b09b715e5bc79b914c8a0d15eea48b277302`, source `5fed2529f780706dcc3526a43b6a608dfbc3f6f5`: `COMPLETE_TRAINING` / `HOLD_C1`, `10,792,192` controls, `1,280/1,280` Adam, `0` soft stops, survival `16/16`, tracking `R38/V45_40 = 16/10`, C1 `0/16`, final `beta = 0.4`. Exact replay requires the Lab-compatible NumPy 2.2 / Python 3.10 summation; NumPy 2.5 or Python 3.13 differ in the last float64 digit only.
+
+Owner direction 2026-12-27: the prior handoff restrictions no longer bind the method, provided it still builds on SteadyTray and our robot. Branch isolation, physics, safety, resource and strict C1 gates are unchanged.
+
+Findings:
+1. Falsification (a) of V4.5 occurred: `beta` held at `0.3` for 26 rollouts, then `0.4`. Held-out holder RMSE `17.96/19.27` cm pose and `17.11/18.72` cm nominal, tilt P95 `47.8/46.4` and `47.2/45.8` deg.
+2. Retention failures are concentrated in nominal resets with initial velocity: `5/8` nominal versus `1/8` pose (the latter by `0.005` m/s).
+3. The leg/waist residual reached only about `0.007..0.012` rad RMS. At rollout 40 the candidate leg targets differ from the R38 lane by `0.09` rad (pose) and `0.24` rad (nominal) after settling, so the frozen base response dominates. Its outcome lies between the unlearned D1 blends (`14/16` at `0.25`, `9/16` at `0.5`; different seeds).
+4. Wrist pitch sags `0.13..0.17` rad below target in every cohort. Kinematic counterfactuals with the present pelvis motion put `86%` (nominal) to `98%` (pose) of settled controls inside the C1 geometry at `beta 0.6` with the wrist sag removed. This is FK, not a rollout.
+5. SteadyTray fine-tunes the locomotion policy for tray holding in Stage 2 and freezes the base only in Stage 3. V4.2-V4.5 froze a base that had never held this posture. That is a method gap, not a budget detail.
+
+V5.0-STAGE2 (`--phase stage2_v50`, slot `iarl_lm2-a_v50_stage2_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731`), no new files:
+- trainable copy of the R38 actor for legs/waist (original R38 stays frozen as reference); arms on the IK reference with `-0.145` rad wrist-pitch sag compensation; four zero-SGD screens select the arm-observation view; `beta 0.2 -> 0.8` with at most one hold per step; `<=30%` pose resets; unsaturated tracking penalty; `80` rollouts x `3` passes (`20,971,520` transitions, `<=1,920` Adam, `7200` s watchdog).
+- Legs/waist latent mean is the first 15 outputs of the trainable copy; at initialization it equals R38. Target excess can still never exceed that of the frozen R38 output. Arms retain a `0.625*max(beta,0.1)` rad trim.
+- Screens: `(beta, view)` in `(0.4,true) (0.4,mean) (0.7,true) (0.7,mean)`, validation seeds only. The mean view replaces 42 arm channels by the R38 normalizer mean (V4.4 used raw zero). It is used for the leg network only, and only if its summed survival + retention exceeds the true view by at least `4`. The arm network, critic, environment and R38 baseline always see true observations.
+- KL above `0.03` now skips the update and halves the LR. Nonfinite or inconsistent metrics still stop the run.
+- Lanes `0..255` and `7936..8191` are archived and replayable; the full population is reduced in process and attested by digests.
+- Controls cap `21,286,144`: `262,400` preflight, `8,192` screens, `20,971,520` training, `40,960` validation, `3,072` matched.
+
+Read-out: (a) true view fails and mean view retains in the screens -> observation coupling; both fail -> mechanical load; (b) tracking at `beta 0.8` rises over the last 30 rollouts -> Stage 2 works, extend it; flat -> increase exploration or horizon, not posture; (c) position and tilt pass while tracking does not -> review whether the 1.28 s horizon allows nominal recovery (R38 itself still moves at about `0.1..0.3` m/s until control 48). C1 success is not predicted. After a C1 pass, Stage 3 freezes this policy and adds the tray and object residual.
+
+Verification: CPU regression with actual V4.3/V4.4/V4.5 archives and an uncommitted end-to-end JAX CPU run of `v50_fit` (24 rollouts, Brax `512/256/64` actor, synthetic dynamics loosely matched to D1): held-out tracking `16/16` at `beta 0.7`, against `8/16` for the V4.5 design in the same synthetic setting. This exercises software and learning dynamics only; it is not physical evidence. No MJX, GPU or real R38 checkpoint was executed.
+
+Differences from the paper: object-free, fixed arm reference instead of learned tray contact, own rewards, short horizon, no pushes. No replication claim.

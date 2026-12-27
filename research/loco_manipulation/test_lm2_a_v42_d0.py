@@ -1149,4 +1149,154 @@ class CoordV45Tests(unittest.TestCase):
                  self.assertRaisesRegex(RuntimeError,"V45_PRIOR_V44_PLAN_PIN"):
                 d.v45_admission(Path("host.json"),current["head"])
 
+def v50_synthetic(n,t,beta):
+    """Self-consistent numpy trace: zero residual around the blended base."""
+    m={k:np.zeros((n,t),np.float32) for k in d.V50_SCALARS}
+    for k in d.pre.GATES+("terrain_valid","discount","valid_boundary","orientation","posture_l","posture_r"):
+        m[k].fill(1)
+    m["clock"][:]=np.arange(t);m["previous_streak"][:]=np.arange(t);m["streak"][:]=np.arange(1,t+1)
+    if t==64:m["truncation"][:,-1]=1;m["discount"][:,-1]=0
+    ref=np.full(14,-.5,np.float32);raw=np.zeros((n,t,29),np.float32);raw[...,15:]=.2
+    base=d.v50_feedforward(np,raw,ref,np.float32(beta)).astype(np.float32)
+    prev=np.concatenate((np.zeros((n,1,29),np.float32),base[:,:-1]),1)
+    ls=np.broadcast_to(np.log(np.asarray(d.V50_STD_INIT,np.float32)),raw.shape).astype(np.float32)
+    lo=-np.ones(29,np.float32);hi=-lo;zero=np.zeros_like(raw)
+    ik=d.v50_cmd_ik_proximity(np,base,ref);m["cmd_ik_l"],m["cmd_ik_r"]=ik[...,0],ik[...,1]
+    m["rate_sum"]=np.where(m["clock"]==0,0.,np.sum((.5*(base-prev))**2,-1)).astype(np.float32)
+    parts,_=d.v50_reward(np,np.zeros((n,t,2),np.float32),np.zeros((n,t,2),np.float32),np.zeros((n,t,3),np.float32),
+        m["orientation"],np.ones((n,t,2),np.float32),ik,m["rel_error"],m["height_diff"],m["torso_vz"],
+        m["torso_wxy2"],np.zeros((n,t,2),np.float32),base,base,prev,zero,hi,lo,hi,m["previous_streak"],
+        m["clock"],m["lm2_valid"]==1,m["lm2_terminal"]==1)
+    for k,x in parts.items():m["part_"+k]=x.astype(np.float32)
+    m["reward"]=sum(parts.values()).astype(np.float32)
+    m["log_prob"]=d.residual_log_prob(np,zero,zero,ls).astype(np.float32)
+    q=min(16,n)
+    sample={k:x[:q] for k,x in dict(raw=raw,base=base,effective=base,previous=prev,force=zero,mu=zero,
+                                    log_std=ls,z=zero).items()}
+    return m,sample,lo,hi,ref
+
+
+class Stage2V50Tests(unittest.TestCase):
+    def test_v50_schedule_and_contract(self):
+        rows=d.v50_schedule();c=d.v50_run_contract()
+        self.assertEqual(len(rows),2+4+80*(1+24)+20+1)
+        self.assertEqual([r["index"] for r in rows],list(range(len(rows))))
+        self.assertEqual(sum(r["physical_controls"] for r in rows),d.V50_PHYSICAL)
+        self.assertEqual(sum(r["optimizer_attempts"] for r in rows),1920)
+        self.assertEqual([r["kind"] for r in rows[:7]],["lifecycle","preflight"]+["validation"]*4+["collect"])
+        self.assertTrue(all(r["rollout"]==0 for r in rows[:6]))
+        # Slowest no-fall curriculum still leaves >=30 rollouts at the final posture.
+        steps=round((d.V50_BETA_MAX-d.V50_BETA_INIT)/d.V50_BETA_STEP)
+        self.assertGreaterEqual(80-steps*(d.V50_HOLD_LIMIT+1)*d.V50_VALIDATE_EVERY,30)
+        self.assertFalse(c["continuation_authorized"]);json.loads(d.terrain.canonical(c))
+        self.assertNotEqual(d.V50_SLOT,d.V45_SLOT)
+
+    def test_v50_wrist_compensation(self):
+        p,_=fixture();ref=d.v50_arm_ref_action(p);old=d.v44_arm_ref_action(p)
+        delta=.5*(ref-old);self.assertEqual(np.flatnonzero(delta).tolist(),[5,12])
+        np.testing.assert_allclose(delta[[5,12]],-.145,atol=1e-6)
+        names=[f"j{i}_joint" for i in range(29)];p["mechanics"]["joints"]=names
+        for j,n in zip(p["mechanics"]["joints_declared"],names):j["name"]=n
+        with self.assertRaisesRegex(RuntimeError,"V50_WRIST_ORDER"):d.v50_arm_ref_action(p)
+
+    def test_v50_action_direct_legs_trim_arms_and_limits(self):
+        p,_=fixture()
+        for i in (5,11):p["mechanics"]["joints_declared"][i]["joint_range_rad"]=[-.2618,.2618]
+        lo,hi=d.coordinated_bounds(p);rng=np.random.default_rng(50)
+        raw=rng.uniform(-1,1,(64,29)).astype(np.float32);u=rng.uniform(-1,1,raw.shape).astype(np.float32)
+        ba=d.v50_feedforward(np,raw,d.v50_arm_ref_action(p),np.float32(.6))
+        same=np.concatenate((raw[:,:15],np.zeros((64,14),np.float32)),1)
+        np.testing.assert_array_equal(d.v50_action(np,ba,same,lo,hi,np.float32(.6)),ba)
+        act=d.v50_action(np,ba,u,lo,hi,np.float32(.6))
+        inside=(u[:,:15]>=lo[:15])&(u[:,:15]<=hi[:15])
+        np.testing.assert_array_equal(act[:,:15][inside],u[:,:15][inside])
+        excess=lambda x:np.maximum(np.maximum(lo-x,x-hi),0.)
+        self.assertTrue(np.all(excess(act)<=excess(ba)+1e-6))
+        self.assertTrue(np.all(np.abs(act-ba)[:,15:]*.5<=.6*.625+1e-6))
+
+    def test_v50_view_uses_normalizer_mean_not_zero(self):
+        rng=np.random.default_rng(3);state=rng.normal(size=(4,103)).astype(np.float32);mean=rng.normal(size=103).astype(np.float32)
+        obs=dict(state=state,privileged_state=np.ones((4,216),np.float32));norm=d.SimpleNamespace(mean=dict(state=mean))
+        np.testing.assert_array_equal(d.v50_view(np,obs,norm,np.zeros(1))["state"],state)
+        got=d.v50_view(np,obs,norm,np.ones(1))["state"];arms=np.r_[27:41,56:70,85:99]
+        np.testing.assert_allclose(got[:,arms],np.broadcast_to(mean[arms],(4,42)))
+        np.testing.assert_array_equal(np.delete(got,arms,1),np.delete(state,arms,1))
+
+    def test_v50_curriculum_view_rule_and_replay(self):
+        f=d.v50_next_beta
+        self.assertEqual(f((.2,0),v45_rows(16,16)),(.3,0))
+        self.assertEqual(f((.3,0),v45_rows(16,5)),(.3,1))
+        self.assertEqual(f((.3,1),v45_rows(16,5)),(.4,0))
+        self.assertEqual(f((.4,1),v45_rows(14,14)),(.4,2))
+        self.assertEqual(f((.4,2),v45_rows(13,13)),(.3,0))
+        self.assertEqual(f((.2,0),v45_rows(0,0)),(.2,0))
+        self.assertEqual(f((.8,0),v45_rows(16,16)),(.8,0))
+        ch=d.v50_choose_view;A,B=v45_rows(16,8),v45_rows(16,10)
+        self.assertEqual(ch([A,B,A,B]),1.);self.assertEqual(ch([A,A,A,B]),0.)
+        self.assertEqual(ch([A,v45_rows(10,10),A,v45_rows(10,10)]),0.)
+        def c(kind,r,**k):return dict(row=dict(kind=kind,rollout=r),report=k)
+        val=lambda r,x:c("validation",r,review=dict(rows=dict(CANDIDATE=x)))
+        seq=[val(0,A),val(0,B),val(0,A),val(0,B)]+[c("collect",i,ff_beta=.2,arm_view=1.) for i in range(1,5)]
+        seq+=[val(4,v45_rows(16,16)),c("collect",5,ff_beta=.3,arm_view=1.)]
+        self.assertEqual(d.v50_curriculum_replay(dict(collections=seq)),({1:.2,2:.2,3:.2,4:.2,5:.3},1.))
+        for key,x in (("ff_beta",.4),("arm_view",0.)):
+            bad=json.loads(json.dumps(seq));bad[-1]["report"][key]=x
+            with self.assertRaisesRegex(RuntimeError,"V50_CURRICULUM_REPLAY"):d.v50_curriculum_replay(dict(collections=bad))
+
+    def test_v50_huber_drift_never_saturates(self):
+        x=np.linspace(0,60,2001);y=d.v50_drift(np,x)
+        self.assertTrue(np.all(np.diff(y)>0));self.assertAlmostEqual(float(d.v50_drift(np,np.array(1.))),1.)
+        np.testing.assert_allclose(y[x<=1],x[x<=1])
+
+    def test_v50_kl_guard_skips_instead_of_killing_run(self):
+        ent=1.;el=-d.V50_ENTROPY_COST*ent
+        m=dict(loss=.2+el,policy_loss=.1,value_loss=.1,entropy=ent,entropy_loss=el,diagnostic_approx_kl=.005,
+               diagnostic_clip_fraction=.05,log_std_min=math.log(.10),log_std_max=math.log(.12))
+        f=lambda q,lr:d.v50_decision(dict(m,diagnostic_approx_kl=q),1.,True,lr)
+        self.assertEqual(f(.005,2e-5),("UPDATE",2e-5));self.assertEqual(f(.5,1e-4),("SOFT_STOP",5e-5))
+        self.assertEqual(f(.021,1e-4)[0],"SOFT_STOP");self.assertEqual(f(.5,1e-5),("SOFT_STOP",1e-5))
+        self.assertEqual(d.v50_decision(m,float("nan"),True,1e-4)[0],"HARD_INVALID")
+        self.assertEqual(d.v50_decision(dict(m,value_loss=-1.),1.,True,1e-4)[0],"HARD_INVALID")
+
+    def test_v50_scalar_sample_population_and_tamper(self):
+        m,sample,lo,hi,ref=v50_synthetic(4,64,.6)
+        self.assertTrue(d.v50_reduce(m,4,64)[0]);self.assertTrue(d.v50_sample_ok(sample,m,lo,hi,hi,ref,.6))
+        self.assertFalse(d.v50_sample_ok(sample,m,lo,hi,hi,ref,.7))
+        self.assertFalse(d.v50_reduce(dict(m,reward=m["reward"]+.01),4,64)[0])
+        m,sample,lo,hi,ref=v50_synthetic(8192,32,.2);row=next(r for r in d.v50_schedule() if r["kind"]=="collect")
+        api=dict(jax=d.SimpleNamespace(device_get=lambda x:x));k=dict(lp_check=lambda p,x:(0.,True))
+        for fault in (False,True):
+            if fault:m["target_error"][4000,3]=1.
+            with TemporaryDirectory() as tmp, patch.object(d,"read_constants",return_value=(None,np.ones((29,2),np.float32))), \
+                 patch.object(d,"coordinated_bounds",return_value=(lo,hi)),patch.object(d,"v50_arm_ref_action",return_value=ref):
+                slot=Path(tmp);(slot/"plan.json").write_text("{}")
+                ok,rep=d.v50_archive_collection(api,k,None,slot,row["index"],"collect",dict(m=m,sample=sample),.2,1.)
+                self.assertEqual(ok,not fault)
+                if not fault:self.assertFalse(d.v50_collection_replay(slot,row,dict(rep,ff_beta=.4)))
+
+    def test_consumed_v50_slot_blocks_gpu(self):
+        with TemporaryDirectory() as tmp:
+            slot=Path(tmp).resolve()
+            with patch.object(d,"V50_SLOT",slot),patch.object(d.terrain,"STORAGE",slot), \
+                 patch.object(d.rt,"FREE_RESERVE",0),patch.object(d,"v50_admission",return_value=({},b"",{},{})), \
+                 patch.object(d.rt,"gpu_sample") as gpu:
+                with self.assertRaisesRegex(RuntimeError,"PPO_SLOT_CONSUMED"):
+                    d.train.supervise(Path("x"),"h",route=d.v50_route())
+                gpu.assert_not_called()
+
+    @unittest.skipUnless(os.getenv("LM45_COORD_TRAIN_EVAL"),"exact consumed V4.5-COORD 3252-file archive")
+    def test_actual_v45_evidence_and_v50_admission(self):
+        slot=Path(os.environ["LM45_COORD_TRAIN_EVAL"]).resolve();proof,oldraw=d.retained_v45(slot)
+        self.assertEqual(proof["ledger"]["optimizer_updates"],1280)
+        oldplan=json.loads(oldraw);current=dict(head="a"*40,tree="b"*40)
+        real=d.v50_arm_ref_action(oldplan);self.assertTrue(np.all(np.abs(real)<=1))
+        with patch.object(d,"retained_v45",return_value=(proof,oldraw)),patch.object(d.rt,"assert_host"), \
+             patch.object(d,"source_check",return_value=current):
+            def old(hp,hd):return oldplan,b"host",{},{}
+            def bad(hp,hd):return dict(oldplan,training_authorized=False),b"host",{},{}
+            with patch.object(d,"v45_admission",new=old):plan,_,_,_=d.v50_admission(Path("h"),current["head"])
+            self.assertEqual(plan["schema"],d.V50_SCHEMA);json.loads(d.terrain.canonical(plan))
+            with patch.object(d,"v45_admission",new=bad),self.assertRaisesRegex(RuntimeError,"V50_PRIOR_V45_PLAN_PIN"):
+                d.v50_admission(Path("h"),current["head"])
+
 if __name__=="__main__":unittest.main()
