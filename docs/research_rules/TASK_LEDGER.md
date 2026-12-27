@@ -1705,3 +1705,8 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 - V5.1-STAGE2 archive replayed and reviewed: `C1_PASS_REVIEW`. `DONE`
 - V6.0-TRAY free-tray standing stage. `IMPLEMENTED`
 - V6.0-TRAY plan/run/bundle on the Lab host. `PENDING_OWNER`
+
+## 2026-12-27 ICT — V6.0-TRAY technical stop; LP1 replaces R38; V6.1 tray carry
+- V6.0-TRAY reviewed: technical stop, slot consumed. `CLOSED`
+- V6.1 tray carry from LP1. `IMPLEMENTED`
+- V6.1 `check` then `train` on the Lab host. `PENDING_OWNER`

@@ -1780,3 +1780,22 @@ Off-line rehearsal of the recipe: two chained CPU runs with batches of `1024 x 6
 Read-out: pass -> freeze and start the object residual (cylinders on the tray); held below 95% but rising at the end -> extend; robot falls above 2% -> recovery first. Success is not predicted.
 
 Verification: unit tests with the actual V5.1 archive, exact agreement of reward, features, view shift and action map between the repository code and the surrogate, and a small end-to-end MJX CPU run of `v60_train` with ledger, checkpoint and review replay. The full Lab-size run and GPU memory were not tested.
+
+## 2026-12-27 ICT — V6.0-TRAY technical stop; LP1 replaces R38; V6.1 tray carry
+
+**Why LP1.** Same 103-input, 29-joint interface as R38. CPU MuJoCo, 64 lanes, 12 s, a push every 4 s, falls R38 / LP1: standing `1.0` m/s `54/0`, walking `0.4` m/s with `1.0` m/s pushes `40/0`, walking `1.0` m/s with `1.0` m/s pushes `40/4`.
+
+**What had to be fixed before training** (untrained policy, free `0.3` kg tray):
+1. Arm command calibrated so the pads are level in the world under load. Arm targets are absolute joint angles; the old `+-1` action limit had saturated wrist and elbow.
+2. The leg network is always shown LP1's own mean arm state, never the tray posture.
+3. Arms and tray in front move the centre of mass forward by about 8 mm, and LP1 then falls forward when it walks, even without a tray (`24/48`). A waist offset of `-0.18` rad compensates. Held for 10 s before / after: standing `35/48` / `48/48`, walking `0.4` m/s `0/48` / `34/48`.
+
+**Program.** `tray_carry.py`, one code path for tests, rehearsal and Lab. Actor: LP1 leg and waist network (trained further) plus a small arm network; 103 proprioceptive inputs. Critic: 122 inputs with tray state. Tray `0.15..0.5` kg, holder friction `0.6..1.0`, robot mass, gains and ground friction randomised, G1 rev 1.0 torque limits, leg-leg contact. Speed commands and pushes grow with a level that rises while walking robots lose the tray or fall less than 4 times per 1000 controls. Loss term keeps the gait near LP1. Lab default: `80 M` steps, `4096` robots, `6` h limit.
+
+**Acceptance, fixed before the Lab run** (256 lanes per suite, 20 s, new seed): tray held standing `>=95%`, standing with `0.5` m/s pushes `>=80%`, walking commands `0.2` and `0.4` m/s `>=90%`; robot falls `<=3%` (`<=10%` with pushes); tray tilt P95 `<=15` deg. Walking with pushes, turning, sideways, heavy and varied trays are reported only.
+
+**Rehearsal** (2 CPU cores, `2 M + 12 M` steps in two chained runs, new seed, 96 lanes per suite): stand `96`, stand with pushes `86` (9 falls), `0.2` m/s `96`, `0.4` m/s `94`, `0.4` m/s with pushes `34` (60 falls), turn `96`, sideways `96`. All acceptance checks pass. Tilt P95 `6..10` deg. `0.7` kg tray (48 lanes): standing `19`, walking `45`.
+
+**Known weak points.** Real speed is low: command `0.4` gives about `0.23` m/s, `0.2` gives `0.10`. Pushes while walking still cause falls. The tray above `0.5` kg slips when standing.
+
+**Next.** Pass: freeze this policy and train the object residual (SteadyTray). Walking with pushes below `80%`: extend first. New files are used instead of the V4-V6 module, whose one-use slot routes stay unchanged for replay.
