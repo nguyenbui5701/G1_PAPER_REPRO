@@ -79,17 +79,20 @@ for new,old,cap,permission in (("cm2-r3","cm2-r2",512,"CM2R3_512_0SGD"),
                               ("ul2b-r8","ul2b-r7",128,"UL2BR8_128_0SGD"),
                               ("cm2-r9","cm2-r8",640,"CM2R9_640_0SGD"),
                               ("cm2-r10","cm2-r9",640,"CM2R10_640_0SGD"),
-                              ("cm2-r11","cm2-r10",640,"CM2R11_640_0SGD")):
+                              ("cm2-r11","cm2-r10",640,"CM2R11_640_0SGD"),
+                              ("ul2b-r9","ul2b-r8",414,"UL2BR9_414_0SGD")):
     CAP[new]=cap; HORIZON[new]=HORIZON[old]; SUBSTEPS[new]=SUBSTEPS[old]
     DT[new]=DT[old]; DEADLINE[new]=DEADLINE[old]; PERMISSION[new]=permission
     GUARDS[new]=dict(GUARDS[old])
+HORIZON["ul2b-r9"]=207
 GUARDS["ul2b-r6"]["foot_ground_force_max"]=1200.
 GUARDS["ul2b-r7"]["foot_ground_force_max"]=1200.
 GUARDS["ul2b-r8"]["foot_ground_force_max"]=1200.
+GUARDS["ul2b-r9"]["foot_ground_force_max"]=1200.
 CM_R38_PHASES=("cm2-r1","cm2-r2","cm2-r3","cm2-r4","cm2-r5")
 CM_LP1_PHASES=("cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10","cm2-r11")
 CM_POLICY_PHASES=CM_R38_PHASES+CM_LP1_PHASES
-UL_B_PHASES=("ul2b","ul2b-r1","ul2b-r2","ul2b-r3","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8")
+UL_B_PHASES=("ul2b","ul2b-r1","ul2b-r2","ul2b-r3","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8","ul2b-r9")
 CM_PHASES=("cm2",)+CM_POLICY_PHASES
 CM_R2_MAX=.18
 CM_R3_MAX=.28 # prospective, simulation-only: archived FK estimate plus bounded reserve
@@ -335,10 +338,10 @@ def schedule(phase, plan):
         return [dict(index=i,seed=plan["cm2"]["seeds"][0],mode=m,horizon=128) for i,m in enumerate(CM_R6_MODES)]
     if phase in ("cm2-r2","cm2-r3","cm2-r4","cm2-r5"):
         return [dict(index=i,seed=plan["cm2"]["seeds"][0],mode=m,horizon=128) for i,m in enumerate(CM_R1_MODES[1:])]
-    if phase in ("ul2b-r2","ul2b-r3","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8"):
+    if phase in ("ul2b-r2","ul2b-r3","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8","ul2b-r9"):
         from . import ul2b
-        modes=ul2b.R8_MODES if phase=="ul2b-r8" else ul2b.R7_MODES if phase=="ul2b-r7" else ul2b.R6_MODES if phase=="ul2b-r6" else ul2b.R5_MODES if phase=="ul2b-r5" else ul2b.R4_MODES if phase=="ul2b-r4" else ul2b.R2_MODES if phase=="ul2b-r2" else (ul2b.R3_MODE,)
-        return [dict(index=i,seed=plan["ul2"]["seeds"][0],mode=m,horizon=64) for i,m in enumerate(modes)]
+        modes=ul2b.R9_MODES if phase=="ul2b-r9" else ul2b.R8_MODES if phase=="ul2b-r8" else ul2b.R7_MODES if phase=="ul2b-r7" else ul2b.R6_MODES if phase=="ul2b-r6" else ul2b.R5_MODES if phase=="ul2b-r5" else ul2b.R4_MODES if phase=="ul2b-r4" else ul2b.R2_MODES if phase=="ul2b-r2" else (ul2b.R3_MODE,)
+        return [dict(index=i,seed=plan["ul2"]["seeds"][0],mode=m,horizon=ul2b.HORIZON if phase=="ul2b-r9" else 64) for i,m in enumerate(modes)]
     if phase=="cm2-r1":
         return [dict(index=i,seed=plan["cm2"]["seeds"][0],mode=m,horizon=128) for i,m in enumerate(CM_R1_MODES)]
     if phase=="ul2b-r1":
@@ -359,6 +362,9 @@ def phase_sha(phase):
     if phase=="cm2-r10":return h.sha(h.canonical(cm_r10_contract()))
     if phase=="cm2-r9":return h.sha(h.canonical(cm_r9_contract()))
     if phase=="cm2-r8":return h.sha(h.canonical(cm_r8_contract()))
+    if phase=="ul2b-r9":
+        from . import ul2b
+        return ul2b.r9_contract_sha()
     if phase=="ul2b-r8":
         from . import ul2b
         return ul2b.r8_contract_sha()
@@ -450,7 +456,7 @@ def admission(args, plan):
             backend=dict(backend_contract=cm_r11_contract() if args.phase=="cm2-r11" else cm_r10_contract() if args.phase=="cm2-r10" else cm_r9_contract() if args.phase=="cm2-r9" else cm_r8_contract() if args.phase=="cm2-r8" else cm_r7_contract() if args.phase=="cm2-r7" else cm_r6_contract() if args.phase=="cm2-r6" else cm_r5_contract() if args.phase=="cm2-r5" else cm_r4_contract() if args.phase=="cm2-r4" else cm_r3_contract() if args.phase=="cm2-r3" else cm_r2_contract() if args.phase=="cm2-r2" else cm_r1_contract(),parent=material["receipt"],static_preflight=cm_r1_preflight(args,plan,material))
     elif args.phase in UL_B_PHASES:
         from . import ul2b
-        backend=dict(backend_contract=ul2b.r8_contract() if args.phase=="ul2b-r8" else ul2b.r7_contract() if args.phase=="ul2b-r7" else ul2b.r6_contract() if args.phase=="ul2b-r6" else ul2b.r5_contract() if args.phase=="ul2b-r5" else ul2b.r4_contract() if args.phase=="ul2b-r4" else ul2b.r3_contract() if args.phase=="ul2b-r3" else ul2b.r2_contract() if args.phase=="ul2b-r2" else ul2b.r1_contract() if args.phase=="ul2b-r1" else ul2b.contract(),static_preflight=ul2b.preflight(args,plan))
+        backend=dict(backend_contract=ul2b.r9_contract() if args.phase=="ul2b-r9" else ul2b.r8_contract() if args.phase=="ul2b-r8" else ul2b.r7_contract() if args.phase=="ul2b-r7" else ul2b.r6_contract() if args.phase=="ul2b-r6" else ul2b.r5_contract() if args.phase=="ul2b-r5" else ul2b.r4_contract() if args.phase=="ul2b-r4" else ul2b.r3_contract() if args.phase=="ul2b-r3" else ul2b.r2_contract() if args.phase=="ul2b-r2" else ul2b.r1_contract() if args.phase=="ul2b-r1" else ul2b.contract(),static_preflight=ul2b.preflight(args,plan))
     else:ul_inputs(args,plan)
     return dict(schema="IARL_CMUL_NATIVE_ONCE_1",phase=args.phase,head=args.expected_head,host_sha256=phase_sha(args.phase),
                 episode_schedule=schedule(args.phase,plan),controls_cap=CAP[args.phase],optimizer_updates=0,training_transitions=0,
@@ -503,16 +509,16 @@ def step_begin(ep,k,action):
 def step_end(ep,k,row):
     append_event(ep/"journal.jsonl",dict(event="result",control=k,**row))
 
-def episode_end(ep, reason, reset_info, extra=None):
-    rows=read_journal(ep)
+def episode_end(ep, reason, reset_info, extra=None, *, max_journal_bytes=LOG_CAP):
+    rows=read_journal(ep, max_bytes=max_journal_bytes)
     write_new(ep/"result.json",dict(reason=reason,reset=reset_info,steps=len(rows),
         physics_substeps=sum(x["substeps"] for x in rows),journal_sha256=raw_sha(ep/"journal.jsonl"),
         extra=extra or {},compiled_sha256=raw_sha(ep/"compiled.json"),optimizer_updates=0,training_transitions=0))
     return rows
 
-def read_journal(ep):
+def read_journal(ep, *, max_bytes=LOG_CAP):
     path=ep/"journal.jsonl"
-    need(path.is_file() and not path.is_symlink() and path.stat().st_size<=LOG_CAP,"JOURNAL_FILE")
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size<=max_bytes,"JOURNAL_FILE")
     events=[json.loads(s) for s in path.read_text().splitlines()]
     need(len(events)%2==0,"PENDING_CONTROL")
     rows=[]
@@ -1524,7 +1530,7 @@ def longest(flags):
     return best
 
 def replay_episode(phase,ep,dispatch,plan,ul_material=None,cm_inventory=None):
-    res=json.loads((ep/"result.json").read_bytes()); rows=read_journal(ep)
+    res=json.loads((ep/"result.json").read_bytes()); rows=read_journal(ep,max_bytes=32*1024**2 if phase=="ul2b-r9" else LOG_CAP)
     need(raw_sha(ep/"journal.jsonl")==res["journal_sha256"] and raw_sha(ep/"compiled.json")==res["compiled_sha256"] and res["steps"]==len(rows) and
          res["optimizer_updates"]==res["training_transitions"]==0 and 0<len(rows)<=dispatch["horizon"],"RESULT_LEDGER")
     total=0
@@ -1772,9 +1778,9 @@ def replay_episode(phase,ep,dispatch,plan,ul_material=None,cm_inventory=None):
                        actor_parity_verified=True,grasp_success=None)
     return summary
 
-def ul_r1_comparison(rows,*,r2=False,r4=False,r5=False,r6=False,r7=False,r8=False):
+def ul_r1_comparison(rows,*,r2=False,r4=False,r5=False,r6=False,r7=False,r8=False,r9=False):
     from . import ul2b
-    modes=ul2b.R8_MODES if r8 else ul2b.R7_MODES if r7 else ul2b.R6_MODES if r6 else ul2b.R5_MODES if r5 else ul2b.R4_MODES if r4 else ul2b.R2_MODES if r2 else ul2b.R1_MODES
+    modes=ul2b.R9_MODES if r9 else ul2b.R8_MODES if r8 else ul2b.R7_MODES if r7 else ul2b.R6_MODES if r6 else ul2b.R5_MODES if r5 else ul2b.R4_MODES if r4 else ul2b.R2_MODES if r2 else ul2b.R1_MODES
     pairs=[]
     for seed in sorted({r["seed"] for r in rows}):
         by={r["mode"]:r for r in rows if r["seed"]==seed}
@@ -1791,7 +1797,7 @@ def ul_r1_comparison(rows,*,r2=False,r4=False,r5=False,r6=False,r7=False,r8=Fals
                               original_rmse={k:rms(a,k) for k in ("joint","body","root","object")},
                               candidate_rmse={k:rms(b,k) for k in ("joint","body","root","object")},
                               original_reason=original["reason"],candidate_reason=candidate["reason"],
-                              **(dict(baseline_mode=modes[0]) if (r2 or r4 or r5 or r6 or r7 or r8) else {})))
+                              **(dict(baseline_mode=modes[0]) if (r2 or r4 or r5 or r6 or r7 or r8 or r9) else {})))
     return pairs
 
 def cm_prefix_gate(phase,rows):
@@ -1816,6 +1822,8 @@ def disposition(phase,rows):
             and rows[2]["false_positive_controls"]==0 and rows[1]["hold_mean_gap_A_m"] is not None and rows[1]["hold_mean_gap_A_m"]<=.010)
         tag="R11" if phase=="cm2-r11" else "R10" if phase=="cm2-r10" else "R9" if phase=="cm2-r9" else "R8" if phase=="cm2-r8" else "R7" if phase=="cm2-r7" else "R6"
         return f"{tag}_CONTACT_FEASIBILITY_REVIEW" if ok else "HOLD_CONTACT_FEASIBILITY_OR_MATCH"
+    if phase=="ul2b-r9":
+        return disposition("ul2b-r2",rows).replace("R2","R9")
     if phase=="ul2b-r8":
         return disposition("ul2b-r2",rows).replace("R2","R8")
     if phase=="ul2b-r7":
@@ -1968,7 +1976,7 @@ def supervise(args,plan):
             need(size_tree(slot)<OUTPUT_CAP and (ep/"worker.log").stat().st_size<LOG_CAP,"OUTPUT_POST_GUARD")
             row=replay_episode(args.phase,ep,d,plan,ul_material,cm_inventory)
             rows.append(row);print(json.dumps(row,sort_keys=True),flush=True)
-        if args.phase in ("ul2b-r1","ul2b-r2","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8"):comparison=dict(matched_overlap=ul_r1_comparison(rows,r2=args.phase=="ul2b-r2",r4=args.phase=="ul2b-r4",r5=args.phase=="ul2b-r5",r6=args.phase=="ul2b-r6",r7=args.phase=="ul2b-r7",r8=args.phase=="ul2b-r8"))
+        if args.phase in ("ul2b-r1","ul2b-r2","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8","ul2b-r9"):comparison=dict(matched_overlap=ul_r1_comparison(rows,r2=args.phase=="ul2b-r2",r4=args.phase=="ul2b-r4",r5=args.phase=="ul2b-r5",r6=args.phase=="ul2b-r6",r7=args.phase=="ul2b-r7",r8=args.phase=="ul2b-r8",r9=args.phase=="ul2b-r9"))
     except BaseException as exc:
         error=type(exc).__name__+": "+str(exc)
         if p is not None:kill_child(p)
@@ -1995,7 +2003,7 @@ def supervise(args,plan):
               physics_substeps=sum(r["physics_substeps"] for r in rows),optimizer_updates=0,training_transitions=0,
               scientific_acceptance=False,continuation_authorized=False,disposition=disposition(args.phase,rows) if complete else "HOLD_TECHNICAL",
               error=error,elapsed_seconds=time.monotonic()-started,peak_sampled_gpu_mib=peak if args.phase=="ul2" else None)
-    if args.phase in CM_POLICY_PHASES+("ul2b-r1","ul2b-r2","ul2b-r3","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8"):
+    if args.phase in CM_POLICY_PHASES+("ul2b-r1","ul2b-r2","ul2b-r3","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8","ul2b-r9"):
         term.update(controls_cap=CAP[args.phase],undispatched_controls=CAP[args.phase]-charged)
         if args.phase in CM_POLICY_PHASES:term["scientific_prefix_stop"]=bool(gated_prefix)
     write_new(slot/"evaluation.json",dict(episodes=rows,**term,**(comparison if complete else {})))
@@ -2045,7 +2053,7 @@ def replay(args,plan):
     else:need(charged==CAP[args.phase],"REPLAY_CAP")
     need(h.canonical(rows)==h.canonical(old["episodes"]) and term["charged_controls"]==charged
          and term["actual_controls"]==sum(x["actual_controls"] for x in rows) and term["disposition"]==disposition(args.phase,rows),"REPLAY_ACCOUNTING")
-    if args.phase in ("ul2b-r1","ul2b-r2","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8"):need(old["matched_overlap"]==ul_r1_comparison(rows,r2=args.phase=="ul2b-r2",r4=args.phase=="ul2b-r4",r5=args.phase=="ul2b-r5",r6=args.phase=="ul2b-r6",r7=args.phase=="ul2b-r7",r8=args.phase=="ul2b-r8"),"UL_COMPARISON_REPLAY")
+    if args.phase in ("ul2b-r1","ul2b-r2","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8","ul2b-r9"):need(old["matched_overlap"]==ul_r1_comparison(rows,r2=args.phase=="ul2b-r2",r4=args.phase=="ul2b-r4",r5=args.phase=="ul2b-r5",r6=args.phase=="ul2b-r6",r7=args.phase=="ul2b-r7",r8=args.phase=="ul2b-r8",r9=args.phase=="ul2b-r9"),"UL_COMPARISON_REPLAY")
     print(json.dumps(dict(status="INDEPENDENT_REPLAY_PASS",phase=args.phase,episodes=len(rows),charged_controls=term["charged_controls"],
                           actual_controls=term["actual_controls"],optimizer_updates=0,disposition=term["disposition"]),sort_keys=True))
 

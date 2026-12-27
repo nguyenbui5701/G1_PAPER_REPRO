@@ -55,12 +55,12 @@ case "$phase" in
          unset LD_LIBRARY_PATH PYTHONOPTIMIZE JAX_PLATFORM_NAME XLA_FLAGS JAX_COMPILATION_CACHE_DIR
          unset XLA_PYTHON_CLIENT_MEM_FRACTION XLA_PYTHON_CLIENT_ALLOCATOR
        fi;;
-  ul2|ul2b|ul2b-r1|ul2b-r2|ul2b-r3|ul2b-r4|ul2b-r5|ul2b-r6|ul2b-r7|ul2b-r8)
-       if [[ "$phase" == ul2b || "$phase" == ul2b-r1 || "$phase" == ul2b-r2 || "$phase" == ul2b-r3 || "$phase" == ul2b-r4 || "$phase" == ul2b-r5 || "$phase" == ul2b-r6 || "$phase" == ul2b-r7 || "$phase" == ul2b-r8 ]]; then
+  ul2|ul2b|ul2b-r1|ul2b-r2|ul2b-r3|ul2b-r4|ul2b-r5|ul2b-r6|ul2b-r7|ul2b-r8|ul2b-r9)
+       if [[ "$phase" == ul2b || "$phase" == ul2b-r1 || "$phase" == ul2b-r2 || "$phase" == ul2b-r3 || "$phase" == ul2b-r4 || "$phase" == ul2b-r5 || "$phase" == ul2b-r6 || "$phase" == ul2b-r7 || "$phase" == ul2b-r8 || "$phase" == ul2b-r9 ]]; then
          py=${CMUL_PY_ULB:-$lab/.venv_m37_jax0435_mjx327/bin/python}
          sha=b9d27343963dc483e9c1331645509098be8d29e9e9b03db06d1ad38c24cb18b1
          permission=UL2B_828_0SGD
-         if [[ "$phase" == ul2b-r1 || "$phase" == ul2b-r2 || "$phase" == ul2b-r3 || "$phase" == ul2b-r4 || "$phase" == ul2b-r5 || "$phase" == ul2b-r6 || "$phase" == ul2b-r7 || "$phase" == ul2b-r8 ]]; then
+         if [[ "$phase" == ul2b-r1 || "$phase" == ul2b-r2 || "$phase" == ul2b-r3 || "$phase" == ul2b-r4 || "$phase" == ul2b-r5 || "$phase" == ul2b-r6 || "$phase" == ul2b-r7 || "$phase" == ul2b-r8 || "$phase" == ul2b-r9 ]]; then
            py=${CMUL_PY_ULB:-$store/.venv_ul2b/bin/python}
            sha=a27ea69b9c4b74701ef25aad0110de33c4e81407407cad6965f2487757e26d73
            permission=UL2BR1_1024_0SGD
@@ -85,6 +85,9 @@ case "$phase" in
            elif [[ "$phase" == ul2b-r8 ]]; then
              sha=9b7ce984662e9dd1d1b9b55cf3fad3edde85d8e86780da33b2288975d56ed705
              permission=UL2BR8_128_0SGD
+           elif [[ "$phase" == ul2b-r9 ]]; then
+             sha=e2cccdc032fd5966e63ad1d59eb559f5e3ca031983a0777580690a7ab923b835
+             permission=UL2BR9_414_0SGD
            fi
          fi
          export CUDA_VISIBLE_DEVICES=""
@@ -95,7 +98,7 @@ case "$phase" in
        src=${CMUL_UL_SOURCE:-$store/ULTRA_146ddd5}
        args=(--ul-source "$src" --clip "${CMUL_UL_CLIP:-$store/cmul_host_inputs/ul2_motion/sub10_smallbox_011_072_092_078_080_080_080.pt}" --teacher "${CMUL_UL_TEACHER:-$src/ultra/weights/teacher_ultra_inference.pth}")
        ;;
-  *) echo 'Usage: launch.sh {cm2|cm2-r1|cm2-r2|cm2-r3|cm2-r4|cm2-r5|cm2-r6|cm2-r7|cm2-r8|cm2-r9|cm2-r10|cm2-r11|ul2|ul2b|ul2b-r1|ul2b-r2|ul2b-r3|ul2b-r4|ul2b-r5|ul2b-r6|ul2b-r7|ul2b-r8} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
+  *) echo 'Usage: launch.sh {cm2|cm2-r1|cm2-r2|cm2-r3|cm2-r4|cm2-r5|cm2-r6|cm2-r7|cm2-r8|cm2-r9|cm2-r10|cm2-r11|ul2|ul2b|ul2b-r1|ul2b-r2|ul2b-r3|ul2b-r4|ul2b-r5|ul2b-r6|ul2b-r7|ul2b-r8|ul2b-r9} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
 esac
 slot="$store/iarl_${phase}_native_once_$sha"
 case "$action" in
@@ -125,7 +128,7 @@ if [[ "$phase" == cm2-r1 || "$phase" == cm2-r2 || "$phase" == cm2-r3 || "$phase"
   export PYTHONPATH="$(IFS=:; echo "${paths[*]}")"
 fi
 [[ -n "$py" && -x "$py" ]] || { echo 'Set CMUL_PY_UL for Isaac Gym Python 3.8, CMUL_PY_CM for MuJoCo 3.2.7, or CMUL_PY_ULB for CPU MuJoCo 3.2.7 with trimesh 4.5.3.' >&2; exit 2; }
-if [[ "$action" == fetch-clip && ( "$phase" == ul2 || "$phase" == ul2b || "$phase" == ul2b-r1 || "$phase" == ul2b-r2 || "$phase" == ul2b-r3 || "$phase" == ul2b-r4 || "$phase" == ul2b-r5 || "$phase" == ul2b-r6 || "$phase" == ul2b-r7 || "$phase" == ul2b-r8 ) ]]; then
+if [[ "$action" == fetch-clip && ( "$phase" == ul2 || "$phase" == ul2b || "$phase" == ul2b-r1 || "$phase" == ul2b-r2 || "$phase" == ul2b-r3 || "$phase" == ul2b-r4 || "$phase" == ul2b-r5 || "$phase" == ul2b-r6 || "$phase" == ul2b-r7 || "$phase" == ul2b-r8 || "$phase" == ul2b-r9 ) ]]; then
   exec "$py" -B -m research.cmul.host_audit fetch-ul-clip --output-dir "$(dirname "${args[3]}")" --confirm-noncommercial-permission
 fi
 [[ "$head" =~ ^[a-f0-9]{40}$ ]] || { echo 'Exact 40-character reviewed HEAD required.' >&2; exit 2; }
