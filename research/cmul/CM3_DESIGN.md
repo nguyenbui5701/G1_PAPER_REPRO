@@ -1,7 +1,7 @@
 # CM3 — ContactMimic Whole-Body Contact-Conditioned PPO Design (HELD)
 
-Status: **CM3-S0 HOST IMPLEMENTATION & STATIC VERIFICATION COMPLETE / NATIVE GPU PREFLIGHT (`CM3-S1`) & PPO PILOT (`CM3-S2`) HELD** (`runtime_authorized = false`, `optimizer_updates = 0`).
-Branch: `experiment/iarl-v1-cm-ul-native`. Implemented in `research/cmul/cm3.py`, `research/cmul/test_cm3.py`, and `research/cmul/launch.sh`; native GPU execution requires explicit owner `plan` + one-use run tokens (`CM3S1_65536_0SGD`, `CM3S2_4M_512SGD`).
+Status: **CM3-S2 COMPLETE_EVALUATION / HOLD_CM3_CONTACT_PPO (SOLVER PARITY 100% PROVEN) → CM3-S3 HELD IMPLEMENTATION READY** (`runtime_authorized = false`).
+Branch: `experiment/iarl-v1-cm-ul-native`. Implemented in `research/cmul/cm3.py`, `research/cmul/test_cm3.py`, and `research/cmul/launch.sh`; native GPU execution requires explicit owner `plan` + one-use run token (`CM3S3_5M_2560SGD`).
 
 ---
 
@@ -72,5 +72,28 @@ Directly implementing ContactMimic's core augmentation scheme to prevent the pol
 | **CM3-S2** | Bounded ContactMimic PPO pilot (fresh Adam cosine `5e-4 -> 1e-4`, frozen `LP1` prior, `1024` MJX envs × `128` steps × `32` rollouts) | `4,194,304` transitions | `<= 512` Adam | Independent CPU MuJoCo eval (`iter=50`, `5×128` matched CM2 + `2×128` `±2 cm` OOD perturbations): `CONTACT_ON dwell >= 10` (`>= 1 N` all 10 substeps), `CONTACT_OFF fp == 0`, `WRONG_PART` rejected, `0` guard violations (`CM3S2_4M_512SGD`) |
 
 ### 3.3 Immutable Guardrails & Falsifiers
-- **Immutable:** `GUARDS["cm2"]` (`20 N`, `1 N`, `.001 rad`, `.05 Nm`, `.10 s`), `LP1` weights (`policy_0058097664.npz`), `host_plan.json`, `cm2_robot.xml` robot inertias/PD/limits, and all historical `CM2`/`UL2-B`/`LM`/`Recovery` slots and code.
-- **Falsifier:** If `CM3-S2` fails `CONTACT_ON dwell >= 10` OR causes any `CONTACT_OFF` false positive OR violates `GUARDS["cm2"]` on independent CPU MuJoCo `iterations=50` evaluation, disposition is `HOLD_CM3_CONTACT_PPO` with zero automatic retry or promotion.
+- **Immutable:** `GUARDS["cm2"]` (`20 N`, `1 N`, `.001 rad`, `.05 Nm`, `.10 s`), `LP1` weights (`policy_0058097664.npz`), `host_plan.json`, `cm2_robot.xml` robot inertias/PD/limits, and all historical `CM2`/`UL2-B`/`LM`/`Recovery`/`CM3-S1`/`CM3-S2` slots and contracts.
+- **Falsifier:** If `CM3-S3` fails `CONTACT_ON dwell >= 10` OR causes any `CONTACT_OFF` false positive OR violates `GUARDS["cm2"]` on independent CPU MuJoCo `iterations=50` evaluation, disposition is `HOLD_CM3_CONTACT_PPO` with zero automatic retry or promotion.
+
+---
+
+## 4. `CM3-S2` Empirical Audit (`40d95883...`) & `CM3-S3` Complete Root-Cause Redesign (`1cf0db62...`)
+
+### 4.1 Verified `CM3-S2` Results (`iarl_cm3-s2_native_l1QQuq.tar.gz`, `HEAD f66c27b`)
+- **End-to-End GPU Stack & Solver Parity 100% Proven:** Completed `4,194,304` transitions (`512` Adam updates) in `1,591.44 s`, `peak GPU = 2,942 MiB << 11,673 MiB`, `0` NaNs, `52.15 MiB` uncompressed slot (`<< 128 MiB`), `14/14` independent CPU eval episodes (`7` modes × `BEST/FINAL`) survived `128/128` HORIZON with `0` guard violations and `0` false positives. Live MJX-vs-CPU solver parity passed with **`0 / 122` (`0.0%`) zero-force substeps** on both CPU (`iter=50`) and MJX (`iter=10`), `same_state_force_diff_mean = 0.0382 N`, `mocap_part_a_pos_err = 1.64e-8 m`.
+- **Scientific Outcome (`HOLD_CM3_CONTACT_PPO`):** `pair_A_peak = 0.0 N` across `ON` / `PERTURBED` (`hold_mean_gap`: `OFF = 63.4 mm` vs `ON = 54.9 mm` on `FINAL`). Deep checkpoint/trajectory forensics isolated **6 exact root causes & latent flaws**:
+  1. **Unscaled returns (`R_t ~ 100–140`) + zero-init critic + shared global norm clip + missing clock:** `value_loss` climbed `135.0 -> 195.9` and `grad_norm` climbed `26.6 -> 106.6`, starving actor updates (`w_2` RMS `0.00813`, `std` `0.300 -> 0.291`) and giving negative GAE advantage to the entire `[64, 96)` hold phase.
+  2. **Contradictory constant `c_bar = [1, 0]` + `1:103` input dilution:** `c_bar = [1, 0]` stayed active even at `t = 0..15` and `96..127` (when contact was penalized `-1.5`), while `57.7%` of Rollout 1 `OFF` envs grazed Part A (`-16/step`), driving `b_2[left_shoulder_pitch] = +0.0119` & `b_2[left_elbow] = +0.0120` (retreating away from Part A).
+  3. **Zero contact discovery in `ON`:** Resting `rx -> -30 mm` left `gap_c64 = 76 mm`, where `exp(-gap/0.04)` had flat slope `0.0036/mm` unreachable by `50 Hz` i.i.d. noise (`~7 mm` RMS displacement).
+  4. **Too few Adam updates (`16/rollout`, `mb_size = 32,768`, `KL = 0.002`):** Policy moved `~5×` too slowly for 32 rollouts.
+  5. **Runtime watchdog margin (`1,591 s / 1,800 s`) & finite-horizon bootstrap:** Calling `reset_single` (`mjx.forward`) inside `step_single` wasted `131,072` calls/rollout and decoded contacts twice; finite-horizon `t = 128` must not bootstrap OOD `V(s_128)`.
+  6. **Selection & eval semantics:** `BEST` picked Rollout 27 over Rollout 32 purely on noisy `off_fp`, missing per-rollout gap/EV/grad telemetry; `CM3_REACH_NO_OBJECT` had `c_bar = [0, 0]`.
+
+### 4.2 `CM3-S3` Held Contract (`1cf0db621ee7f5cb7e59a41d1135bc9519312dc3dacf848c9d543beb21b5e65b`, Token `CM3S3_5M_2560SGD`)
+| Component | `CM3-S2` (Consumed) | `CM3-S3` (Held Fix) |
+|---|---|---|
+| **Actor Obs & Arch** | `117D` constant `c_bar`, plain `117→128→64→29` | `120D` time-varying `c_bar_t` (`[1,0]` ONLY in `[64,96)`) + `mode_intent` + `[t/128, 1-t/128]` clock; **17D command-skip** `120→128`, `145→64`, `81→29` (zero-init head) |
+| **Critic & GAE** | `125D`, unscaled returns, shared clip `1.0`, `V(s_128)` bootstrap | `128D`, `reward_scale = 0.02`, **separate actor (`clip 0.5`, KL-adaptive `8e-4 ∈ [1.5e-4, 2e-3]`) & critic (`clip 1.0`, `LR = 3e-3`)**, finite-horizon GAE (zero OOD `V(s_128)`) + `explained_variance` logged |
+| **Reward & Discovery** | Flat `exp(-gap/0.04)`, `OFF -16`, symmetric `±3 cm` | Two-scale linear+exp approach tracking `g_ref(t): 40→3 mm` + dense hold + `0.20*min(dwell,15)` bonus + `OFF -8` + `1.5*exp(-drift^2/0.025^2)` bracing; **asymmetric `X ∈ [-4.5, +2.5] cm`, `YZ ∈ [-2.5, +2.5] cm`** (`25%` envs); `S3_RES_CAP_RAD = 0.15/0.18/0.40 rad` |
+| **Budget & Speed** | `32` rollouts (`4.19M`), `512` Adam (`4×4`), `iter=10/10`, `1800 s` | `40` rollouts (`5,242,880`), `<= 2,560` Adam (`4×16`, `mb=8192`), **cached `init_st` autoreset (0 `mjx.forward`/step)** + single contact decode + `iter=8/8` (live parity-gated), `3,600 s` deadline |
+| **CPU Eval & Gate** | `7×128` CPU `iter=50/20`, `CM3_REACH_NO_OBJECT c_bar=0` | Same `7×128` CPU `iter=50/20` (`GUARDS["cm2"]` unchanged), `CM3_REACH_NO_OBJECT mode_intent=True`; pass label `CM3_S3_CONTACT_PASS_REVIEW` |
