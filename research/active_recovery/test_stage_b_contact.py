@@ -2,6 +2,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 import numpy as np
@@ -11543,6 +11544,19 @@ class HumanUPM1S2RecenterTest(unittest.TestCase):
         k=((139.,),(14.5,),(22.7,));f=lambda t,v:float(rt.humanup_m1_s2_limit_torque(np,np.array([t],np.float32),np.array([v],np.float32),k)[0])
         self.assertAlmostEqual(f(200.,0.),139.,4);self.assertAlmostEqual(f(200.,14.),139.,4);self.assertAlmostEqual(f(-200.,-18.6),-69.5,2)
         self.assertEqual(f(200.,30.),0.);self.assertAlmostEqual(f(-200.,30.),-139.,4);self.assertAlmostEqual(f(20.,3.),20.,4)
+
+    def test_v9_ankle_soft_stop(self):
+        rt=b.rt;names=[s+n for s in ('left_','right_') for n in ('ankle_pitch_joint','ankle_roll_joint')]+['waist_yaw_joint'];rng=[[-.26,.26]]*5
+        st=rt.humanup_m1_s2_soft_stop(names,rng);f=lambda q,v:rt.humanup_m1_s2_soft_stop_torque(np,np.full(5,q,np.float32),np.full(5,v,np.float32),st)
+        self.assertTrue(np.all(f(.10,9.)==0.));up=f(.26,1.);self.assertAlmostEqual(float(up[0]),-(200*.10+8.),3);self.assertEqual(float(up[4]),0.)
+        np.testing.assert_allclose(f(-.26,-1.),-up,atol=1e-4);self.assertAlmostEqual(float(f(.26,-5.)[1]),-20.,3)
+        with self.assertRaisesRegex(RuntimeError,'M1_S2_SOFT_STOP_JOINTS'):rt.humanup_m1_s2_soft_stop(names[:3],rng[:3])
+
+    def test_v9_loco_policy_is_pinned(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(RuntimeError,'M1_S2_V9_LOCO_POLICY_MISSING'):b.humanup_m1_s2_v9_loco_file(d)
+            q=Path(d)/'p.npz';q.write_bytes(b'x')
+            with mock.patch.dict(os.environ,{'IARL_LATERAL_POLICY':str(q)}),self.assertRaisesRegex(RuntimeError,'M1_S2_V9_LOCO_POLICY_PIN'):b.humanup_m1_s2_v9_loco_file(d)
 
     def test_v8_no_rise_watchdog(self):
         rt=b.rt;one=np.ones(1,bool);f=lambda v:np.full(1,v,np.float32)

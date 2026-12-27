@@ -2267,3 +2267,9 @@ See ACTIVE_EXPERIMENT.md U280 HOLD review. Archive a0a3baf292029d49b74892c0a36c0
 ## 2026-12-27 — LP1 lateral-push fine-tuning (training source, not run on the lab yet)
 - New `research/active_recovery/lateral_push.py`, `lateral_push.sh`, `test_lateral_push.py`.
 - `iarl_v1_humanup_m1_admission.sh`: the reviewed-diff check ignores these three files; blob pins updated. No change to the recovery benchmark code.
+
+## 2026-12-27 — P2-v9 LP1 walker, ankle soft stop, single-arm evaluation (0 SGD)
+- `terrain_runtime.py`: `HUMANUP_M1_S2_SOFT_STOP_CFG`, `humanup_m1_s2_soft_stop`, `humanup_m1_s2_soft_stop_torque`, opt-in `soft_stop` in the rollout.
+- `stage_b_contact.py`: `IARL_HUMANUP_M1_S2_RECENTER=5`, pinned LP1 policy loader, one arm in Suites 4 and 5, comparison with stored P2-v8 numbers.
+- `lateral_push.py`: optional `--ankle-limit` reward weight (default off).
+- Launcher validation, tests and blob pins updated.

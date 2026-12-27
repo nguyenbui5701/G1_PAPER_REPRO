@@ -126,10 +126,11 @@ class PushEnv:
       - the hip-deviation term is relaxed for both lateral directions (the parent relaxes it only for walking left);
       - falling ends the episode by the benchmark definition; leg-leg contact is simulated instead of ending it."""
 
-    def __init__(self, W, seed=0, window=60):
+    def __init__(self, W, seed=0, window=60, ankle_limit=0.):
         self.W, self.n = W, W.n; self.rng = np.random.default_rng(seed); self.window = window; n = self.n
         c, r = W.jr.mean(1), W.jr[:, 1] - W.jr[:, 0]; self.slo, self.shi = c - .475 * r, c + .475 * r
         self.hip = [W.names.index(s + j) for s in ('left_', 'right_') for j in ('hip_roll_joint', 'hip_yaw_joint')]
+        self.ankle = [i for i, x in enumerate(W.names) if 'ankle' in x]; self.ankle_limit = ankle_limit
         self.knee = [W.names.index(s + 'knee_joint') for s in ('left_', 'right_')]
         self.cmd = np.zeros((n, 3), np.float32); self.last = np.zeros((n, ACT), np.float32); self.ph = np.zeros((n, 2))
         self.dph = np.zeros((n, 1)); self.air = np.zeros((n, 2), np.float32); self.con = np.zeros((n, 2), bool)
@@ -194,6 +195,9 @@ class PushEnv:
              + ~free * (np.exp(-((fz - rz) ** 2).sum(1) / .01) * moving - .1 * (e ** 2).sum(1) - .25 * (e[:, self.hip] * hw).sum(1)
                         - .25 * (np.linalg.norm(W.sensor('global_linvel_pelvis')[:, :2], axis=1)[:, None] * con).sum(1)))
         # During the window the masked terms are replaced by a constant so a push is neither a gain nor a loss by itself.
+        if self.ankle_limit:   # ankles within 0.10 rad of the stop, also while recovering from a push
+            qa, lim = q[:, self.ankle], W.jr[self.ankle]
+            r = r - self.ankle_limit * (np.maximum(lim[:, 0] + .1 - qa, 0) + np.maximum(qa - lim[:, 1] + .1, 0)).sum(1)
         r = r + free * .35 - .02 * ((act - self.last) ** 2).sum(1) * .5
         r = np.clip(r, -8, 8) * DT - 4. * fall
         self.air *= ~con; self.con = con; self.last = act.astype(np.float32)
@@ -264,7 +268,7 @@ def train(a):
     out = Path(a.out); out.mkdir(parents=True); log = open(out / 'train.jsonl', 'x')
     b = params['policy'][-1][1].copy(); b[ACT:] += a.explore; params['policy'][-1] = (params['policy'][-1][0], b)   # wider action noise
     parent = jax.tree_util.tree_map(jp.asarray, parent_params(z)[0]['policy']); params = jax.tree_util.tree_map(jp.asarray, params)
-    W = Walkers(z, meta, a.envs, a.threads, variants=16, seed=a.seed); E = PushEnv(W, a.seed); W.step(np.tile(W.qdef, (a.envs, 1)), 1)
+    W = Walkers(z, meta, a.envs, a.threads, variants=16, seed=a.seed); E = PushEnv(W, a.seed, ankle_limit=a.ankle_limit); W.step(np.tile(W.qdef, (a.envs, 1)), 1)
     E.limit = a.start_push; idx, sign = mirror_maps(meta['joint_names'])
     nm = {k: jp.asarray(v) for k, v in norm.items()}; sw = jax.nn.swish
     lr = optax.inject_hyperparams(optax.adam)(learning_rate=a.lr); opt = optax.chain(optax.clip_by_global_norm(1.), lr); state = opt.init(params)
@@ -344,7 +348,7 @@ def main():
     f = lambda n, t, d: p.add_argument('--' + n, type=t, default=d)
     f('steps', float, 60e6); f('envs', int, 4096); f('unroll', int, 24); f('epochs', int, 3); f('minibatches', int, 8); f('lr', float, 3e-4); f('kl', float, .02)
     f('gamma', float, .99); f('lam', float, .95); f('entropy', float, 1e-3); f('mirror', float, 0.); f('keep', float, .05); f('critic-warmup', int, 10)
-    f('explore', float, .6); f('start-push', float, .6); f('max-push', float, 1.8); f('eval-every', float, 2e6); f('max-hours', float, 5.); f('max-track-error', float, .14)
+    f('explore', float, .6); f('start-push', float, .6); f('max-push', float, 1.8); f('eval-every', float, 2e6); f('ankle-limit', float, 0.); f('max-hours', float, 5.); f('max-track-error', float, .14)
     a = p.parse_args()
     if a.command == 'train':
         if not a.out: p.error('train needs --out')

@@ -14173,6 +14173,25 @@ def humanup_m1_s2_rev10_actuators(joint_names):
     return tuple(tuple(c) for c in zip(*out))
 
 
+# P2-v9 soft end stop of the ankles: within margin_rad of a joint limit, a one-sided spring and damper push back.
+HUMANUP_M1_S2_SOFT_STOP_CFG=dict(joints=('ankle_pitch','ankle_roll'),margin_rad=0.10,kp=200.,kd=8.)
+
+
+def humanup_m1_s2_soft_stop(joint_names,joint_range,cfg=None):
+    """(low edge, high edge, kp, kd) per joint; the gains are zero for joints without a soft stop."""
+    c=cfg or HUMANUP_M1_S2_SOFT_STOP_CFG
+    on=[1. if any(k in n for k in c['joints']) else 0. for n in joint_names]
+    need(sum(on)==2.*len(c['joints']),'M1_S2_SOFT_STOP_JOINTS')
+    return (tuple(float(r[0])+c['margin_rad'] for r in joint_range),tuple(float(r[1])-c['margin_rad'] for r in joint_range),
+            tuple(x*c['kp'] for x in on),tuple(x*c['kd'] for x in on))
+
+
+def humanup_m1_s2_soft_stop_torque(xp,q,qd,stop):
+    """Torque toward the inside of the range; the damper acts only while the joint moves toward its limit."""
+    lo,hi,kp,kd=(xp.asarray(x,xp.float32) for x in stop)
+    return (xp.where(q<lo,kp*(lo-q)+kd*xp.maximum(-qd,0.),0.)-xp.where(q>hi,kp*(q-hi)+kd*xp.maximum(qd,0.),0.))
+
+
 def humanup_m1_s2_limit_torque(xp,tau,qd,limits):
     """Clip to the motor torque-speed curve. Braking (torque against motion) keeps the full peak torque."""
     peak,v_full,v_free=(xp.asarray(x,xp.float32) for x in limits)
@@ -14316,7 +14335,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         ground_gross_m=.008,enforce_training_speed_abort=False,
         prone_rec_params=None,prone_rec_norm_mean=None,prone_rec_norm_var=None,
         prone_grav_x_threshold=HUMANUP_M1_S2_HANDOFF_PRONE_GRAV_X_THRESHOLD,recenter_enable_b=None,recenter_cfg=None,protect_enable_b=None,
-        actuator_limits=None):
+        actuator_limits=None,soft_stop=None):
     """Batched 50 Hz (20 x 1 ms substeps) closed-loop unified 29-DoF MJX scan for a single
     locomotion arm ('V1_TERRAIN' or 'PROGRESSIVE_R10') paired with frozen BEST_U622 History actor.
     Zero SGD, zero AutoReset, exact same-state physics/contact/supervisor telemetry."""
@@ -14565,6 +14584,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
                         kp_rec_23=kp_rec_23,kd_rec_23=kd_rec_23,cap_rec_23=cap_rec_23,
                         kp_loco_29=kpl_l,kd_loco_29=kd_loco_29,cap_loco_29=cap_loco_29,
                         wrist_kp=w_kp,wrist_kd=w_kd)
+                    if soft_stop is not None:tb=tb+humanup_m1_s2_soft_stop_torque(jp,d_l.qpos[7:],d_l.qvel[6:],soft_stop)
                     if actuator_limits is not None:tb=humanup_m1_s2_limit_torque(jp,tb,d_l.qvel[6:],actuator_limits)
                     nd=mjx.forward(mm,mjx.step(mm,d_l.replace(ctrl=tb)))
                     mw=_measure_single(nd)

@@ -2290,3 +2290,5 @@ See ACTIVE_EXPERIMENT.md U280 HOLD review. Archive a0a3baf292029d49b74892c0a36c0
 - **P2-v8 (2026-12-26)** — P2-v7 closed GO (`1M6x8oAk`); rev 1.0 actuator limits, hand-body contact and no-rise watchdog implemented; lab evaluation PENDING; zero SGD. `terrain_recovery.py` unchanged (`64092e0e...`). OPEN: lateral-push fine-tuning of `V1_TERRAIN`; slower natural get-up; both must train on the P2-v8 environment. Lab GPU has 12 GB.
 
 - **LP1 (2026-12-27)** — P2-v8 closed GO (`gXG7uUE4`); lateral-push fine-tuning of `V1_TERRAIN` implemented and prototyped on a host CPU; lab training PENDING. OPEN after LP1: sideways walking to the right, slower natural get-up, head hits during get-up.
+
+- **P2-v9 (2026-12-27)** — LP1 closed GO (`cd9XRY9Q`); LP1 walker and ankle soft stop integrated; lab evaluation PENDING. OPEN: slower natural get-up, head hits during get-up, sideways walking to the right at 0.13 of 0.40 m/s, tracking speed about 25% low.
