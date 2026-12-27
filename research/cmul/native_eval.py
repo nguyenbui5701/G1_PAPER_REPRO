@@ -31,13 +31,13 @@ AUDIT_SHA = "68d35a6b5420c30b04ac9cf0d97fd9e4c2010e284e682dc22021b5826e733c40"
 UPSTREAM = "146ddd5f63987f9b41304b368e40f69990e63ec2"
 ROOT = Path(__file__).resolve().parents[2]
 PLAN = Path(__file__).with_name("host_plan.json")
-CAP = {"cm2":3072, "ul2":828}
-HORIZON = {"cm2":128, "ul2":207}
-PERMISSION = {"cm2":"CM2_3072_0SGD", "ul2":"UL2_828_0SGD"}
+CAP = {"cm2":3072, "ul2":828, "ul2b":828}
+HORIZON = {"cm2":128, "ul2":207, "ul2b":207}
+PERMISSION = {"cm2":"CM2_3072_0SGD", "ul2":"UL2_828_0SGD", "ul2b":"UL2B_828_0SGD"}
 CM_MODES = ("NO_OBJECT","CONTACT_OFF","CONTACT_ON","WRONG_PART")
-SUBSTEPS = {"cm2":10,"ul2":17}
-DT = {"cm2":.002,"ul2":.001}
-DEADLINE = {"cm2":900,"ul2":2400}
+SUBSTEPS = {"cm2":10,"ul2":17,"ul2b":17}
+DT = {"cm2":.002,"ul2":.001,"ul2b":.001}
+DEADLINE = {"cm2":900,"ul2":2400,"ul2b":1800}
 FREE_RESERVE = 2*1024**3
 OUTPUT_CAP = 128*1024**2
 LOG_CAP = 16*1024**2
@@ -46,6 +46,7 @@ GPU_CAP = 11673
 # UL reference tilt reaches 55.39 deg and z falls to .458 m; CM stands still.
 GUARDS = {"cm2":dict(root_min=.55, tilt_max=35., joint_excess=.001, force_excess=.05, unsupported_s=.10),
           "ul2":dict(root_min=.30, tilt_max=70., joint_excess=.005, force_excess=.05, net_body_force_max=500.)}
+GUARDS["ul2b"]=dict(GUARDS["ul2"])
 UL_EXTRA = {
     "ultra/env/tasks/base_task.py":"8eac93229e1bf8cd518d83b65e1455e1f3ddee84",
     "ultra/env/tasks/vec_task.py":"ac2d65544a7ab1c26c413bc45a44af6637f7e073",
@@ -88,7 +89,7 @@ def source_admission(head):
     need(git(ROOT,"rev-parse","HEAD")==head and git(ROOT,"branch","--show-current")==BRANCH,"BRANCH_HEAD")
     need(not git(ROOT,"status","--porcelain","--untracked-files=normal"),"DIRTY_WORKTREE")
     need(git(ROOT,"merge-base",BASE,head)==BASE,"ANCESTRY")
-    for name in ("native_eval.py","host_audit.py","host_plan.json","launch.sh"):
+    for name in ("native_eval.py","host_audit.py","host_plan.json","launch.sh","ul2b.py"):
         p=Path(__file__).with_name(name)
         need(git(ROOT,"hash-object",str(p))==git(ROOT,"rev-parse",f"HEAD:research/cmul/{name}"),"SOURCE_FILE_"+name)
 
@@ -99,7 +100,7 @@ def frozen_plan():
          and d["script_sha256"]=="5158ebc73270892a6ccbfe17dd98c7e420718295ba529e125e2f059c50c9cd0f"
          and d["native_controls"]==d["optimizer_updates"]==d["training_transitions"]==0
          and d["total_prospective_controls"]==3900,"HELD_PLAN")
-    for p in CAP:
+    for p in ("cm2","ul2"):
         need(d[p]["controls_cap"]==CAP[p] and d[p]["horizon"]==HORIZON[p] and d[p]["runtime_authorized"] is False,"CAP")
     return d
 
@@ -107,10 +108,20 @@ def schedule(phase, plan):
     if phase=="cm2":
         # Interleaved matched quartets, SAME initial pose and control in ON/WRONG.
         return [dict(index=i*4+j,seed=s,mode=m,horizon=128) for i,s in enumerate(plan["cm2"]["seeds"]) for j,m in enumerate(CM_MODES)]
-    return [dict(index=i,seed=s,mode="RELEASED_TEACHER",horizon=207) for i,s in enumerate(plan["ul2"]["seeds"])]
+    mode="RELEASED_TEACHER"
+    if phase=="ul2b":
+        from . import ul2b
+        mode=ul2b.MODE
+    return [dict(index=i,seed=s,mode=mode,horizon=207) for i,s in enumerate(plan["ul2"]["seeds"])]
+
+def phase_sha(phase):
+    if phase=="ul2b":
+        from . import ul2b
+        return ul2b.contract_sha()
+    return HOST_SHA
 
 def slot_path(root, phase):
-    return root / ("iarl_"+phase+"_native_once_"+HOST_SHA)
+    return root / ("iarl_"+phase+"_native_once_"+phase_sha(phase))
 
 def cm_inputs(args, plan):
     d1=args.d1.resolve(strict=True)
@@ -156,15 +167,19 @@ def ul_inputs(args, plan, *, native=True):
     return clip,model,norm,amp,order,lim,eff
 
 def admission(args, plan):
+    backend={}
     if args.phase=="cm2":cm_inputs(args,plan)
+    elif args.phase=="ul2b":
+        from . import ul2b
+        backend=dict(backend_contract=ul2b.contract(),static_preflight=ul2b.preflight(args,plan))
     else:ul_inputs(args,plan)
-    return dict(schema="IARL_CMUL_NATIVE_ONCE_1",phase=args.phase,head=args.expected_head,host_sha256=HOST_SHA,
+    return dict(schema="IARL_CMUL_NATIVE_ONCE_1",phase=args.phase,head=args.expected_head,host_sha256=phase_sha(args.phase),
                 episode_schedule=schedule(args.phase,plan),controls_cap=CAP[args.phase],optimizer_updates=0,training_transitions=0,
                 dt=DT[args.phase],substeps=SUBSTEPS[args.phase],guards=GUARDS[args.phase],
                 source_sha256=raw_sha(Path(__file__)),python=sys.executable,
                 wall_seconds=DEADLINE[args.phase],output_cap=OUTPUT_CAP,log_cap=LOG_CAP,
                 gpu_memory_cap_mib=GPU_CAP if args.phase=="ul2" else None,
-                gpu_scheduling="owner_manual_no_busy_process_probe",runtime_authorized=False)
+                gpu_scheduling="cpu_only" if args.phase=="ul2b" else "owner_manual_no_busy_process_probe",runtime_authorized=False,**backend)
 
 def array(x):
     # CPU values only, exact tensor capture after upstream refresh.
@@ -610,6 +625,9 @@ def replay_episode(phase,ep,dispatch,plan,ul_material=None,cm_inventory=None):
                  survived=res["reason"]=="HORIZON",max_joint_excess=max(s["joint_excess"] for s in trace),
                  max_force_excess=max(s["force_excess"] for s in trace),root_height_min=min(s["root_height"] for s in trace),
                  root_tilt_max=max(s["root_tilt"] for s in trace))
+    if phase=="ul2b":
+        from . import ul2b
+        return ul2b.replay_episode(ep,dispatch,rows,res,summary,ul_material)
     if phase=="cm2":
         # Recompute safety, targets and dwell from saved trace. No learned claim.
         compiled=json.loads((ep/"compiled.json").read_bytes())["compiled_limits"]
@@ -726,6 +744,10 @@ def replay_episode(phase,ep,dispatch,plan,ul_material=None,cm_inventory=None):
     return summary
 
 def disposition(phase,rows):
+    if phase=="ul2b":
+        if not all(r["survived"] for r in rows):return "HOLD_TRACKING_OR_SAFETY"
+        if all(r["bilateral_reference_pair_no_floor_dwell_controls"]>=10 for r in rows):return "PAIR_CONTACT_SCREEN_REVIEW"
+        return "HOLD_BILATERAL_CONTACT"
     if phase=="ul2":
         return "HOLD_PAIR_CONTACT_EVIDENCE" if all(r["survived"] for r in rows) else "HOLD_TRACKING_OR_SAFETY"
     groups={m:[r for r in rows if r["mode"]==m] for m in CM_MODES}
@@ -775,12 +797,15 @@ def supervise(args,plan):
     slot=slot_path(root,args.phase)
     slot.mkdir(mode=0o700,exist_ok=False)
     nonce=secrets.token_hex(32)
-    write_new(slot/"claim.json",dict(phase=args.phase,head=args.expected_head,nonce=nonce,host_sha256=HOST_SHA,
+    write_new(slot/"claim.json",dict(phase=args.phase,head=args.expected_head,nonce=nonce,host_sha256=phase_sha(args.phase),
                                     permission=args.approve,optimizer_updates=0,training_transitions=0))
     write_new(slot/"admission.json",material)
     started=time.monotonic();charged=0;rows=[];error=None;dispatched=0;peak=0;p=None;uuid=None
     try:
         ul_material=ul_inputs(args,plan) if args.phase=="ul2" else None
+        if args.phase=="ul2b":
+            from . import ul2b
+            ul_material=ul2b.reader_material(args,plan)
         cm_inventory=h.r38_plan(args.d1)[1] if args.phase=="cm2" else None
         for d in material["episode_schedule"]:
             need(charged+d["horizon"]<=CAP[args.phase],"BUDGET")
@@ -789,6 +814,7 @@ def supervise(args,plan):
             charged+=d["horizon"];dispatched+=1
             env=os.environ.copy();env.pop("PYTHONPATH",None);env.pop("PYTHONHOME",None)
             for key in ("RANK","LOCAL_RANK","WORLD_SIZE","MASTER_ADDR","MASTER_PORT"):env.pop(key,None)
+            if args.phase=="ul2b":env["CUDA_VISIBLE_DEVICES"]=""
             env.update(CMUL_CLAIM_NONCE=nonce,PYTHONNOUSERSITE="1",PYTHONDONTWRITEBYTECODE="1",OMP_NUM_THREADS="1",
                        OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="1",WANDB_DISABLED="true")
             with (ep/"worker.log").open("xb") as log:
@@ -837,7 +863,7 @@ def supervise(args,plan):
 def worker(args,plan):
     source_admission(args.expected_head)
     slot=slot_path(args.output_root,args.phase);claim=json.loads((slot/"claim.json").read_bytes())
-    need(claim["head"]==args.expected_head and claim["phase"]==args.phase and claim["host_sha256"]==HOST_SHA
+    need(claim["head"]==args.expected_head and claim["phase"]==args.phase and claim["host_sha256"]==phase_sha(args.phase)
          and claim["permission"]==PERMISSION[args.phase] and secrets.compare_digest(claim["nonce"],os.environ.pop("CMUL_CLAIM_NONCE","")),"WORKER_CLAIM")
     ep=slot/f"episode_{args.episode:02d}";d=json.loads((ep/"dispatch.json").read_bytes())
     schedule_row=schedule(args.phase,plan)[args.episode]
@@ -847,6 +873,9 @@ def worker(args,plan):
     write_new(ep/"worker_claim.json",dict(pid=os.getpid(),phase=args.phase,episode=args.episode))
     resource.setrlimit(resource.RLIMIT_FSIZE,(32*1024**2,32*1024**2))
     if args.phase=="cm2":cm_episode(args,plan,ep)
+    elif args.phase=="ul2b":
+        from . import ul2b
+        ul2b.episode(args,plan,ep)
     else:ul_episode(args,plan,ep)
 
 def replay(args,plan):
@@ -855,6 +884,9 @@ def replay(args,plan):
     term=json.loads((slot/"terminal.json").read_bytes());old=json.loads((slot/"evaluation.json").read_bytes())
     need(term["complete"] and term["status"]=="COMPLETE_EVALUATION","REPLAY_COMPLETE_ONLY")
     ul=ul_inputs(args,plan) if args.phase=="ul2" else None
+    if args.phase=="ul2b":
+        from . import ul2b
+        ul=ul2b.reader_material(args,plan)
     cm_inventory=h.r38_plan(args.d1)[1] if args.phase=="cm2" else None
     rows=[]
     for d in schedule(args.phase,plan):

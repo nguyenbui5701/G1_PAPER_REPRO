@@ -12,11 +12,20 @@ case "$phase" in
   cm2) py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
        args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}")
        permission=CM2_3072_0SGD;;
-  ul2) py=${CMUL_PY_UL:-}
+  ul2|ul2b)
+       if [[ "$phase" == ul2b ]]; then
+         py=${CMUL_PY_ULB:-$lab/.venv_m37_jax0435_mjx327/bin/python}
+         sha=b9d27343963dc483e9c1331645509098be8d29e9e9b03db06d1ad38c24cb18b1
+         permission=UL2B_828_0SGD
+         export CUDA_VISIBLE_DEVICES=""
+       else
+         py=${CMUL_PY_UL:-}
+         permission=UL2_828_0SGD
+       fi
        src=${CMUL_UL_SOURCE:-$store/ULTRA_146ddd5}
        args=(--ul-source "$src" --clip "${CMUL_UL_CLIP:-$store/cmul_host_inputs/ul2_motion/sub10_smallbox_011_072_092_078_080_080_080.pt}" --teacher "${CMUL_UL_TEACHER:-$src/ultra/weights/teacher_ultra_inference.pth}")
-       permission=UL2_828_0SGD;;
-  *) echo 'Usage: launch.sh {cm2|ul2} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
+       ;;
+  *) echo 'Usage: launch.sh {cm2|ul2|ul2b} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
 esac
 slot="$store/iarl_${phase}_native_once_$sha"
 case "$action" in
@@ -30,8 +39,8 @@ case "$action" in
    tar -C "$store" -czf "$output" -- "${files[@]}"
    sha256sum "$output"; echo "CMUL_ARCHIVE=$output"; exit 0;;
 esac
-[[ -n "$py" && -x "$py" ]] || { echo 'Set CMUL_PY_UL to the executable in the official Isaac Gym Python 3.8 environment, or CMUL_PY_CM to existing MuJoCo 3.2.7 Python.' >&2; exit 2; }
-if [[ "$action" == fetch-clip && "$phase" == ul2 ]]; then
+[[ -n "$py" && -x "$py" ]] || { echo 'Set CMUL_PY_UL for Isaac Gym Python 3.8, CMUL_PY_CM for MuJoCo 3.2.7, or CMUL_PY_ULB for CPU MuJoCo 3.2.7 with trimesh 4.5.3.' >&2; exit 2; }
+if [[ "$action" == fetch-clip && ( "$phase" == ul2 || "$phase" == ul2b ) ]]; then
   exec "$py" -B -m research.cmul.host_audit fetch-ul-clip --output-dir "$(dirname "${args[3]}")" --confirm-noncommercial-permission
 fi
 [[ "$head" =~ ^[a-f0-9]{40}$ ]] || { echo 'Exact 40-character reviewed HEAD required.' >&2; exit 2; }

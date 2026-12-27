@@ -1,0 +1,476 @@
+"""UL2-B CPU backend, not a distinct launcher or PPO runner.
+
+Source: pinned ULTRA sim2sim_teacher.py (motor PD, body order, MJCF),
+ultra_g1_retarget.py (full unmasked no-DR teacher observation and stop),
+utils/obs.py (MuJoCo extraction). No PyTorch, Isaac Gym or CUDA required.
+"""
+from __future__ import annotations
+import hashlib
+import math
+import os
+from pathlib import Path
+import xml.etree.ElementTree as ET
+import numpy as np
+from . import host_audit as h
+
+# Filled from the public Git tree at exact ULTRA commit, not from local guesses.
+PINS = {
+    "ultra/data/assets/g1/g1_29dof.xml": "a28ae00332e3f4f93122fa76484cb8ebaf8f204b",
+    "ultra/data/assets/g1/meshes/head_link.STL": "2ee5fba15de3ccd4c31774bc7a66de7aeefab770",
+    "ultra/data/assets/g1/meshes/left_ankle_pitch_link.STL": "69de8490184afc698f633e34bb74e65351bd4689",
+    "ultra/data/assets/g1/meshes/left_ankle_roll_link.STL": "8864e9f98103190883d1ba027aba5469925f2bca",
+    "ultra/data/assets/g1/meshes/left_elbow_link.STL": "1a96d99ba469960173129084ab6dd3bf8a732a71",
+    "ultra/data/assets/g1/meshes/left_hip_pitch_link.STL": "5b751c767ecf03b29c707b19f1faf5367e8d33d2",
+    "ultra/data/assets/g1/meshes/left_hip_roll_link.STL": "778437ffe61731915fa4cb7cf2390e9cbe738c43",
+    "ultra/data/assets/g1/meshes/left_hip_yaw_link.STL": "383093ab96ed3a099ab79f5d6ed144fc0b7067a9",
+    "ultra/data/assets/g1/meshes/left_knee_link.STL": "f2e98e54e8f1980eb62ad25c7a838044c23bbadf",
+    "ultra/data/assets/g1/meshes/left_rubber_hand.STL": "c44830f1fd519ee28750cad04d7d0adb209c265f",
+    "ultra/data/assets/g1/meshes/left_shoulder_pitch_link.STL": "e698311fb12d3f22f018b668c40dab667c39b8d3",
+    "ultra/data/assets/g1/meshes/left_shoulder_roll_link.STL": "80bca84aca41137f8270fb35e263dcc5d9658e43",
+    "ultra/data/assets/g1/meshes/left_shoulder_yaw_link.STL": "281e699055ffafe094f52a440547eb4b64f83bfa",
+    "ultra/data/assets/g1/meshes/left_wrist_pitch_link.STL": "82cc224a8e41251d879502f9809e31d0988ec7f9",
+    "ultra/data/assets/g1/meshes/left_wrist_roll_link.STL": "f3c263a7ab3fc1e902bf2513064d4bc666c6b59f",
+    "ultra/data/assets/g1/meshes/left_wrist_yaw_link.STL": "31be4fd45fa18987b35b3386fdce2ce98c798774",
+    "ultra/data/assets/g1/meshes/logo_link.STL": "e9792098504b64b359fbffa983373e5e6fa1b50a",
+    "ultra/data/assets/g1/meshes/pelvis.STL": "691a779b9c9f4c97f48eaa9edf9eb336ca3b4411",
+    "ultra/data/assets/g1/meshes/pelvis_contour_link.STL": "42434339abf5a0a3816f890389e3e61af3b1e03c",
+    "ultra/data/assets/g1/meshes/right_ankle_pitch_link.STL": "e77d8a2fe1e5d56fac049833d254d6ffa4f6b350",
+    "ultra/data/assets/g1/meshes/right_ankle_roll_link.STL": "d4261dd7ccf39dd9c54cad37c1982f1d50e6fccc",
+    "ultra/data/assets/g1/meshes/right_elbow_link.STL": "f259e3812efb9985d6463c04d3e8a4b53793a699",
+    "ultra/data/assets/g1/meshes/right_hip_pitch_link.STL": "998a0a0f5c248b217cf82c5088d6d365d9654ecd",
+    "ultra/data/assets/g1/meshes/right_hip_roll_link.STL": "47b2eebdd36c7289679eebb9583c65a15514e194",
+    "ultra/data/assets/g1/meshes/right_hip_yaw_link.STL": "371856427c7cc31ae7463c83f00ef6652c72d672",
+    "ultra/data/assets/g1/meshes/right_knee_link.STL": "76d21a3d81e4e34520c5d6b3f28d7e43c1874364",
+    "ultra/data/assets/g1/meshes/right_rubber_hand.STL": "0aacffbb8168f0bb588f8cba3f37f9e2c6e0421a",
+    "ultra/data/assets/g1/meshes/right_shoulder_pitch_link.STL": "3f5b4ed47ade68e83f617ef3fd65cb810e9b0e07",
+    "ultra/data/assets/g1/meshes/right_shoulder_roll_link.STL": "179d61753d48b3a55165b81ded2c14e84deb81c2",
+    "ultra/data/assets/g1/meshes/right_shoulder_yaw_link.STL": "2ba6076a8853edac5e3e17cffd2c256318e88d92",
+    "ultra/data/assets/g1/meshes/right_wrist_pitch_link.STL": "da194543c40df9d492abb0553c06cc614a78caae",
+    "ultra/data/assets/g1/meshes/right_wrist_roll_link.STL": "26868d2282b7e38c2ba40e00968d2c92c421fbd2",
+    "ultra/data/assets/g1/meshes/right_wrist_yaw_link.STL": "d788902867014c5984e6029fce822508579f73dc",
+    "ultra/data/assets/g1/meshes/torso_link_rev_1_0.STL": "8a759a709750ad97e1f372db0ebbff246daedcc1",
+    "ultra/data/assets/g1/meshes/waist_roll_link_rev_1_0.STL": "a64f330c592582dc31cdf38f4d08cfff06681c5f",
+    "ultra/data/assets/g1/meshes/waist_yaw_link_rev_1_0.STL": "0fabb63d37627cb77f64c5d2a46cf25d4acc66fc",
+    "ultra/data/assets/objects/gxml.py": "22006e5c2de813d1ca37a59a43676bf7fa9d8f62",
+    "ultra/data/assets/objects/smallbox.xml": "ac1e4799b3ed2faa4a40db81a894ffdbfad7c35f",
+    "ultra/utils/obs.py": "5be2b09d39178cfc25bb86515fd4a808ddccdfa6",
+    "ultra/utils/torch_utils_mujoco.py": "02c3745ad3a5c4fcd8fa2821c0ebda4ec5b584b9"
+}
+MODE = "FULL_NO_DR_TEACHER_MJ"
+OBJECT = h.OBJ_NAME
+BODY_NAMES = ("pelvis","imu_in_pelvis","left_hip_pitch_link","left_hip_roll_link","left_hip_yaw_link","left_knee_link","left_ankle_pitch_link","left_ankle_roll_link","pelvis_contour_link","right_hip_pitch_link","right_hip_roll_link","right_hip_yaw_link","right_knee_link","right_ankle_pitch_link","right_ankle_roll_link","waist_yaw_link","waist_roll_link","torso_link","d435_link","head_link","imu_in_torso","left_shoulder_pitch_link","left_shoulder_roll_link","left_shoulder_yaw_link","left_elbow_link","left_wrist_roll_link","left_wrist_pitch_link","left_wrist_yaw_link","left_rubber_hand","logo_link","mid360_link","right_shoulder_pitch_link","right_shoulder_roll_link","right_shoulder_yaw_link","right_elbow_link","right_wrist_roll_link","right_wrist_pitch_link","right_wrist_yaw_link","right_rubber_hand")
+HANDS=(28,38)
+CONTACT_IDS=(6,7,13,14,28,38)
+DT=.001
+SUB=17
+HORIZON=207
+CAP=828
+KP=np.array([40.179238,99.098428,40.179238,99.098428,28.501246,28.501246,40.179238,99.098428,40.179238,99.098428,28.501246,28.501246,40.179238,28.501246,28.501246,14.250623,14.250623,14.250623,14.250623,14.250623,16.778327,16.778327,14.250623,14.250623,14.250623,14.250623,14.250623,16.778327,16.778327],np.float32)
+KD=np.array([2.557890,6.308802,2.557890,6.308802,1.814446,1.814446,2.557890,6.308802,2.557890,6.308802,1.814446,1.814446,2.557890,1.814446,1.814446,.907223,.907223,.907223,.907223,.907223,1.068142,1.068142,.907223,.907223,.907223,.907223,.907223,1.068142,1.068142],np.float32)
+# Explicitly held new backend, old CM2 and UL2-A receipt unchanged.
+def contract():
+    return dict(schema="IARL_UL2B_MJ_NATIVE_1",upstream="146ddd5f63987f9b41304b368e40f69990e63ec2",
+                parent_host_sha256="066af231e5388ebedf4bab31627aa159051c9a4bfe3cd08c2bfd30d5fe3d1094",
+                teacher_sha256=h.WEIGHT_SHA,clip_sha256=h.CLIP_SHA,source_pins=PINS,
+                mode=MODE,mujoco="3.2.7",trimesh="4.5.3",object=OBJECT,
+                controls_cap=CAP,episodes=4,horizon=HORIZON,substeps=SUB,physics_dt=DT,
+                seeds_inherited=True,replicate_same_reset=True,action_scale=3.,torque_scale=.8,
+                kp=KP.tolist(),kd=KD.tolist(),reset_object_z_offset=.1,reset_noise=False,
+                padded_frames=20,lookahead=[1,16],obs_shape=4052,object_points=256,point_seed=2024,
+                contact_indices=list(CONTACT_IDS),torque_obs="zero_source",teacher_mask="full_no_dr",
+                offline_mask_ablation=True,object_density=25.,object_friction=[.6,.01,.01],
+                points_sha256="f02896550d352517e8ff6f1927fb7b0f166ea59b012a524a37191f209fe878ff",
+                robot_physics="official_sim2sim_mjcf_unchanged",object_geometry="exact_scaled_OBJ_native_convex_hull",
+                source_termination="ported_kinematic_ig_and_contact_plus_independent_guard",
+                guard=dict(root_min=.30,tilt_max=70.,joint_excess=.005,force_excess=.05,net_body_force_max=500.),
+                pair_label_normal_n=1.,bilateral_dwell_controls=10,
+                optimizer_updates=0,training_transitions=0,runtime_authorized=False)
+
+def contract_sha():return h.sha(h.canonical(contract()))
+
+def need(ok,label):
+    if not ok:raise RuntimeError("UL2B_"+label)
+
+def qmul(q,r):
+    q,r=np.asarray(q),np.asarray(r);a,b=q[...,:3],r[...,:3];w,v=q[...,3:],r[...,3:]
+    return np.concatenate((w*b+v*a+np.cross(a,b),w*v-np.sum(a*b,axis=-1,keepdims=True)),axis=-1)
+def qinv(q):return np.asarray(q)*np.array([-1,-1,-1,1],dtype=np.float32)
+def qnorm(q):return q/np.linalg.norm(q,axis=-1,keepdims=True)
+def rotate(q,x):
+    q=np.asarray(q);x=np.asarray(x);a=q[...,:3];w=q[...,3:]
+    t=2*np.cross(a,x)
+    return x+w*t+np.cross(a,t)
+def heading(q):
+    v=rotate(q,np.array([1,0,0],np.float32));a=np.arctan2(v[1],v[0])/2
+    return np.array([0,0,np.sin(a),np.cos(a)],np.float32)
+def tan(q):
+    return np.concatenate((rotate(q,np.array([1,0,0],np.float32)),rotate(q,np.array([0,0,1],np.float32))),axis=-1)
+def relative_rot(q,ref,H):
+    return tan(qmul(qmul(qinv(H),qnorm(qmul(qinv(ref),q))),H))
+def object_world(v,points):return rotate(v[74:78],points)+v[71:74]
+def nearest(body,points):
+    dis=body[:,None,:]-points[None,:,:]
+    return dis[np.arange(39),np.argmin(np.sum(dis*dis,axis=-1),axis=1)]
+def graph(v,points):
+    d=rotate(qinv(heading(v[3:7])),nearest(v[84:201].reshape(39,3),object_world(v,points)))
+    mag=np.linalg.norm(d,axis=1,keepdims=True)
+    return (d/(mag+1e-6)*np.exp(-5*mag)).reshape(-1)
+def contact_labels(net):return (np.abs(net).sum(axis=-1)>.1).astype(np.float32)
+
+def observation(v,net,ref1,ref16,action,prev_q,prev_qd,points):
+    """Pure full-observation port of pinned retarget teacher; same history for both lookaheads."""
+    v=np.asarray(v,np.float32);net=np.asarray(net,np.float32)
+    need(v.shape==(630,) and net.shape==(39,3) and np.isfinite(v).all() and np.isfinite(net).all(),"OBS_STATE")
+    b=v[84:201].reshape(39,3);q=v[201:357].reshape(39,4);vel=v[357:474].reshape(39,3);ang=v[474:591].reshape(39,3)
+    H=heading(q[0]);g=qinv(H); contact=contact_labels(net)
+    sel=np.zeros(39,np.float32);sel[list(CONTACT_IDS)]=1
+    nowig=graph(v,points)
+    def pack(ref):
+        ref=np.asarray(ref,np.float32);bp=ref[84:201].reshape(39,3);br=ref[201:357].reshape(39,4)
+        Hobj=heading(v[3:7]);go=qinv(Hobj)
+        prop=[b[0,2:3],rotate(g,b-b[0])[1:],tan(qmul(g,q)),rotate(g,vel),rotate(g,ang),contact*sel,
+              rotate(g,bp-b),relative_rot(q,br,H),(ref[591:630]-contact)*sel,rotate(g,bp-b[0]),
+              tan(qmul(g,br)),rotate(g,ref[357:474].reshape(39,3)-vel),rotate(g,ref[474:591].reshape(39,3)-ang),
+              action,v[13:42],v[42:71],np.zeros(29,np.float32),prev_q,prev_qd]
+        obj=[rotate(go,v[78:81]),rotate(go,v[81:84]),rotate(go,ref[71:74]-v[71:74]),
+             relative_rot(v[74:78],ref[74:78],Hobj),rotate(go,ref[78:81]-v[78:81]),rotate(go,ref[81:84]-v[81:84])]
+        a=np.concatenate([np.asarray(x).reshape(-1) for x in prop]);b0=np.concatenate([np.asarray(x).reshape(-1) for x in obj])
+        need(a.shape==(1771,) and b0.shape==(21,),"OBS_LAYOUT")
+        return np.concatenate((a,b0,nowig,graph(ref,points)-nowig))
+    result=np.concatenate((pack(ref1),pack(ref16))).astype(np.float32)
+    need(result.shape==(4052,) and np.isfinite(result).all(),"OBS_ABI")
+    return result
+
+def masked_ablation(obs):
+    # Source-inspired mask only; not a claim of exact original demo due to its reference/history differences.
+    out=obs.copy()
+    for k in (0,2026):
+        out[k+583:k+622]=0  # contact
+        out[k+973:k+1012]=0 # diff contact
+        out[k+1771:k+2026]=0
+    return out
+
+def actor64(model,norm,obs):
+    """Separate double precision actor forward, used only for readback/parity."""
+    z=np.clip((np.asarray(obs,dtype=np.float64)-norm["running_mean"])/np.sqrt(norm["running_var"]+1e-5),-5,5)
+    for i in (0,2,4):
+        p="a2c_network.actor_mlp.%d"%i
+        z=np.maximum(model[p+".weight"].astype(np.float64)@z+model[p+".bias"],0)
+    return np.clip(model["a2c_network.mu.weight"].astype(np.float64)@z+model["a2c_network.mu.bias"],-1,1)
+
+def source_stop(v,net,ref,points,miss,frame):
+    # Source reward's actual reset criteria, not a reconstructed reward or a training objective.
+    bp=v[84:201].reshape(39,3);rp=ref[84:201].reshape(39,3).copy()
+    rp[[2,5],2]+=np.linalg.norm(ref[357:474].reshape(39,3)[[2,5],:2],axis=1)*.1
+    op=object_world(v,points);rop=object_world(ref,points)
+    ig=bp[:,None,:]-op[None,:,:];rig=rp[:,None,:]-rop[None,:,:]
+    diff=np.linalg.norm(ig-rig,axis=-1)
+    kin=max(np.linalg.norm(bp-rp,axis=1).max(),np.linalg.norm(op-rop,axis=1).max())
+    igr=max((diff/np.maximum(np.linalg.norm(ig,axis=-1),.5)).max(),(diff/np.maximum(np.linalg.norm(rig,axis=-1),.5)).max())
+    missing=(ref[591:630][list(HANDS)]>.1)&(contact_labels(net)[list(HANDS)]==0)
+    miss=(miss+missing)*missing
+    reason=None
+    if frame>20:
+        if kin>.5 or igr>1:reason="SOURCE_KINEMATIC_IG"
+        elif np.any(miss>20):reason="SOURCE_CONTACT_DWELL"
+    return reason,miss,dict(kinematic_max_m=float(kin),ig_ratio_max=float(igr),missing_hand_controls=miss.tolist())
+
+def pinned_material(args,plan,*,native=True):
+    from . import native_eval as n
+    material=n.ul_inputs(args,plan,native=native);u=args.ul_source.resolve()
+    for name,blob in PINS.items():h.pinned(u/name,blob)
+    # Source constants and body order verified by AST from official files.
+    obs_source=(u/"ultra/utils/obs.py").read_bytes()
+    need(h.literal_assignment(obs_source,"human_body_names")==list(BODY_NAMES),"BODY_ORDER")
+    robot_source=(u/"ultra/sim2sim_teacher.py").read_text()
+    need("scaled_actions = raw_action * 3.0" in robot_source and "self.torque_limits.astype(np.float32) * 0.8" in robot_source,"PD_SOURCE")
+    src=(u/"ultra/env/tasks/humanoid_g1.py").read_bytes()
+    need(np.allclose(h.literal_assignment(src,"stiffness"),KP,rtol=0,atol=1e-5) and np.allclose(h.literal_assignment(src,"damping"),KD,rtol=0,atol=1e-5),"PD_GAINS")
+    return material
+
+def build_model(args,material):
+    import mujoco as mj
+    import trimesh
+    need(mj.__version__=="3.2.7" and trimesh.__version__=="4.5.3","DEPENDENCY_VERSIONS")
+    u=args.ul_source.resolve();robot=u/"ultra/data/assets/g1/g1_29dof.xml";x=ET.parse(robot).getroot()
+    x.find("compiler").attrib.pop("meshdir",None)
+    for e in x.findall(".//asset/mesh"):
+        p=robot.parent/"meshes"/e.get("file");need(str(p.relative_to(u)) in PINS,"MESH_PIN");e.set("file",str(p))
+    # Official MuJoCo robot model; exact scaled OMOMO asset (not the generic smallbox.xml).
+    opath=u/"ultra/data/assets/objects/diverse"/OBJECT/(OBJECT+".obj")
+    ET.SubElement(x.find("asset"),"mesh",dict(name="ul2b_object_mesh",file=str(opath),scale="1 1 1"))
+    b=ET.SubElement(x.find("worldbody"),"body",dict(name=OBJECT,pos="0 0 0.9"))
+    ET.SubElement(b,"freejoint",dict(name="ul2b_object_free"))
+    ET.SubElement(b,"geom",dict(name="ul2b_object_geom",type="mesh",mesh="ul2b_object_mesh",contype="1",conaffinity="1",
+                  density="25",friction="0.6 0.01 0.01",solimp="0.99 0.99 0.01",solref="0.01 1"))
+    xml=ET.tostring(x,encoding="unicode");m=mj.MjModel.from_xml_string(xml)
+    clip,model,norm,amp,order,lim,eff=material
+    ids=np.array([mj.mj_name2id(m,mj.mjtObj.mjOBJ_BODY,k) for k in BODY_NAMES]);obj=mj.mj_name2id(m,mj.mjtObj.mjOBJ_BODY,OBJECT)
+    jids=np.array([mj.mj_name2id(m,mj.mjtObj.mjOBJ_JOINT,k) for k in order]);jpos=m.jnt_qposadr[jids];jvel=m.jnt_dofadr[jids]
+    root=mj.mj_name2id(m,mj.mjtObj.mjOBJ_JOINT,"pelvis");obji=mj.mj_name2id(m,mj.mjtObj.mjOBJ_JOINT,"ul2b_object_free")
+    need((m.nq,m.nv,m.nu,m.nbody)==(43,41,29,41) and set(ids)==set(range(1,40)) and obj==40 and np.all(jids>0),"MODEL_ABI")
+    need(root==0 and obji==30 and np.array_equal(jpos,np.arange(7,36)) and np.array_equal(jvel,np.arange(6,35)),"JOINT_ADDRESS")
+    need(np.array_equal(m.actuator_trnid[:,0],jids) and np.allclose(m.actuator_gear[:,0],1) and np.allclose(m.actuator_gear[:,1:],0)
+         and np.allclose(m.actuator_gainprm[:,0],1) and np.allclose(m.actuator_biasprm,0),"MOTOR_ABI")
+    native_lim=m.jnt_range[jids];cap=eff*.8
+    need(np.allclose(native_lim,lim,rtol=0,atol=5e-6) and np.allclose(m.jnt_actfrcrange[jids,1],eff,rtol=0,atol=1e-6)
+         and np.all(m.jnt_limited[jids]) and np.all(m.jnt_actfrclimited[jids]) and np.all(m.actuator_ctrllimited)
+         and np.all(m.actuator_ctrlrange[:,1]>=cap) and np.all(m.actuator_ctrlrange[:,0]<=-cap)
+         and m.opt.timestep==DT and m.opt.gravity[2]==-9.81,"NATIVE_LIMITS_CLOCK")
+    mesh=trimesh.load(opath,process=False,force="mesh");points,_=trimesh.sample.sample_surface_even(mesh,count=256,seed=2024)
+    need(0<len(points)<=256,"SURFACE_POINTS")
+    points=(points-np.mean(mesh.vertices,axis=0)).astype(np.float32)
+    if len(points)<256:points=np.concatenate((points,points[:256-len(points)]))
+    need(points.shape==(256,3) and np.isfinite(points).all() and m.body_mass[obj]>0 and h.sha(points.astype("<f4").tobytes())==contract()["points_sha256"],"OBJECT_MASS_POINTS")
+    # Explicit geom→body IDs used to replay pair forces, not name or net-force guess.
+    lookup={int(b):i for i,b in enumerate(ids)}
+    gbody=[lookup.get(int(v),39 if int(v)==obj else -1) for v in m.geom_bodyid]
+    need(all(x>=-1 for x in gbody) and sum(v==39 for v in gbody)==1,"GEOM_MAP")
+    hand_geoms=[i for i,b in enumerate(gbody) if b in HANDS and m.geom_contype[i]!=0]
+    need(len(hand_geoms)==2,"HAND_COLLISION_GEOMETRY")
+    inv=dict(mujoco=mj.__version__,trimesh=trimesh.__version__,model_sha256=h.sha(xml.encode()),body_names=list(BODY_NAMES),
+             geom_body=gbody,geom_names=[m.geom(i).name for i in range(m.ngeom)],joint_names=order,joint_ranges=native_lim.tolist(),
+             effort=eff.tolist(),kp=KP.tolist(),kd=KD.tolist(),object_mass=float(m.body_mass[obj]),object_inertia=m.body_inertia[obj].tolist(),
+             object_com=m.body_ipos[obj].tolist(),object_points_sha256=h.sha(points.astype("<f4").tobytes()),physics_dt=DT,
+             robot_mass=float(m.body_mass[ids].sum()),dof_damping=m.dof_damping[jvel].tolist(),dof_armature=m.dof_armature[jvel].tolist(),
+             body_mass=m.body_mass[ids].tolist(),object=OBJECT,hand_geoms=hand_geoms,control_dt=DT*SUB,object_geom=int(gbody.index(39)))
+    return mj,m,ids,obj,jpos,jvel,points,inv,xml
+
+def pose_state(mj,m,d,ids,obj,jpos,jvel,net):
+    # mj_jacBody is body-frame origin (not COM); Isaac frame 39 body poses/order.
+    b=np.concatenate((ids,[obj]));p=d.xpos[b];rot=d.xquat[b][:,[1,2,3,0]]
+    lv=[];av=[]
+    for i in b:
+        jp=np.zeros((3,m.nv));jr=np.zeros((3,m.nv));mj.mj_jacBody(m,d,jp,jr,int(i))
+        lv.append(jp@d.qvel);av.append(jr@d.qvel)
+    lv=np.asarray(lv);av=np.asarray(av)
+    r=np.concatenate((p[0],rot[0],lv[0],av[0],d.qpos[jpos],d.qvel[jvel],p[-1],rot[-1],lv[-1],av[-1],
+                      p[:-1].ravel(),rot[:-1].ravel(),lv[:-1].ravel(),av[:-1].ravel(),np.any(np.abs(net)>.1,axis=1))).astype(np.float32)
+    need(r.shape==(630,) and np.isfinite(r).all(),"ACTUAL_STATE")
+    return r
+
+def reset(mj,m,d,clip,jpos,jvel,lim):
+    ref=clip[0]
+    mj.mj_resetData(m,d)
+    d.qpos[:3]=ref[:3];d.qpos[3:7]=ref[3:7][[3,0,1,2]]
+    d.qvel[:3]=ref[7:10];d.qvel[3:6]=rotate(qinv(ref[3:7]),ref[10:13])
+    d.qpos[jpos]=np.clip(ref[13:42],lim[:,0],lim[:,1]);d.qvel[jvel]=ref[42:71]
+    d.qpos[36:39]=ref[71:74];d.qpos[38]+=.1;d.qpos[39:43]=ref[74:78][[3,0,1,2]]
+    d.qvel[35:38]=ref[78:81];d.qvel[38:41]=rotate(qinv(ref[74:78]),ref[81:84])
+    d.ctrl[:]=0.;mj.mj_forward(m,d)
+    need(d.time==0 and np.isfinite(d.qpos).all() and np.isfinite(d.qvel).all(),"RESET")
+
+def contact_summary(records,gbody):
+    net=np.zeros((40,3));pair=np.zeros(2);floor=0.;other=0.
+    for row in records:
+        g1,g2,f,world=row
+        need(type(g1)==int and type(g2)==int and 0<=g1<len(gbody) and 0<=g2<len(gbody) and g1!=g2 and math.isfinite(f) and f>=0,"CONTACT_RECORD")
+        world=np.asarray(world);need(world.shape==(3,) and np.isfinite(world).all() and np.linalg.norm(world)+1e-6>=f,"CONTACT_VECTOR")
+        b1,b2=gbody[g1],gbody[g2]
+        if b1>=0:net[b1]-=world
+        if b2>=0:net[b2]+=world
+        if 39 in (b1,b2):
+            b=b2 if b1==39 else b1
+            if b in HANDS:pair[HANDS.index(b)]+=f
+            elif b==-1:floor+=f
+            else:other+=f
+    return net,pair,floor,other
+
+def contacts(mj,m,d,gbody):
+    records=[];tmp=np.zeros(6)
+    for i in range(d.ncon):
+        c=d.contact[i]
+        if c.efc_address<0:continue
+        mj.mj_contactForce(m,d,i,tmp)
+        need(np.isfinite(tmp).all() and tmp[0]>=-1e-8,"CONTACT_FORCE")
+        records.append([int(c.geom1),int(c.geom2),float(max(0,tmp[0])),(c.frame.reshape(3,3).T@tmp[:3]).tolist()])
+    return records,contact_summary(records,gbody)
+
+def guard(root,q,lim,torque,cap,net):
+    from . import native_eval as n
+    tilt=n.tilt_deg(root[3:7],xyzw=True)
+    reason,gap,force=n.violation("ul2",root[2],tilt,q,lim,torque,cap)
+    if np.linalg.norm(net,axis=1).max()>500:reason=reason or "NET_FORCE_CAP"
+    return reason,gap,force,tilt
+
+def preflight(args,plan,*,native=True):
+    mat=pinned_material(args,plan,native=native)
+    pack=build_model(args,mat);mj,m,ids,obj,jpos,jvel,points,inv,xml=pack
+    d=mj.MjData(m);reset(mj,m,d,mat[0],jpos,jvel,np.asarray(inv["joint_ranges"]))
+    _,(net,pair,floor,other)=contacts(mj,m,d,inv["geom_body"])
+    v=pose_state(mj,m,d,ids,obj,jpos,jvel,net[:39])
+    clip,model,norm,_,order,lim,eff=mat
+    need(np.allclose(v[:13],clip[0,:13],atol=1e-4,rtol=0) and np.allclose(v[13:42],np.clip(clip[0,13:42],lim[:,0],lim[:,1]),atol=1e-5,rtol=0)
+         and np.allclose(v[42:71],clip[0,42:71],atol=1e-5,rtol=0)
+         and np.allclose(v[71:74],clip[0,71:74]+[0,0,.1],atol=1e-5,rtol=0) and np.allclose(v[74:84],clip[0,74:84],atol=1e-4,rtol=0),"RESET_REFERENCE")
+    zeros=np.zeros(29,np.float32)
+    need(guard(v[:13],v[13:42],np.asarray(inv["joint_ranges"]),zeros,eff*.8,net)[0] is None,"PRECHECK_RESET_GUARD")
+    obs=observation(v,net[:39],clip[1],clip[16],zeros,zeros,zeros,points)
+    action=h.forward(model,norm,obs[None])[1][0]
+    error=float(np.max(np.abs(action-actor64(model,norm,obs))))
+    need(error<=2e-4 and d.time==0,"PRECHECK_ACTOR")
+    masked=h.forward(model,norm,masked_ablation(obs)[None])[1][0]
+    return dict(compiled=inv,preview_actor_max_abs=error,masked_action_delta_rms=float(np.sqrt(np.mean((action-masked)**2))),
+                native_controls=0,optimizer_updates=0,physics_substeps=0,model_compiled=True,
+                reset_body_position_rmse_m=float(np.sqrt(np.mean(np.sum((v[84:201].reshape(39,3)-clip[0,84:201].reshape(39,3))**2,axis=1)))))
+
+def reader_material(args,plan):
+    mat=pinned_material(args,plan)
+    *_,points,inv,xml=build_model(args,mat)
+    return mat,points,inv
+
+def episode(args,plan,ep):
+    from . import native_eval as n
+    mat=pinned_material(args,plan)
+    clip,model,norm,amp,order,lim,eff=mat
+    mj,m,ids,obj,jpos,jvel,points,inv,xml=build_model(args,mat)
+    lim=np.asarray(inv["joint_ranges"]);cap=eff*.8
+    d=mj.MjData(m);reset(mj,m,d,clip,jpos,jvel,lim)
+    init_records,(net,pair,floor,other)=contacts(mj,m,d,inv["geom_body"])
+    v=pose_state(mj,m,d,ids,obj,jpos,jvel,net[:39])
+    reason,_,_,_=guard(v[:13],v[13:42],lim,np.zeros(29),cap,net)
+    need(reason is None,"INITIAL_GUARD")
+    n.write_new(ep/"compiled.json",inv)
+    reset_info=dict(state=v.tolist(),net=net.tolist(),contacts=init_records,qpos=d.qpos.tolist(),qvel=d.qvel.tolist(),clock=0,
+                    source_reset_object_z_offset_m=.1,reference_frame=0)
+    n.episode_init(ep)
+    last_action=np.zeros(29,np.float32);prev_q=last_action.copy();prev_qd=last_action.copy()
+    miss=np.zeros(2,np.int64);snapshots=[];end="HORIZON"
+    gbody=inv["geom_body"]
+    # Final real frame 207 is last post-state; lookahead past the real clip holds final reference exactly.
+    for k in range(HORIZON):
+        pre=v.copy();pre_net=net[:39].astype(np.float32)
+        obs=observation(pre,pre_net,clip[min(k+1,207)],clip[min(k+16,207)],last_action,prev_q,prev_qd,points)
+        raw,aa,_=h.forward(model,norm,obs[None]);a=aa[0]
+        parity=float(np.max(np.abs(a-actor64(model,norm,obs))))
+        need(parity<=2e-4 and np.max(np.abs(a))<=1,"ACTOR_PARITY")
+        masked=h.forward(model,norm,masked_ablation(obs)[None])[1][0]
+        mask_delta=float(np.sqrt(np.mean((a-masked)**2)))
+        target=3.*a.astype(np.float64)
+        n.step_begin(ep,k,a)
+        tr=[];term=None;stop_stats=None
+        for sub in range(SUB):
+            qb=d.qpos[jpos].copy();qdb=d.qvel[jvel].copy()
+            requested=(target-qb)*KP-qdb*KD
+            torque=np.clip(requested,-cap,cap);d.ctrl[:]=torque
+            before=float(d.time)
+            mj.mj_step(m,d)
+            need(abs(d.time-before-DT)<1e-8 and all(w.number==0 for w in d.warning)
+                 and np.isfinite(d.qpos).all() and np.isfinite(d.qvel).all(),"PHYSICS_STEP")
+            # Contact and actuator force from this integration substep, before refreshing poststate.
+            actual=d.qfrc_actuator[jvel].copy()
+            rec,(net,pair,floor,other)=contacts(mj,m,d,gbody)
+            need(np.allclose(actual,torque,rtol=0,atol=1e-5),"ACTUATOR_APPLIED")
+            root=np.r_[d.qpos[:3],d.qpos[3:7][[1,2,3,0]]]
+            qafter=d.qpos[jpos].copy();qdafter=d.qvel[jvel].copy()
+            term,gap,fx,tilt=guard(root,qafter,lim,actual,cap,net)
+            tr.append(dict(time=float(d.time),root=root.tolist(),q_before=qb.tolist(),qd_before=qdb.tolist(),
+                           q=qafter.tolist(),qd=qdafter.tolist(),torque=actual.tolist(),contact_records=rec,
+                           pair_normal_N=pair.tolist(),object_floor_normal_N=float(floor),object_other_normal_N=float(other),
+                           root_height=float(root[2]),root_tilt=tilt,joint_excess=gap,force_excess=fx))
+            if term:break
+        mj.mj_forward(m,d)
+        v=pose_state(mj,m,d,ids,obj,jpos,jvel,net[:39])
+        if term is None:
+            term,miss,stop_stats=source_stop(v,net[:39],clip[k+1],points,miss,k+1)
+        snapshots.append(dict(pre_state=pre,post_state=v,pre_net=pre_net,post_net=net[:39].astype(np.float32),obs=obs,action=a))
+        n.step_end(ep,k,dict(substeps=len(tr),trace=tr,terminal=term,source_stop=stop_stats,
+                   frame_after=k+1 if len(tr)==SUB else None,reference_sha256=h.sha(np.ascontiguousarray(clip[k+1],dtype="<f4").tobytes()) if len(tr)==SUB else None,
+                   actor_parity_max=parity,masked_action_delta_rms=mask_delta,
+                   target_excess=float(max(0,np.max(lim[:,0]-target),np.max(target-lim[:,1])))))
+        prev_q=pre[13:42].copy();prev_qd=pre[42:71].copy();last_action=a.copy()
+        if term:end=term;break
+    path=ep/"observations.npz"
+    with path.open("xb") as f:
+        np.savez_compressed(f,**{k:np.stack([s[k] for s in snapshots]) for k in snapshots[0]})
+        f.flush();os.fsync(f.fileno())
+    n.episode_end(ep,end,reset_info,dict(observations_sha256=n.raw_sha(path),clip_sha256=h.CLIP_SHA,contract_sha256=contract_sha(),
+                   hand_object_pair_force_available=True,physics_time_s=sum(r["substeps"] for r in n.read_journal(ep))*DT))
+
+def replay_episode(ep,dispatch,rows,res,summary,material):
+    from . import native_eval as n
+    import zipfile
+    mat,points,inv=material;clip,model,norm,amp,order,lim,eff=mat
+    lim=np.asarray(inv["joint_ranges"]);cap=eff*.8
+    import json
+    need(json.loads((ep/"compiled.json").read_bytes())==inv,"COMPILED_REPLAY")
+    need(res["extra"]["contract_sha256"]==contract_sha() and res["extra"]["clip_sha256"]==h.CLIP_SHA,"CONTRACT_REPLAY")
+    path=ep/"observations.npz"
+    need(n.raw_sha(path)==res["extra"]["observations_sha256"],"OBS_PIN")
+    with zipfile.ZipFile(path) as z:need(sum(x.file_size for x in z.infolist())<=16*1024**2,"TRACE_SIZE")
+    with np.load(path,allow_pickle=False) as z:
+        need(set(z.files)=={"pre_state","post_state","pre_net","post_net","obs","action"},"TRACE_KEYS")
+        a={k:z[k] for k in z.files}
+    N=len(rows)
+    for name,shape in {"pre_state":(N,630),"post_state":(N,630),"pre_net":(N,39,3),"post_net":(N,39,3),"obs":(N,4052),"action":(N,29)}.items():
+        need(a[name].shape==shape and a[name].dtype==np.float32 and np.isfinite(a[name]).all(),"TRACE_"+name)
+    reset=res["reset"];q0=np.asarray(reset["state"],np.float32);net,*_=contact_summary(reset["contacts"],inv["geom_body"])
+    need(np.array_equal(net,np.asarray(reset["net"])) and np.array_equal(q0,a["pre_state"][0])
+         and np.array_equal(net[:39].astype(np.float32),a["pre_net"][0]) and reset["clock"]==0,"RESET_LEDGER")
+    need(np.allclose(q0[:13],clip[0,:13],atol=1e-4,rtol=0) and np.allclose(q0[13:42],np.clip(clip[0,13:42],lim[:,0],lim[:,1]),atol=1e-5,rtol=0)
+         and np.allclose(q0[42:71],clip[0,42:71],atol=1e-5,rtol=0) and np.allclose(q0[71:74],clip[0,71:74]+[0,0,.1],atol=1e-5,rtol=0)
+         and np.allclose(q0[74:84],clip[0,74:84],atol=1e-4,rtol=0),"RESET_REFERENCE")
+    need(guard(q0[:13],q0[13:42],lim,np.zeros(29),cap,net)[0] is None,"RESET_REPLAY_GUARD")
+    prev_q=np.zeros(29,np.float32);prev_qd=prev_q.copy();last_action=prev_q.copy();miss=np.zeros(2,np.int64)
+    clocks=0;holds=[];bilat_expected=bilat_actual=0;peak=np.zeros(2);mask_d=[];object_errors=[];orient=[];body=[];root=[];joint=[];floor_counts=0;target_excess_max=0.;n_full=0
+    post_prev=None;net_prev=None
+    for k,r in enumerate(rows):
+        pre,post=a["pre_state"][k],a["post_state"][k]
+        if k:need(np.array_equal(pre,post_prev) and np.array_equal(a["pre_net"][k],net_prev),"STATE_CONTINUITY")
+        o=observation(pre,a["pre_net"][k],clip[min(k+1,207)],clip[min(k+16,207)],last_action,prev_q,prev_qd,points)
+        expected=h.forward(model,norm,o[None])[1][0];action=a["action"][k]
+        need(np.array_equal(o,a["obs"][k]) and np.allclose(expected,action,atol=2e-6,rtol=0)
+             and np.allclose(actor64(model,norm,o),action,atol=2e-4,rtol=0)
+             and np.array_equal(action,np.asarray(r["action"],np.float32)),"ACTOR_REPLAY")
+        mask_delta=float(np.sqrt(np.mean((h.forward(model,norm,masked_ablation(o)[None])[1][0]-action)**2)))
+        need(abs(mask_delta-r["masked_action_delta_rms"])<2e-6,"MASK_ABLATION")
+        mask_d.append(mask_delta)
+        target=3*action.astype(np.float64);excess=float(max(0,np.max(lim[:,0]-target),np.max(target-lim[:,1])))
+        need(abs(excess-r["target_excess"])<1e-6 and abs(float(np.max(np.abs(action-actor64(model,norm,o))))-r["actor_parity_max"])<2e-6,"ACTION_LEDGER")
+        target_excess_max=max(target_excess_max,excess)
+        pair_ok=[];floor_ok=[];qbefore=pre[13:42];qdbefore=pre[42:71];actual_stop=None
+        for j,s in enumerate(r["trace"]):
+            qb=np.asarray(s["q_before"]);qd=np.asarray(s["qd_before"])
+            need(np.allclose(qb,qbefore,atol=2e-6,rtol=0) and np.allclose(qd,qdbefore,atol=2e-5,rtol=0),"SUBSTEP_CONTINUITY")
+            qbefore=np.asarray(s["q"]);qdbefore=np.asarray(s["qd"])
+            need(np.isfinite(qbefore).all() and np.isfinite(qdbefore).all(),"SUBSTEP_FINITE")
+            tau=np.asarray(s["torque"]);need(np.allclose(tau,np.clip((target-qb)*KP-qd*KD,-cap,cap),rtol=0,atol=1e-5),"PD_REPLAY")
+            net,pair,floor,other=contact_summary(s["contact_records"],inv["geom_body"])
+            need(np.allclose(np.r_[pair,floor,other],np.r_[s["pair_normal_N"],s["object_floor_normal_N"],s["object_other_normal_N"]],atol=1e-8,rtol=0),"PAIR_REPLAY")
+            actual_stop,gap,fx,tilt=guard(np.asarray(s["root"]),qbefore,lim,tau,cap,net)
+            need(abs(gap-s["joint_excess"])<1e-7 and abs(fx-s["force_excess"])<1e-6 and abs(tilt-s["root_tilt"])<1e-8
+                 and s["root_height"]==s["root"][2],"GUARD_REPLAY")
+            need(actual_stop is None or j==r["substeps"]-1,"STOP_SUBSTEP")
+            clocks+=1;need(abs(s["time"]-clocks*DT)<1e-7,"CLOCK")
+            peak=np.maximum(peak,pair);pair_ok.append(bool(np.all(pair>=1)));floor_ok.append(floor<1)
+        need(np.allclose(post[13:42],qbefore,rtol=0,atol=2e-6) and np.allclose(post[42:71],qdbefore,rtol=0,atol=2e-5)
+             and np.allclose(post[:3],r["trace"][-1]["root"][:3],rtol=0,atol=2e-6)
+             and np.array_equal(net[:39].astype(np.float32),a["post_net"][k]),"POSTSTATE")
+        if actual_stop is None:
+            need(r["substeps"]==SUB,"NONTERMINAL_SUBSTEP")
+            actual_stop,miss,metrics=source_stop(post,net[:39],clip[k+1],points,miss,k+1)
+            need(h.canonical(metrics)==h.canonical(r["source_stop"]),"SOURCE_RESET_REPLAY")
+        else:need(r["source_stop"] is None,"TERMINAL_PRIORITY")
+        need(actual_stop==r["terminal"] and r["frame_after"]==(k+1 if r["substeps"]==SUB else None) and r["reference_sha256"]==(h.sha(np.ascontiguousarray(clip[k+1],dtype="<f4").tobytes()) if r["substeps"]==SUB else None),"TERMINAL_REFERENCE")
+        if r["substeps"]==SUB:
+            ref=clip[k+1];n_full+=1
+            wanted=bool(np.all(ref[591:630][list(HANDS)]>.1))
+            bilat_expected+=wanted;bilat_actual+=int(wanted and all(pair_ok))
+            floor_counts+=int(not all(floor_ok));holds.append(wanted and all(pair_ok) and all(floor_ok))
+            object_errors.append(float(np.linalg.norm(post[71:74]-ref[71:74])))
+            orient.append(float(np.degrees(2*np.arccos(np.clip(abs(np.dot(post[74:78],ref[74:78])),0,1)))))
+            root.append(float(np.linalg.norm(post[:3]-ref[:3])))
+            body.append(float(np.mean(np.sum((post[84:201].reshape(39,3)-ref[84:201].reshape(39,3))**2,axis=1))))
+            joint.append(float(np.mean((post[13:42]-ref[13:42])**2)))
+        prev_q=pre[13:42];prev_qd=pre[42:71];last_action=action;post_prev=post;net_prev=a["post_net"][k]
+    rms=lambda x:math.sqrt(float(np.mean(np.square(x)))) if x else None
+    summary.update(valid_full_controls=n_full,hand_object_pair_force_available=True,pair_peak_normal_N=peak.tolist(),
+                   both_hands_reference_contact_controls=bilat_expected,both_hands_actual_pair_controls_during_reference=bilat_actual,
+                   bilateral_reference_pair_no_floor_dwell_controls=n.longest(holds),object_floor_controls=floor_counts,
+                   object_position_rmse_m=rms(object_errors),object_orientation_rmse_deg=rms(orient),root_position_rmse_m=rms(root),
+                   body_position_rmse_m=math.sqrt(float(np.mean(body))) if body else None,joint_position_rmse_rad=math.sqrt(float(np.mean(joint))) if joint else None,
+                   object_displacement_m=float(np.linalg.norm(a["post_state"][-1,71:74]-q0[71:74])),
+                   object_height_max_m=float(a["post_state"][:,73].max()),max_action_target_excess_rad=target_excess_max,
+                   mean_offline_mask_action_delta_rms=float(np.mean(mask_d)),actor_parity_verified=True,observation_recomputed=True,
+                   grasp_success=None)
+    return summary

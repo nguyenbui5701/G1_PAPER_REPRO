@@ -1725,3 +1725,6 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 
 ## 2026-12-27 ICT — CM2/UL2 parallel source integration
 CM1/UL1 host replay unchanged (7ee4c97d40f983e225b5af7341d46c8013374f587c69c9b2689cb041fd9b903c); CM2/UL2 plan frozen (066af231e5388ebedf4bab31627aa159051c9a4bfe3cd08c2bfd30d5fe3d1094). Implemented shared native evaluator, reusable launcher, independent journal reader and CPU regression. CM2 CPU scripted contact 24 episodes/3072 cap; UL2 original teacher 4 episodes/828 cap, no grasp success claim absent pair forces. Zero native controls, zero SGD. Native compile/run validation pending on Lab, not scientific acceptance. No change to LM or Recovery or R38 parent selection; user manually runs independently. See ACTIVE_EXPERIMENT.
+
+## 2026-12-27 ICT — UL2-B source/static PASS, native HOLD
+Owner GO UL2-B, MuJoCo CPU, source teacher full 4052D observation/29D action; retained UL2-A unchanged. Native compile / static source arithmetic / 15 regression tests passed, 0 physics controls and 0 SGD executed. New independent 828-cap one-use slot; explicit Lab run via existing launcher, scientific acceptance false. No claim of transferable grasp or Isaac trajectory parity; actual pair contact and source termination must be reviewed from native evidence. No LM/Recovery modifications. See ACTIVE_EXPERIMENT.

@@ -1682,3 +1682,10 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 - [ ] Owner Lab plan admissions (actual D1 meshes, clean pinned ULTRA checkout and permitted assets).
 - [ ] Owner native CM2 and UL2 independent runs/readback; 3900 prospective combined cap, 0 SGD.
 - [ ] Review physical evidence before CM3/UL3 design; UL2 needs separately designed pair-contact observation for grasp evidence.
+
+### 2026-12-27 ICT — UL2-B
+- [x] Pin official ULTRA MuJoCo assets, compile exact scaled object and robot mapping; static full observation and actor parity.
+- [x] Reuse supervisor, launcher, reader, tests; isolate backend-only mechanics; source termination, pair force and guard replay.
+- [x] 15 CPU regressions incl. compiled-model synthetic partial-edge ledger and pair tamper rejection; no G1 rollout, no SGD.
+- [ ] Owner clean-source Lab admission and one-use 4×207 evaluation (828 cap), independent replay and archive; retain partial failure without retry.
+- [ ] Review native tracking and physical contact; compare A when available; no UL3 or R38 transfer until separate review.
