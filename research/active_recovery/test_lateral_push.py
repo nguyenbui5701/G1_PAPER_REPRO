@@ -15,6 +15,75 @@ class LateralPushTest(unittest.TestCase):
         o = np.random.default_rng(0).normal(size=(3, lp.OBS)).astype(np.float32); m = lp.mirror_obs(o, i, s)
         np.testing.assert_allclose(lp.mirror_obs(m, i, s), o); np.testing.assert_allclose(m[:, 1], -o[:, 1]); np.testing.assert_allclose(m[:, 99], o[:, 100])
 
+    def _hm0_fixture(self):
+        import io
+        from contextlib import ExitStack
+        def file(d):
+            buffer = io.BytesIO()
+            np.savez(buffer, **d)
+            buffer.seek(0)
+            return np.load(buffer, allow_pickle=False)
+        raw = {}
+        for net, dims in (('policy', (lp.OBS, 8, 2 * lp.ACT)), ('value', (lp.PRIV, 8, 1))):
+            for i, (ni, no) in enumerate(zip(dims[:-1], dims[1:])):
+                raw[f'{net}__hidden_{i}__kernel'] = np.zeros((ni, no), np.float32)
+                raw[f'{net}__hidden_{i}__bias'] = np.zeros(no, np.float32)
+        for key, n in (('state', lp.OBS), ('privileged_state', lp.PRIV)):
+            raw['mean_' + key] = np.zeros(n, np.float32)
+            raw['std_' + key] = np.ones(n, np.float32)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        parent = stack.enter_context(file(raw))
+        return raw, parent, lambda d: stack.enter_context(file(d))
+
+    def test_homie_valid_network(self):
+        raw, parent, load = self._hm0_fixture()
+        report = lp.homie_network_admission(parent, load(raw))
+        self.assertTrue(report['synthetic_actor_deterministic'])
+        self.assertEqual(report['action_dim'], 29)
+
+    def test_homie_rejects_different_normalizer(self):
+        raw, parent, load = self._hm0_fixture()
+        raw['mean_state'][0] = .1
+        with self.assertRaisesRegex(RuntimeError, 'HM0_NORMALIZER_mean_state'):
+            lp.homie_network_admission(parent, load(raw))
+
+    def test_homie_rejects_nonfinite_weights(self):
+        raw, parent, load = self._hm0_fixture()
+        raw['policy__hidden_0__kernel'][0, 0] = np.nan
+        with self.assertRaisesRegex(RuntimeError, 'HM0_ARRAY_policy'):
+            lp.homie_network_admission(parent, load(raw))
+
+    def test_homie_rejects_wrong_shape_or_dtype(self):
+        raw, parent, load = self._hm0_fixture()
+        with self.assertRaisesRegex(RuntimeError, 'HM0_ARRAY_policy'):
+            lp.homie_network_admission(parent, load(dict(raw, policy__hidden_0__kernel=np.zeros((1, 8), np.float32))))
+        with self.assertRaisesRegex(RuntimeError, 'HM0_ARRAY_policy'):
+            lp.homie_network_admission(parent, load(dict(raw, policy__hidden_0__kernel=raw['policy__hidden_0__kernel'].astype(np.float64))))
+
+    def test_homie_rejects_missing_and_extra_keys(self):
+        raw, parent, load = self._hm0_fixture()
+        with self.assertRaisesRegex(RuntimeError, 'HM0_POLICY_INVENTORY'):
+            lp.homie_network_admission(parent, load(dict(raw, extra=np.zeros(1))))
+        del raw['value__hidden_1__bias']
+        with self.assertRaisesRegex(RuntimeError, 'HM0_POLICY_INVENTORY'):
+            lp.homie_network_admission(parent, load(raw))
+
+    def test_homie_rejects_zero_std(self):
+        raw, _, load = self._hm0_fixture()
+        raw['std_state'][0] = 0
+        with self.assertRaisesRegex(RuntimeError, 'HM0_NORMALIZER_POSITIVE_std_state'):
+            lp.homie_network_admission(load(raw), load(raw))
+
+    def test_homie_rejects_wrong_file_pin_without_native(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory) / 'd.npz'
+            data.write_bytes(b'wrong')
+            with self.assertRaisesRegex(RuntimeError, 'HM0_PIN_d.npz'):
+                lp.homie_host_plan(data, data)
+
     @unittest.skipUnless(os.path.isfile(DATA), 'lateral push data file unavailable')
     def test_env_pushes_falls_and_shapes(self):
         z, meta = lp.load_data(DATA); W = lp.Walkers(z, meta, 32, 2, variants=3); E = lp.PushEnv(W, 0); W.step(np.tile(W.qdef, (32, 1)), 1)

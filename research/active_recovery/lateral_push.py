@@ -9,7 +9,7 @@ the result replaces V1_TERRAIN in the recovery benchmark without any other chang
   python lateral_push.py train --data D.npz --out DIR --steps 30e6    PPO warm-started from the parent
 """
 from __future__ import annotations
-import argparse, json, math, os, sys, tempfile, time
+import argparse, hashlib, io, json, math, os, sys, tempfile, time
 from pathlib import Path
 import numpy as np
 
@@ -42,6 +42,109 @@ def save_policy(path, params, norm):
 
 def load_policy(path):
     z = np.load(path, allow_pickle=False); return parent_params(z)
+
+
+# HM0 host-only admission, pinned to the inherited P2-v9 LP1 policy and training data.
+HOMIE_LP1_SHA = "878ffc141e800ecf4f7591ba3bcaf752ffd605a94c34e8e0b87274e210a45ad6"
+HOMIE_DATA_SHA = "d3189f26ca166411a2992fa5d8e6c3ed5393cfc2aeac898e0274b38819cb197a"
+HOMIE_LP1_BYTES = 1706192
+
+
+def homie_require(ok, label):
+    if not ok:
+        raise RuntimeError("HM0_" + label)
+
+
+def homie_network_admission(parent, candidate):
+    """Read-only NPZ schema/normalizer parity before using the existing LP1 inference."""
+    expected = {}
+    reference, _ = parent_params(parent)
+    for net, start, end in (('policy', OBS, 2 * ACT), ('value', PRIV, 1)):
+        layers = reference[net]
+        for i, (k, b) in enumerate(layers):
+            homie_require(k.ndim == 2 and b.ndim == 1 and k.shape == (start, b.size),
+                           'LAYER_CHAIN_' + net)
+            expected[f'{net}__hidden_{i}__kernel'] = k.shape
+            expected[f'{net}__hidden_{i}__bias'] = b.shape
+            start = b.size
+        homie_require(start == end, 'OUTPUT_DIM_' + net)
+    for key, size in (('mean_state', OBS), ('std_state', OBS),
+                      ('mean_privileged_state', PRIV), ('std_privileged_state', PRIV)):
+        expected[key] = (size,)
+    homie_require(set(candidate.files) == set(expected), 'POLICY_INVENTORY')
+    for key, shape in expected.items():
+        a, b = parent[key], candidate[key]
+        homie_require(a.dtype.kind == 'f' and a.shape == shape and np.isfinite(a).all() and
+                       np.isfinite(a.astype(np.float32)).all(), 'REFERENCE_ARRAY_' + key)
+        homie_require(b.dtype == np.float32 and b.shape == shape and np.isfinite(b).all(), 'ARRAY_' + key)
+        if key.startswith(('mean_', 'std_')):
+            homie_require(np.array_equal(a.astype(np.float32), b), 'NORMALIZER_' + key)
+        if key.startswith('std_'):
+            homie_require(np.all(candidate[key] > 0), 'NORMALIZER_POSITIVE_' + key)
+    params, norm = parent_params(candidate)
+    # A synthetic actor-input check only: not an authentic robot observation.
+    obs = norm['mean_state'][None, :] + np.asarray([0., .1, -.1], np.float32)[:, None] * norm['std_state'][None, :]
+    actions = np_policy(params, norm)(obs)
+    homie_require(actions.shape == (3, ACT) and np.isfinite(actions).all() and
+                   np.max(np.abs(actions)) <= 1., 'ACTOR_OUTPUT')
+    homie_require(np.array_equal(actions, np_policy(params, norm)(obs)), 'ACTOR_DETERMINISM')
+    return dict(actor_input=OBS, critic_input=PRIV, action_dim=ACT,
+                layer_shapes={k: list(v) for k, v in expected.items()},
+                normalizers_equal=True, synthetic_actor_finite=True, synthetic_actor_deterministic=True)
+
+
+def homie_host_plan(data_path, policy_path):
+    """No simulation steps, no GPU/JAX import, no optimizer, no deployment parity claim."""
+    def pin(path, sha, n=None):
+        raw = Path(path).read_bytes()
+        homie_require((n is None or len(raw) == n) and hashlib.sha256(raw).hexdigest() == sha,
+                       'PIN_' + Path(path).name)
+        return raw
+
+    data = pin(data_path, HOMIE_DATA_SHA)
+    policy = pin(policy_path, HOMIE_LP1_SHA, HOMIE_LP1_BYTES)
+    with np.load(io.BytesIO(data), allow_pickle=False) as z, np.load(io.BytesIO(policy), allow_pickle=False) as cp:
+        network = homie_network_admission(z, cp)
+        meta = json.loads(str(z['meta']))
+        import mujoco as mj
+        homie_require(mj.__version__ == meta['mujoco'], 'MUJOCO_VERSION')
+        # Parse the *training* model without constructing Walkers or calling mj_step.
+        # The deployed P2 MJX model has a separate validation gate.
+        with tempfile.TemporaryDirectory(prefix='homie-static-') as directory:
+            model_path = Path(directory) / 'model.mjb'
+            model_path.write_bytes(z['mjb'].tobytes())
+            model = mj.MjModel.from_binary_path(str(model_path))
+        names = list(meta['joint_names'])
+        homie_require(len(names) == ACT and len(set(names)) == ACT, 'JOINT_NAMES')
+        homie_require((model.nq, model.nv, model.nu, model.njnt) == (36, 35, ACT, 30),
+                       'MODEL_DIMENSIONS')
+        homie_require([model.joint(i).name for i in range(1, model.njnt)] == names, 'MODEL_JOINT_ORDER')
+        homie_require(np.array_equal(model.jnt_qposadr[1:], np.arange(7, 36)) and
+                       np.array_equal(model.jnt_dofadr[1:], np.arange(6, 35)), 'MODEL_JOINT_ADDRESS')
+        homie_require(np.all(model.actuator_trntype == mj.mjtTrn.mjTRN_JOINT) and
+                       np.array_equal(model.actuator_trnid[:, 0], np.arange(1, 30)), 'MODEL_ACTUATOR_ORDER')
+        fields = {}
+        for name, shape in (('default_pose', (ACT,)), ('kp', (ACT,)), ('peak_torque', (ACT,)),
+                            ('joint_range', (ACT, 2)), ('ctrl_range', (ACT, 2))):
+            a = np.asarray(meta[name], np.float64)
+            homie_require(a.shape == shape and np.isfinite(a).all(), 'META_' + name)
+            fields[name] = a
+        jr, cr = fields['joint_range'], fields['ctrl_range']
+        lo, hi = np.maximum(jr[:, 0], cr[:, 0]), np.minimum(jr[:, 1], cr[:, 1])
+        homie_require(np.all(hi > lo) and np.all(fields['kp'] > 0) and
+                       np.all(fields['peak_torque'] > 0), 'MODEL_LIMITS')
+        homie_require(np.allclose(model.jnt_range[1:], jr, rtol=0., atol=1e-6), 'MODEL_JOINT_RANGE')
+        homie_require(np.all(fields['default_pose'] >= lo) and np.all(fields['default_pose'] <= hi),
+                       'DEFAULT_POSE_RANGE')
+        return dict(status='HM0_TRAINING_ARTIFACT_ADMISSION_PASS', policy_sha256=HOMIE_LP1_SHA,
+                    data_sha256=HOMIE_DATA_SHA, network=network, mujoco_version=mj.__version__,
+                    joint_names=names, model_dimensions=[model.nq, model.nv, model.nu],
+                    training_ctrl_range=cr.tolist(), model_ctrl_range=model.actuator_ctrlrange.tolist(),
+                    effective_target_range=np.stack((lo, hi), axis=1).tolist(),
+                    control_dt=DT, substeps=SUBSTEPS, action_scale_rad=.5,
+                    native_controls=0, optimizer_updates=0, training_transitions=0,
+                    deployment_abi_verified=False, deployment_neutral_bypass_verified=False,
+                    runtime_authorized=False, training_authorized=False)
 
 
 # ---- vectorised robot -------------------------------------------------------------------------------------------
@@ -343,14 +446,17 @@ def train(a):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('command', choices=('train', 'eval')); p.add_argument('--data', required=True); p.add_argument('--policy'); p.add_argument('--out')
+    p.add_argument('command', choices=('train', 'eval', 'homie-plan')); p.add_argument('--data', required=True); p.add_argument('--policy'); p.add_argument('--out')
     p.add_argument('--threads', type=int, default=os.cpu_count()); p.add_argument('--seed', type=int, default=0)
     f = lambda n, t, d: p.add_argument('--' + n, type=t, default=d)
     f('steps', float, 60e6); f('envs', int, 4096); f('unroll', int, 24); f('epochs', int, 3); f('minibatches', int, 8); f('lr', float, 3e-4); f('kl', float, .02)
     f('gamma', float, .99); f('lam', float, .95); f('entropy', float, 1e-3); f('mirror', float, 0.); f('keep', float, .05); f('critic-warmup', int, 10)
     f('explore', float, .6); f('start-push', float, .6); f('max-push', float, 1.8); f('eval-every', float, 2e6); f('ankle-limit', float, 0.); f('max-hours', float, 5.); f('max-track-error', float, .14)
     a = p.parse_args()
-    if a.command == 'train':
+    if a.command == 'homie-plan':
+        if not a.policy: p.error('homie-plan needs --policy')
+        print(json.dumps(homie_host_plan(a.data, a.policy), sort_keys=True), flush=True)
+    elif a.command == 'train':
         if not a.out: p.error('train needs --out')
         train(a)
     else:

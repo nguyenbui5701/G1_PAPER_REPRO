@@ -3,6 +3,24 @@
 #   check : 1-minute smoke run (GPU, threads, speed).      train : full run, stops after 5 h at the latest.
 set -Eeuo pipefail
 umask 077
+# HM0: read-only artifact admission in this HOMIE worktree; never enter train/check.
+if [[ ${1:-} == homie-plan ]]; then
+    [[ $# == 1 ]] || { echo "Usage: $0 homie-plan" >&2; exit 64; }
+    root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+    cd "$root"
+    [[ $(git branch --show-current) == experiment/iarl-v1-homie ]] || { echo 'TECHNICAL_STOP: HOMIE_BRANCH' >&2; exit 69; }
+    [[ -z $(git status --porcelain --untracked-files=no) ]] || { echo 'TECHNICAL_STOP: UNCOMMITTED_CHANGES' >&2; exit 69; }
+    base="$HOME/nguyenbui/humanoid"
+    storage="${IARL_STORAGE:-/data/nguyenbui/iarl}"
+    python="${IARL_PYTHON:-$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/bin/python}"
+    data="${IARL_LATERAL_DATA:-$storage/lateral_push_data.npz}"
+    policy="${IARL_LATERAL_POLICY:-$storage/iarl_lateral_push_train_cd9XRY9Q/run/policy_0058097664.npz}"
+    [[ -x $python ]] || { echo "TECHNICAL_STOP: PYTHON $python" >&2; exit 69; }
+    export CUDA_VISIBLE_DEVICES="" JAX_PLATFORMS=cpu PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+    unset LD_LIBRARY_PATH PYTHONHOME
+    echo "HOMIE_SOURCE_HEAD=$(git rev-parse HEAD)"
+    exec "$python" -u research/active_recovery/lateral_push.py homie-plan --data "$data" --policy "$policy"
+fi
 [[ $# -ge 1 && ( $1 == check || $1 == train ) ]] || { echo "Usage: $0 check | train [options]" >&2; exit 64; }
 mode=$1; shift
 base="$HOME/nguyenbui/humanoid"; root="${IARL_REPO:-$base/G1_PAPER_REPRO}"; storage="${IARL_STORAGE:-/data/nguyenbui/iarl}"

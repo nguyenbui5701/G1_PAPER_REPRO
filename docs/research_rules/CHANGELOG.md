@@ -2286,3 +2286,8 @@ See ACTIVE_EXPERIMENT.md U280 HOLD review. Archive a0a3baf292029d49b74892c0a36c0
 
 ## v2.6.24-HOMIE (2026-12-27 ICT)
 New branch-only documentation of Owner-selected HOMIE continuation from Recovery `083140f147288f980fe506b5c42f2208c79c0eca`. Append branch-specific scope and integrated HM0–HM6 roadmap to existing files, source/recovery evidence index; no new files/runtime/marker/legacy root/other branches.
+
+
+## HM0 — Owner LP1 hash confirmation and host artifact admission (2026-12-27 ICT)
+Owner supplied Lab console SHA256 for LP1 `878ffc141e800ecf4f7591ba3bcaf752ffd605a94c34e8e0b87274e210a45ad6` and data `d3189f26ca166411a2992fa5d8e6c3ed5393cfc2aeac898e0274b38819cb197a`: both match inherited pins. This is owner-console provenance, not independently materialized or restored bytes. HM0 hash confirmation PASS; training-artifact schema/model admission remains pending Lab execution; deployed P2 typed actor/model and neutral bypass identity remain unverified. HM1 native and PPO HOLD.
+HOMIE host-only admission route and seven focused synthetic/rejection tests added to existing LP1 files. Old train/check/eval unchanged. No governance rule or root marker change.
