@@ -3594,7 +3594,7 @@ def humanup_m1_binding_source(read,old_model):
     return source
 
 
-def humanup_m1_native_import(old,*,extend_allocator_adapter=False,bootstrap_receipt_out=None):
+def humanup_m1_native_import(old,*,extend_allocator_adapter=False,bootstrap_receipt_out=None,historical_bootstrap_root=None):
     """Use prior GPU bootstrap identity and nvcc shim without loading CP3
     policy/checkpoint or unrelated training state. Real GPU backend required.
     When extend_allocator_adapter=True (HF5 extend only), historical bootstrap
@@ -3607,7 +3607,10 @@ def humanup_m1_native_import(old,*,extend_allocator_adapter=False,bootstrap_rece
     if extend_allocator_adapter:
         alloc_ok,alloc_errs=humanup_m1_hf5_allocator_env_check()
         need(alloc_ok,'M1_HF5_EXTEND_ALLOCATOR_ENV:'+','.join(alloc_errs))
-        boot_rec=humanup_m1_hf5_historical_bootstrap_verify(rt.ROOT,old['bootstrap'])
+        if historical_bootstrap_root is None:
+            boot_rec=humanup_m1_hf5_historical_bootstrap_verify(rt.ROOT,old['bootstrap'])
+        else:
+            boot_rec=homie_hm1_bootstrap_verify(historical_bootstrap_root,old['bootstrap'])
         boot=boot_rec['historical_bootstrap_sha256']
         alloc_ok2,alloc_errs2=humanup_m1_hf5_allocator_env_check()
         need(alloc_ok2,'M1_HF5_EXTEND_ALLOCATOR_ENV_POST_BOOT:'+','.join(alloc_errs2))
@@ -16407,7 +16410,7 @@ def humanup_m1_s2_handoff_authenticate_prone_specialist(path,archive_sha,*,load_
     return (ev,lrn) if load_arrays else ev
 
 
-def humanup_m1_s2_handoff_authenticate_locomotion_arms(*,storage=None,root=None):
+def humanup_m1_s2_handoff_authenticate_locomotion_arms(*,storage=None,root=None,v1_only=False):
     """Authenticate both candidate frozen 29-DoF Brax PPO locomotion checkpoints on disk (ZERO native import):
       - Arm A ('V1_TERRAIN'): iarl_v1_terrain_once_70cebd8b.../policy_009961472.msgpack (SHA 360cba6a...)
       - Arm B ('PROGRESSIVE_R10'): iarl_v1_terrain_once_52c89a83.../policy_002621440.msgpack (SHA 35fe843b...)
@@ -16425,6 +16428,13 @@ def humanup_m1_s2_handoff_authenticate_locomotion_arms(*,storage=None,root=None)
          and pol_a_pin['sha256']=='360cba6a3db68c785f453091aa6d0d0a901a8d8cd27b1b71639874dbc3bde2f4',
          'M1_S2_HANDOFF_ARM_A_PIN')
     rt.read_pinned(slot_a/pol_a_pin['name'],pol_a_pin)
+
+    if v1_only:
+        return dict(V1_TERRAIN=dict(arm_label='Arm_A_IARL_V1_Nominal',slot=str(slot_a),
+            plan_sha256=rt.TRAINED_PARENT_PLAN,policy_path=str(slot_a/pol_a_pin['name']),
+            policy_pin=pol_a_pin,steps=int(cp_a_meta['steps']),adam=int(cp_a_meta['adam']),
+            normalizer_count=float(cp_a_meta['normalizer_count']),
+            target_mapping='nominal_default_plus_0p5_tanh_clamped'))
 
     # 2) Arm B: PROGRESSIVE_R10 (IARL V1 + Crouch progressive recovery/locomotion)
     slot_b=st/('iarl_v1_terrain_once_'+rt.A2_PRIOR_PLAN)
@@ -16502,6 +16512,258 @@ def humanup_m1_s2_v9_loco_actor(np,tree_map_with_path,policy_npz,norm_mean,norm_
     return tree_map_with_path(leaf,actor)
 
 
+HOMIE_HM1_SCHEMA='IARL_HOMIE_HM1_P2V9_MATCHED_1'
+HOMIE_HM1_P2V9_ARCHIVE_SHA='26e0fe227b6983a4eabc16d956ef5ed178b1eb97b17cba16fb28d33baefc8e87'
+HOMIE_HM1_COMMANDS=((0.,0.,0.),(.25,0.,0.),(.50,0.,0.),(0.,0.,.40))
+HOMIE_HM1_PROFILES=({}, {'left_shoulder_pitch_joint':-.20,'left_elbow_joint':.20,
+    'right_shoulder_pitch_joint':-.20,'right_elbow_joint':.20},
+    {'left_shoulder_pitch_joint':-.25,'left_elbow_joint':.25})
+HOMIE_HM1_RESET_XY=((0.,0.),(.02,0.),(-.02,0.),(0.,.02))
+HOMIE_HM1_HORIZON=500
+
+
+def homie_hm1_bootstrap_verify(historical_root,expected):
+    """Original root is *only* an authenticated historical subprocess operand."""
+    root=Path(historical_root).resolve()
+    e=dict(os.environ)
+    paths=e['PYTHONPATH'].split(os.pathsep)
+    need(Path(paths[-1]).resolve()==rt.ROOT and root!=rt.ROOT and root.parent==rt.ROOT.parent,
+         'HM1_BOOTSTRAP_ROOT')
+    e['PYTHONPATH']=os.pathsep.join(paths[:-1]+[str(root)])
+    return humanup_m1_hf5_historical_bootstrap_verify(root,expected,env=e)
+
+
+def homie_hm1_p2v9_receipt(path):
+    p=Path(path)
+    need(p.is_file() and not p.is_symlink() and p.stat().st_size<=64*1024**2,'HM1_P2V9_ARCHIVE_PATH:'+str(p))
+    raw=p.read_bytes()
+    need(rt.sha(raw)==HOMIE_HM1_P2V9_ARCHIVE_SHA,'HM1_P2V9_ARCHIVE_PIN')
+    digest=HUMANUP_M1_S2_V10_STORED_V9['plan_sha256']
+    slot='iarl_humanup_m1_s2_loco_handoff_eval_'+digest
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tf:
+        files={}
+        for name in ('plan.json','complete.json','unified_29dof_model.json'):
+            members=[m for m in tf.getmembers() if m.name==slot+'/'+name]
+            need(len(members)==1 and members[0].isfile() and members[0].size<=8*1024**2,'HM1_P2V9_MEMBER:'+name)
+            files[name]=tf.extractfile(members[0]).read()
+    plan=json.loads(files['plan.json']);complete=json.loads(files['complete.json'])
+    binding=json.loads(files['unified_29dof_model.json'])
+    body=dict(binding);model_sha=body.pop('model_sha256')
+    need(rt.sha(files['plan.json'])==digest and plan['mode']=='P2_V9_LATERAL_PUSH_WALKER_DEPLOYMENT_BENCHMARK'
+         and plan['source']=='0dd31674cbc3968f3f1cbd08f6c6ef38e0f19cc5'
+         and complete['plan_sha256']==digest and complete['status']=='COMPLETE_HANDOFF_EVAL_REVIEW_SCIENCE'
+         and complete['zero_sgd'] is True and complete['optimizer_updates']==0
+         and complete['unified_model_sha256']==model_sha==rt.sha(rt.canonical(body)),
+         'HM1_P2V9_RECEIPT')
+    return dict(archive=str(p),archive_pin=pin(raw),plan_sha256=digest,model_sha256=model_sha,
+                binding_pin=pin(files['unified_29dof_model.json']))
+
+
+def homie_hm1_contract():
+    return dict(commands=HOMIE_HM1_COMMANDS,profiles=HOMIE_HM1_PROFILES,reset_xy=HOMIE_HM1_RESET_XY,
+        horizon=HOMIE_HM1_HORIZON,batches=12,lanes=8,episodes=96,pairs=48,controls_cap=48000,
+        substeps_cap=960000,seed=2602701,ramp_hold_release=[50,100,400,450],
+        slew_rad=.02,deterministic=True,autoreset=False,push=False,terrain='flat',payload=False,
+        weights_frozen=True,optimizer_updates=0,normalizer_updates=0,training_authorized=False,
+        disposition='review_no_automatic_promotion',gpu_scheduling='owner_manual')
+
+
+def homie_hm1_batch(binding,bank,cmd_index,profile_index):
+    names=binding['joint_names'];qdef=np.asarray(binding['default_pose_29'],np.float32)
+    qlim=np.asarray(binding['jnt_range_29'],np.float32);clim=np.asarray(binding['ctrl_range_29'],np.float32)
+    lo=np.maximum(np.maximum(qlim[:,0],clim[:,0]),qdef-.5)
+    hi=np.minimum(np.minimum(qlim[:,1],clim[:,1]),qdef+.5)
+    need(len(names)==29 and len(set(names))==29 and np.all(lo<=hi),'HM1_BINDING_RANGES')
+    q=np.tile(np.asarray(bank['qpos'][4],np.float32),(8,1))
+    v=np.tile(np.asarray(bank['qvel'][4],np.float32),(8,1))
+    v[:,:2]+=np.tile(np.asarray(HOMIE_HM1_RESET_XY,np.float32),(2,1))
+    need(q.shape==(8,36) and v.shape==(8,35) and np.isfinite(q).all() and np.isfinite(v).all()
+         and np.allclose(np.linalg.norm(q[:,3:7],axis=1),1.,atol=1e-5)
+         and np.array_equal(q[:4],q[4:]) and np.array_equal(v[:4],v[4:])
+         and len(np.unique(v[:4],axis=0))==4,'HM1_RESET_PAIR')
+    pose=np.tile(qdef,(8,1));mask=np.zeros((8,29),bool)
+    for name,delta in HOMIE_HM1_PROFILES[profile_index].items():
+        j=names.index(name)
+        need(('shoulder_pitch' in name or 'elbow' in name) and 15<=j<29,'HM1_UPPER_JOINT')
+        target=qdef[j]+delta
+        need(lo[j]<=target<=hi[j],'HM1_UNREACHABLE_PROFILE:'+name)
+        pose[4:,j]=target;mask[4:,j]=True
+    cmd=np.tile(np.asarray(HOMIE_HM1_COMMANDS[cmd_index],np.float32),(8,1))
+    return q,v,cmd,pose,mask
+
+
+def homie_hm1_score(traces,cmd,pose,mask,profile_index,policy):
+    """Score valid frames; no success from post-failure recovery or padded frames."""
+    T=HOMIE_HM1_HORIZON
+    active=traces['active'];sub=traces['substeps']
+    need(active.shape==(T,8) and sub.shape==(T,8) and np.all((sub>=0)&(sub<=20))
+         and not np.any(sub[~active]) and not np.any(active[1:] & ~traces['alive_after'][:-1])
+         and np.array_equal(active[1:],traces['alive_after'][:-1]),'HM1_TRACE_ACCOUNTING')
+    valid=active&(sub==20)&traces['alive_after']
+    state=traces['hm_state_pre'];raw=traces['hm_raw_action']
+    need(state.shape==(T,8,103) and raw.shape==(T,8,29),'HM1_TRACE_ACTOR_ABI')
+    task=traces['hm_active']
+    need(task.shape==(T,8,29) and not np.any(task&~mask[None]) and
+         not np.any(task[:50]) and not np.any(task[450:]) and not np.any(traces['pushed']),
+         'HM1_TASK_MASK_TRACE')
+    if profile_index==0:need(not np.any(task),'HM1_NEUTRAL_TASK_BREACH')
+    # Verify actual action-history ABI and exact non-task target bypass on the recorded native trace.
+    history=traces['hm_history'];base=traces['hm_base_target'];target=traces['hm_target']
+    need(history.shape==base.shape==target.shape==(T,8,29),'HM1_HISTORY_SHAPE')
+    history_links=active[1:] & traces['alive_after'][:-1]
+    need(np.array_equal(state[1:,:,70:99][history_links],history[:-1][history_links]),
+         'HM1_EFFECTIVE_HISTORY_REPLAY')
+    inactive_joints=active[...,None]&~task
+    need(np.array_equal(base[inactive_joints],target[inactive_joints]),'HM1_NON_TASK_TARGET_BYPASS')
+    finite=active & np.all(np.isfinite(state),axis=-1) & np.all(np.isfinite(raw),axis=-1)
+    parity=float(np.max(np.abs(policy(state[finite])-raw[finite]))) if finite.any() else None
+    neutral_error=None
+    if profile_index==0:
+        neutral_error=0.
+        for key,value in traces.items():
+            a,b=value[:,:4],value[:,4:]
+            if value.dtype.kind=='f':
+                if not (np.isfinite(a).all() and np.isfinite(b).all()):
+                    neutral_error=None;break
+                neutral_error=max(neutral_error,float(np.max(np.abs(a-b))))
+            elif not np.array_equal(a,b):
+                neutral_error=None;break
+    rows=[]
+    vel=np.stack([traces[k] for k in ('vx_local','vy_local','yaw_rate')],axis=-1)
+    for j in range(8):
+        # invalid/fatal masks retained; no NaN in JSON.
+        window=valid[:,j]
+        def rms(a):
+            return float(np.sqrt(np.mean(np.square(a,dtype=np.float64)))) if a.size and np.isfinite(a).all() else None
+        def mean(a):return float(np.mean(a,dtype=np.float64)) if a.size and np.isfinite(a).all() else None
+        def ex(a,op):return float(op(a)) if a.size and np.isfinite(a).all() else None
+        failed=bool(np.any(traces['fatal'][:,j]|traces['trig_fall'][:,j]|traces['trig_abort'][:,j]|
+            traces['hm_task_blocked'][:,j]) or not np.all(window))
+        hold=window.copy();hold[:100]=False;hold[400:]=False
+        delta=vel[window,j]-cmd[j]
+        eff=vel[window,j]-traces['hm_cmd'][window,j]
+        q=traces['hm_qpos'][:,j,7:]
+        joints=mask[j]
+        arm_err=rms(q[hold][:,joints]-pose[j,joints]) if joints.any() else None
+        rows.append(dict(lane=j,reset_id=j%4,mode='reference' if j<4 else 'candidate',
+            active_controls=int(active[:,j].sum()),valid_controls=int(window.sum()),
+            native_substeps=int(sub[:,j].sum()),failed=failed,
+            technical=bool(np.any(traces['tech_fault'][:,j]) or np.any(active[:,j] & ~finite[:,j])),
+            xy_rmse=rms(delta[:,:2]),yaw_rmse=rms(delta[:,2]),effective_xy_rmse=rms(eff[:,:2]),
+            effective_yaw_rmse=rms(eff[:,2]),slip=mean(traces['slip'][window,j]),
+            holder_rmse=arm_err,
+            hold_task_controls=int(np.sum(hold & np.any(task[:,j],axis=-1) & np.all(task[:,j]==joints,axis=-1))),
+            holder_rmse_by_joint=[rms(q[hold,k]-pose[j,k]) for k in np.flatnonzero(joints)],
+            holder_rmse_applied=rms((q-traces['hm_target'][:,j])[hold][:,joints]) if joints.any() else None,
+            com_min=ex(traces['hm_com_z'][window,j],np.min),pelvis_min=ex(traces['root_z'][window,j],np.min),
+            joint_excess=ex(traces['joint_excess_rad'][active[:,j],j],np.max),
+            self_gap_min=ex(traces['min_ms_gap_m'][active[:,j],j],np.min),
+            torque_excess=ex(traces['hm_torque_excess'][active[:,j],j],np.max),
+            torque_utilization=ex(traces['hm_torque_utilization'][active[:,j],j],np.max),
+            first_failure_control=next((int(k) for k in np.flatnonzero(traces['hm_task_blocked'][:,j]|~traces['alive_after'][:,j])),None)))
+    return dict(history_links_verified=int(history_links.sum()),
+                neutral_trace_max_error=neutral_error,actor_max_abs_error=parity,
+                actor_valid_inputs=int(finite.sum()),episodes=rows)
+
+
+def homie_hm1_decision(batches):
+    def no_worse(a,b,margin):
+        return a is not None and b is not None and b<=a+max(.1*abs(a),margin)
+    neutral=all(x['neutral_trace_max_error'] is not None and x['neutral_trace_max_error']<=1e-6
+                for x in batches if x['profile_index']==0)
+    parity=all(x['actor_max_abs_error'] is not None and x['actor_max_abs_error']<=1e-5
+               and x['actor_valid_inputs']>0 for x in batches)
+    reference=all(not r['failed'] for x in batches for r in x['episodes'][:4])
+    technical=all(not r['technical'] for x in batches for r in x['episodes'])
+    groups=[]
+    for x in batches:
+        a,b=x['episodes'][:4],x['episodes'][4:]
+        def avg(rows,key):
+            v=[r[key] for r in rows]
+            return float(np.mean(v)) if all(z is not None for z in v) else None
+        gates={k:no_worse(avg(a,k),avg(b,k),margin) for k,margin in
+               [('xy_rmse',.02),('yaw_rmse',.03),('slip',.02)]}
+        gates['survival']=all(not r['failed'] for r in b)
+        gates['limits']=all(r['joint_excess'] is not None and t['joint_excess'] is not None
+            and t['joint_excess']<=max(1e-6,r['joint_excess']+1e-6)
+            and t['torque_excess'] is not None and t['torque_excess']<=1e-3 for r,t in zip(a,b))
+        gates['hold']=x['profile_index']==0 or all(r['holder_rmse'] is not None and
+            r['holder_rmse']<=.10 and r['hold_task_controls']==300
+            and bool(r['holder_rmse_by_joint']) and all(v is not None and v<=.10 for v in r['holder_rmse_by_joint']) for r in b)
+        groups.append(dict(command_index=x['command_index'],profile_index=x['profile_index'],gates=gates,passed=all(gates.values())))
+    status=('HOLD_HM1_TECHNICAL' if not (technical and neutral and parity) else
+            'HOLD_HM1_REFERENCE' if not reference else
+            'COMPLETE_HM1_PASS_REVIEW' if all(g['passed'] for g in groups) else 'COMPLETE_HM1_TASK_LIMIT_REVIEW')
+    return dict(status=status,neutral_bypass_verified=neutral,actor_parity_verified=parity,
+                reference_clean=reference,technical_clean=technical,groups=groups)
+
+
+def homie_hm1_run(slot,digest,jax,jp,mjx,m_uni,binding,bank,rec_params,rec_nm,rec_nv,pol_fn,
+                  suite_kw,policy_npz,typed_tree,typed_sha,model_receipt):
+    from . import lateral_push as lp
+    with np.load(policy_npz,allow_pickle=False) as z:
+        params,norm=lp.parent_params(z)
+    policy=lp.np_policy(params,norm)
+    need(binding['model_sha256']==model_receipt['model_sha256'] and
+         pin(rt.canonical(binding))==model_receipt['binding_pin'],'HM1_DEPLOYED_MODEL_DRIFT')
+    need((binding['nq'],binding['nv'],binding['nu'],binding['decimation'])==(36,35,29,20)
+         and abs(binding['sim_dt']-.001)<1e-9 and abs(binding['control_dt']-.02)<1e-9
+         and abs(binding['action_scale']-.5)<1e-9,'HM1_DEPLOYMENT_ABI')
+    batches=[homie_hm1_batch(binding,bank,c,p) for c in range(4) for p in range(3)]
+    need(len(batches)*8*HOMIE_HM1_HORIZON==48000,'HM1_BUDGET')
+    # Native static admission of all distinct reset states, no mj_step.
+    import mujoco as mj
+    for q,v,_,_,_ in batches[:1]:
+        for lane in range(4):
+            d=mj.MjData(m_uni);d.qpos[:]=q[lane];d.qvel[:]=v[lane];mj.mj_forward(m_uni,d)
+            need(np.isfinite(d.qacc).all() and np.isfinite(d.sensordata).all()
+                 and q[lane,2]>.42,'HM1_NATIVE_RESET_STATIC')
+    rt.record(slot/'hm1_reset_receipt.json',dict(qpos=batches[0][0].tolist(),qvel=batches[0][1].tolist()))
+    kw=suite_kw(8)
+    run=jax.jit(lambda q,v,cmd,pose,mask,rk:rt.humanup_m1_s2_handoff_closed_loop_rollout(
+        jax,jp,mjx,m_uni,binding,rec_params=rec_params,rec_norm_mean=rec_nm,rec_norm_var=rec_nv,
+        loco_policy_fn=pol_fn,arm_name='V1_TERRAIN',init_qpos_b=q,init_qvel_b=v,
+        start_in_recovery_b=jp.zeros(8,bool),is_det_b=jp.ones(8,bool),goal_cmd_b=cmd,
+        horizon=500,rng_key=rk,ground_gross_m=HUMANUP_M1_S2_HANDOFF_DEPLOYMENT_GROUND_GROSS_M,
+        enforce_training_speed_abort=False,recenter_enable_b=jp.ones(8,bool),
+        homie_upper=dict(pose=pose,mask=mask),**kw))
+    reports=[]
+    for i,(q,v,cmd,pose,mask) in enumerate(batches):
+        # Reserve before calling the JIT; a killed/failed batch still consumes its full reservation.
+        rt.record(slot/f'hm1_dispatch_{i:02d}.json',dict(batch=i,charged_controls=4000,controls_cap=(i+1)*4000))
+        traces,_,initial=jax.device_get(run(q,v,cmd,pose,mask,jax.random.fold_in(jax.random.PRNGKey(2602701),i)))
+        need(np.all(initial['finite']) and not np.any(initial['tech_fault']|initial['gross_fault']),'HM1_INITIAL_NATIVE_FAULT')
+        arrays={k:np.asarray(v) for k,v in traces.items()}
+        receipt=humanup_m1_save_checkpoint(slot,f'hm1_trace_{i:02d}.npz',
+            dict(arrays,reset_qpos=q,reset_qvel=v,goal_cmd=cmd,pose=pose,mask=mask),compressed=True)
+        score=homie_hm1_score(arrays,cmd,pose,mask,i%3,policy)
+        score.update(batch=i,command_index=i//3,profile_index=i%3,charged_controls=4000,trace=receipt)
+        rt.record(slot/f'hm1_result_{i:02d}.json',score);reports.append(score)
+        print('HOMIE_HM1_BATCH '+str(i+1)+'/12 charged='+str((i+1)*4000),flush=True)
+        if (any(r['technical'] for r in score['episodes']) or score['actor_max_abs_error'] is None or score['actor_max_abs_error']>1e-5 or
+            (i%3==0 and (score['neutral_trace_max_error'] is None or score['neutral_trace_max_error']>1e-6))):
+            # Admission-sensitive mismatch: do not dispatch remaining batches.
+            break
+    sha_after=lambda x:rt.sha(b''.join(np.asarray(jax.device_get(v)).tobytes() for v in jax.tree_util.tree_leaves(x)))
+    need(sha_after(typed_tree)==typed_sha and sha_after(rec_params)==HUMANUP_M1_HF5_U622_BEST_PARAM,
+         'HM1_FROZEN_PARAM_DRIFT')
+    decision=homie_hm1_decision(reports)
+    if len(reports)!=12:decision['status']='HOLD_HM1_TECHNICAL'
+    rows=[r for x in reports for r in x['episodes']]
+    rep=dict(schema=HOMIE_HM1_SCHEMA,plan_sha256=digest,**decision,batches=reports,
+        completed_episodes=len(rows),charged_controls=len(reports)*4000,active_controls=sum(r['active_controls'] for r in rows),
+        native_substeps=sum(r['native_substeps'] for r in rows),deployment_model_sha256=binding['model_sha256'],
+        deployment_abi_verified=True,optimizer_updates=0,normalizer_updates=0,training_transitions=0,
+        training_authorized=False,zero_sgd=True,scientific_acceptance=False,continuation_authorized=False)
+    receipt=rt.record(slot/'hm1_report.json',rep)
+    rt.record(slot/'complete.json',dict(status=rep['status'],plan_sha256=digest,report=receipt,
+        completed_episodes=rep['completed_episodes'],charged_controls=rep['charged_controls'],
+        active_controls=rep['active_controls'],native_substeps=rep['native_substeps'],optimizer_updates=0,
+        normalizer_updates=0,training_authorized=False,zero_sgd=True,scientific_acceptance=False))
+    print('IARL_HUMANUP_M1_STATUS='+rep['status'],flush=True)
+    if rep['status']=='HOLD_HM1_TECHNICAL':raise RuntimeError('HM1_TECHNICAL_HOLD')
+
+
 def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
     """P2 Closed-Loop Recovery (BEST_U622 History) + Locomotion Handoff Benchmark (ZERO SGD):
       --humanup-m1-s2-loco-handoff-plan : strictly zero-native / zero-GPU host preflight & plan digest
@@ -16509,10 +16771,20 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
         on Suite 1 (Fallen-to-Walk @ vx=0.2 & 0.5 m/s, 17x2=34 episodes/arm, 1000 controls = 20.0s)
         and Suite 2 (Walk vx=0.4 m/s -> 8-direction Knockdown Push @ t=2.0s -> Auto Fall-Trigger ->
         BEST_U622 Get-Up -> C^1 Torque Blend -> Resume Walk, 8 episodes/arm, 1200 controls = 24.0s)."""
-    need(mode in ('handoff-plan','handoff-eval'),'M1_S2_HANDOFF_MODE')
-    need(len(args)==(9 if mode=='handoff-plan' else 10),
+    hm1=mode in ('hm1-plan','hm1-eval')
+    plan_only=mode in ('handoff-plan','hm1-plan')
+    need(mode in ('handoff-plan','handoff-eval','hm1-plan','hm1-eval'),'M1_S2_HANDOFF_MODE')
+    need(len(args)==(9 if plan_only else 10),
          'M1_S2_HANDOFF_USAGE: R3 R2 UPSTREAM R5 HF5_P1 HF5_P2 HF5_FINAL U622_ARCHIVE U622_SHA [DIGEST]')
     r3_p,r2_p,up_p,r5_p,p1_p,p2_p,fin_p,u622_p,u622_sha=args[:9]
+    if hm1:
+        need(rt.git('branch','--show-current')=='experiment/iarl-v1-homie'
+             and not rt.git('status','--porcelain','--untracked-files=no'),'HM1_SOURCE_BRANCH')
+        historical_root=Path(os.environ.get('IARL_HOMIE_HISTORICAL_ROOT',str(rt.ROOT.parent/'G1_PAPER_REPRO'))).resolve()
+        p2path=Path(os.environ.get('IARL_HOMIE_P2V9_ARCHIVE',str(rt.STORAGE/'iarl_humanup_m1_s2_loco_handoff-eval_G74XUByd.tar.gz')))
+        if not p2path.is_file() and 'IARL_HOMIE_P2V9_ARCHIVE' not in os.environ:
+            p2path=Path.home()/'Downloads'/p2path.name
+        hm_p2=homie_hm1_p2v9_receipt(p2path)
 
     alloc_ok,alloc_errs=humanup_m1_hf5_allocator_env_check()
     need(alloc_ok,'M1_S2_HANDOFF_ALLOCATOR_ENV:'+','.join(alloc_errs))
@@ -16540,6 +16812,9 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
     prone_sha_env=os.environ.get('IARL_HUMANUP_M1_S2_PRONE_SPECIALIST_SHA256','')
     dual_specialist_on=bool(prone_arc_env)
     recenter_env=os.environ.get('IARL_HUMANUP_M1_S2_RECENTER','')
+    if hm1:
+        need(not dual_specialist_on and recenter_env in ('','5'),'HM1_P2V9_ONLY')
+        recenter_env='5'
     need(recenter_env in ('','0','1','2','3','4','5','6'),'M1_S2_RECENTER_ENV')
     recenter_on=(recenter_env in ('1','2','3','4','5','6'));v10_on=(recenter_env=='6');v9_on=(recenter_env in ('5','6'));v8_on=(recenter_env in ('4','5','6'));v7_on=(recenter_env in ('3','4','5','6'));v6_on=(recenter_env in ('2','3','4','5','6'))
     v9_loco=(humanup_m1_s2_v9_loco_file(rt.STORAGE) if v9_on else None)
@@ -16562,8 +16837,10 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
     need(not (recenter_on and dual_specialist_on),'M1_S2_RECENTER_EXCLUDES_PRONE_SPECIALIST')
     prone_ev=(humanup_m1_s2_handoff_authenticate_prone_specialist(prone_arc_env,prone_sha_env,load_arrays=False)
               if dual_specialist_on else None)
-    loco_arms_ev=humanup_m1_s2_handoff_authenticate_locomotion_arms()
-    plan_boot_rec=humanup_m1_hf5_historical_bootstrap_verify(rt.ROOT,old['bootstrap'])
+    loco_arms_ev=(humanup_m1_s2_handoff_authenticate_locomotion_arms(v1_only=True) if hm1
+                  else humanup_m1_s2_handoff_authenticate_locomotion_arms())
+    plan_boot_rec=(homie_hm1_bootstrap_verify(historical_root,old['bootstrap']) if hm1
+                   else humanup_m1_hf5_historical_bootstrap_verify(rt.ROOT,old['bootstrap']))
 
     launcher=os.environ.get('IARL_HUMANUP_M1_LAUNCHER_SHA256','')
     need(len(launcher)==64 and all(c in '0123456789abcdef' for c in launcher),'M1_S2_HANDOFF_LAUNCHER_PIN')
@@ -16730,9 +17007,26 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
         normalizer_updates=0,
         training_authorized=False,
         zero_sgd=True)
+    if hm1:
+        from . import lateral_push as lp
+        data_path=Path(os.environ.get('IARL_LATERAL_DATA',str(rt.STORAGE/'lateral_push_data.npz')))
+        data_raw=data_path.read_bytes()
+        need(rt.sha(data_raw)==lp.HOMIE_DATA_SHA,'HM1_DATA_PIN')
+        with np.load(io.BytesIO(data_raw),allow_pickle=False) as z,np.load(v9_loco,allow_pickle=False) as cp:
+            network=lp.homie_network_admission(z,cp)
+            hm_meta=json.loads(str(z['meta']))
+        plan.update(schema=HOMIE_HM1_SCHEMA,run_name='HOMIE HM1 P2-v9 matched upper-body',
+                    roadmap_stage='HM1',mode='HOMIE_HM1_P2V9',eval_suites=homie_hm1_contract(),
+                    p2v9_accepted_reference=hm_p2,training_data=dict(path=str(data_path),**pin(data_raw)),
+                    lp1_network=network,historical_bootstrap_root=str(historical_root),
+                    source_tree=rt.git('rev-parse','HEAD^{tree}'),
+                    selection_contract='diagnostic_only_no_promotion',runtime_authorized=True)
+        for key in ('recenter_to_supine','p2_v7_protective_fall'):
+            plan[key].pop('suite4' if key=='recenter_to_supine' else 'suite5',None)
+        plan['source_pins']['research/active_recovery/lateral_push.py']=pin((rt.ROOT/'research/active_recovery/lateral_push.py').read_bytes())
     digest=rt.sha(rt.canonical(plan))
     need(digest!=HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_PLAN,'M1_S2_HANDOFF_CONSUMED_P2V1_DIGEST_REUSE')
-    if mode=='handoff-plan':
+    if plan_only:
         need('jax' not in sys.modules and 'mujoco' not in sys.modules,'M1_S2_HANDOFF_PLAN_ZERO_NATIVE_BREACH')
         print('IARL_HUMANUP_M1_HF5_RESUME_PLAN_ZERO_NATIVE=1',flush=True)
         print('IARL_HUMANUP_M1_RUN_SHA256='+digest,flush=True)
@@ -16742,7 +17036,7 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
     need(args[9] not in (HUMANUP_M1_S2_HANDOFF_P2V1_CONSUMED_PLAN,HUMANUP_M1_S2_HANDOFF_P2V2_CONSUMED_PLAN,HUMANUP_M1_S2_HANDOFF_P2V2B_CONSUMED_PLAN,HUMANUP_M1_S2_HANDOFF_P2V3_FROZEN_PLAN),'M1_S2_HANDOFF_CONSUMED_P2V1_DIGEST_BLOCKED')
     need(args[9]==digest,'M1_S2_HANDOFF_EVAL_DIGEST_MISMATCH')
     print('IARL_HUMANUP_M1_RUN_SHA256='+digest,flush=True)
-    slot=rt.STORAGE/('iarl_humanup_m1_s2_loco_handoff_eval_'+digest)
+    slot=rt.STORAGE/(('iarl_homie_hm1_once_' if hm1 else 'iarl_humanup_m1_s2_loco_handoff_eval_')+digest)
     slot.mkdir(mode=0o700)
     rt.record(slot/'plan.json',plan)
     rt.write(slot/'source_contract.json',source_raw)
@@ -16756,7 +17050,8 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
             HUMANUP_M1_S1_HF4_REF_F_MODEL_SHA,rt.sha(source_raw),load_arrays=True)
         runtime_boot_rec={}
         native,jax,jp,mjx,_,_=humanup_m1_native_import(
-            old,extend_allocator_adapter=True,bootstrap_receipt_out=runtime_boot_rec)
+            old,extend_allocator_adapter=True,bootstrap_receipt_out=runtime_boot_rec,
+            **(dict(historical_bootstrap_root=historical_root) if hm1 else {}))
         import mujoco as mj
         from flax import serialization
         from brax.training.acme import running_statistics
@@ -16814,6 +17109,17 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
             loco_param_shas[arm_key]=rt.sha(b''.join(np.asarray(jax.device_get(x)).tobytes()
                                                      for x in jax.tree_util.tree_leaves((norm_l,actor_l))))
             loco_policies[arm_key]=ppo_networks.make_inference_fn(nets_l)((norm_l,actor_l),deterministic=True)
+
+        if hm1:
+            need(binding_uni['joint_names']==hm_meta['joint_names'] and
+                 np.array_equal(np.asarray(binding_uni['default_pose_29'],np.float32),np.asarray(hm_meta['default_pose'],np.float32)),
+                 'HM1_DEPLOYED_JOINT_ORDER_DEFAULT')
+            rt.record(slot/'hm1_runtime_bootstrap.json',runtime_boot_rec)
+            # Typed actor and normalizer are the exact frozen overlay, not merely an NPZ reconstruction.
+            typed_tree=(norm_l,actor_l)
+            homie_hm1_run(slot,digest,jax,jp,mjx,m_uni,binding_uni,bank_29,rec_params,rec_nm,rec_nv,
+                loco_policies['V1_TERRAIN'],suite_kw,v9_loco,typed_tree,loco_param_shas['V1_TERRAIN'],hm_p2)
+            return
 
         # 4) Build deterministic deployment batches across 3 suites (54 closed-loop episodes total):
         #    - Suite 1-v2: 17 clearance-audited diverse fallen poses x 2 target speeds (0.25 & 0.50 m/s) = 34 episodes (20.0s)
@@ -17098,7 +17404,9 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
         total_wall=float(time.monotonic()-t_all0)
         if not (slot/'complete.json').exists():
             rt.record(slot/'complete.json',dict(
-                status='HOLD_HANDOFF_EVAL_TECHNICAL',
+                status='HOLD_HM1_TECHNICAL' if hm1 else 'HOLD_HANDOFF_EVAL_TECHNICAL',
+                **(dict(charged_controls=4000*len(list(slot.glob('hm1_dispatch_*.json'))),
+                        completed_episodes=8*len(list(slot.glob('hm1_result_*.json')))) if hm1 else {}),
                 error=type(exc).__name__,
                 detail=str(exc)[:512],
                 plan_sha256=digest,
@@ -20945,6 +21253,8 @@ def humanup_m1_stage1_hf5_ppo(args,*,mode='run-plan'):
 
 if __name__=='__main__':
     if len(sys.argv)>1 and sys.argv[1]=='--humanup-m1-review':humanup_m1_review(sys.argv[2:])
+    elif len(sys.argv)>1 and sys.argv[1] in ('--homie-hm1-plan','--homie-hm1-eval'):
+        humanup_m1_stage2_loco_handoff_eval(sys.argv[2:],mode=sys.argv[1].replace('--homie-',''))
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-s2-loco-handoff-plan','--humanup-m1-s2-loco-handoff-eval'):
         humanup_m1_stage2_loco_handoff_eval(sys.argv[2:],mode=sys.argv[1].replace('--humanup-m1-s2-loco-',''))
     elif len(sys.argv)>1 and sys.argv[1] in ('--humanup-m1-s1-hf5-run-plan','--humanup-m1-s1-hf5-run','--humanup-m1-s1-hf5-resume-plan','--humanup-m1-s1-hf5-resume-run','--humanup-m1-s1-hf5-extend-plan','--humanup-m1-s1-hf5-extend-check','--humanup-m1-s1-hf5-extend-run'):

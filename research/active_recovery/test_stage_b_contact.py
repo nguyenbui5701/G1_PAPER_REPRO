@@ -9,6 +9,142 @@ import numpy as np
 from . import stage_b_contact as b
 
 
+class HomieHM1Test(unittest.TestCase):
+    def fixture(self):
+        from .test_lateral_push import NAMES
+        binding=dict(joint_names=NAMES,default_pose_29=np.zeros(29),
+            jnt_range_29=np.tile([-1.,1.],(29,1)),ctrl_range_29=np.tile([-1.,1.],(29,1)))
+        bank=dict(qpos=np.zeros((5,36),np.float32),qvel=np.zeros((5,35),np.float32))
+        bank['qpos'][:,2]=.75;bank['qpos'][:,3]=1.
+        return binding,bank
+
+    def test_hm1_budget_and_matched_matrix(self):
+        binding,bank=self.fixture()
+        spec=b.homie_hm1_contract()
+        self.assertEqual(spec['batches']*spec['lanes']*spec['horizon'],48000)
+        for c in range(4):
+            for p in range(3):
+                q,v,cmd,pose,mask=b.homie_hm1_batch(binding,bank,c,p)
+                np.testing.assert_array_equal(q[:4],q[4:])
+                np.testing.assert_array_equal(v[:4],v[4:])
+                np.testing.assert_array_equal(cmd[:4],cmd[4:])
+                self.assertEqual(len(np.unique(v[:4],axis=0)),4)
+                self.assertFalse(mask[:4].any());self.assertFalse(mask[:,:15].any())
+                self.assertEqual(mask.sum(),(0,16,8)[p])
+                self.assertEqual(pose.shape,(8,29))
+
+    def test_hm1_unreachable_profile_stops(self):
+        binding,bank=self.fixture()
+        j=binding['joint_names'].index('left_elbow_joint')
+        binding['jnt_range_29'][j,1]=.1
+        with self.assertRaisesRegex(RuntimeError,'HM1_UNREACHABLE_PROFILE'):
+            b.homie_hm1_batch(binding,bank,0,1)
+
+    def test_hm1_target_bypass_slew_history_and_priority(self):
+        binding,bank=self.fixture()
+        _,_,_,pose,mask=b.homie_hm1_batch(binding,bank,0,1)
+        base=np.full((8,29),.05,np.float32);raw=np.full_like(base,.1)
+        qdef=np.zeros(29,np.float32)
+        def target(t,e=True,prev=base):
+            return b.rt.homie_hm1_upper_target(np,tick=t,base_target=base,raw_action=raw,
+                pose=pose,mask=mask,eligible=np.full(8,e),previous_target=prev,qdef=qdef,
+                lo=np.full(29,-.5),hi=np.full(29,.5),scale=.5)
+        for t in (0,49,450,499):
+            a,h,m,_=target(t);np.testing.assert_array_equal(a,base)
+            np.testing.assert_array_equal(h,raw);self.assertFalse(m.any())
+        a,h,m,_=target(150)
+        np.testing.assert_array_equal(a[~mask],base[~mask]);np.testing.assert_array_equal(h[~mask],raw[~mask])
+        np.testing.assert_allclose(h[mask],a[mask]/.5,atol=1e-7)
+        self.assertLessEqual(float(np.max(np.abs(a-base))),.020001)
+        np.testing.assert_array_equal(target(150,False)[0],base)
+        e=b.rt.homie_hm1_eligible(np,alive=np.ones(5,bool),blocked=np.array([0,0,1,0,0],bool),
+            mode=np.array([0,1,0,0,0]),protect=np.array([0,0,0,1,0],bool),
+            recenter=np.zeros(5,bool),height=np.array([.75,.75,.75,.75,.3]),up=np.ones(5),
+            cfg=b.rt.HUMANUP_M1_S2_HANDOFF_DEFAULTS)
+        np.testing.assert_array_equal(e,[True,False,False,False,False])
+
+    def test_hm1_torque_curve_matches_existing(self):
+        lim=(np.array([35.,35.,35.]),np.array([30.86]*3),np.array([40.13]*3))
+        req=np.array([50.,-50.,50.]);qd=np.array([39.,39.,45.])
+        cap=b.rt.homie_hm1_torque_cap(np,req,qd,lim)
+        np.testing.assert_allclose(np.clip(req,-cap,cap),b.rt.humanup_m1_s2_limit_torque(np,req,qd,lim))
+        self.assertEqual(cap[1],35.);self.assertEqual(cap[2],0.)
+
+    def fake_trace(self):
+        t=500;n=8
+        a=np.zeros((t,n),np.float32)
+        act=np.ones((t,n),bool);f=np.zeros_like(act)
+        tr=dict(active=act,alive_after=act.copy(),substeps=np.full((t,n),20,np.int8),
+            hm_state_pre=np.zeros((t,n,103),np.float32),hm_raw_action=np.zeros((t,n,29),np.float32),
+            hm_history=np.zeros((t,n,29),np.float32),hm_base_target=np.zeros((t,n,29),np.float32),
+            hm_active=np.zeros((t,n,29),bool),pushed=f.copy(),fatal=f.copy(),trig_fall=f.copy(),
+            trig_abort=f.copy(),hm_task_blocked=f.copy(),tech_fault=f.copy(),
+            vx_local=a.copy(),vy_local=a.copy(),yaw_rate=a.copy(),hm_cmd=np.zeros((t,n,3),np.float32),
+            hm_qpos=np.zeros((t,n,36),np.float32),hm_target=np.zeros((t,n,29),np.float32),
+            slip=a.copy(),hm_com_z=a.copy(),root_z=a.copy(),joint_excess_rad=a.copy(),
+            min_ms_gap_m=a.copy(),hm_torque_excess=np.zeros((t,n,29),np.float32),
+            hm_torque_utilization=np.zeros((t,n,29),np.float32))
+        return tr
+
+    def test_hm1_score_neutral_and_ledger(self):
+        binding,bank=self.fixture();_,_,cmd,pose,mask=b.homie_hm1_batch(binding,bank,0,0)
+        trace=self.fake_trace();policy=lambda o:np.zeros((len(o),29),np.float32)
+        r=b.homie_hm1_score(trace,cmd,pose,mask,0,policy)
+        self.assertEqual(r['actor_max_abs_error'],0.);self.assertEqual(r['neutral_trace_max_error'],0.)
+        self.assertEqual(sum(x['native_substeps'] for x in r['episodes']),80000)
+        trace['hm_qpos'][1,4,5]=.1
+        self.assertGreater(b.homie_hm1_score(trace,cmd,pose,mask,0,policy)['neutral_trace_max_error'],.01)
+        trace['hm_history'][0,0,0]=.1
+        with self.assertRaisesRegex(RuntimeError,'HM1_EFFECTIVE_HISTORY_REPLAY'):
+            b.homie_hm1_score(trace,cmd,pose,mask,0,policy)
+        trace['hm_history'][0,0,0]=0.
+        trace['hm_target'][0,0,0]=.1
+        with self.assertRaisesRegex(RuntimeError,'HM1_NON_TASK_TARGET_BYPASS'):
+            b.homie_hm1_score(trace,cmd,pose,mask,0,policy)
+        trace['hm_target'][0,0,0]=0.
+        trace['substeps'][1,1]=21
+        with self.assertRaisesRegex(RuntimeError,'HM1_TRACE_ACCOUNTING'):
+            b.homie_hm1_score(trace,cmd,pose,mask,0,policy)
+
+    def test_hm1_score_fall_and_task_mask_fail_closed(self):
+        binding,bank=self.fixture();_,_,cmd,pose,mask=b.homie_hm1_batch(binding,bank,0,1)
+        trace=self.fake_trace();policy=lambda o:np.zeros((len(o),29),np.float32)
+        trace['trig_fall'][110,4]=True;trace['hm_task_blocked'][110:,4]=True
+        r=b.homie_hm1_score(trace,cmd,pose,mask,1,policy)
+        self.assertTrue(r['episodes'][4]['failed'])
+        trace['hm_active'][150,4,0]=True
+        with self.assertRaisesRegex(RuntimeError,'HM1_TASK_MASK_TRACE'):
+            b.homie_hm1_score(trace,cmd,pose,mask,1,policy)
+
+    def test_hm1_bootstrap_projection_preserves_active_path(self):
+        with mock.patch.dict(os.environ,{'PYTHONPATH':'/some/overlays:'+str(b.rt.ROOT)}):
+            expected=b.rt.ROOT.parent/'G1_PAPER_REPRO'
+            with mock.patch.object(b,'humanup_m1_hf5_historical_bootstrap_verify',return_value={'ok':True}) as m:
+                self.assertEqual(b.homie_hm1_bootstrap_verify(expected,'a'*64),{'ok':True})
+                self.assertEqual(m.call_args.kwargs['env']['PYTHONPATH'],'/some/overlays:'+str(expected))
+                self.assertTrue(os.environ['PYTHONPATH'].endswith(str(b.rt.ROOT)))
+
+    def test_hm1_p2v9_wrong_archive_stops(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'bad.tar.gz';p.write_bytes(b'bad')
+            with self.assertRaisesRegex(RuntimeError,'HM1_P2V9_ARCHIVE_PIN'):
+                b.homie_hm1_p2v9_receipt(p)
+
+    def test_hm1_decision_requires_per_side_holding_and_neutral(self):
+        base=dict(failed=False,technical=False,xy_rmse=.05,yaw_rmse=.1,slip=.03,
+            joint_excess=0.,torque_excess=0.,holder_rmse=.05,holder_rmse_by_joint=[.05,.05],hold_task_controls=300)
+        batch=[dict(profile_index=p,command_index=0,episodes=[dict(base) for _ in range(8)],
+            neutral_trace_max_error=0. if p==0 else None,actor_max_abs_error=0.,actor_valid_inputs=4000) for p in range(3)]
+        self.assertEqual(b.homie_hm1_decision(batch)['status'],'COMPLETE_HM1_PASS_REVIEW')
+        batch[1]['episodes'][4]['hold_task_controls']=299
+        self.assertEqual(b.homie_hm1_decision(batch)['status'],'COMPLETE_HM1_TASK_LIMIT_REVIEW')
+        batch[1]['episodes'][4]['hold_task_controls']=300
+        batch[1]['episodes'][4]['holder_rmse_by_joint']=[.02,.13]
+        self.assertEqual(b.homie_hm1_decision(batch)['status'],'COMPLETE_HM1_TASK_LIMIT_REVIEW')
+        batch[0]['neutral_trace_max_error']=.001
+        self.assertEqual(b.homie_hm1_decision(batch)['status'],'HOLD_HM1_TECHNICAL')
+
+
 class ContactGateTest(unittest.TestCase):
     def fixture(self):
         n=b.HORIZON+1

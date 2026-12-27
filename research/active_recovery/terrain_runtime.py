@@ -14379,6 +14379,32 @@ def humanup_m1_s2_summarize_fall_poses(np,traces,*,pose_meta,arm_of_lane,arms):
                 technical_fault_episodes=int(tech.sum()),lanes=lanes)
 
 
+def homie_hm1_upper_target(xp, *, tick, base_target, raw_action, pose, mask, eligible,
+                           previous_target, qdef, lo, hi, scale):
+    """Opt-in selected-joint task. Unselected or inactive lanes are exact P2 bypass."""
+    t=xp.asarray(tick,xp.float32)
+    ramp=xp.clip(xp.minimum((t-49.)/50.,(450.-t)/50.),0.,1.)
+    weight=.5*(1.-xp.cos(math.pi*ramp))
+    active=mask & eligible[...,None] & (t>=50.) & (t<450.)
+    requested=(1.-weight)*base_target+weight*pose
+    bounded=xp.clip(xp.clip(requested,previous_target-.02,previous_target+.02),lo,hi)
+    target=xp.where(active,bounded,base_target).astype(xp.float32)
+    history=xp.where(active,xp.clip((target-qdef)/scale,-1.,1.),raw_action).astype(xp.float32)
+    return target,history,active,xp.where(active,requested,base_target).astype(xp.float32)
+
+
+def homie_hm1_eligible(xp, *, alive, blocked, mode, protect, recenter, height, up, cfg):
+    return (alive & ~blocked & (mode==HUMANUP_M1_S2_HANDOFF_MODE_LOCO)
+            & ~protect & ~recenter & (height>=float(cfg['fall_root_z_m']))
+            & (up>=float(cfg['fall_up_threshold'])))
+
+
+def homie_hm1_torque_cap(xp, requested, qd, actuator_limits):
+    peak,v_full,v_free=(xp.asarray(x,xp.float32) for x in actuator_limits)
+    drive=peak*xp.clip((v_free-xp.abs(qd))/(v_free-v_full),0.,1.)
+    return xp.where(requested*qd>0.,drive,peak)
+
+
 def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         rec_params,rec_norm_mean,rec_norm_var,loco_policy_fn,arm_name,
         init_qpos_b,init_qvel_b,start_in_recovery_b,is_det_b,goal_cmd_b,
@@ -14386,7 +14412,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         ground_gross_m=.008,enforce_training_speed_abort=False,
         prone_rec_params=None,prone_rec_norm_mean=None,prone_rec_norm_var=None,
         prone_grav_x_threshold=HUMANUP_M1_S2_HANDOFF_PRONE_GRAV_X_THRESHOLD,recenter_enable_b=None,recenter_cfg=None,protect_enable_b=None,
-        actuator_limits=None,soft_stop=None,getup=None):
+        actuator_limits=None,soft_stop=None,getup=None,homie_upper=None):
     """Batched 50 Hz (20 x 1 ms substeps) closed-loop unified 29-DoF MJX scan for a single
     locomotion arm ('V1_TERRAIN' or 'PROGRESSIVE_R10') paired with frozen BEST_U622 History actor.
     Zero SGD, zero AutoReset, exact same-state physics/contact/supervisor telemetry."""
@@ -14395,6 +14421,11 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
     n_lanes=int(init_qpos_b.shape[0])
     decim=int(binding['decimation'])
     dt_ctrl=float(binding['control_dt'])
+    hm_on=homie_upper is not None
+    if hm_on:
+        need(horizon==500 and n_lanes==8 and actuator_limits is not None and soft_stop is not None
+             and protect_enable_b is not None and recenter_enable_b is not None and getup is None
+             and push_tick is None and push_schedule is None,'HM1_P2V9_SCOPE')
     mm=mjx.put_model(model)
 
     ids_23=jp.asarray(binding['ids_23'],jp.int32)
@@ -14410,6 +14441,11 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
     kd_loco_29=jp.asarray(binding['kd_loco_29'],jp.float32)
     cap_loco_29=jp.asarray(binding['cap_loco_29'],jp.float32)
     act_scale=float(binding['action_scale'])
+    if hm_on:
+        hm_pose=jp.asarray(homie_upper['pose'],jp.float32)
+        hm_mask=jp.asarray(homie_upper['mask'],bool)
+        hm_lo=jp.maximum(jp.maximum(jlim_29[:,0],clim_29[:,0]),qdef_29-act_scale)
+        hm_hi=jp.minimum(jp.minimum(jlim_29[:,1],clim_29[:,1]),qdef_29+act_scale)
 
     floor_id=int(binding['floor_id'])
     ground_15=jp.asarray(binding['ground_15_ids'],jp.int32)
@@ -14627,8 +14663,9 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
 
     def _step_physics_20(d_in,alive_in,alpha_in,rec_tgt_23,loco_tgt_29,kp_l_b,gu_a=None,gu_t=None):
         def _sub_body(carry,_):
-            d_c,stop_c,sub_cnt,tf_any,gf_any,gg_min,ms_min,je_max,tau_max,last_tau,imp=carry
-            def _lane_step(d_l,st_l,sc_l,tfa_l,gfa_l,ggm_l,msm_l,jem_l,tmx_l,ltau_l,imp_l,alp_l,rt_l,lt_l,kpl_l,gua_l,gut_l):
+            d_c,stop_c,sub_cnt,tf_any,gf_any,gg_min,ms_min,je_max,tau_max,last_tau,imp=carry[:11]
+            hs=carry[11] if hm_on else ()
+            def _lane_step(d_l,st_l,sc_l,tfa_l,gfa_l,ggm_l,msm_l,jem_l,tmx_l,ltau_l,imp_l,hs_l,alp_l,rt_l,lt_l,kpl_l,gua_l,gut_l):
                 def _adv_l(_):
                     tb,_,_=humanup_m1_s2_handoff_blended_torque(
                         jp,alpha=alp_l,q_29=d_l.qpos[7:],qd_29=d_l.qvel[6:],
@@ -14639,16 +14676,27 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
                         wrist_kp=w_kp,wrist_kd=w_kd)
                     if gu_on:tb=jp.where(gua_l,jp.clip(gu_kp*(gut_l-d_l.qpos[7:])-gu_kd*d_l.qvel[6:],-cap_loco_29,cap_loco_29),tb)
                     if soft_stop is not None:tb=tb+humanup_m1_s2_soft_stop_torque(jp,d_l.qpos[7:],d_l.qvel[6:],soft_stop)
+                    if hm_on:hm_cap=homie_hm1_torque_cap(jp,tb,d_l.qvel[6:],actuator_limits)
                     if actuator_limits is not None:tb=humanup_m1_s2_limit_torque(jp,tb,d_l.qvel[6:],actuator_limits)
                     nd=mjx.forward(mm,mjx.step(mm,d_l.replace(ctrl=tb)))
                     mw=_measure_single(nd)
                     bad=mw['tech_fault']|mw['gross_fault']
+                    hs_next=()
+                    if hm_on:
+                        hm_force=nd.qfrc_actuator[6:]
+                        hm_usage=jp.abs(hm_force)/jp.maximum(hm_cap,1e-6)
+                        hm_exc=jp.maximum(jp.abs(hm_force)-hm_cap,0.)
+                        # No change to the deployed controller or its stop triggers.
+                        hm_margin=jp.minimum(nd.qpos[7:]-jlim_29[:,0],jlim_29[:,1]-nd.qpos[7:])
+                        hs_next=(jp.maximum(hs_l[0],jp.abs(hm_force)),jp.maximum(hs_l[1],hm_usage),
+                                 jp.maximum(hs_l[2],hm_exc),jp.minimum(hs_l[3],hm_margin),hm_force,
+                                 jp.minimum(hs_l[5],hm_cap))
                     return (nd,bad,sc_l+jp.asarray(1,jp.int32),tfa_l|mw['tech_fault'],gfa_l|mw['gross_fault'],
                             jp.minimum(ggm_l,mw['min_ground_gap']),jp.minimum(msm_l,mw['ms_analytic_gap']),
                             jp.maximum(jem_l,mw['joint_excess_max']),jp.maximum(tmx_l,jp.max(jp.abs(tb))),tb,
-                            (imp_l+_impact_single(nd)/float(decim) if pt_on else imp_l))
-                return jax.lax.cond(st_l,lambda _:(d_l,st_l,sc_l,tfa_l,gfa_l,ggm_l,msm_l,jem_l,tmx_l,ltau_l,imp_l),_adv_l,None)
-            return jax.vmap(_lane_step)(d_c,stop_c,sub_cnt,tf_any,gf_any,gg_min,ms_min,je_max,tau_max,last_tau,imp,
+                            (imp_l+_impact_single(nd)/float(decim) if pt_on else imp_l),hs_next)
+                return jax.lax.cond(st_l,lambda _:(d_l,st_l,sc_l,tfa_l,gfa_l,ggm_l,msm_l,jem_l,tmx_l,ltau_l,imp_l,hs_l),_adv_l,None)
+            return jax.vmap(_lane_step)(d_c,stop_c,sub_cnt,tf_any,gf_any,gg_min,ms_min,je_max,tau_max,last_tau,imp,hs,
                                         alpha_in,rec_tgt_23,loco_tgt_29,kp_l_b,
                                         *((gu_a,gu_t) if gu_on else (alive_in,loco_tgt_29))),None
 
@@ -14657,12 +14705,17 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
                   jp.full((n_lanes,),1.,jp.float32),jp.full((n_lanes,),1.,jp.float32),
                   jp.zeros((n_lanes,),jp.float32),jp.zeros((n_lanes,),jp.float32),
                   jp.zeros((n_lanes,29),jp.float32),jp.zeros((n_lanes,4),jp.float32))
+        if hm_on:
+            zs=jp.zeros((n_lanes,29),jp.float32)
+            init_sub=init_sub+((zs,zs,zs,jp.full_like(zs,10.),zs,jp.full_like(zs,1e3)),)
+        else:
+            init_sub=init_sub+((),)
         fin_sub,_=jax.lax.scan(_sub_body,init_sub,None,length=decim)
         return fin_sub
 
     def _ctrl_scan(carry,tick_idx):
         (d_c,alive_c,sup_c,use_prone_c,alpha_c,eff_cmd_c,m1_obs_c,m1_hist_c,
-         loco_obs_c,last_act_loco_c,phase_c,feet_air_c,w_prev,rng_c,rcs_c,pts_c,gus_c)=carry
+         loco_obs_c,last_act_loco_c,phase_c,feet_air_c,w_prev,rng_c,rcs_c,pts_c,gus_c)=carry[:17]
 
         # Optional deterministic single or multi-knockdown impulses at scheduled ticks (in world XY velocity qvel[:, :2])
         p_hits=(p_ticks_arr==tick_idx)  # (K_push,)
@@ -14706,6 +14759,17 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
             jp,loco_act_29,qdef_29,jlim_29,clim_29,w_prev['root_z'],w_prev['up'],
             arm=arm_name,recovery_assist_active=rec_assist,action_scale=act_scale)
 
+        if hm_on:
+            hm_prev,hm_blocked=carry[17]
+            hm_base=loco_target_29
+            hm_elig=homie_hm1_eligible(jp,alive=alive_c,blocked=hm_blocked,mode=sup_c['mode'],
+                protect=pts_c['active'] if pt_on else jp.zeros_like(alive_c),
+                recenter=rcs_c['active'] if rc_on else jp.zeros_like(alive_c),
+                height=w_prev['root_z'],up=w_prev['up'],cfg=c_sup)
+            loco_target_29,hm_history,hm_active,hm_requested=homie_hm1_upper_target(
+                jp,tick=tick_idx,base_target=hm_base,raw_action=loco_act_29,pose=hm_pose,
+                mask=hm_mask,eligible=hm_elig,previous_target=hm_prev,qdef=qdef_29,
+                lo=hm_lo,hi=hm_hi,scale=act_scale)
         alpha_phys=alpha_c
         kp_l_b=jp.broadcast_to(kp_loco_29[None],(n_lanes,29))
         if pt_on:
@@ -14733,7 +14797,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
             wrist_kp=w_kp,wrist_kd=w_kd)
 
         # 3) Advance 20 x 1 ms unified 29-DoF physics substeps
-        (d_next,sub_stopped,sub_cnt,tf_any,gf_any,gg_min,ms_min,je_max,tau_peak,last_tau,impact)=_step_physics_20(
+        (d_next,sub_stopped,sub_cnt,tf_any,gf_any,gg_min,ms_min,je_max,tau_peak,last_tau,impact,hm_stats)=_step_physics_20(
             d_pre,alive_c,alpha_phys,rec_target_23,loco_target_29,kp_l_b,gu_a,gu_t)
         w_next=measure_b(d_next)
         step_tech=alive_c&(tf_any|w_next['tech_fault'])
@@ -14793,9 +14857,10 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         warm_act=humanup_m1_s2_handoff_warm_last_act(jp,d_next.qpos[:,7:],qdef_29,act_scale)
         in_rec_next=(sup_next['mode']==HUMANUP_M1_S2_HANDOFF_MODE_REC)
         in_blend_next=(sup_next['mode']==HUMANUP_M1_S2_HANDOFF_MODE_BLEND)
+        history_act=hm_history if hm_on else loco_act_29
         next_last_act_loco=jp.where(in_rec_next[:,None],warm_act,
-            jp.where(in_blend_next[:,None],((1.-alpha_next[:,None])*warm_act+alpha_next[:,None]*loco_act_29),
-            loco_act_29)).astype(jp.float32)
+            jp.where(in_blend_next[:,None],((1.-alpha_next[:,None])*warm_act+alpha_next[:,None]*history_act),
+            history_act)).astype(jp.float32)
         gait_rel_alpha=float(c_sup.get('blend_gait_release_alpha',0.35))
         hold_gait_clock=in_rec_next|(in_blend_next&(alpha_next<gait_rel_alpha))
         contact_b=jp.stack([w_next['left_contact'],w_next['right_contact']],axis=-1)
@@ -14856,11 +14921,25 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
                     impact_hand_bw=impact[:,2],impact_head_bw=impact[:,3]) if pt_on else {}))
         next_carry=(d_next,alive_next,sup_next,use_prone_next,alpha_next,eff_cmd_next,m1_obs_next,m1_hist_next,
                     loco_obs_next,next_last_act_loco,phase_next,feet_air_next,w_next,rng_c,rcs_next,pts_next,gus_next)
+        if hm_on:
+            hm_latch=(hm_blocked|~hm_elig|~alive_next|sup_ev['enter_rec']|pt_hold
+                |(sup_next['mode']!=HUMANUP_M1_S2_HANDOFF_MODE_LOCO)
+                |(w_next['up']<float(c_sup['fall_up_threshold']))|(w_next['root_z']<float(c_sup['fall_root_z_m'])))
+            trace_row.update(hm_state_pre=loco_obs_c['state'],hm_raw_action=loco_act_29,
+                hm_history=next_last_act_loco,hm_base_target=hm_base,hm_requested=hm_requested,
+                hm_target=loco_target_29,hm_active=hm_active,hm_task_blocked=hm_latch,
+                hm_qpos=d_next.qpos,hm_qvel=d_next.qvel,hm_com_z=d_next.subtree_com[:,root_ids[pelvis_body],2]-mm.geom_pos[floor_id,2],
+                hm_slew_delta=jp.abs(loco_target_29-hm_prev),
+                hm_cmd=eff_cmd_c,hm_torque_peak=hm_stats[0],hm_torque_utilization=hm_stats[1],
+                hm_torque_excess=hm_stats[2],hm_joint_margin=hm_stats[3],hm_actual_torque=hm_stats[4],hm_min_cap=hm_stats[5],
+                hm_left_contact=w_next['left_contact'],hm_right_contact=w_next['right_contact'])
+            next_carry=next_carry+((loco_target_29,hm_latch),)
         return next_carry,trace_row
 
     init_carry=(d0,alive0,sup0,use_prone0,alpha0,eff_cmd0,m1_obs0,m1_hist0,
                 loco_obs0,last_act_loco0,phase0,feet_air0,w0,rng_key,rcs0,(humanup_m1_s2_protect_init(jp,n_lanes) if pt_on else ()),
                 (humanup_m1_s2_getup_init(jp,n_lanes) if gu_on else ()))
+    if hm_on:init_carry=init_carry+((d0.qpos[:,7:],~alive0),)
     final_carry,traces=jax.lax.scan(_ctrl_scan,init_carry,jp.arange(int(horizon),dtype=jp.int32))
     return traces,final_carry[2],w0
 
