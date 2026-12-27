@@ -1,7 +1,7 @@
 # CM3 — ContactMimic Whole-Body Contact-Conditioned PPO Design (HELD)
 
-Status: **CM3-S3 COMPLETE_EVALUATION (EV=0.989, 21.4 mm 3D WHOLE-BODY TRACKING, 0% OFF FP) → CM3-S4 HELD IMPLEMENTATION READY** (`runtime_authorized = false`).
-Branch: `experiment/iarl-v1-cm-ul-native`. Implemented in `research/cmul/cm3.py`, `research/cmul/test_cm3.py`, and `research/cmul/launch.sh`; native GPU execution requires explicit owner `plan` + one-use run token (`CM3S4_7M_3840SGD`).
+Status: **CM3-S4 COMPLETE_EVALUATION — `CM3_S4_CONTACT_PASS_REVIEW` (SINGLE-PART WHOLE-BODY CONTACTMIMIC PPO CLOSED / PASSED ON BOTH `BEST` & `FINAL`, ALL 7 MODES INCLUDING OOD `±2 cm`)**.
+Branch: `experiment/iarl-v1-cm-ul-native`. Archive `iarl_cm3-s4_native_OJl7KL.tar.gz` (`8da71fe6...`) verified on independent native CPU MuJoCo 3.2.7 (`iterations=50, ls_iterations=20`, unchanged `GUARDS["cm2"]`). Single-part `CM3` milestone is formally closed; next stage advances to **`CM4`** (multi-part bimanual ContactMimic + dynamic push on frozen `LP1`).
 
 ---
 
@@ -115,3 +115,15 @@ Directly implementing ContactMimic's core augmentation scheme to prevent the pol
 - **Causal EMA residual smoothing (`beta = 0.40`, identical in MJX training & CPU eval) + gentle annealing `std`:** `S4_INIT_LOG_STD = log([0.10]*12 + [0.12]*3 + [0.18]*7 + [0.12]*7)`, `LOG_STD_MIN = log(0.02)`, `ENTROPY_COEF = 0.0005` (`6.9×` smaller 50 Hz velocity spikes; preserves exact zero-init identity).
 - **Non-penetrating `PERTURBED_ON` (`X ∈ [-2.8, +2.5] cm`, `gap_0 >= 9.6 mm`) + `18D` `cmd_skip` (`121D` actor / `129D` critic) with `on_approach_alpha`:** Smooth ramp `0 → 1` over `t=16..55`, plateau `1` over `t=56..95` matching `g_ref(t): 35 → 3 mm` by `t=54`.
 - **Budget & Observability:** `60` rollouts (`7,864,320` transitions, `<= 3,840` Adam, `~40 min << 4,500 s` deadline), factorized per-rollout telemetry (`on_touch_frac`, `on_over20_frac`, `unw_rate`, `self_rate`, `fall_rate`, `std_larm_mean`), and `-3.0 * on_over20_frac` in `BEST` selection. Pass label: `CM3_S4_CONTACT_PASS_REVIEW`.
+
+### 5.3 Verified `CM3-S4` Results (`iarl_cm3-s4_native_OJl7KL.tar.gz`, `HEAD 8e705e6`) — **MILESTONE PASS**
+- **Training & Parity:** Completed `7,864,320` transitions (`3,777` Adam updates; R1 single harmless KL soft-stop decayed `lr_actor 8e-4 → 6e-4`, R2..R60 zero soft-stops) in `2,300.2 s` (`peak GPU = 2,936 MiB`, `52.61 MiB` unpacked slot, `0` NaNs). Live MJX `iter=8/8` vs CPU `iter=50/20` solver parity `0 / 122` (`0.0%`, `mean_diff = 0.0382 N`). `EV = 0.999`, `vLoss = 0.00`, `fall_rate = 0.00`, `unw_rate = 0.00`, `self_rate = 0.00`, `on_touch_frac = 100%` (R33..R60), `on_hold_force_mean = 5.24 N`, `on_over20_frac` dropped `0.676 → 0.165`.
+- **Independent CPU MuJoCo Eval (`iter=50/20`, `14/14` episodes `128/128` HORIZON, `0` violations, `0` unwanted/Part B/self, `100%` dual-foot support):**
+  - **BOTH `BEST` (`414fe4f6...`, R60 pre-SGD) AND `FINAL` (`5fbaea0c...`, R60 post-SGD) PASSED `CM3_S4_CONTACT_PASS_REVIEW`:**
+  - `CM3_CONTACT_ON` (`FINAL`): **`hold_dwell = 15 >= 10` (`gate=True`, `23/32` full `10/10` controls, `k=81..95` consecutive)**, `pair_A_peak = 8.51 N << 20 N`, `gap = -0.09 mm`, `tilt = 2.92°`, `slip = 0.0056 m/s`, whole-body forward bracing `hold_dx = [-3.7, +24.0] mm`, instant clean release `0.0 N` at `k=96`.
+  - `CM3_CONTACT_OFF`: `gap = 44.45 mm` (`min = 36.93 mm`), `pair_A_peak = 0.00 N`, **`fp = 0`**.
+  - `CM3_WRONG_PART`: byte-identical `trace_sha256` (`6078ee26563573ef`), `pair_B = 0.00 N`, `gate = False`.
+  - `CM3_OOD_PERTURB_PLUS (+2, -1, +1 cm)`: **`hold_dwell = 14 >= 10` (`gate=True`)**, `pair_A_peak = 16.15 N <= 20 N`, `tilt = 3.11°`.
+  - `CM3_OOD_PERTURB_MINUS (-2, +1, -1 cm)`: **`hold_dwell = 14 >= 10` (`gate=True`)**, `pair_A_peak = 16.82 N <= 20 N`, `tilt = 2.84°`.
+  - `CM3_STANCE` (`58.94 mm`, `tilt = 1.63°`) & `CM3_REACH_NO_OBJECT` (`-38.03 mm`, `tilt = 2.92°`): both `128/128` HORIZON, `0` violations.
+- **Documented Residual Limits (Honest Scope):** Single-part fixed-sphere task (`left_hand ↔ Part A`), `3.2–3.8 N` peak margin below `20 N` on `OOD ±2 cm` first touch, brief `5–8/10` mid-hold sway dip at `k=74..80` (still improving at R60). Single-part `CM3` is formally **CLOSED / PASSED**; multi-part bimanual contact switching + dynamic object pushing proceed in `CM4`.
