@@ -11552,6 +11552,37 @@ class HumanUPM1S2RecenterTest(unittest.TestCase):
         np.testing.assert_allclose(f(-.26,-1.),-up,atol=1e-4);self.assertAlmostEqual(float(f(.26,-5.)[1]),-20.,3)
         with self.assertRaisesRegex(RuntimeError,'M1_S2_SOFT_STOP_JOINTS'):rt.humanup_m1_s2_soft_stop(names[:3],rng[:3])
 
+    def _v10_bundle(self,bias=0.):
+        rt=b.rt;half=['hip_pitch','hip_roll','hip_yaw','knee','ankle_pitch','ankle_roll'];arm=['shoulder_pitch','shoulder_roll','shoulder_yaw','elbow','wrist_roll','wrist_pitch','wrist_yaw']
+        names=[s+n+'_joint' for s in ('left_','right_') for n in half]+['waist_yaw_joint','waist_roll_joint','waist_pitch_joint']+[s+n+'_joint' for s in ('left_','right_') for n in arm]
+        d=[131,4,4,4,29];p={'mean_state':np.zeros(131),'std_state':np.ones(131)}
+        for i in range(4):p[f'policy__hidden_{i}__kernel']=np.zeros((d[i],d[i+1]));p[f'policy__hidden_{i}__bias']=np.full(d[i+1],bias)
+        T=10;ref=np.linspace(0,.5,T+1)[:,None]*np.ones((1,29));g=np.tile([0.,0.,-1.],(T+1,1))
+        return names,rt.humanup_m1_s2_getup_bundle(np,p,dict(q=ref,g=g),names,np.tile([-3.,3.],(29,1)),np.full(29,.2))
+
+    def test_v10_getup_controller_clock_reference_and_mirror(self):
+        rt=b.rt;names,gu=self._v10_bundle();self.assertEqual([float(gu['kp'][names.index(n)]) for n in ('left_knee_joint','left_elbow_joint','left_wrist_yaw_joint')],[150.,40.,20.])
+        n=2;q=np.random.default_rng(0).uniform(-.4,.4,(1,29)).astype(np.float32);qm=q[:,gu['swap']]*gu['sign']
+        q2=np.concatenate([q,qm]);v=np.zeros((n,29),np.float32);gr=np.array([[-.5,.8,-.1],[-.5,-.8,-.1]],np.float32);gy=np.zeros((n,3),np.float32)
+        st=rt.humanup_m1_s2_getup_init(np,n);step=lambda st,on=(True,True),z=.1:rt.humanup_m1_s2_getup_step(np,st,gu,active=np.array(on),q=q2,qd=v,grav=gr,gyro=gy,root_z=np.full(n,z,np.float32))
+        st,y=step(st);np.testing.assert_allclose(y,q2,atol=1e-6);self.assertEqual(st['mirror'].tolist(),[False,True])   # starts from the lying pose
+        for _ in range(60):st,y=step(st)
+        np.testing.assert_allclose(y[0],.5,atol=1e-5);np.testing.assert_allclose(y[1],y[0][gu['swap']]*gu['sign'],atol=1e-5)   # end of the reference
+        for _ in range(45):st,y=step(st)
+        np.testing.assert_allclose(y[0],.2,atol=1e-5);self.assertEqual(st['tick'].tolist(),[106,106])   # walker pose
+        for _ in range(29):st,y=step(st)
+        st2,_=step(st,z=.7);self.assertEqual(int(st2['tick'][0]),136);st2,y=step(st);self.assertEqual(int(st2['tick'][0]),1);np.testing.assert_allclose(y,q2,atol=1e-6)   # retry only when still down
+        st,_=step(st,on=(False,True));self.assertEqual(int(st['tick'][0]),0)
+
+    def test_v10_getup_target_is_bounded_and_files_are_pinned(self):
+        rt=b.rt;_,gu=self._v10_bundle(1e3);st=rt.humanup_m1_s2_getup_init(np,1);z=np.zeros((1,29),np.float32)
+        st,y=rt.humanup_m1_s2_getup_step(np,st,gu,active=np.array([True]),q=z,qd=z,grav=np.array([[0.,1.,0.]],np.float32),gyro=z[:,:3],root_z=np.array([.1],np.float32))
+        np.testing.assert_allclose(y,2.,atol=1e-6);self.assertEqual(float(st['action'].max()),4.)
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(RuntimeError,'M1_S2_V10_GETUP_MISSING'):b.humanup_m1_s2_v10_getup_files(d)
+            q=Path(d)/'p.npz';q.write_bytes(b'x')
+            with mock.patch.dict(os.environ,{'IARL_GETUP_POLICY':str(q)}),self.assertRaisesRegex(RuntimeError,'M1_S2_V10_GETUP_PIN'):b.humanup_m1_s2_v10_getup_files(d)
+
     def test_v9_loco_policy_is_pinned(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaisesRegex(RuntimeError,'M1_S2_V9_LOCO_POLICY_MISSING'):b.humanup_m1_s2_v9_loco_file(d)

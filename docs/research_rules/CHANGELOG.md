@@ -2277,3 +2277,8 @@ See ACTIVE_EXPERIMENT.md U280 HOLD review. Archive a0a3baf292029d49b74892c0a36c0
 ## 2026-12-27 — GU1 slow get-up trainer (not run on the lab yet)
 - New `research/active_recovery/getup.py`, `getup.sh`, `test_getup.py`.
 - `iarl_v1_humanup_m1_admission.sh`: the reviewed-diff check also ignores these three files; blob pins updated. No change to the recovery benchmark code.
+
+## 2026-12-27 — P2-v10 slow get-up in the deployment benchmark
+- `terrain_runtime.py`: `humanup_m1_s2_getup_bundle/init/step`, `HUMANUP_M1_S2_GETUP_CFG`, V10 transition and recenter overrides; opt-in `getup` argument of the closed-loop rollout; trace fields `getup_active`, `getup_tick`, `joint_speed_max`.
+- `stage_b_contact.py`: environment value `6`, pinned GU1 policy and motion file (`IARL_GETUP_POLICY`, `IARL_GETUP_MOTION` override locations only), stored P2-v9 numbers, get-up metrics.
+- Launcher accepts the P2-v10 mode; two unit tests added; blob pins updated. Values `0` to `5` keep their behaviour.

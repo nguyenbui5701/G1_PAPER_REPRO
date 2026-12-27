@@ -14192,6 +14192,57 @@ def humanup_m1_s2_soft_stop_torque(xp,q,qd,stop):
     return (xp.where(q<lo,kp*(lo-q)+kd*xp.maximum(-qd,0.),0.)-xp.where(q>hi,kp*(q-hi)+kd*xp.maximum(qd,0.),0.))
 
 
+# P2-v10 slow get-up policy GU1 (getup.py). It replaces BEST_U622 between the roll to the back and the handoff.
+HUMANUP_M1_S2_V10_RECENTER_CFG=dict(HUMANUP_M1_S2_V8_RECENTER_CFG,stall_controls=0,no_rise_controls=330)
+HUMANUP_M1_S2_V10_TRANSITION_CFG=dict(handoff_root_z_m=0.66,settle_min_root_z_m=0.66)
+HUMANUP_M1_S2_GETUP_CFG=dict(pre_controls=50,ease_controls=35,blend_controls=40,hold_controls=75,restart_root_z_m=0.30,action_scale=0.5,action_clip=4.,
+    gains=((('hip','knee','waist'),150.,5.),(('ankle','shoulder','elbow'),40.,2.),(('wrist',),20.,.5)))
+
+
+def humanup_m1_s2_getup_bundle(np,policy,motion,joint_names,joint_range,default_pose):
+    """Everything the get-up controller needs: network, reference motion, gains and mirror maps."""
+    row=lambda n:next(r[1:] for r in HUMANUP_M1_S2_GETUP_CFG['gains'] if any(k in n for k in r[0]))
+    swap,sign=humanup_m1_s2_mirror_maps_29(joint_names);f=lambda x:np.asarray(x,np.float32)
+    net=[(f(policy[f'policy__hidden_{i}__kernel']),f(policy[f'policy__hidden_{i}__bias'])) for i in range(4)]
+    out=dict(net=net,mean=f(policy['mean_state']),std=f(policy['std_state']),ref_q=f(motion['q']),ref_g=f(motion['g']),
+             kp=f([row(n)[0] for n in joint_names]),kd=f([row(n)[1] for n in joint_names]),swap=np.asarray(swap,np.int32),sign=f(sign),
+             lo=f(joint_range)[:,0],hi=f(joint_range)[:,1],qdef=f(default_pose))
+    need(net[0][0].shape[0]==131 and net[3][0].shape[1]==29 and out['mean'].shape==(131,) and out['ref_q'].ndim==2 and out['ref_q'].shape[1]==29
+         and out['ref_g'].shape==(out['ref_q'].shape[0],3) and bool(np.all(out['std']>0.)),'M1_S2_GETUP_BUNDLE')
+    return out
+
+
+def humanup_m1_s2_getup_init(xp,n_lanes):
+    return dict(tick=xp.zeros((n_lanes,),xp.int32),action=xp.zeros((n_lanes,29),xp.float32),q0=xp.zeros((n_lanes,29),xp.float32),mirror=xp.zeros((n_lanes,),bool))
+
+
+def humanup_m1_s2_getup_step(xp,st,gu,*,active,q,qd,grav,gyro,root_z):
+    """One control of the get-up policy: (next state, 29 joint targets). The clock runs only while active and restarts
+    after a failed attempt. Lying on the other side is handled by mirroring observation and target."""
+    c=HUMANUP_M1_S2_GETUP_CFG;pre=c['pre_controls'];T=gu['ref_q'].shape[0]-1
+    ref_q,ref_g,sign,swap=(xp.asarray(gu[k]) for k in ('ref_q','ref_g','sign','swap'))
+    first=st['tick']==0;again=(~first)&(st['tick']>=pre+T+c['hold_controls'])&(root_z<c['restart_root_z_m']);new=first|again
+    mir=xp.where(first,grav[:,1]<0.,st['mirror']);m=mir[:,None]
+    q=xp.where(m,q[:,swap]*sign,q);qd=xp.where(m,qd[:,swap]*sign,qd)
+    grav=xp.where(m,grav*xp.asarray([1.,-1.,1.],xp.float32),grav);gyro=xp.where(m,gyro*xp.asarray([-1.,1.,-1.],xp.float32),gyro)
+    t=xp.where(new,0,st['tick']);act=xp.where(new[:,None],0.,st['action']);q0=xp.where(new[:,None],q,st['q0'])
+    k=xp.clip(t-pre,0,T);e=xp.clip((t-pre-T)/float(c['blend_controls']),0.,1.)[:,None]
+    rq=ref_q[k]*(1.-e)+xp.asarray(gu['qdef'])*e
+    u=xp.clip(t/float(c['ease_controls']),0.,1.)[:,None];u=u*u*(3.-2.*u);early=(t<pre)[:,None]
+    rq=xp.where(early,q0*(1.-u)+rq*u,rq)
+    s=xp.clip((t-pre)/float(T),-1.,1.5)[:,None];f=math.pi*s
+    o=xp.concatenate([gyro*.25,grav,q,qd*.05,act,rq,ref_g[k],s,xp.sin(f),xp.cos(f),xp.sin(4.*f),xp.cos(4.*f),early],axis=1).astype(xp.float32)
+    x=xp.clip((o-xp.asarray(gu['mean']))/xp.asarray(gu['std']),-6.,6.)
+    for i,(w,b) in enumerate(gu['net']):
+        x=x@xp.asarray(w)+xp.asarray(b)
+        if i<3:x=xp.where(x>0.,x,xp.expm1(xp.minimum(x,0.)))
+    act=xp.clip(x,-c['action_clip'],c['action_clip'])
+    y=xp.clip(rq+c['action_scale']*act,xp.asarray(gu['lo']),xp.asarray(gu['hi']));y=xp.where(m,y[:,swap]*sign,y)
+    a=active[:,None]
+    nxt=dict(tick=xp.where(active,t+1,0).astype(xp.int32),action=xp.where(a,act,0.).astype(xp.float32),q0=xp.where(a,q0,0.).astype(xp.float32),mirror=active&mir)
+    return nxt,y.astype(xp.float32)
+
+
 def humanup_m1_s2_limit_torque(xp,tau,qd,limits):
     """Clip to the motor torque-speed curve. Braking (torque against motion) keeps the full peak torque."""
     peak,v_full,v_free=(xp.asarray(x,xp.float32) for x in limits)
@@ -14335,7 +14386,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         ground_gross_m=.008,enforce_training_speed_abort=False,
         prone_rec_params=None,prone_rec_norm_mean=None,prone_rec_norm_var=None,
         prone_grav_x_threshold=HUMANUP_M1_S2_HANDOFF_PRONE_GRAV_X_THRESHOLD,recenter_enable_b=None,recenter_cfg=None,protect_enable_b=None,
-        actuator_limits=None,soft_stop=None):
+        actuator_limits=None,soft_stop=None,getup=None):
     """Batched 50 Hz (20 x 1 ms substeps) closed-loop unified 29-DoF MJX scan for a single
     locomotion arm ('V1_TERRAIN' or 'PROGRESSIVE_R10') paired with frozen BEST_U622 History actor.
     Zero SGD, zero AutoReset, exact same-state physics/contact/supervisor telemetry."""
@@ -14500,6 +14551,8 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         return jp.sum(nrm[:,None]*grp_of_geom[jp.clip(oth,0,int(model.ngeom)-1)],axis=0)/bw
 
     measure_b=jax.vmap(_measure_single)
+    gu_on=getup is not None
+    if gu_on:gu_kp,gu_kd=jp.asarray(getup['kp']),jp.asarray(getup['kd'])
 
     def _build_loco_obs_single(d,w,cmd_3,last_act_29,phase_2,feet_air_2):
         q29=d.qpos[7:];qd29=d.qvel[6:]
@@ -14572,10 +14625,10 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         p_ticks_arr=jp.asarray([-1],jp.int32)
         p_dxys_arr=jp.zeros((1,n_lanes,2),jp.float32)
 
-    def _step_physics_20(d_in,alive_in,alpha_in,rec_tgt_23,loco_tgt_29,kp_l_b):
+    def _step_physics_20(d_in,alive_in,alpha_in,rec_tgt_23,loco_tgt_29,kp_l_b,gu_a=None,gu_t=None):
         def _sub_body(carry,_):
             d_c,stop_c,sub_cnt,tf_any,gf_any,gg_min,ms_min,je_max,tau_max,last_tau,imp=carry
-            def _lane_step(d_l,st_l,sc_l,tfa_l,gfa_l,ggm_l,msm_l,jem_l,tmx_l,ltau_l,imp_l,alp_l,rt_l,lt_l,kpl_l):
+            def _lane_step(d_l,st_l,sc_l,tfa_l,gfa_l,ggm_l,msm_l,jem_l,tmx_l,ltau_l,imp_l,alp_l,rt_l,lt_l,kpl_l,gua_l,gut_l):
                 def _adv_l(_):
                     tb,_,_=humanup_m1_s2_handoff_blended_torque(
                         jp,alpha=alp_l,q_29=d_l.qpos[7:],qd_29=d_l.qvel[6:],
@@ -14584,6 +14637,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
                         kp_rec_23=kp_rec_23,kd_rec_23=kd_rec_23,cap_rec_23=cap_rec_23,
                         kp_loco_29=kpl_l,kd_loco_29=kd_loco_29,cap_loco_29=cap_loco_29,
                         wrist_kp=w_kp,wrist_kd=w_kd)
+                    if gu_on:tb=jp.where(gua_l,jp.clip(gu_kp*(gut_l-d_l.qpos[7:])-gu_kd*d_l.qvel[6:],-cap_loco_29,cap_loco_29),tb)
                     if soft_stop is not None:tb=tb+humanup_m1_s2_soft_stop_torque(jp,d_l.qpos[7:],d_l.qvel[6:],soft_stop)
                     if actuator_limits is not None:tb=humanup_m1_s2_limit_torque(jp,tb,d_l.qvel[6:],actuator_limits)
                     nd=mjx.forward(mm,mjx.step(mm,d_l.replace(ctrl=tb)))
@@ -14595,7 +14649,8 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
                             (imp_l+_impact_single(nd)/float(decim) if pt_on else imp_l))
                 return jax.lax.cond(st_l,lambda _:(d_l,st_l,sc_l,tfa_l,gfa_l,ggm_l,msm_l,jem_l,tmx_l,ltau_l,imp_l),_adv_l,None)
             return jax.vmap(_lane_step)(d_c,stop_c,sub_cnt,tf_any,gf_any,gg_min,ms_min,je_max,tau_max,last_tau,imp,
-                                        alpha_in,rec_tgt_23,loco_tgt_29,kp_l_b),None
+                                        alpha_in,rec_tgt_23,loco_tgt_29,kp_l_b,
+                                        *((gu_a,gu_t) if gu_on else (alive_in,loco_tgt_29))),None
 
         init_sub=(d_in,~alive_in,jp.zeros((n_lanes,),jp.int32),
                   jp.zeros((n_lanes,),bool),jp.zeros((n_lanes,),bool),
@@ -14607,7 +14662,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
 
     def _ctrl_scan(carry,tick_idx):
         (d_c,alive_c,sup_c,use_prone_c,alpha_c,eff_cmd_c,m1_obs_c,m1_hist_c,
-         loco_obs_c,last_act_loco_c,phase_c,feet_air_c,w_prev,rng_c,rcs_c,pts_c)=carry
+         loco_obs_c,last_act_loco_c,phase_c,feet_air_c,w_prev,rng_c,rcs_c,pts_c,gus_c)=carry
 
         # Optional deterministic single or multi-knockdown impulses at scheduled ticks (in world XY velocity qvel[:, :2])
         p_hits=(p_ticks_arr==tick_idx)  # (K_push,)
@@ -14660,6 +14715,14 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
             kp_l_b=jp.where(pa,kp_l_b*pt_kp,kp_l_b)
             alpha_phys=jp.where(pts_c['active'],1.,alpha_c)
 
+        gu_a=None;gu_t=None;gus_next=()
+        if gu_on:   # slow get-up policy: in RECOVERY, after the roll and outside a protective fall
+            gu_a=(sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_REC)
+            if rc_on:gu_a=gu_a&~rcs_c['active']
+            if pt_on:gu_a=gu_a&~pts_c['active']
+            gus_next,gu_t=humanup_m1_s2_getup_step(jp,gus_c,getup,active=gu_a,q=d_c.qpos[:,7:],qd=d_c.qvel[:,6:],
+                grav=w_prev['grav_local'],gyro=w_prev['gyro'],root_z=w_prev['root_z'])
+
         # Measure instantaneous torque jump at start of control step vs previous applied torque
         tau_start_b,tau_rec_start,tau_loco_start=humanup_m1_s2_handoff_blended_torque(
             jp,alpha=alpha_c,q_29=d_pre.qpos[:,7:],qd_29=d_pre.qvel[:,6:],
@@ -14671,7 +14734,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
 
         # 3) Advance 20 x 1 ms unified 29-DoF physics substeps
         (d_next,sub_stopped,sub_cnt,tf_any,gf_any,gg_min,ms_min,je_max,tau_peak,last_tau,impact)=_step_physics_20(
-            d_pre,alive_c,alpha_phys,rec_target_23,loco_target_29,kp_l_b)
+            d_pre,alive_c,alpha_phys,rec_target_23,loco_target_29,kp_l_b,gu_a,gu_t)
         w_next=measure_b(d_next)
         step_tech=alive_c&(tf_any|w_next['tech_fault'])
         step_gross=alive_c&(gf_any|w_next['gross_fault'])
@@ -14788,14 +14851,16 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
             min_ground_gap_m=gg_min.astype(jp.float32),
             min_ms_gap_m=ms_min.astype(jp.float32),
             **(dict(recenter_active=rcs_c['active']) if rc_on else {}),
+            **(dict(getup_active=gu_a,getup_tick=gus_next['tick'],joint_speed_max=jp.max(jp.abs(d_next.qvel[:,6:]),axis=1).astype(jp.float32)) if gu_on else {}),
             **(dict(protect_active=pts_c['active'],impact_trunk_bw=impact[:,0],impact_arm_bw=impact[:,1],
                     impact_hand_bw=impact[:,2],impact_head_bw=impact[:,3]) if pt_on else {}))
         next_carry=(d_next,alive_next,sup_next,use_prone_next,alpha_next,eff_cmd_next,m1_obs_next,m1_hist_next,
-                    loco_obs_next,next_last_act_loco,phase_next,feet_air_next,w_next,rng_c,rcs_next,pts_next)
+                    loco_obs_next,next_last_act_loco,phase_next,feet_air_next,w_next,rng_c,rcs_next,pts_next,gus_next)
         return next_carry,trace_row
 
     init_carry=(d0,alive0,sup0,use_prone0,alpha0,eff_cmd0,m1_obs0,m1_hist0,
-                loco_obs0,last_act_loco0,phase0,feet_air0,w0,rng_key,rcs0,(humanup_m1_s2_protect_init(jp,n_lanes) if pt_on else ()))
+                loco_obs0,last_act_loco0,phase0,feet_air0,w0,rng_key,rcs0,(humanup_m1_s2_protect_init(jp,n_lanes) if pt_on else ()),
+                (humanup_m1_s2_getup_init(jp,n_lanes) if gu_on else ()))
     final_carry,traces=jax.lax.scan(_ctrl_scan,init_carry,jp.arange(int(horizon),dtype=jp.int32))
     return traces,final_carry[2],w0
 
