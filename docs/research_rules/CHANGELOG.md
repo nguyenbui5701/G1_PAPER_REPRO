@@ -2273,3 +2273,7 @@ See ACTIVE_EXPERIMENT.md U280 HOLD review. Archive a0a3baf292029d49b74892c0a36c0
 - `stage_b_contact.py`: `IARL_HUMANUP_M1_S2_RECENTER=5`, pinned LP1 policy loader, one arm in Suites 4 and 5, comparison with stored P2-v8 numbers.
 - `lateral_push.py`: optional `--ankle-limit` reward weight (default off).
 - Launcher validation, tests and blob pins updated.
+
+## 2026-12-27 — GU1 slow get-up trainer (not run on the lab yet)
+- New `research/active_recovery/getup.py`, `getup.sh`, `test_getup.py`.
+- `iarl_v1_humanup_m1_admission.sh`: the reviewed-diff check also ignores these three files; blob pins updated. No change to the recovery benchmark code.

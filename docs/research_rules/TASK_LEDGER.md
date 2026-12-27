@@ -2292,3 +2292,5 @@ See ACTIVE_EXPERIMENT.md U280 HOLD review. Archive a0a3baf292029d49b74892c0a36c0
 - **LP1 (2026-12-27)** — P2-v8 closed GO (`gXG7uUE4`); lateral-push fine-tuning of `V1_TERRAIN` implemented and prototyped on a host CPU; lab training PENDING. OPEN after LP1: sideways walking to the right, slower natural get-up, head hits during get-up.
 
 - **P2-v9 (2026-12-27)** — LP1 closed GO (`cd9XRY9Q`); LP1 walker and ankle soft stop integrated; lab evaluation PENDING. OPEN: slower natural get-up, head hits during get-up, sideways walking to the right at 0.13 of 0.40 m/s, tracking speed about 25% low.
+
+- **GU1 (2026-12-27)** — P2-v9 closed GO (`G74XUByd`); slow get-up trainer implemented and prototyped on a host CPU; lab training PENDING. OPEN after GU1: gentle roll to the back, sideways walking to the right.
