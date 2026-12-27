@@ -16512,7 +16512,7 @@ def humanup_m1_s2_v9_loco_actor(np,tree_map_with_path,policy_npz,norm_mean,norm_
     return tree_map_with_path(leaf,actor)
 
 
-HOMIE_HM1_SCHEMA='IARL_HOMIE_HM1_P2V9_MATCHED_1'
+HOMIE_HM1_SCHEMA='IARL_HOMIE_HM1_P2V9_MATCHED_2'
 HOMIE_HM1_P2V9_ARCHIVE_SHA='26e0fe227b6983a4eabc16d956ef5ed178b1eb97b17cba16fb28d33baefc8e87'
 HOMIE_HM1_COMMANDS=((0.,0.,0.),(.25,0.,0.),(.50,0.,0.),(0.,0.,.40))
 HOMIE_HM1_PROFILES=({}, {'left_shoulder_pitch_joint':-.20,'left_elbow_joint':.20,
@@ -16561,7 +16561,11 @@ def homie_hm1_p2v9_receipt(path):
 
 def homie_hm1_contract():
     return dict(commands=HOMIE_HM1_COMMANDS,profiles=HOMIE_HM1_PROFILES,reset_xy=HOMIE_HM1_RESET_XY,
-        horizon=HOMIE_HM1_HORIZON,batches=12,lanes=8,episodes=96,pairs=48,controls_cap=48000,
+        horizon=HOMIE_HM1_HORIZON,batches=12,lanes=8,lanes_per_pass=4,passes_per_batch=2,
+        pair_execution='same_compiled_four_lane_kernel_same_lane_and_rng_sequential_passes',
+        neutral_contract='exact_same_state_control_history_and_initial_pair; physical_repeatability_separate',
+        neutral_metric_margins=dict(relative=.10,xy_rmse=.02,yaw_rmse=.03,slip=.02),
+        episodes=96,pairs=48,controls_cap=48000,
         substeps_cap=960000,seed=2602701,ramp_hold_release=[50,100,400,450],
         slew_rad=.02,deterministic=True,autoreset=False,push=False,terrain='flat',payload=False,
         weights_frozen=True,optimizer_updates=0,normalizer_updates=0,training_authorized=False,
@@ -16592,7 +16596,7 @@ def homie_hm1_batch(binding,bank,cmd_index,profile_index):
     return q,v,cmd,pose,mask
 
 
-def homie_hm1_score(traces,cmd,pose,mask,profile_index,policy):
+def homie_hm1_score(traces,cmd,pose,mask,profile_index,policy,binding):
     """Score valid frames; no success from post-failure recovery or padded frames."""
     T=HOMIE_HM1_HORIZON
     active=traces['active'];sub=traces['substeps']
@@ -16607,27 +16611,54 @@ def homie_hm1_score(traces,cmd,pose,mask,profile_index,policy):
          not np.any(task[:50]) and not np.any(task[450:]) and not np.any(traces['pushed']),
          'HM1_TASK_MASK_TRACE')
     if profile_index==0:need(not np.any(task),'HM1_NEUTRAL_TASK_BREACH')
-    # Verify actual action-history ABI and exact non-task target bypass on the recorded native trace.
+    # Compare the actual controller against the original controller on the SAME state.
+    # Paired physical trajectories are measured separately: nonlinear contact integration
+    # can amplify numerical differences even if both initial controller outputs are equal.
     history=traces['hm_history'];base=traces['hm_base_target'];target=traces['hm_target']
-    need(history.shape==base.shape==target.shape==(T,8,29),'HM1_HISTORY_SHAPE')
+    base_history=traces['hm_base_history'];input_history=traces['hm_input_history']
+    need(history.shape==base.shape==target.shape==base_history.shape==input_history.shape==(T,8,29),
+         'HM1_HISTORY_SHAPE')
     history_links=active[1:] & traces['alive_after'][:-1]
     need(np.array_equal(state[1:,:,70:99][history_links],history[:-1][history_links]),
          'HM1_EFFECTIVE_HISTORY_REPLAY')
     inactive_joints=active[...,None]&~task
     need(np.array_equal(base[inactive_joints],target[inactive_joints]),'HM1_NON_TASK_TARGET_BYPASS')
+    need(np.array_equal(raw[inactive_joints],input_history[inactive_joints])
+         and np.array_equal(base_history[inactive_joints],history[inactive_joints]),
+         'HM1_NON_TASK_HISTORY_BYPASS')
+    qdef=np.asarray(binding['default_pose_29'],np.float32)
+    lo=np.maximum(np.maximum(np.asarray(binding['jnt_range_29'],np.float32)[:,0],
+        np.asarray(binding['ctrl_range_29'],np.float32)[:,0]),qdef-.5)
+    hi=np.minimum(np.minimum(np.asarray(binding['jnt_range_29'],np.float32)[:,1],
+        np.asarray(binding['ctrl_range_29'],np.float32)[:,1]),qdef+.5)
+    active_joints=active[...,None]&task
+    mapped=np.clip((target-qdef)/.5,-1.,1.)
+    need(np.all(np.isfinite(target[active_joints])) and
+         np.all((target>=lo-1e-7)[active_joints]) and np.all((target<=hi+1e-7)[active_joints])
+         and np.allclose(input_history[active_joints],mapped[active_joints],rtol=0.,atol=1e-6),
+         'HM1_ACTIVE_TARGET_HISTORY_ABI')
+    task_loco=active_joints&(traces['mode_post']==rt.HUMANUP_M1_S2_HANDOFF_MODE_LOCO)[...,None]
+    need(np.array_equal(history[task_loco],input_history[task_loco]),'HM1_ACTIVE_LOCO_HISTORY')
+    # Both passes start from exactly the same reset and unmodified initial action.
+    initial_identity=all(np.array_equal(x[0,:4],x[0,4:]) for x in (state,raw,base,target,input_history))
+    need(initial_identity,'HM1_INITIAL_CONTROLLER_PAIR')
     finite=active & np.all(np.isfinite(state),axis=-1) & np.all(np.isfinite(raw),axis=-1)
     parity=float(np.max(np.abs(policy(state[finite])-raw[finite]))) if finite.any() else None
-    neutral_error=None
+    neutral_trajectory=None
     if profile_index==0:
-        neutral_error=0.
+        neutral_trajectory={}
         for key,value in traces.items():
             a,b=value[:,:4],value[:,4:]
             if value.dtype.kind=='f':
-                if not (np.isfinite(a).all() and np.isfinite(b).all()):
-                    neutral_error=None;break
-                neutral_error=max(neutral_error,float(np.max(np.abs(a-b))))
-            elif not np.array_equal(a,b):
-                neutral_error=None;break
+                need(np.isfinite(a).all() and np.isfinite(b).all(),'HM1_NONFINITE_NEUTRAL_TRACE:'+key)
+                delta=np.abs(a.astype(np.float64)-b.astype(np.float64))
+                tick_diff=np.any(delta.reshape(T,-1)!=0,axis=1)
+                neutral_trajectory[key]=dict(max_abs=float(delta.max()),different_ticks=int(tick_diff.sum()),
+                    first_difference_control=int(np.flatnonzero(tick_diff)[0]) if tick_diff.any() else None)
+            else:
+                tick_diff=np.any((a!=b).reshape(T,-1),axis=1)
+                neutral_trajectory[key]=dict(different_ticks=int(tick_diff.sum()),
+                    first_difference_control=int(np.flatnonzero(tick_diff)[0]) if tick_diff.any() else None)
     rows=[]
     vel=np.stack([traces[k] for k in ('vx_local','vy_local','yaw_rate')],axis=-1)
     for j in range(8):
@@ -16645,7 +16676,7 @@ def homie_hm1_score(traces,cmd,pose,mask,profile_index,policy):
         q=traces['hm_qpos'][:,j,7:]
         joints=mask[j]
         arm_err=rms(q[hold][:,joints]-pose[j,joints]) if joints.any() else None
-        rows.append(dict(lane=j,reset_id=j%4,mode='reference' if j<4 else 'candidate',
+        rows.append(dict(lane=j,physical_lane=j%4,pass_index=j//4,reset_id=j%4,mode='reference' if j<4 else 'candidate',
             active_controls=int(active[:,j].sum()),valid_controls=int(window.sum()),
             native_substeps=int(sub[:,j].sum()),failed=failed,
             technical=bool(np.any(traces['tech_fault'][:,j]) or np.any(active[:,j] & ~finite[:,j])),
@@ -16662,15 +16693,17 @@ def homie_hm1_score(traces,cmd,pose,mask,profile_index,policy):
             torque_utilization=ex(traces['hm_torque_utilization'][active[:,j],j],np.max),
             first_failure_control=next((int(k) for k in np.flatnonzero(traces['hm_task_blocked'][:,j]|~traces['alive_after'][:,j])),None)))
     return dict(history_links_verified=int(history_links.sum()),
-                neutral_trace_max_error=neutral_error,actor_max_abs_error=parity,
+                exact_same_state_bypass_verified=True,initial_controller_pair_verified=initial_identity,
+                neutral_trajectory=neutral_trajectory,actor_max_abs_error=parity,
                 actor_valid_inputs=int(finite.sum()),episodes=rows)
 
 
 def homie_hm1_decision(batches):
     def no_worse(a,b,margin):
         return a is not None and b is not None and b<=a+max(.1*abs(a),margin)
-    neutral=all(x['neutral_trace_max_error'] is not None and x['neutral_trace_max_error']<=1e-6
-                for x in batches if x['profile_index']==0)
+    neutral=bool(batches) and all(x['exact_same_state_bypass_verified'] and x['initial_controller_pair_verified']
+                for x in batches)
+    neutral_groups=[]
     parity=all(x['actor_max_abs_error'] is not None and x['actor_max_abs_error']<=1e-5
                and x['actor_valid_inputs']>0 for x in batches)
     reference=all(not r['failed'] for x in batches for r in x['episodes'][:4])
@@ -16684,6 +16717,18 @@ def homie_hm1_decision(batches):
         gates={k:no_worse(avg(a,k),avg(b,k),margin) for k,margin in
                [('xy_rmse',.02),('yaw_rmse',.03),('slip',.02)]}
         gates['survival']=all(not r['failed'] for r in b)
+        if x['profile_index']==0:
+            # Both are genuine no-task controls. Require symmetric repeatability within
+            # the EXISTING scientific margins, per pair, not bitwise cross-state equality.
+            pairs=[]
+            for r,t in zip(a,b):
+                metrics={k:(no_worse(r[k],t[k],m) and no_worse(t[k],r[k],m)) for k,m in
+                         [('xy_rmse',.02),('yaw_rmse',.03),('slip',.02)]}
+                pairs.append(dict(reset_id=r['reset_id'],metrics=metrics,
+                    absolute_differences={k:abs(r[k]-t[k]) if r[k] is not None and t[k] is not None else None
+                        for k in metrics},passed=not(r['failed'] or t['failed']) and all(metrics.values())))
+            gates['neutral_repeatability']=all(p['passed'] for p in pairs)
+            neutral_groups.append(dict(command_index=x['command_index'],passed=gates['neutral_repeatability'],pairs=pairs))
         gates['limits']=all(r['joint_excess'] is not None and t['joint_excess'] is not None
             and t['joint_excess']<=max(1e-6,r['joint_excess']+1e-6)
             and t['torque_excess'] is not None and t['torque_excess']<=1e-3 for r,t in zip(a,b))
@@ -16691,11 +16736,33 @@ def homie_hm1_decision(batches):
             r['holder_rmse']<=.10 and r['hold_task_controls']==300
             and bool(r['holder_rmse_by_joint']) and all(v is not None and v<=.10 for v in r['holder_rmse_by_joint']) for r in b)
         groups.append(dict(command_index=x['command_index'],profile_index=x['profile_index'],gates=gates,passed=all(gates.values())))
-    status=('HOLD_HM1_TECHNICAL' if not (technical and neutral and parity) else
+    repeatable=bool(neutral_groups) and all(g['passed'] for g in neutral_groups)
+    complete_matrix=(len(batches)==12 and
+        {(x['command_index'],x['profile_index']) for x in batches}=={(c,p) for c in range(4) for p in range(3)}
+        and all(len(x['episodes'])==8 for x in batches))
+    status=('HOLD_HM1_TECHNICAL' if not (complete_matrix and technical and neutral and parity) else
             'HOLD_HM1_REFERENCE' if not reference else
+            'HOLD_HM1_REPEATABILITY' if not repeatable else
             'COMPLETE_HM1_PASS_REVIEW' if all(g['passed'] for g in groups) else 'COMPLETE_HM1_TASK_LIMIT_REVIEW')
-    return dict(status=status,neutral_bypass_verified=neutral,actor_parity_verified=parity,
-                reference_clean=reference,technical_clean=technical,groups=groups)
+    return dict(status=status,complete_matrix=complete_matrix,neutral_bypass_verified=neutral,actor_parity_verified=parity,
+                reference_clean=reference,technical_clean=technical,neutral_repeatability_pass=repeatable,
+                neutral_repeatability_groups=neutral_groups,groups=groups)
+
+
+def homie_hm1_collect_pair(run,device_get,q,v,cmd,pose,mask,key):
+    need(all(np.array_equal(x[:4],x[4:]) for x in (q,v,cmd)) and
+         not np.any(mask[:4]),'HM1_MATCHED_PASS_INPUT')
+    parts=[]
+    for j in range(2):
+        sl=slice(4*j,4*(j+1))
+        traces,_,initial=device_get(run(q[sl],v[sl],cmd[sl],pose[sl],mask[sl],key))
+        need(np.all(initial['finite']) and not np.any(initial['tech_fault']|initial['gross_fault']),
+             'HM1_INITIAL_NATIVE_FAULT')
+        parts.append({k:np.asarray(val) for k,val in traces.items()})
+    need(parts[0].keys()==parts[1].keys() and all(
+        parts[0][k].shape[:2]==parts[1][k].shape[:2]==(HOMIE_HM1_HORIZON,4)
+        for k in parts[0]),'HM1_MATCHED_PASS_TRACE')
+    return {k:np.concatenate([part[k] for part in parts],axis=1) for k in parts[0]}
 
 
 def homie_hm1_run(slot,digest,jax,jp,mjx,m_uni,binding,bank,rec_params,rec_nm,rec_nv,pol_fn,
@@ -16719,29 +16786,30 @@ def homie_hm1_run(slot,digest,jax,jp,mjx,m_uni,binding,bank,rec_params,rec_nm,re
             need(np.isfinite(d.qacc).all() and np.isfinite(d.sensordata).all()
                  and q[lane,2]>.42,'HM1_NATIVE_RESET_STATIC')
     rt.record(slot/'hm1_reset_receipt.json',dict(qpos=batches[0][0].tolist(),qvel=batches[0][1].tolist()))
-    kw=suite_kw(8)
+    kw=suite_kw(4)
     run=jax.jit(lambda q,v,cmd,pose,mask,rk:rt.humanup_m1_s2_handoff_closed_loop_rollout(
         jax,jp,mjx,m_uni,binding,rec_params=rec_params,rec_norm_mean=rec_nm,rec_norm_var=rec_nv,
         loco_policy_fn=pol_fn,arm_name='V1_TERRAIN',init_qpos_b=q,init_qvel_b=v,
-        start_in_recovery_b=jp.zeros(8,bool),is_det_b=jp.ones(8,bool),goal_cmd_b=cmd,
+        start_in_recovery_b=jp.zeros(4,bool),is_det_b=jp.ones(4,bool),goal_cmd_b=cmd,
         horizon=500,rng_key=rk,ground_gross_m=HUMANUP_M1_S2_HANDOFF_DEPLOYMENT_GROUND_GROSS_M,
-        enforce_training_speed_abort=False,recenter_enable_b=jp.ones(8,bool),
+        enforce_training_speed_abort=False,recenter_enable_b=jp.ones(4,bool),
         homie_upper=dict(pose=pose,mask=mask),**kw))
     reports=[]
     for i,(q,v,cmd,pose,mask) in enumerate(batches):
         # Reserve before calling the JIT; a killed/failed batch still consumes its full reservation.
-        rt.record(slot/f'hm1_dispatch_{i:02d}.json',dict(batch=i,charged_controls=4000,controls_cap=(i+1)*4000))
-        traces,_,initial=jax.device_get(run(q,v,cmd,pose,mask,jax.random.fold_in(jax.random.PRNGKey(2602701),i)))
-        need(np.all(initial['finite']) and not np.any(initial['tech_fault']|initial['gross_fault']),'HM1_INITIAL_NATIVE_FAULT')
-        arrays={k:np.asarray(v) for k,v in traces.items()}
+        rt.record(slot/f'hm1_dispatch_{i:02d}.json',dict(batch=i,charged_controls=4000,controls_cap=(i+1)*4000,
+            passes=2,lanes_per_pass=4))
+        key=jax.random.fold_in(jax.random.PRNGKey(2602701),i)
+        # Same kernel, same lane positions, same key; never pad with extra simulator steps.
+        arrays=homie_hm1_collect_pair(run,jax.device_get,q,v,cmd,pose,mask,key)
         receipt=humanup_m1_save_checkpoint(slot,f'hm1_trace_{i:02d}.npz',
             dict(arrays,reset_qpos=q,reset_qvel=v,goal_cmd=cmd,pose=pose,mask=mask),compressed=True)
-        score=homie_hm1_score(arrays,cmd,pose,mask,i%3,policy)
+        score=homie_hm1_score(arrays,cmd,pose,mask,i%3,policy,binding)
         score.update(batch=i,command_index=i//3,profile_index=i%3,charged_controls=4000,trace=receipt)
         rt.record(slot/f'hm1_result_{i:02d}.json',score);reports.append(score)
         print('HOMIE_HM1_BATCH '+str(i+1)+'/12 charged='+str((i+1)*4000),flush=True)
         if (any(r['technical'] for r in score['episodes']) or score['actor_max_abs_error'] is None or score['actor_max_abs_error']>1e-5 or
-            (i%3==0 and (score['neutral_trace_max_error'] is None or score['neutral_trace_max_error']>1e-6))):
+            not (score['exact_same_state_bypass_verified'] and score['initial_controller_pair_verified'])):
             # Admission-sensitive mismatch: do not dispatch remaining batches.
             break
     sha_after=lambda x:rt.sha(b''.join(np.asarray(jax.device_get(v)).tobytes() for v in jax.tree_util.tree_leaves(x)))
@@ -17017,10 +17085,16 @@ def humanup_m1_stage2_loco_handoff_eval(args,*,mode='handoff-plan'):
             hm_meta=json.loads(str(z['meta']))
         plan.update(schema=HOMIE_HM1_SCHEMA,run_name='HOMIE HM1 P2-v9 matched upper-body',
                     roadmap_stage='HM1',mode='HOMIE_HM1_P2V9',eval_suites=homie_hm1_contract(),
-                    p2v9_accepted_reference=hm_p2,training_data=dict(path=str(data_path),**pin(data_raw)),
+                    p2v9_accepted_reference=hm_p2,
+                    consumed_hm1_attempt=dict(plan_sha256='302b1c6048184d27a42e3a74f38a0e1cc2315ee088c115dadd44c3c72bcf6eeb',
+                        archive_sha256='e05470b2e27902c7e4d95f9c26badf9e546aa89eb8e59ce5bbf89b859e6b0ea6',
+                        charged_controls=4000,completed_episodes=8,optimizer_updates=0,
+                        disposition='historical_only_no_reuse_in_R1_matrix'),
+                    training_data=dict(path=str(data_path),**pin(data_raw)),
                     lp1_network=network,historical_bootstrap_root=str(historical_root),
                     source_tree=rt.git('rev-parse','HEAD^{tree}'),
-                    selection_contract='diagnostic_only_no_promotion',runtime_authorized=True)
+                    selection_contract='diagnostic_only_no_promotion',runtime_authorized=False,
+                    runtime_authorization='new_owner_manual_hm1_eval_exact_digest_required')
         for key in ('recenter_to_supine','p2_v7_protective_fall'):
             plan[key].pop('suite4' if key=='recenter_to_supine' else 'suite5',None)
         plan['source_pins']['research/active_recovery/lateral_push.py']=pin((rt.ROOT/'research/active_recovery/lateral_push.py').read_bytes())

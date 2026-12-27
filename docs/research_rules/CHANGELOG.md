@@ -2301,3 +2301,7 @@ HM0 owner-console validation / HM1 deployment design only. Existing documentatio
 
 ## HM1 — 2026-12-27 ICT
 HM1 opt-in matched evaluator/upper target-history and per-substep torque telemetry integrated into existing P2 runtime and launcher; historical bootstrap/evidence isolation; regression 30 PASS/2 SKIP; no new code files. Recovery branch and original controller routes retained; zero native here.
+
+
+## HM1-R1 — 2026-12-27 ICT
+HM1-R1 modifies four existing files; two matching 4-lane passes, exact shadow history/target check incl. protection, per-field physical divergence diagnostic and symmetric existing functional margins; strict full matrix and ledger. 32 PASS/2 SKIP. No controller/reward/limit changes; no new source file.

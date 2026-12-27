@@ -2557,3 +2557,7 @@ Owner console HM0 receipt at 4908109 recorded above. Existing P2 source referenc
 
 ## HM1 — 2026-12-27 ICT
 HM1 owner GO and host regression only (30 PASS, 2 SKIP missing LP1 data). Native evidence pending exact admitted receipt; expected slot iarl_homie_hm1_once_<plan_sha256> contains plan.json, hm1_dispatch_*.json, hm1_trace_*.npz, hm1_result_*.json, hm1_report.json, complete.json. Historical accepted P2-v9 archive SHA 26e0fe227b6983a4eabc16d956ef5ed178b1eb97b17cba16fb28d33baefc8e87. No new scientific claim.
+
+
+## HM1-R1 — 2026-12-27 ICT
+HM1 failed run archive SHA e05470b2e27902c7e4d95f9c26badf9e546aa89eb8e59ce5bbf89b859e6b0ea6, plan 302b1c6048184d27a42e3a74f38a0e1cc2315ee088c115dadd44c3c72bcf6eeb, report SHA 9ce5ff6f2bc3d5044ef268d96ad08c7c9b356d8cf03eaf804bc51262337ceab2, trace SHA 18a3c39abf1192c27a26c0cfea5b841bfd405b9c664190717f8f5f98494014e6. 8 neutral episodes/4000 controls and zero SGD; archived exact-state controls and metrics replay only. No task evidence. R1 native evidence pending.

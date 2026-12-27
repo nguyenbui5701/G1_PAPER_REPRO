@@ -2417,3 +2417,7 @@ HM1 held protocol reviewed against actual P2-v9 code: 1ms x20, flat, no push, to
 
 ## HM1 — 2026-12-27 ICT
 HM0 training-artifact PASS (owner receipt). HM1 GO and implementation completed on HOMIE; P2-v9 native matched evidence pending Lab. 96 episodes/48k charged controls cap/0 SGD, no native here. 30 host PASS/2 SKIP. No learning or promotion. See ACTIVE_EXPERIMENT.
+
+
+## HM1-R1 — 2026-12-27 ICT
+HM1 native first batch HOLD due cross-lane trajectory equality gate; 8/8 survival, 4k charged, 0 SGD, exact actor/target/history admissions. HM1-R1 source fix ready; same-physical-lane matched passes and same-state shadow audit, no-task repeatability gate. 32 host PASS/2 SKIP. Native R1 pending owner manual approval. No HM2/PPO authority.

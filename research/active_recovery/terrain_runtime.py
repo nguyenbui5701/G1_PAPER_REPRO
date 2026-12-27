@@ -14423,7 +14423,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
     dt_ctrl=float(binding['control_dt'])
     hm_on=homie_upper is not None
     if hm_on:
-        need(horizon==500 and n_lanes==8 and actuator_limits is not None and soft_stop is not None
+        need(horizon==500 and n_lanes==4 and actuator_limits is not None and soft_stop is not None
              and protect_enable_b is not None and recenter_enable_b is not None and getup is None
              and push_tick is None and push_schedule is None,'HM1_P2V9_SCOPE')
     mm=mjx.put_model(model)
@@ -14776,6 +14776,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
             pa=pts_c['active'][:,None]
             pt_pose,pt_kp=humanup_m1_s2_protect_target(jp,pts_c,pt_swap,pt_sign)
             loco_target_29=jp.where(pa,pt_pose,loco_target_29)
+            if hm_on:hm_base=jp.where(pa,pt_pose,hm_base)  # original protected physical target
             kp_l_b=jp.where(pa,kp_l_b*pt_kp,kp_l_b)
             alpha_phys=jp.where(pts_c['active'],1.,alpha_c)
 
@@ -14922,11 +14923,17 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         next_carry=(d_next,alive_next,sup_next,use_prone_next,alpha_next,eff_cmd_next,m1_obs_next,m1_hist_next,
                     loco_obs_next,next_last_act_loco,phase_next,feet_air_next,w_next,rng_c,rcs_next,pts_next,gus_next)
         if hm_on:
+            # Same actual poststate and supervisor state, original no-task history formula.
+            # This shadow calculation has no physics step and cannot affect next_carry.
+            hm_base_history=jp.where(in_rec_next[:,None],warm_act,
+                jp.where(in_blend_next[:,None],((1.-alpha_next[:,None])*warm_act+alpha_next[:,None]*loco_act_29),
+                loco_act_29)).astype(jp.float32)
             hm_latch=(hm_blocked|~hm_elig|~alive_next|sup_ev['enter_rec']|pt_hold
                 |(sup_next['mode']!=HUMANUP_M1_S2_HANDOFF_MODE_LOCO)
                 |(w_next['up']<float(c_sup['fall_up_threshold']))|(w_next['root_z']<float(c_sup['fall_root_z_m'])))
             trace_row.update(hm_state_pre=loco_obs_c['state'],hm_raw_action=loco_act_29,
-                hm_history=next_last_act_loco,hm_base_target=hm_base,hm_requested=hm_requested,
+                hm_history=next_last_act_loco,hm_base_history=hm_base_history,hm_input_history=hm_history,
+                hm_base_target=hm_base,hm_requested=hm_requested,
                 hm_target=loco_target_29,hm_active=hm_active,hm_task_blocked=hm_latch,
                 hm_qpos=d_next.qpos,hm_qvel=d_next.qvel,hm_com_z=d_next.subtree_com[:,root_ids[pelvis_body],2]-mm.geom_pos[floor_id,2],
                 hm_slew_delta=jp.abs(loco_target_29-hm_prev),

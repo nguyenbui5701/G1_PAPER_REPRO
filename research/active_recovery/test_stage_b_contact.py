@@ -22,6 +22,7 @@ class HomieHM1Test(unittest.TestCase):
         binding,bank=self.fixture()
         spec=b.homie_hm1_contract()
         self.assertEqual(spec['batches']*spec['lanes']*spec['horizon'],48000)
+        self.assertEqual(spec['lanes_per_pass']*spec['passes_per_batch'],8)
         for c in range(4):
             for p in range(3):
                 q,v,cmd,pose,mask=b.homie_hm1_batch(binding,bank,c,p)
@@ -77,6 +78,8 @@ class HomieHM1Test(unittest.TestCase):
         tr=dict(active=act,alive_after=act.copy(),substeps=np.full((t,n),20,np.int8),
             hm_state_pre=np.zeros((t,n,103),np.float32),hm_raw_action=np.zeros((t,n,29),np.float32),
             hm_history=np.zeros((t,n,29),np.float32),hm_base_target=np.zeros((t,n,29),np.float32),
+            hm_base_history=np.zeros((t,n,29),np.float32),hm_input_history=np.zeros((t,n,29),np.float32),
+            mode_post=np.full((t,n),b.rt.HUMANUP_M1_S2_HANDOFF_MODE_LOCO,np.int8),
             hm_active=np.zeros((t,n,29),bool),pushed=f.copy(),fatal=f.copy(),trig_fall=f.copy(),
             trig_abort=f.copy(),hm_task_blocked=f.copy(),tech_fault=f.copy(),
             vx_local=a.copy(),vy_local=a.copy(),yaw_rate=a.copy(),hm_cmd=np.zeros((t,n,3),np.float32),
@@ -89,32 +92,78 @@ class HomieHM1Test(unittest.TestCase):
     def test_hm1_score_neutral_and_ledger(self):
         binding,bank=self.fixture();_,_,cmd,pose,mask=b.homie_hm1_batch(binding,bank,0,0)
         trace=self.fake_trace();policy=lambda o:np.zeros((len(o),29),np.float32)
-        r=b.homie_hm1_score(trace,cmd,pose,mask,0,policy)
-        self.assertEqual(r['actor_max_abs_error'],0.);self.assertEqual(r['neutral_trace_max_error'],0.)
+        r=b.homie_hm1_score(trace,cmd,pose,mask,0,policy,binding)
+        self.assertEqual(r['actor_max_abs_error'],0.);self.assertTrue(r['exact_same_state_bypass_verified'])
+        self.assertEqual(r['neutral_trajectory']['hm_qpos']['max_abs'],0.)
         self.assertEqual(sum(x['native_substeps'] for x in r['episodes']),80000)
         trace['hm_qpos'][1,4,5]=.1
-        self.assertGreater(b.homie_hm1_score(trace,cmd,pose,mask,0,policy)['neutral_trace_max_error'],.01)
+        trace['fatal'][400,4]=True
+        r=b.homie_hm1_score(trace,cmd,pose,mask,0,policy,binding)
+        self.assertGreater(r['neutral_trajectory']['hm_qpos']['max_abs'],.01)
+        self.assertEqual(r['neutral_trajectory']['fatal']['first_difference_control'],400)
+        self.assertTrue(r['exact_same_state_bypass_verified'])
+        self.assertTrue(r['episodes'][4]['failed'])
+        trace['fatal'][400,4]=False
         trace['hm_history'][0,0,0]=.1
         with self.assertRaisesRegex(RuntimeError,'HM1_EFFECTIVE_HISTORY_REPLAY'):
-            b.homie_hm1_score(trace,cmd,pose,mask,0,policy)
+            b.homie_hm1_score(trace,cmd,pose,mask,0,policy,binding)
         trace['hm_history'][0,0,0]=0.
         trace['hm_target'][0,0,0]=.1
         with self.assertRaisesRegex(RuntimeError,'HM1_NON_TASK_TARGET_BYPASS'):
-            b.homie_hm1_score(trace,cmd,pose,mask,0,policy)
+            b.homie_hm1_score(trace,cmd,pose,mask,0,policy,binding)
         trace['hm_target'][0,0,0]=0.
+        trace['hm_input_history'][1,0,0]=.1
+        with self.assertRaisesRegex(RuntimeError,'HM1_NON_TASK_HISTORY_BYPASS'):
+            b.homie_hm1_score(trace,cmd,pose,mask,0,policy,binding)
+        trace['hm_input_history'][1,0,0]=0.
+        trace['hm_state_pre'][0,4,0]=.1
+        with self.assertRaisesRegex(RuntimeError,'HM1_INITIAL_CONTROLLER_PAIR'):
+            b.homie_hm1_score(trace,cmd,pose,mask,0,policy,binding)
+        trace['hm_state_pre'][0,4,0]=0.
         trace['substeps'][1,1]=21
         with self.assertRaisesRegex(RuntimeError,'HM1_TRACE_ACCOUNTING'):
-            b.homie_hm1_score(trace,cmd,pose,mask,0,policy)
+            b.homie_hm1_score(trace,cmd,pose,mask,0,policy,binding)
 
     def test_hm1_score_fall_and_task_mask_fail_closed(self):
         binding,bank=self.fixture();_,_,cmd,pose,mask=b.homie_hm1_batch(binding,bank,0,1)
         trace=self.fake_trace();policy=lambda o:np.zeros((len(o),29),np.float32)
         trace['trig_fall'][110,4]=True;trace['hm_task_blocked'][110:,4]=True
-        r=b.homie_hm1_score(trace,cmd,pose,mask,1,policy)
+        r=b.homie_hm1_score(trace,cmd,pose,mask,1,policy,binding)
         self.assertTrue(r['episodes'][4]['failed'])
         trace['hm_active'][150,4,0]=True
         with self.assertRaisesRegex(RuntimeError,'HM1_TASK_MASK_TRACE'):
-            b.homie_hm1_score(trace,cmd,pose,mask,1,policy)
+            b.homie_hm1_score(trace,cmd,pose,mask,1,policy,binding)
+
+    def test_hm1_pair_dispatch_same_kernel_lanes_and_key(self):
+        binding,bank=self.fixture();q,v,cmd,pose,mask=b.homie_hm1_batch(binding,bank,0,1)
+        calls=[];key=object()
+        def run(q,v,cmd,pose,mask,rng):
+            calls.append((q.copy(),v.copy(),cmd.copy(),mask.copy(),rng))
+            return dict(active=np.ones((500,4),bool)),None,dict(finite=np.ones(4,bool),
+                tech_fault=np.zeros(4,bool),gross_fault=np.zeros(4,bool))
+        out=b.homie_hm1_collect_pair(run,lambda x:x,q,v,cmd,pose,mask,key)
+        self.assertEqual(out['active'].shape,(500,8));self.assertEqual(len(calls),2)
+        for k in range(3):np.testing.assert_array_equal(calls[0][k],calls[1][k])
+        self.assertFalse(calls[0][3].any());self.assertTrue(calls[1][3].any())
+        self.assertIs(calls[0][4],key);self.assertIs(calls[1][4],key)
+        self.assertEqual(sum(x.shape[0]*500 for x in (calls[0][0],calls[1][0])),4000)
+
+    def test_hm1_active_history_and_bounds(self):
+        binding,bank=self.fixture();_,_,cmd,pose,mask=b.homie_hm1_batch(binding,bank,0,1)
+        trace=self.fake_trace();policy=lambda o:np.zeros((len(o),29),np.float32)
+        trace['hm_active'][100:400]=mask
+        trace['hm_target'][100:400]=np.where(mask,pose,0.)
+        trace['hm_input_history'][100:400]=np.where(mask,pose/.5,0.)
+        trace['hm_history'][100:400]=trace['hm_input_history'][100:400]
+        trace['hm_state_pre'][1:,:,70:99]=trace['hm_history'][:-1]
+        r=b.homie_hm1_score(trace,cmd,pose,mask,1,policy,binding)
+        self.assertEqual(r['episodes'][4]['hold_task_controls'],300)
+        k=int(np.flatnonzero(mask[4])[0]);trace['hm_input_history'][100,4,k]=.1
+        with self.assertRaisesRegex(RuntimeError,'HM1_ACTIVE_TARGET_HISTORY_ABI'):
+            b.homie_hm1_score(trace,cmd,pose,mask,1,policy,binding)
+        trace['hm_target'][100,4,k]=.6;trace['hm_input_history'][100,4,k]=1.
+        with self.assertRaisesRegex(RuntimeError,'HM1_ACTIVE_TARGET_HISTORY_ABI'):
+            b.homie_hm1_score(trace,cmd,pose,mask,1,policy,binding)
 
     def test_hm1_bootstrap_projection_preserves_active_path(self):
         with mock.patch.dict(os.environ,{'PYTHONPATH':'/some/overlays:'+str(b.rt.ROOT)}):
@@ -131,17 +180,22 @@ class HomieHM1Test(unittest.TestCase):
                 b.homie_hm1_p2v9_receipt(p)
 
     def test_hm1_decision_requires_per_side_holding_and_neutral(self):
-        base=dict(failed=False,technical=False,xy_rmse=.05,yaw_rmse=.1,slip=.03,
+        base=dict(reset_id=0,failed=False,technical=False,xy_rmse=.05,yaw_rmse=.1,slip=.03,
             joint_excess=0.,torque_excess=0.,holder_rmse=.05,holder_rmse_by_joint=[.05,.05],hold_task_controls=300)
-        batch=[dict(profile_index=p,command_index=0,episodes=[dict(base) for _ in range(8)],
-            neutral_trace_max_error=0. if p==0 else None,actor_max_abs_error=0.,actor_valid_inputs=4000) for p in range(3)]
+        batch=[dict(profile_index=p,command_index=c,episodes=[dict(base,reset_id=j%4) for j in range(8)],
+            exact_same_state_bypass_verified=True,initial_controller_pair_verified=True,actor_max_abs_error=0.,actor_valid_inputs=4000) for c in range(4) for p in range(3)]
         self.assertEqual(b.homie_hm1_decision(batch)['status'],'COMPLETE_HM1_PASS_REVIEW')
+        self.assertEqual(b.homie_hm1_decision(batch[:1])['status'],'HOLD_HM1_TECHNICAL')
         batch[1]['episodes'][4]['hold_task_controls']=299
         self.assertEqual(b.homie_hm1_decision(batch)['status'],'COMPLETE_HM1_TASK_LIMIT_REVIEW')
         batch[1]['episodes'][4]['hold_task_controls']=300
         batch[1]['episodes'][4]['holder_rmse_by_joint']=[.02,.13]
         self.assertEqual(b.homie_hm1_decision(batch)['status'],'COMPLETE_HM1_TASK_LIMIT_REVIEW')
-        batch[0]['neutral_trace_max_error']=.001
+        batch[1]['episodes'][4]['holder_rmse_by_joint']=[.02,.03]
+        batch[0]['episodes'][4]['xy_rmse']=.10
+        self.assertEqual(b.homie_hm1_decision(batch)['status'],'HOLD_HM1_REPEATABILITY')
+        batch[0]['episodes'][4]['xy_rmse']=.05
+        batch[0]['exact_same_state_bypass_verified']=False
         self.assertEqual(b.homie_hm1_decision(batch)['status'],'HOLD_HM1_TECHNICAL')
 
 

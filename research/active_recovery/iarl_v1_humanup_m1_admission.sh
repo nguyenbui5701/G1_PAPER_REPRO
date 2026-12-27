@@ -416,15 +416,18 @@ def read(n):return json.loads((p/n).read_bytes())
 def sha(n):return hashlib.sha256((p/n).read_bytes()).hexdigest()
 c=read("complete.json");r=read("hm1_report.json");plan=read("plan.json")
 assert sha("plan.json")==digest==c["plan_sha256"]==r["plan_sha256"]
-assert plan["schema"]=="IARL_HOMIE_HM1_P2V9_MATCHED_1"
+assert plan["schema"]==r["schema"]=="IARL_HOMIE_HM1_P2V9_MATCHED_2"
+assert r["complete_matrix"] and r["neutral_bypass_verified"] and r["actor_parity_verified"]
 assert c["report"]["sha256"]==sha("hm1_report.json")
 assert c["zero_sgd"] and c["optimizer_updates"]==r["optimizer_updates"]==r["normalizer_updates"]==0
 assert c["charged_controls"]==r["charged_controls"]==48000 and c["completed_episodes"]==96
 assert len(list(p.glob("hm1_dispatch_*.json")))==len(list(p.glob("hm1_result_*.json")))==12
-assert c["status"]==r["status"] in ("HOLD_HM1_REFERENCE","COMPLETE_HM1_PASS_REVIEW","COMPLETE_HM1_TASK_LIMIT_REVIEW")
+assert c["status"]==r["status"] in ("HOLD_HM1_REFERENCE","HOLD_HM1_REPEATABILITY","COMPLETE_HM1_PASS_REVIEW","COMPLETE_HM1_TASK_LIMIT_REVIEW")
 for i in range(12):
     d=read(f"hm1_dispatch_{i:02d}.json"); z=read(f"hm1_result_{i:02d}.json")
     assert d["batch"]==i and d["charged_controls"]==z["charged_controls"]==4000
+    assert d["passes"]==2 and d["lanes_per_pass"]==4
+    assert z["exact_same_state_bypass_verified"] and z["initial_controller_pair_verified"]
     assert z["trace"]["sha256"]==sha(f"hm1_trace_{i:02d}.npz")
 print("HOMIE_HM1_ACCOUNTING_OK",c["status"],c["charged_controls"],c["completed_episodes"])
 PYHM

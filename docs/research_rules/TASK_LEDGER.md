@@ -2316,3 +2316,7 @@ HM0 owner-console confirmation recorded; reviewed P2 real deployment model and h
 
 ## HM1 — 2026-12-27 ICT
 HM1 source/host regression DONE; native plan and evaluation owner GO once, 96 episodes / 48000 controls cap / 0 SGD. Lab evidence PENDING. HM2/HM3/PPO HELD until review. No native dispatch here.
+
+
+## HM1-R1 — 2026-12-27 ICT
+HM1 initial authorization consumed: 4000 controls, no retry. HM1-R1 technical correction + host replay/regression DONE. Fresh matched 96 episodes/48000 max controls/0 SGD plan prepared, owner manual new run PENDING. HM2/PPO HELD.
