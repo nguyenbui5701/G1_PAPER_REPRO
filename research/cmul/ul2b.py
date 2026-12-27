@@ -88,6 +88,54 @@ def contract():
 
 def contract_sha():return h.sha(h.canonical(contract()))
 
+# R1 is a distinct contract; the historical B contract/digest remains unchanged.
+R1_MODES=("ORIGINAL","JOINT_AWARE_TARGET","JOINT_AWARE_BRAKE","JOINT_AWARE_RATE")
+R1_HORIZON=64
+R1_MARGIN=.02  # rad inward; prospective diagnostic, not a modified physical limit
+R1_BRAKE_TIME=.05  # seconds of outward-velocity lookahead
+R1_SLEW=5.  # rad/s, per-control slew in the rate-only ablation
+
+def r1_contract():
+    return dict(schema="IARL_UL2B_MJ_NATIVE_R1",parent=contract_sha(),
+                modes=list(R1_MODES),horizon=R1_HORIZON,episodes=16,controls_cap=1024,
+                position_margin_rad=R1_MARGIN,brake_lookahead_s=R1_BRAKE_TIME,
+                target_slew_rad_s=R1_SLEW,rate_independent_of_brake=True,
+                target_update="control_boundary",history="effective_target_div_3; original_raw",
+                initial_previous_target="actual_reset_q",replicate_same_reset=True,
+                guard=contract()["guard"],optimizer_updates=0,training_transitions=0,
+                runtime_authorized=False)
+
+def r1_contract_sha():return h.sha(h.canonical(r1_contract()))
+
+def mapped_target(mode,raw,q,qd,previous,lim):
+    """Pure position treatment; no changes to actual joint state, gains or caps.
+    Dynamic prediction is an empirical braking heuristic, not a viability proof.
+    """
+    raw,q,qd,previous,lim=map(lambda x:np.asarray(x,dtype=np.float64),(raw,q,qd,previous,lim))
+    need(mode in R1_MODES and raw.shape==q.shape==qd.shape==previous.shape==(29,)
+         and lim.shape==(29,2) and np.all(lim[:,1]-lim[:,0]>2*R1_MARGIN)
+         and all(np.isfinite(v).all() for v in (raw,q,qd,previous,lim)),"R1_MAP_ABI")
+    if mode=="ORIGINAL":return raw.copy()
+    lo,hi=lim[:,0]+R1_MARGIN,lim[:,1]-R1_MARGIN
+    target=np.clip(raw,lo,hi)
+    if mode=="JOINT_AWARE_BRAKE":
+        # Pull the target back from the approaching edge before contact.
+        # Bound asymmetric inward distance using measured outward velocity.
+        upper=np.maximum(lo,hi-R1_BRAKE_TIME*np.maximum(qd,0.))
+        lower=np.minimum(hi,lo+R1_BRAKE_TIME*np.maximum(-qd,0.))
+        target=np.clip(target,lower,upper)
+        at_upper=(hi-q)<=R1_BRAKE_TIME*np.maximum(qd,0.)
+        at_lower=(q-lo)<=R1_BRAKE_TIME*np.maximum(-qd,0.)
+        target=np.where(at_upper&(qd>0.),np.minimum(target,q-R1_BRAKE_TIME*qd),target)
+        target=np.where(at_lower&(qd<0.),np.maximum(target,q-R1_BRAKE_TIME*qd),target)
+        target=np.clip(target,lo,hi)
+    elif mode=="JOINT_AWARE_RATE":
+        # Starting outside the soft margin is possible. Hard physical range
+        # takes priority; otherwise limit the change relative to previous target.
+        reach=R1_SLEW*DT*SUB
+        target=np.clip(np.clip(target,previous-reach,previous+reach),lim[:,0],lim[:,1])
+    return target
+
 def need(ok,label):
     if not ok:raise RuntimeError("UL2B_"+label)
 
@@ -337,8 +385,11 @@ def episode(args,plan,ep):
     last_action=np.zeros(29,np.float32);prev_q=last_action.copy();prev_qd=last_action.copy()
     miss=np.zeros(2,np.int64);snapshots=[];end="HORIZON"
     gbody=inv["geom_body"]
+    r1=args.phase=="ul2b-r1"
+    mode=args.mode if r1 else "ORIGINAL"
+    previous=v[13:42].astype(np.float64).copy()
     # Final real frame 207 is last post-state; lookahead past the real clip holds final reference exactly.
-    for k in range(HORIZON):
+    for k in range(R1_HORIZON if r1 else HORIZON):
         pre=v.copy();pre_net=net[:39].astype(np.float32)
         obs=observation(pre,pre_net,clip[min(k+1,207)],clip[min(k+16,207)],last_action,prev_q,prev_qd,points)
         raw,aa,_=h.forward(model,norm,obs[None]);a=aa[0]
@@ -346,7 +397,12 @@ def episode(args,plan,ep):
         need(parity<=2e-4 and np.max(np.abs(a))<=1,"ACTOR_PARITY")
         masked=h.forward(model,norm,masked_ablation(obs)[None])[1][0]
         mask_delta=float(np.sqrt(np.mean((a-masked)**2)))
-        target=3.*a.astype(np.float64)
+        raw_target=3.*a.astype(np.float64)
+        target=mapped_target(mode,raw_target,pre[13:42],pre[42:71],previous,lim) if r1 else raw_target
+        effective=(target/3.).astype(np.float32) if r1 and mode!="ORIGINAL" else a.copy()
+        treatment=dict(raw_target=raw_target.tolist(),mapped_target=target.tolist(),
+                       previous_target=previous.tolist(),effective_action=effective.tolist(),
+                       intervened=(np.abs(target-raw_target)>1e-8).tolist()) if r1 else {}
         n.step_begin(ep,k,a)
         tr=[];term=None;stop_stats=None
         for sub in range(SUB):
@@ -367,7 +423,8 @@ def episode(args,plan,ep):
             tr.append(dict(time=float(d.time),root=root.tolist(),q_before=qb.tolist(),qd_before=qdb.tolist(),
                            q=qafter.tolist(),qd=qdafter.tolist(),torque=actual.tolist(),contact_records=rec,
                            pair_normal_N=pair.tolist(),object_floor_normal_N=float(floor),object_other_normal_N=float(other),
-                           root_height=float(root[2]),root_tilt=tilt,joint_excess=gap,force_excess=fx))
+                           root_height=float(root[2]),root_tilt=tilt,joint_excess=gap,force_excess=fx,
+                           **(dict(requested_torque=requested.tolist()) if r1 else {})))
             if term:break
         mj.mj_forward(m,d)
         v=pose_state(mj,m,d,ids,obj,jpos,jvel,net[:39])
@@ -377,14 +434,14 @@ def episode(args,plan,ep):
         n.step_end(ep,k,dict(substeps=len(tr),trace=tr,terminal=term,source_stop=stop_stats,
                    frame_after=k+1 if len(tr)==SUB else None,reference_sha256=h.sha(np.ascontiguousarray(clip[k+1],dtype="<f4").tobytes()) if len(tr)==SUB else None,
                    actor_parity_max=parity,masked_action_delta_rms=mask_delta,
-                   target_excess=float(max(0,np.max(lim[:,0]-target),np.max(target-lim[:,1])))))
-        prev_q=pre[13:42].copy();prev_qd=pre[42:71].copy();last_action=a.copy()
+                   target_excess=float(max(0,np.max(lim[:,0]-target),np.max(target-lim[:,1]))),**treatment))
+        prev_q=pre[13:42].copy();prev_qd=pre[42:71].copy();last_action=effective;previous=target.copy()
         if term:end=term;break
     path=ep/"observations.npz"
     with path.open("xb") as f:
         np.savez_compressed(f,**{k:np.stack([s[k] for s in snapshots]) for k in snapshots[0]})
         f.flush();os.fsync(f.fileno())
-    n.episode_end(ep,end,reset_info,dict(observations_sha256=n.raw_sha(path),clip_sha256=h.CLIP_SHA,contract_sha256=contract_sha(),
+    n.episode_end(ep,end,reset_info,dict(observations_sha256=n.raw_sha(path),clip_sha256=h.CLIP_SHA,contract_sha256=r1_contract_sha() if r1 else contract_sha(),
                    hand_object_pair_force_available=True,physics_time_s=sum(r["substeps"] for r in n.read_journal(ep))*DT))
 
 def replay_episode(ep,dispatch,rows,res,summary,material):
@@ -394,7 +451,9 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
     lim=np.asarray(inv["joint_ranges"]);cap=eff*.8
     import json
     need(json.loads((ep/"compiled.json").read_bytes())==inv,"COMPILED_REPLAY")
-    need(res["extra"]["contract_sha256"]==contract_sha() and res["extra"]["clip_sha256"]==h.CLIP_SHA,"CONTRACT_REPLAY")
+    r1=dispatch["mode"] in R1_MODES
+    mode=dispatch["mode"] if r1 else "ORIGINAL"
+    need(res["extra"]["contract_sha256"]==(r1_contract_sha() if r1 else contract_sha()) and res["extra"]["clip_sha256"]==h.CLIP_SHA,"CONTRACT_REPLAY")
     path=ep/"observations.npz"
     need(n.raw_sha(path)==res["extra"]["observations_sha256"],"OBS_PIN")
     with zipfile.ZipFile(path) as z:need(sum(x.file_size for x in z.infolist())<=16*1024**2,"TRACE_SIZE")
@@ -414,6 +473,8 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
     prev_q=np.zeros(29,np.float32);prev_qd=prev_q.copy();last_action=prev_q.copy();miss=np.zeros(2,np.int64)
     clocks=0;holds=[];bilat_expected=bilat_actual=0;peak=np.zeros(2);mask_d=[];object_errors=[];orient=[];body=[];root=[];joint=[];floor_counts=0;target_excess_max=0.;n_full=0
     post_prev=None;net_prev=None
+    previous=q0[13:42].astype(np.float64).copy()
+    interventions=np.zeros(29,np.int64);raw_excess_max=0.;frame_errors=[]
     for k,r in enumerate(rows):
         pre,post=a["pre_state"][k],a["post_state"][k]
         if k:need(np.array_equal(pre,post_prev) and np.array_equal(a["pre_net"][k],net_prev),"STATE_CONTINUITY")
@@ -425,7 +486,18 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
         mask_delta=float(np.sqrt(np.mean((h.forward(model,norm,masked_ablation(o)[None])[1][0]-action)**2)))
         need(abs(mask_delta-r["masked_action_delta_rms"])<2e-6,"MASK_ABLATION")
         mask_d.append(mask_delta)
-        target=3*action.astype(np.float64);excess=float(max(0,np.max(lim[:,0]-target),np.max(target-lim[:,1])))
+        raw_target=3*action.astype(np.float64)
+        target=mapped_target(mode,raw_target,pre[13:42],pre[42:71],previous,lim) if r1 else raw_target
+        effective=(target/3.).astype(np.float32) if r1 and mode!="ORIGINAL" else action
+        if r1:
+            changed=np.abs(target-raw_target)>1e-8
+            need(np.array_equal(raw_target,r["raw_target"]) and np.array_equal(previous,r["previous_target"])
+                 and np.allclose(target,r["mapped_target"],atol=1e-12,rtol=0)
+                 and np.array_equal(effective,np.asarray(r["effective_action"],np.float32))
+                 and np.array_equal(changed,r["intervened"]),"R1_TARGET_HISTORY_REPLAY")
+            interventions+=changed
+            raw_excess_max=max(raw_excess_max,float(max(0,np.max(lim[:,0]-raw_target),np.max(raw_target-lim[:,1]))))
+        excess=float(max(0,np.max(lim[:,0]-target),np.max(target-lim[:,1])))
         need(abs(excess-r["target_excess"])<1e-6 and abs(float(np.max(np.abs(action-actor64(model,norm,o))))-r["actor_parity_max"])<2e-6,"ACTION_LEDGER")
         target_excess_max=max(target_excess_max,excess)
         pair_ok=[];floor_ok=[];qbefore=pre[13:42];qdbefore=pre[42:71];actual_stop=None
@@ -434,7 +506,9 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
             need(np.allclose(qb,qbefore,atol=2e-6,rtol=0) and np.allclose(qd,qdbefore,atol=2e-5,rtol=0),"SUBSTEP_CONTINUITY")
             qbefore=np.asarray(s["q"]);qdbefore=np.asarray(s["qd"])
             need(np.isfinite(qbefore).all() and np.isfinite(qdbefore).all(),"SUBSTEP_FINITE")
-            tau=np.asarray(s["torque"]);need(np.allclose(tau,np.clip((target-qb)*KP-qd*KD,-cap,cap),rtol=0,atol=1e-5),"PD_REPLAY")
+            requested=(target-qb)*KP-qd*KD
+            if r1:need(np.allclose(requested,s["requested_torque"],rtol=0,atol=1e-10),"R1_REQUESTED_TORQUE_REPLAY")
+            tau=np.asarray(s["torque"]);need(np.allclose(tau,np.clip(requested,-cap,cap),rtol=0,atol=1e-5),"PD_REPLAY")
             net,pair,floor,other=contact_summary(s["contact_records"],inv["geom_body"])
             need(np.allclose(np.r_[pair,floor,other],np.r_[s["pair_normal_N"],s["object_floor_normal_N"],s["object_other_normal_N"]],atol=1e-8,rtol=0),"PAIR_REPLAY")
             actual_stop,gap,fx,tilt=guard(np.asarray(s["root"]),qbefore,lim,tau,cap,net)
@@ -462,7 +536,9 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
             root.append(float(np.linalg.norm(post[:3]-ref[:3])))
             body.append(float(np.mean(np.sum((post[84:201].reshape(39,3)-ref[84:201].reshape(39,3))**2,axis=1))))
             joint.append(float(np.mean((post[13:42]-ref[13:42])**2)))
-        prev_q=pre[13:42];prev_qd=pre[42:71];last_action=action;post_prev=post;net_prev=a["post_net"][k]
+            if r1:frame_errors.append(dict(frame=k+1,body_sq=body[-1],joint_sq=joint[-1],
+                                           root_sq=root[-1]**2,object_sq=object_errors[-1]**2))
+        prev_q=pre[13:42];prev_qd=pre[42:71];last_action=effective;previous=target.copy();post_prev=post;net_prev=a["post_net"][k]
     rms=lambda x:math.sqrt(float(np.mean(np.square(x)))) if x else None
     summary.update(valid_full_controls=n_full,hand_object_pair_force_available=True,pair_peak_normal_N=peak.tolist(),
                    both_hands_reference_contact_controls=bilat_expected,both_hands_actual_pair_controls_during_reference=bilat_actual,
@@ -473,4 +549,7 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
                    object_height_max_m=float(a["post_state"][:,73].max()),max_action_target_excess_rad=target_excess_max,
                    mean_offline_mask_action_delta_rms=float(np.mean(mask_d)),actor_parity_verified=True,observation_recomputed=True,
                    grasp_success=None)
+    if r1:
+        summary.update(raw_target_excess_max_rad=raw_excess_max,intervention_controls_by_joint=dict(zip(order,interventions.tolist())),
+                       matched_frame_errors=frame_errors,history_semantics="effective_target_div_3" if mode!="ORIGINAL" else "raw_original")
     return summary

@@ -1618,3 +1618,6 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 - 2026-12-27 ICT: CM2/UL2 parallel native source integration on independent CM/UL branch; host-only regression, no governance version change or runtime result. Manual one-use owner diagnostics, explicit physics and accounting gates, no training or LM/Recovery edits.
 
 - 2026-12-27 ICT: UL2-B owner-approved CPU MuJoCo teacher evaluator: source-matched full observation, original weights, exact scaled mesh, pair contact and independent replay; existing CM/UL launcher and ledgers reused. 15/15 CPU static/synthetic regressions, no G1 physics controls/SGD. New 828-control one-use Lab route, no LM/Recovery modification or trainer.
+
+## 2026-12-27 ICT — CM2-R1 / UL2-B-R1 held code
+Added contract-scoped variants and shared replay, no governance version change and no runtime authorization. CM offers R38 CPU balance/conditional contact approach and UL offers the four fixed teacher mapping modes. Old contracts and frozen host pins unchanged; see ACTIVE_EXPERIMENT.

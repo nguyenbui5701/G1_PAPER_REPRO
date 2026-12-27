@@ -198,4 +198,171 @@ class UL2BContract(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"PAIR_REPLAY"):n.replay_episode("ul2b",ep,dispatch,plan,ul_material=(mat,points,inv))
         self.assertEqual(data.time,0)
 
+class R1Contract(unittest.TestCase):
+    def setUp(self):
+        from . import ul2b
+        self.b=ul2b;self.plan=n.frozen_plan()
+
+    def test_new_routes_preserve_legacy_pins_and_budget(self):
+        from subprocess import check_output
+        for phase,cap,count in (("cm2-r1",640,5),("ul2b-r1",1024,16)):
+            ds=n.schedule(phase,self.plan)
+            self.assertEqual((len(ds),sum(x["horizon"] for x in ds)),(count,cap))
+            sha=n.phase_sha(phase)
+            self.assertIn(sha,(n.ROOT/"research/cmul/launch.sh").read_text())
+            with tempfile.TemporaryDirectory() as d:
+                out=check_output(["bash",str(n.ROOT/"research/cmul/launch.sh"),phase,"status"],
+                                 env=dict(os.environ,CMUL_STORAGE=d),text=True)
+                self.assertIn(str(n.slot_path(Path(d),phase)),out)
+                self.assertIn("UNCLAIMED",out)
+        self.assertEqual(n.phase_sha("ul2b"),"b9d27343963dc483e9c1331645509098be8d29e9e9b03db06d1ad38c24cb18b1")
+        self.assertEqual(n.phase_sha("cm2"),n.HOST_SHA)
+        self.assertEqual(n.GUARDS["cm2-r1"],n.GUARDS["cm2"])
+        self.assertEqual(n.GUARDS["ul2b-r1"],n.GUARDS["ul2b"])
+
+    def test_ul_mapping_braking_and_rate_distinct(self):
+        b=self.b
+        lim=np.tile([-1.,1.],(29,1));q=np.zeros(29);qd=q.copy();prev=q.copy();raw=np.ones(29)*2.
+        q[14]=.9;qd[14]=6.
+        original,project,brake,rate=[b.mapped_target(m,raw,q,qd,prev,lim) for m in b.R1_MODES]
+        np.testing.assert_array_equal(original,raw)
+        self.assertAlmostEqual(project[14],.98)
+        self.assertLess(brake[14],q[14]);self.assertLess((brake[14]-q[14])*b.KP[14]-qd[14]*b.KD[14],0.)
+        self.assertAlmostEqual(rate[14],5*.017)
+        for t in (project,brake,rate):self.assertTrue(np.all((t>=lim[:,0])&(t<=lim[:,1])))
+        reverse=b.mapped_target(b.R1_MODES[2],-raw,-q,-qd,-prev,lim)
+        np.testing.assert_allclose(reverse,-brake)
+        with self.assertRaisesRegex(RuntimeError,"R1_MAP_ABI"):b.mapped_target("bad",raw,q,qd,prev,lim)
+
+    def test_cm_map_matched_off_on_and_only_shoulder(self):
+        lim=np.tile([-2.,2.],(29,1));raw=np.linspace(-.2,.2,29,dtype=np.float32);default=np.zeros(29,np.float32)
+        joint=15
+        def run(mode,gap,force):
+            return n.cm_r1_target(mode,70,raw,default,lim,.05,gap,gap,force,joint)
+        on=run("R38_CONTACT_ON",.005,0.)
+        wrong=run("R38_WRONG_PART",.005,0.)
+        for a,b in zip(on,wrong):np.testing.assert_array_equal(a,b)
+        off=run("R38_CONTACT_OFF",.005,0.)
+        loaded=run("R38_CONTACT_ON",.005,9.)
+        self.assertLess(off[2],on[2]);self.assertLess(loaded[2],on[2])
+        np.testing.assert_array_equal(np.delete(on[0],joint),np.delete(on[3],joint))
+        self.assertLessEqual(abs(on[2]-.05),n.CM_R1_SLEW*.02+1e-12)
+
+    def test_cm_gate_stops_only_valid_prefix(self):
+        a=dict(mode="R38_STANCE",survived=True,root_tilt_max=5.,root_height_min=.72,
+               supported_foot_slip_rmse_m_s=.01,hold_mean_gap_A_m=.03)
+        r=dict(a,mode="R38_REACH_NO_OBJECT",hold_mean_gap_A_m=.022)
+        self.assertTrue(n.cm_r1_gate([a,r]))
+        self.assertFalse(n.cm_r1_gate([dict(a,survived=False)]))
+        self.assertFalse(n.cm_r1_gate([a,dict(r,hold_mean_gap_A_m=.03)]))
+        self.assertFalse(n.cm_r1_gate([a,dict(r,root_tilt_max=9.)]))
+        self.assertFalse(n.cm_r1_gate([a,r,dict(r,mode="R38_CONTACT_OFF",false_positive_controls=1)]))
+        self.assertTrue(n.cm_r1_gate([a,r,dict(r,mode="R38_CONTACT_ON",survived=False)]))
+
+    def test_cm_r1_replay_partial_and_rehashed_action_rejection(self):
+        plan=self.plan["cm2"];dispatch=n.schedule("cm2-r1",self.plan)[0]
+        inv=dict(jnt_range=[[-4,4]]*30,jnt_actfrcrange=[[-1000,1000]]*30)
+        default=np.asarray(plan["q_target_nominal"],np.float32);raw=np.zeros(29,np.float32)
+        parent=dict(default=default,act=lambda _:raw,receipt={"test":True})
+        q=np.array(plan["qpos_reset"]);v=np.zeros(35);hist=raw.copy();phase=np.array([0.,np.pi],np.float32)
+        sensor=dict(linvel=[0.,0.,0.],gyro=[0.,0.,0.],imu_matrix=np.eye(3).ravel().tolist())
+        obs=n.cm_r38_observation(q,v,sensor,default,phase,hist)
+        center=np.array(plan["fixture"]["center_A_m"])+[.1,0.,0.];axis=np.array([0.,0.,1.])
+        gap=n.cm_hand_gap(plan,center,axis)
+        t,e,r,rt=n.cm_r1_target(dispatch["mode"],0,raw,default,np.asarray(inv["jnt_range"])[1:],0.,gap,gap,0.,15)
+        qend=q.copy();qend[2]=.3
+        with tempfile.TemporaryDirectory() as tmp:
+            ep=Path(tmp);n.write_new(ep/"compiled.json",dict(compiled_limits=inv));n.episode_init(ep)
+            n.step_begin(ep,0,t)
+            trace=dict(qpos=qend.tolist(),qvel=v.tolist(),torque=raw.tolist(),time=.002,pair_A=0.,pair_B=0.,
+                       total_part_force=0.,unwanted=0.,self_force=0.,foot_support=0,contact_records=[],foot_xy_speed=[0.,0.],
+                       root_height=.3,root_tilt=0.,joint_excess=0.,force_excess=0.)
+            n.step_end(ep,0,dict(substeps=1,terminal="ROOT_GUARD",trace=[trace],sensors=sensor,obs=obs.tolist(),phase=phase.tolist(),
+                history=hist.tolist(),raw_action=raw.tolist(),raw_target=rt.tolist(),effective_action=e.tolist(),
+                residual_rad=r,previous_residual_rad=0.,hand_center=center.tolist(),hand_axis=axis.tolist(),
+                gap_A_m=gap,previous_gap_A_m=gap,feedback_force_N=0.))
+            n.episode_end(ep,"ROOT_GUARD",dict(qpos=q.tolist(),qvel=v.tolist(),clock=0),
+                          dict(contract_sha256=n.phase_sha("cm2-r1"),parent=parent["receipt"]))
+            row=n.replay_episode("cm2-r1",ep,dispatch,self.plan,cm_inventory=(inv,parent))
+            self.assertEqual(row["valid_full_controls"],0)
+            self.assertFalse(n.cm_r1_gate([row]))
+            j=ep/"journal.jsonl";events=[json.loads(x) for x in j.read_text().splitlines()]
+            events[1]["effective_action"][0]=.1
+            j.write_bytes(b"".join(n.h.canonical(x) for x in events))
+            p=ep/"result.json";res=json.loads(p.read_text());res["journal_sha256"]=n.raw_sha(j);p.write_bytes(n.h.canonical(res))
+            with self.assertRaisesRegex(RuntimeError,"MAP_REPLAY"):
+                n.replay_episode("cm2-r1",ep,dispatch,self.plan,cm_inventory=(inv,parent))
+
+    def test_ul_r1_replay_effective_history_and_tamper(self):
+        b=self.b;v,net,points=UL2BContract().scene()
+        ref=v.copy();ref[73]-=.1;clip=np.tile(ref,(208,1))
+        model={}
+        for kind in ("actor","critic"):
+            for k,dim in ((0,4052),(2,1),(4,1)):
+                key=f"a2c_network.{kind}_mlp.{k}"
+                model[key+".weight"]=np.zeros((1,dim),np.float32);model[key+".bias"]=np.zeros(1,np.float32)
+        model["a2c_network.mu.weight"]=np.zeros((29,1),np.float32)
+        model["a2c_network.mu.bias"]=np.full(29,.5,np.float32)
+        model["a2c_network.value.weight"]=np.zeros((1,1),np.float32);model["a2c_network.value.bias"]=np.zeros(1,np.float32)
+        norm=dict(running_mean=np.zeros(4052),running_var=np.ones(4052))
+        lim=np.tile([-1.,1.],(29,1));eff=np.ones(29)*100
+        inv=dict(joint_ranges=lim.tolist(),geom_body=[])
+        mat=(clip,model,norm,None,[str(i) for i in range(29)],lim,eff)
+        dispatch=n.schedule("ul2b-r1",self.plan)[3];mode=dispatch["mode"]
+        self.assertEqual(mode,"JOINT_AWARE_RATE")
+        zeros=np.zeros(29,np.float32);prev_q=zeros.copy();prev_qd=zeros.copy();history=zeros.copy();previous=zeros.astype(float)
+        reset=dict(state=v.tolist(),net=np.zeros((40,3)).tolist(),contacts=[],clock=0)
+        snapshots=[];clocks=0;miss=np.zeros(2,np.int64)
+        with tempfile.TemporaryDirectory() as tmp:
+            ep=Path(tmp);n.write_new(ep/"compiled.json",inv);n.episode_init(ep)
+            for k in range(2):
+                pre=v.copy();obs=b.observation(pre,net,clip[k+1],clip[k+16],history,prev_q,prev_qd,points)
+                raw=b.h.forward(model,norm,obs[None])[1][0];rt=3*raw.astype(float)
+                q=pre[13:42].astype(float);qd=pre[42:71].astype(float)
+                target=b.mapped_target(mode,rt,q,qd,previous,lim);effective=(target/3.).astype(np.float32)
+                requested=(target-q)*b.KP-qd*b.KD;tau=np.clip(requested,-eff*.8,eff*.8)
+                tr=[];post=pre.copy()
+                if k:post[2]=.2;post[86]=.2
+                term,gap,fx,tilt=b.guard(post[:7].astype(float),q,lim,tau,eff*.8,np.zeros((40,3)))
+                count=1 if k else b.SUB
+                for _ in range(count):
+                    clocks+=1
+                    tr.append(dict(time=clocks*b.DT,root=post[:7].astype(float).tolist(),q_before=q.tolist(),qd_before=qd.tolist(),
+                                   q=q.tolist(),qd=qd.tolist(),torque=tau.tolist(),requested_torque=requested.tolist(),
+                                   contact_records=[],pair_normal_N=[0.,0.],object_floor_normal_N=0.,object_other_normal_N=0.,
+                                   root_height=float(post[2]),root_tilt=tilt,joint_excess=gap,force_excess=fx))
+                stats=None
+                if not k:term,miss,stats=b.source_stop(post,net,clip[k+1],points,miss,k+1)
+                n.step_begin(ep,k,raw);n.step_end(ep,k,dict(substeps=count,trace=tr,terminal=term,source_stop=stats,
+                    frame_after=k+1 if count==b.SUB else None,
+                    reference_sha256=n.h.sha(np.ascontiguousarray(clip[k+1],dtype="<f4").tobytes()) if count==b.SUB else None,
+                    actor_parity_max=float(np.max(np.abs(raw-b.actor64(model,norm,obs)))),masked_action_delta_rms=0.,target_excess=0.,
+                    raw_target=rt.tolist(),mapped_target=target.tolist(),previous_target=previous.tolist(),
+                    effective_action=effective.tolist(),intervened=(abs(target-rt)>1e-8).tolist()))
+                snapshots.append(dict(pre_state=pre,post_state=post,pre_net=net,post_net=net,obs=obs,action=raw))
+                prev_q=pre[13:42];prev_qd=pre[42:71];history=effective;previous=target;v=post
+            path=ep/"observations.npz";np.savez_compressed(path,**{k:np.stack([x[k] for x in snapshots]) for k in snapshots[0]})
+            n.episode_end(ep,"ROOT_GUARD",reset,dict(observations_sha256=n.raw_sha(path),clip_sha256=b.h.CLIP_SHA,
+                contract_sha256=b.r1_contract_sha()))
+            row=n.replay_episode("ul2b-r1",ep,dispatch,self.plan,ul_material=(mat,points,inv))
+            self.assertEqual((row["actual_controls"],row["valid_full_controls"]),(2,1))
+            self.assertEqual(row["history_semantics"],"effective_target_div_3")
+            j=ep/"journal.jsonl";events=[json.loads(x) for x in j.read_text().splitlines()]
+            events[1]["mapped_target"][14]+=.01
+            j.write_bytes(b"".join(n.h.canonical(x) for x in events))
+            p=ep/"result.json";res=json.loads(p.read_text());res["journal_sha256"]=n.raw_sha(j);p.write_bytes(n.h.canonical(res))
+            with self.assertRaisesRegex(RuntimeError,"TARGET_HISTORY_REPLAY"):
+                n.replay_episode("ul2b-r1",ep,dispatch,self.plan,ul_material=(mat,points,inv))
+
+    def test_ul_overlap_and_censored_comparison(self):
+        rows=[]
+        for mode in self.b.R1_MODES:
+            count=7 if mode=="ORIGINAL" else 64
+            rows.append(dict(seed=1,mode=mode,valid_full_controls=count,reason="HORIZON" if count==64 else "JOINT_LIMIT",
+                             matched_frame_errors=[dict(frame=i+1,body_sq=.01,joint_sq=.04,root_sq=.09,object_sq=.16) for i in range(count)]))
+        out=n.ul_r1_comparison(rows)
+        self.assertEqual(len(out),3);self.assertEqual(out[0]["overlap_full_controls"],7)
+        self.assertAlmostEqual(out[0]["candidate_rmse"]["joint"],.2)
+        self.assertEqual(out[0]["candidate_full_controls"],64)
+
 if __name__=="__main__":unittest.main()

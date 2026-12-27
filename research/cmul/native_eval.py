@@ -31,13 +31,20 @@ AUDIT_SHA = "68d35a6b5420c30b04ac9cf0d97fd9e4c2010e284e682dc22021b5826e733c40"
 UPSTREAM = "146ddd5f63987f9b41304b368e40f69990e63ec2"
 ROOT = Path(__file__).resolve().parents[2]
 PLAN = Path(__file__).with_name("host_plan.json")
-CAP = {"cm2":3072, "ul2":828, "ul2b":828}
-HORIZON = {"cm2":128, "ul2":207, "ul2b":207}
-PERMISSION = {"cm2":"CM2_3072_0SGD", "ul2":"UL2_828_0SGD", "ul2b":"UL2B_828_0SGD"}
+CAP = {"cm2":3072, "ul2":828, "ul2b":828, "cm2-r1":640, "ul2b-r1":1024}
+HORIZON = {"cm2":128, "ul2":207, "ul2b":207, "cm2-r1":128, "ul2b-r1":64}
+PERMISSION = {"cm2":"CM2_3072_0SGD", "ul2":"UL2_828_0SGD", "ul2b":"UL2B_828_0SGD", "cm2-r1":"CM2R1_640_0SGD", "ul2b-r1":"UL2BR1_1024_0SGD"}
 CM_MODES = ("NO_OBJECT","CONTACT_OFF","CONTACT_ON","WRONG_PART")
-SUBSTEPS = {"cm2":10,"ul2":17,"ul2b":17}
-DT = {"cm2":.002,"ul2":.001,"ul2b":.001}
-DEADLINE = {"cm2":900,"ul2":2400,"ul2b":1800}
+CM_R1_MODES=("R38_STANCE","R38_REACH_NO_OBJECT","R38_CONTACT_OFF","R38_CONTACT_ON","R38_WRONG_PART")
+CM_R1_FREQ=1.375
+CM_R1_RESIDUAL=.08   # rad; equal to historical fixture reach magnitude
+CM_R1_SLEW=.5        # rad/s, residual only
+CM_R1_CLEAR=.015     # m, stop approach earlier in OFF
+CM_R1_SLOW=.025      # m, approach taper
+CM_R1_FORCE=4.       # N, feedback regulation target, BELOW unchanged hard 20 N cap
+SUBSTEPS = {"cm2":10,"ul2":17,"ul2b":17,"cm2-r1":10,"ul2b-r1":17}
+DT = {"cm2":.002,"ul2":.001,"ul2b":.001,"cm2-r1":.002,"ul2b-r1":.001}
+DEADLINE = {"cm2":900,"ul2":2400,"ul2b":1800,"cm2-r1":900,"ul2b-r1":1800}
 FREE_RESERVE = 2*1024**3
 OUTPUT_CAP = 128*1024**2
 LOG_CAP = 16*1024**2
@@ -47,6 +54,8 @@ GPU_CAP = 11673
 GUARDS = {"cm2":dict(root_min=.55, tilt_max=35., joint_excess=.001, force_excess=.05, unsupported_s=.10),
           "ul2":dict(root_min=.30, tilt_max=70., joint_excess=.005, force_excess=.05, net_body_force_max=500.)}
 GUARDS["ul2b"]=dict(GUARDS["ul2"])
+GUARDS["ul2b-r1"]=dict(GUARDS["ul2"])
+GUARDS["cm2-r1"]=dict(GUARDS["cm2"])
 UL_EXTRA = {
     "ultra/env/tasks/base_task.py":"8eac93229e1bf8cd518d83b65e1455e1f3ddee84",
     "ultra/env/tasks/vec_task.py":"ac2d65544a7ab1c26c413bc45a44af6637f7e073",
@@ -104,7 +113,28 @@ def frozen_plan():
         need(d[p]["controls_cap"]==CAP[p] and d[p]["horizon"]==HORIZON[p] and d[p]["runtime_authorized"] is False,"CAP")
     return d
 
+def cm_r1_contract():
+    return dict(schema="IARL_CM2_R38_CPU_R1",parent_host_sha256=HOST_SHA,
+                r38_policy_sha256="360cba6a3db68c785f453091aa6d0d0a901a8d8cd27b1b71639874dbc3bde2f4",
+                r38_fullstate_sha256="2991ca3ec18dfab1f03470917ffe08950321096745651b2cbcebabb463048067",
+                normalizer_count=446693376,modes=list(CM_R1_MODES),controls_cap=640,
+                horizon=128,replicate_same_reset=True,frequency_hz=CM_R1_FREQ,
+                command=[0.,0.,0.],observation_noise="disabled_diagnostic",actor_obs=103,
+                action_scale=.5,history="source_preupdate_effective_action",
+                target_mapping="native_ctrlrange_explicit_joint_projection",
+                residual_rad=CM_R1_RESIDUAL,residual_slew_rad_s=CM_R1_SLEW,
+                off_clearance_m=CM_R1_CLEAR,approach_taper_m=CM_R1_SLOW,contact_regulation_n=CM_R1_FORCE,
+                gate="stance_then_no_object_reach_then_off_then_on_and_wrong_label",
+                reach_gate=dict(max_tilt_regression_deg=3.,max_height_loss_m=.03,max_slip_regression_m_s=.03,min_hold_gap_improvement_m=.005),
+                guard=GUARDS["cm2"],optimizer_updates=0,training_transitions=0,runtime_authorized=False)
+
 def schedule(phase, plan):
+    if phase=="cm2-r1":
+        return [dict(index=i,seed=plan["cm2"]["seeds"][0],mode=m,horizon=128) for i,m in enumerate(CM_R1_MODES)]
+    if phase=="ul2b-r1":
+        from . import ul2b
+        return [dict(index=i*len(ul2b.R1_MODES)+j,seed=s,mode=m,horizon=ul2b.R1_HORIZON)
+                for i,s in enumerate(plan["ul2"]["seeds"]) for j,m in enumerate(ul2b.R1_MODES)]
     if phase=="cm2":
         # Interleaved matched quartets, SAME initial pose and control in ON/WRONG.
         return [dict(index=i*4+j,seed=s,mode=m,horizon=128) for i,s in enumerate(plan["cm2"]["seeds"]) for j,m in enumerate(CM_MODES)]
@@ -115,6 +145,10 @@ def schedule(phase, plan):
     return [dict(index=i,seed=s,mode=mode,horizon=207) for i,s in enumerate(plan["ul2"]["seeds"])]
 
 def phase_sha(phase):
+    if phase=="cm2-r1":return h.sha(h.canonical(cm_r1_contract()))
+    if phase=="ul2b-r1":
+        from . import ul2b
+        return ul2b.r1_contract_sha()
     if phase=="ul2b":
         from . import ul2b
         return ul2b.contract_sha()
@@ -168,10 +202,14 @@ def ul_inputs(args, plan, *, native=True):
 
 def admission(args, plan):
     backend={}
-    if args.phase=="cm2":cm_inputs(args,plan)
-    elif args.phase=="ul2b":
+    if args.phase in ("cm2","cm2-r1"):
+        cm_inputs(args,plan)
+        if args.phase=="cm2-r1":
+            material=cm_r38_material(args)
+            backend=dict(backend_contract=cm_r1_contract(),parent=material["receipt"],static_preflight=cm_r1_preflight(args,plan,material))
+    elif args.phase in ("ul2b","ul2b-r1"):
         from . import ul2b
-        backend=dict(backend_contract=ul2b.contract(),static_preflight=ul2b.preflight(args,plan))
+        backend=dict(backend_contract=ul2b.r1_contract() if args.phase=="ul2b-r1" else ul2b.contract(),static_preflight=ul2b.preflight(args,plan))
     else:ul_inputs(args,plan)
     return dict(schema="IARL_CMUL_NATIVE_ONCE_1",phase=args.phase,head=args.expected_head,host_sha256=phase_sha(args.phase),
                 episode_schedule=schedule(args.phase,plan),controls_cap=CAP[args.phase],optimizer_updates=0,training_transitions=0,
@@ -179,7 +217,7 @@ def admission(args, plan):
                 source_sha256=raw_sha(Path(__file__)),python=sys.executable,
                 wall_seconds=DEADLINE[args.phase],output_cap=OUTPUT_CAP,log_cap=LOG_CAP,
                 gpu_memory_cap_mib=GPU_CAP if args.phase=="ul2" else None,
-                gpu_scheduling="cpu_only" if args.phase=="ul2b" else "owner_manual_no_busy_process_probe",runtime_authorized=False,**backend)
+                gpu_scheduling="cpu_only" if args.phase in ("ul2b","ul2b-r1","cm2-r1") else "owner_manual_no_busy_process_probe",runtime_authorized=False,**backend)
 
 def array(x):
     # CPU values only, exact tensor capture after upstream refresh.
@@ -249,7 +287,7 @@ def cm_compile(args,plan,ep):
     import mujoco
     need(mujoco.__version__=="3.2.7","CM_MUJOCO_VERSION")
     m,c,mesh,variants=cm_inputs(args,plan)
-    presence=args.mode!="NO_OBJECT"
+    presence=args.mode not in ("NO_OBJECT","R38_STANCE","R38_REACH_NO_OBJECT")
     files=variants["object" if presence else "no_object"]
     # Use an absolute, verified mesh path for each unchanged mesh basename.
     # No mesh asset bytes are copied to the evidence output.
@@ -325,6 +363,166 @@ def cm_contacts(mj,model,data,parts,hands,feet,floor):
         else:self_force+=force
     return pairs,all_part,unexpected,len(supported),self_force,records
 
+def cm_numpy_actor(parts,obs):
+    """Independent float32 forward of the retained Brax SiLU/tanh actor."""
+    norm,actor,_=parts
+    z=(np.asarray(obs,np.float32)-norm["mean"]["state"])/norm["std"]["state"]
+    for i in range(4):
+        layer=actor["params"][f"hidden_{i}"]
+        z=z@layer["kernel"]+layer["bias"]
+        if i<3:z=z/(1.+np.exp(-np.clip(z,-80.,80.)))
+    return np.tanh(z[:29]).astype(np.float32)
+
+def cm_r38_material(args):
+    """Read-only existing ledger + exact typed Brax restore on CPU; never restore Adam."""
+    from research.loco_manipulation import runtime as rt, interface as abi
+    from research.active_recovery import terrain_runtime as terrain
+    from types import SimpleNamespace
+    r=terrain.retained_training()
+    entry=r["checkpoints"][1]; root=Path(r["slot"])
+    c=cm_r1_contract()
+    need(entry["policy"]["sha256"]==c["r38_policy_sha256"] and entry["fullstate"]["sha256"]==c["r38_fullstate_sha256"]
+         and entry["normalizer_count"]==c["normalizer_count"] and entry["steps"]==9961472,"CM_R38_LEDGER_PIN")
+    path=root/entry["policy"]["name"]
+    parts=rt.policy_schema(terrain.read_pinned(path,entry["policy"]),c["normalizer_count"])
+    rt.fullstate_policy(terrain.read_pinned(root/entry["fullstate"]["name"],entry["fullstate"]),parts,entry["steps"])
+    old=json.loads((root/"plan.json").read_bytes())
+    mechanics=abi.inspect_playground(args.playground.resolve(strict=True))
+    m,inv=h.r38_plan(args.d1.resolve(strict=True))
+    need(all(mechanics[k]==m[k] for k in ("joints","actuators","default_pose","joints_declared","contact_pairs",
+                                        "mesh_receipts","control_dt","physics_dt","substeps")),"CM_R38_MECHANICS")
+    # Reuse the exact historical typed loader (architecture and normalizer).
+    # CPU inference only; no environment dispatch, NVCC shim, or optimizer.
+    need(os.environ.get("CUDA_VISIBLE_DEVICES")=="" and os.environ.get("JAX_PLATFORMS")=="cpu","CM_R38_CPU_ENV")
+    import jax
+    import jax.numpy as jp
+    import brax
+    import jaxlib
+    from flax import serialization
+    from brax.training.acme import running_statistics
+    from brax.training.agents.ppo import networks
+    from m463_gate3_cp_eval import h4_shared_frozen_loader
+    need(jax.__version__==jaxlib.__version__=="0.4.35" and brax.__version__=="0.12.1" and jax.default_backend()=="cpu"
+         and not jax.config.x64_enabled and jax.process_count()==1,"CM_R38_CPU_BACKEND")
+    net,typed=h4_shared_frozen_loader(29,SimpleNamespace(network_factory=old["parent_config"]["network_factory"]),
+        networks,running_statistics,serialization,jax,jp,np,typed=True)(path)
+    for a,b in zip(parts,typed):rt.tree_exact(a,serialization.to_state_dict(b),"CM_R38_TYPED")
+    policy=jax.jit(networks.make_inference_fn(net)((typed[0],typed[1]),deterministic=True))
+    def act(obs):
+        obs=np.asarray(obs,np.float32)
+        need(obs.shape==(103,) and np.isfinite(obs).all(),"CM_R38_OBS")
+        action,_=policy({"state":jp.asarray(obs),"privileged_state":jp.zeros(216,jp.float32)},jax.random.PRNGKey(0))
+        a=np.asarray(action,np.float32)
+        need(a.shape==(29,) and np.isfinite(a).all() and np.max(np.abs(a))<=1.,"CM_R38_ACTION")
+        need(np.allclose(a,cm_numpy_actor(parts,obs),rtol=0,atol=5e-6),"CM_R38_ACTOR_ORACLE")
+        return a
+    for x in (np.zeros(103,np.float32),np.linspace(-.2,.2,103,dtype=np.float32)):act(x)
+    return dict(act=act,parts=parts,default=np.asarray(mechanics["default_pose"],np.float32),
+                receipt=dict(policy_sha256=entry["policy"]["sha256"],fullstate_sha256=entry["fullstate"]["sha256"],
+                    normalizer_count=entry["normalizer_count"],typed_restore=True,fullstate_policy_exact=True,
+                    retained_training_plan=r["plan_sha256"],source_blobs=mechanics["source_blobs"],
+                    cpu_actor_reference_max_tolerance=5e-6,physics_substeps=0))
+
+def cm_r38_observation(q,v,sensors,default,phase,history):
+    # Port of m457_sim2sim_cpu.cpu_observation (actor only), no observation
+    # noise for the matched fixture diagnostic. Source post-observation clock
+    # update is preserved; previous *effective* action is recorded separately.
+    need(np.asarray(q).shape==(36,) and np.asarray(v).shape==(35,) and np.asarray(default).shape==(29,)
+         and np.asarray(history).shape==(29,) and np.asarray(phase).shape==(2,)
+         and all(np.asarray(sensors[k]).shape==(3,) for k in ("linvel","gyro")),"CM_OBS_COMPONENTS")
+    g=np.asarray(sensors["imu_matrix"],float).reshape(3,3)
+    need(np.allclose(g.T@g,np.eye(3),atol=1e-6,rtol=0),"CM_IMU_MATRIX")
+    obs=np.hstack((sensors["linvel"],sensors["gyro"],g.T@np.array([0.,0.,-1.]),
+                   np.zeros(3),np.asarray(q)[7:]-default,np.asarray(v)[6:],
+                   history,np.cos(phase),np.sin(phase))).astype(np.float32)
+    need(obs.shape==(103,) and np.isfinite(obs).all(),"CM_R38_OBSERVATION")
+    return obs
+
+def cm_sensors(mj,model,data):
+    def sensor(name):
+        i=mj.mj_name2id(model,mj.mjtObj.mjOBJ_SENSOR,name);need(i>=0 and model.sensor_dim[i]==3,"CM_R38_SENSOR_"+name)
+        a=model.sensor_adr[i];return data.sensordata[a:a+3].tolist()
+    site=mj.mj_name2id(model,mj.mjtObj.mjOBJ_SITE,"imu_in_pelvis");need(site>=0,"CM_R38_IMU")
+    return dict(linvel=sensor("local_linvel_pelvis"),gyro=sensor("gyro_pelvis"),imu_matrix=data.site_xmat[site].tolist())
+
+def cm_hand_gap(plan,center,axis):
+    # The pinned left hand is a .05-m radius capsule, half-length .025 m.
+    center,axis=np.asarray(center,float),np.asarray(axis,float)
+    need(center.shape==axis.shape==(3,) and np.isfinite(center).all() and
+         abs(np.linalg.norm(axis)-1)<1e-6,"CM_GAP_GEOM")
+    c=np.asarray(plan["fixture"]["center_A_m"],float)
+    nearest=center+axis*np.clip(np.dot(c-center,axis),-.025,.025)
+    return float(np.linalg.norm(c-nearest)-.05-plan["fixture"]["radius_m"])
+
+def cm_r1_target(mode,control,raw,default,lim,previous,gap,old_gap,force,joint):
+    """Bound a single shoulder residual; protect the actual balance action.
+    No contact force is applied externally. Force feedback affects only target.
+    """
+    need(mode in CM_R1_MODES and np.isfinite([previous,gap,old_gap,force]).all() and force>=0,"CM_R1_MAP")
+    alpha=(0. if control<16 else (control-15)/48 if control<64 else 1. if control<96 else (127-control)/32)
+    desired=CM_R1_RESIDUAL*alpha*alpha*(3.-2.*alpha)
+    if mode=="R38_STANCE":desired=0.
+    step=CM_R1_SLEW*.02
+    if mode in ("R38_CONTACT_OFF","R38_CONTACT_ON","R38_WRONG_PART"):
+        # Same reach schedule in OFF and ON; OFF has positive clearance.
+        clearance=CM_R1_CLEAR if mode=="R38_CONTACT_OFF" else -.002
+        approaching=max(0.,(old_gap-gap)/.02)
+        margin=gap-clearance-.04*approaching
+        if desired>previous:desired=min(desired,previous+step*np.clip(margin/CM_R1_SLOW,0.,1.))
+        if margin<0.:desired=min(desired,max(0.,previous-step))
+        if force>CM_R1_FORCE:desired=min(desired,max(0.,previous-step*np.clip((force-CM_R1_FORCE)/CM_R1_FORCE,0.,1.)))
+    residual=float(np.clip(desired,max(0.,previous-step),min(CM_R1_RESIDUAL,previous+step)))
+    raw_target=(default+np.float32(.5)*raw).astype(np.float64)
+    requested=raw_target.copy();requested[joint]-=residual
+    target=np.clip(requested,lim[:,0],lim[:,1])
+    effective=((target-default)/.5).astype(np.float32)
+    # No clipping beyond the already native control-range semantics.
+    return target,effective,residual,raw_target
+
+def cm_r1_preflight(args,plan,parent):
+    # Compile and perform static reset FK/sensor/actor checks only, no mj_step.
+    from types import SimpleNamespace
+    previews=[]
+    for mode in ("R38_STANCE","R38_CONTACT_ON"):
+        a=SimpleNamespace(**dict(vars(args),mode=mode))
+        with tempfile.TemporaryDirectory() as tmp:
+            mj,m,parts,hands,feet,floor,lim,eff=cm_compile(a,plan,Path(tmp))
+            d=mj.MjData(m);d.qpos[:]=plan["cm2"]["qpos_reset"];d.qvel[:]=0
+            d.ctrl[:]=plan["cm2"]["q_target_nominal"];mj.mj_forward(m,d)
+            need(d.time==0 and np.allclose(m.actuator_ctrlrange,lim,atol=1e-9,rtol=0)
+                 and np.all(m.actuator_ctrllimited),"CM_R1_PREFLIGHT_CTRL")
+            contact,total,unwanted,_,_,_=cm_contacts(mj,m,d,parts,hands,feet,floor)
+            need(total<1 and unwanted<1 and violation("cm2",d.qpos[2],tilt_deg(d.qpos[3:7]),
+                 d.qpos[7:],lim,d.qfrc_actuator[6:],eff)[0] is None,"CM_R1_PREFLIGHT_RESET")
+            hand=mj.mj_name2id(m,mj.mjtObj.mjOBJ_GEOM,"left_hand_collision")
+            need(hand>=0 and m.geom_type[hand]==mj.mjtGeom.mjGEOM_CAPSULE and
+                 np.allclose(m.geom_size[hand,:2],[.05,.025],rtol=0,atol=1e-9),"CM_R1_PREFLIGHT_CAPSULE")
+            gap=cm_hand_gap(plan["cm2"],d.geom_xpos[hand],d.geom_xmat[hand].reshape(3,3)[:,2])
+            need(abs(gap-plan["cm2"]["fixture"]["initial_gap_A_m"])<1e-6,"CM_R1_PREFLIGHT_GAP")
+            obs=cm_r38_observation(d.qpos,d.qvel,cm_sensors(mj,m,d),parent["default"],np.array([0.,np.pi],np.float32),np.zeros(29,np.float32))
+            action=parent["act"](obs)
+            previews.append(dict(mode=mode,actor_sha256=h.sha(action.tobytes()),observation_sha256=h.sha(obs.tobytes()),gap_A_m=gap,
+                                 compiled=json.loads((Path(tmp)/"compiled.json").read_bytes()),native_controls=0,physics_substeps=0))
+    need(previews[0]["actor_sha256"]==previews[1]["actor_sha256"],"CM_R1_STATIC_MATCH")
+    return dict(previews=previews,model_compiled=True,physics_substeps=0,optimizer_updates=0)
+
+def cm_r1_gate(rows):
+    """A valid scientific prefix is complete; never launch later stages after failure."""
+    if not rows:return True
+    last=rows[-1]
+    if last["mode"]=="R38_STANCE":return last["survived"]
+    if last["mode"]=="R38_REACH_NO_OBJECT":
+        ref=rows[0]
+        return (last["survived"] and last["root_tilt_max"]<=ref["root_tilt_max"]+3.
+                and last["root_height_min"]>=ref["root_height_min"]-.03
+                and last["hold_mean_gap_A_m"] is not None and ref["hold_mean_gap_A_m"] is not None
+                and last["hold_mean_gap_A_m"]<=ref["hold_mean_gap_A_m"]-.005
+                and last["supported_foot_slip_rmse_m_s"] is not None and ref["supported_foot_slip_rmse_m_s"] is not None
+                and last["supported_foot_slip_rmse_m_s"]<=ref["supported_foot_slip_rmse_m_s"]+.03)
+    if last["mode"]=="R38_CONTACT_OFF":return last["survived"] and last["false_positive_controls"]==0
+    # Always attempt the matched label control after ON, even if ON fails.
+    return True
+
 def cm_episode(args,plan,ep):
     mj,model,parts,hands,feet,floor,lim,eff=cm_compile(args,plan,ep)
     data=mj.MjData(model);data.qpos[:]=plan["cm2"]["qpos_reset"];data.qvel[:]=0
@@ -336,8 +534,32 @@ def cm_episode(args,plan,ep):
     need(reason is None,"CM_RESET_GUARD")
     reset=dict(qpos=data.qpos.tolist(),qvel=data.qvel.tolist(),clock=float(data.time))
     episode_init(ep);unsupported=0;end="HORIZON"
+    r1=args.phase=="cm2-r1"
+    if r1:
+        parent=cm_r38_material(args);default=parent["default"]
+        need(np.allclose(model.actuator_ctrlrange,lim,rtol=0,atol=1e-9) and np.all(model.actuator_ctrllimited),"CM_R38_NATIVE_CTRL_RANGE")
+        joint=plan["cm2"]["joint_names"].index(plan["cm2"]["changed_joint"])
+        hand=mj.mj_name2id(model,mj.mjtObj.mjOBJ_GEOM,"left_hand_collision")
+        need(hand>=0 and model.geom_type[hand]==mj.mjtGeom.mjGEOM_CAPSULE and
+             np.allclose(model.geom_size[hand,:2],[.05,.025],atol=1e-9,rtol=0),"CM_R1_HAND_GEOM")
+        phase=np.array([0.,np.pi],np.float32);previous_history=np.zeros(29,np.float32)
+        obs_phase=phase.copy();obs_history=previous_history.copy()
+        previous=0.;old_gap=None;force=0.
     for k in range(128):
-        target=cm_target(plan["cm2"],args.mode,k)
+        detail={}
+        if r1:
+            sensors=cm_sensors(mj,model,data)
+            obs=cm_r38_observation(data.qpos,data.qvel,sensors,default,obs_phase,obs_history)
+            raw=parent["act"](obs)
+            center=data.geom_xpos[hand].copy();axis=data.geom_xmat[hand].reshape(3,3)[:,2].copy()
+            gap=cm_hand_gap(plan["cm2"],center,axis)
+            if old_gap is None:old_gap=gap
+            target,effective,residual,raw_target=cm_r1_target(args.mode,k,raw,default,lim,previous,gap,old_gap,force,joint)
+            detail=dict(sensors=sensors,obs=obs.tolist(),phase=obs_phase.tolist(),history=obs_history.tolist(),
+                        raw_action=raw.tolist(),raw_target=raw_target.tolist(),effective_action=effective.tolist(),
+                        residual_rad=residual,previous_residual_rad=previous,hand_center=center.tolist(),hand_axis=axis.tolist(),
+                        gap_A_m=gap,previous_gap_A_m=old_gap,feedback_force_N=force)
+        else:target=cm_target(plan["cm2"],args.mode,k)
         need(np.all(target>=lim[:,0]) and np.all(target<=lim[:,1]),"CM_TARGET_LIMIT")
         step_begin(ep,k,target);data.ctrl[:]=target
         tr=[];term=None
@@ -355,7 +577,7 @@ def cm_episode(args,plan,ep):
             unsupported=0 if support else unsupported+1
             # Wrong-part labels never modify force gates or trajectory.
             if total>20:reason=reason or "CONTACT_FORCE_CAP"
-            if unwanted>1 or pair["B"]>1 or (args.mode=="CONTACT_OFF" and pair["A"]>1) or self_force>1:
+            if unwanted>1 or pair["B"]>1 or (args.mode in ("CONTACT_OFF","R38_CONTACT_OFF") and pair["A"]>1) or self_force>1:
                 reason=reason or "UNINTENDED_CONTACT"
             if unsupported*.002>=GUARDS["cm2"]["unsupported_s"]:reason=reason or "FOOT_SUPPORT_LOST"
             tr.append(dict(qpos=data.qpos.tolist(),qvel=data.qvel.tolist(),torque=data.qfrc_actuator[6:].tolist(),
@@ -363,9 +585,16 @@ def cm_episode(args,plan,ep):
                            unwanted=unwanted,self_force=self_force,foot_support=support,contact_records=records,foot_xy_speed=slip,
                            root_height=float(data.qpos[2]),root_tilt=tilt,joint_excess=joint,force_excess=torque))
             if reason:term=reason;break
-        step_end(ep,k,dict(substeps=len(tr),terminal=term,trace=tr))
+        step_end(ep,k,dict(substeps=len(tr),terminal=term,trace=tr,**detail))
         if term:end=term;break
-    episode_end(ep,end,reset)
+        if r1:
+            force=tr[-1]["pair_A"];previous=residual;old_gap=gap
+            # Refresh source-style observation at the actual control boundary.
+            mj.mj_forward(model,data)
+            obs_phase=phase.copy();obs_history=previous_history.copy()
+            phase=np.fmod(phase+np.float32(2*np.pi*.02*CM_R1_FREQ)+np.float32(np.pi),np.float32(2*np.pi))-np.float32(np.pi)
+            previous_history=effective.copy()
+    episode_end(ep,end,reset,dict(contract_sha256=phase_sha("cm2-r1"),parent=parent["receipt"]) if r1 else None)
 
 class PhysicalStop(Exception):
     """Only episode-level guard stop; never cures a state or changes the action."""
@@ -625,20 +854,53 @@ def replay_episode(phase,ep,dispatch,plan,ul_material=None,cm_inventory=None):
                  survived=res["reason"]=="HORIZON",max_joint_excess=max(s["joint_excess"] for s in trace),
                  max_force_excess=max(s["force_excess"] for s in trace),root_height_min=min(s["root_height"] for s in trace),
                  root_tilt_max=max(s["root_tilt"] for s in trace))
-    if phase=="ul2b":
+    if phase in ("ul2b","ul2b-r1"):
         from . import ul2b
         return ul2b.replay_episode(ep,dispatch,rows,res,summary,ul_material)
-    if phase=="cm2":
+    if phase in ("cm2","cm2-r1"):
         # Recompute safety, targets and dwell from saved trace. No learned claim.
         compiled=json.loads((ep/"compiled.json").read_bytes())["compiled_limits"]
+        r1=phase=="cm2-r1"
+        if r1:
+            cm_inventory,parent=cm_inventory
+            need(res["extra"]==dict(contract_sha256=phase_sha(phase),parent=parent["receipt"]),"CM_R38_PARENT_REPLAY")
         need(cm_inventory is not None and compiled==cm_inventory,"CM_READER_COMPILED_PIN")
         limits=np.asarray(compiled["jnt_range"])[1:];eff=np.asarray(compiled["jnt_actfrcrange"])[1:,1]
         need(np.allclose(res["reset"]["qpos"],plan["cm2"]["qpos_reset"],atol=1e-12,rtol=0) and
              np.allclose(res["reset"]["qvel"],0) and res["reset"]["clock"]==0,"CM_REPLAY_RESET")
-        mode=dispatch["mode"];wanted=plan["cm2"]["modes"][mode]["expected_part"]
+        source_mode=dispatch["mode"]
+        if r1:
+            mode=dict(R38_STANCE="NO_OBJECT",R38_REACH_NO_OBJECT="NO_OBJECT",
+                      R38_CONTACT_OFF="CONTACT_OFF",R38_CONTACT_ON="CONTACT_ON",R38_WRONG_PART="WRONG_PART")[source_mode]
+            default=parent["default"];phase_vec=np.array([0.,np.pi],np.float32)
+            previous_history=np.zeros(29,np.float32)
+            obs_phase=phase_vec.copy();obs_history=previous_history.copy()
+            old_gap=None;previous=0.;feedback=0.
+            pre_q=np.asarray(res["reset"]["qpos"]);pre_v=np.asarray(res["reset"]["qvel"])
+            joint=plan["cm2"]["joint_names"].index(plan["cm2"]["changed_joint"])
+            min_gap=float("inf");first_force=None;max_raw_excess=0.;reach_delta=0.;hold_gaps=[]
+        else:mode=source_mode
+        wanted=plan["cm2"]["modes"][mode]["expected_part"]
         unst=0;step_count=0;errors=[];hold=[];false_positive=0;tp=fp=fn=0;slip=[]
         for k,r in enumerate(rows):
-            target=cm_target(plan["cm2"],mode,k);need(np.array_equal(target,np.asarray(r["action"])),"CM_REPLAY_TARGET")
+            if r1:
+                obs=cm_r38_observation(pre_q,pre_v,r["sensors"],default,obs_phase,obs_history)
+                need(np.array_equal(obs,np.asarray(r["obs"],np.float32))
+                     and np.array_equal(obs_phase,np.asarray(r["phase"],np.float32))
+                     and np.array_equal(obs_history,np.asarray(r["history"],np.float32)),"CM_R38_OBS_HISTORY_REPLAY")
+                raw=np.asarray(r["raw_action"],np.float32)
+                need(np.allclose(raw,parent["act"](obs),rtol=0,atol=5e-6),"CM_R38_ACTOR_REPLAY")
+                hand_gap=cm_hand_gap(plan["cm2"],r["hand_center"],r["hand_axis"])
+                if old_gap is None:old_gap=hand_gap
+                target,effective,residual,raw_target=cm_r1_target(source_mode,k,raw,default,limits,previous,hand_gap,old_gap,feedback,joint)
+                need(np.array_equal(raw_target,r["raw_target"]) and np.array_equal(effective,np.asarray(r["effective_action"],np.float32))
+                     and np.allclose([hand_gap,old_gap,feedback,previous,residual],
+                        [r["gap_A_m"],r["previous_gap_A_m"],r["feedback_force_N"],r["previous_residual_rad"],r["residual_rad"]],rtol=0,atol=1e-12),
+                     "CM_R1_MAP_REPLAY")
+                min_gap=min(min_gap,hand_gap);max_raw_excess=max(max_raw_excess,float(max(0.,np.max(limits[:,0]-raw_target),np.max(raw_target-limits[:,1]))))
+                reach_delta=max(reach_delta,residual)
+            else:target=cm_target(plan["cm2"],mode,k)
+            need(np.array_equal(target,np.asarray(r["action"])),"CM_REPLAY_TARGET")
             for j,s in enumerate(r["trace"]):
                 q=np.asarray(s["qpos"]);f=np.asarray(s["torque"])
                 need(q.shape==(36,) and f.shape==(29,) and abs(s["time"]-(step_count+1)*.002)<1e-7,"CM_REPLAY_CLOCK")
@@ -670,9 +932,19 @@ def replay_episode(phase,ep,dispatch,plan,ul_material=None,cm_inventory=None):
                 if s["unwanted"]>1 or s["pair_B"]>1 or (mode=="CONTACT_OFF" and s["pair_A"]>1) or s["self_force"]>1:reason=reason or "UNINTENDED_CONTACT"
                 if unst*.002>=GUARDS["cm2"]["unsupported_s"]:reason=reason or "FOOT_SUPPORT_LOST"
                 need(reason==(r["terminal"] if j==r["substeps"]-1 else None),"CM_REPLAY_GUARD")
+                if r1 and first_force is None and totalf>=1.:first_force=totalf
                 step_count+=1
+            if r1:
+                pre_q=np.asarray(r["trace"][-1]["qpos"]);pre_v=np.asarray(r["trace"][-1]["qvel"])
+                need(pre_v.shape==(35,) and np.isfinite(pre_v).all(),"CM_R1_REPLAY_VELOCITY")
+                feedback=r["trace"][-1]["pair_A"];previous=residual;old_gap=hand_gap
+                if 64<=k<96 and r["substeps"]==10:hold_gaps.append(hand_gap)
+                obs_phase=phase_vec.copy();obs_history=previous_history.copy()
+                phase_vec=np.fmod(phase_vec+np.float32(2*np.pi*.02*CM_R1_FREQ)+np.float32(np.pi),np.float32(2*np.pi))-np.float32(np.pi)
+                previous_history=effective.copy()
             labels={p:all(s["pair_"+p]>=1. for s in r["trace"]) and r["substeps"]==10 for p in ("A","B")}
             inhold=64<=k<96
+            if r1 and r["substeps"]!=10:continue
             for p,label in labels.items():
                 expected=inhold and wanted==p
                 tp+=int(expected and label);fp+=int(not expected and label);fn+=int(expected and not label)
@@ -681,9 +953,16 @@ def replay_episode(phase,ep,dispatch,plan,ul_material=None,cm_inventory=None):
             errors.append(float(np.mean(np.square(np.asarray(r["trace"][-1]["qpos"])[7:]-target))))
         summary.update(hold_dwell_controls=longest(hold),pair_A_peak=max(s["pair_A"] for s in trace),pair_B_peak=max(s["pair_B"] for s in trace),
                        max_fixture_force=max(s["total_part_force"] for s in trace),false_positive_controls=false_positive,
-                       pair_tp=tp,pair_fp=fp,pair_fn=fn,pose_rmse_rad=math.sqrt(float(np.mean(errors))),supported_foot_slip_rmse_m_s=math.sqrt(float(np.mean(np.square(slip)))) if slip else None,
+                       pair_tp=tp,pair_fp=fp,pair_fn=fn,pose_rmse_rad=math.sqrt(float(np.mean(errors))) if errors else None,supported_foot_slip_rmse_m_s=math.sqrt(float(np.mean(np.square(slip)))) if slip else None,
                        contact_gate=(res["reason"]=="HORIZON" and longest(hold)>=10 and wanted is not None),
                        trace_sha256=h.sha(h.canonical(rows)))
+        if r1:
+            summary.update(valid_full_controls=sum(r["substeps"]==10 for r in rows),
+                           reference_valid_hold_controls=sum(64<=k<96 and r["substeps"]==10 for k,r in enumerate(rows)),
+                           max_residual_rad=reach_delta,min_gap_A_m=min_gap,first_fixture_contact_N=first_force,
+                           hold_mean_gap_A_m=float(np.mean(hold_gaps)) if hold_gaps else None,
+                           max_raw_target_excess_rad=max_raw_excess,actor_parity_verified=True,
+                           label_precision=tp/(tp+fp) if tp+fp else None,label_recall=tp/(tp+fn) if tp+fn else None)
     else:
         need(ul_material is not None,"UL_READER_MATERIAL")
         clip,model,norm,amp,order,lim,eff=ul_material
@@ -743,7 +1022,40 @@ def replay_episode(phase,ep,dispatch,plan,ul_material=None,cm_inventory=None):
                        actor_parity_verified=True,grasp_success=None)
     return summary
 
+def ul_r1_comparison(rows):
+    from . import ul2b
+    pairs=[]
+    for seed in sorted({r["seed"] for r in rows}):
+        by={r["mode"]:r for r in rows if r["seed"]==seed}
+        need(set(by)==set(ul2b.R1_MODES) and sum(r["seed"]==seed for r in rows)==4,"UL_R1_MATCHED_MODES")
+        original=by["ORIGINAL"]
+        for mode in ul2b.R1_MODES[1:]:
+            candidate=by[mode]
+            common=min(original["valid_full_controls"],candidate["valid_full_controls"])
+            a=original["matched_frame_errors"][:common];b=candidate["matched_frame_errors"][:common]
+            need(len(a)==len(b)==common and [r["frame"] for r in a]==[r["frame"] for r in b]==list(range(1,common+1)),"UL_R1_COMMON_WINDOW")
+            def rms(x,key):return math.sqrt(float(np.mean([r[key+"_sq"] for r in x]))) if x else None
+            pairs.append(dict(seed=seed,mode=mode,overlap_full_controls=common,
+                              original_full_controls=original["valid_full_controls"],candidate_full_controls=candidate["valid_full_controls"],
+                              original_rmse={k:rms(a,k) for k in ("joint","body","root","object")},
+                              candidate_rmse={k:rms(b,k) for k in ("joint","body","root","object")},
+                              original_reason=original["reason"],candidate_reason=candidate["reason"]))
+    return pairs
+
 def disposition(phase,rows):
+    if phase=="cm2-r1":
+        if len(rows)<5 or not all(r["survived"] for r in rows):
+            return "HOLD_CM_R38_STANCE" if len(rows)==1 else ("HOLD_CM_R38_REACH" if len(rows)==2 else "HOLD_CONTACT_FEASIBILITY")
+        on,wrong=rows[-2:]
+        ok=(on["contact_gate"] and not wrong["contact_gate"] and on["trace_sha256"]==wrong["trace_sha256"]
+            and rows[2]["false_positive_controls"]==0)
+        return "R1_CONTACT_FEASIBILITY_REVIEW" if ok else "HOLD_CONTACT_FEASIBILITY_OR_MATCH"
+    if phase=="ul2b-r1":
+        candidates=[r for r in rows if r["mode"]!="ORIGINAL"]
+        modes={r["mode"] for r in candidates}
+        reached=[m for m in modes if all(r["survived"] and r["both_hands_reference_contact_controls"]>0 for r in candidates if r["mode"]==m)]
+        contact=[m for m in reached if all(r["bilateral_reference_pair_no_floor_dwell_controls"]>=10 for r in candidates if r["mode"]==m)]
+        return "R1_PAIR_CONTACT_SCREEN_REVIEW" if contact else ("R1_TRACKING_REVIEW" if reached else "HOLD_TRACKING_OR_SAFETY")
     if phase=="ul2b":
         if not all(r["survived"] for r in rows):return "HOLD_TRACKING_OR_SAFETY"
         if all(r["bilateral_reference_pair_no_floor_dwell_controls"]>=10 for r in rows):return "PAIR_CONTACT_SCREEN_REVIEW"
@@ -777,7 +1089,7 @@ def child_command(args,ep,d,nonce):
     return [sys.executable,"-B","-m","research.cmul.native_eval","worker",args.phase,
             "--expected-head",args.expected_head,"--output-root",str(args.output_root),
             "--episode",str(d["index"]),"--seed",str(d["seed"]),"--mode",d["mode"]]+(
-            ["--d1",str(args.d1),"--playground",str(args.playground)] if args.phase=="cm2" else
+            ["--d1",str(args.d1),"--playground",str(args.playground)] if args.phase in ("cm2","cm2-r1") else
             ["--ul-source",str(args.ul_source),"--clip",str(args.clip),"--teacher",str(args.teacher)])
 
 def kill_child(p):
@@ -801,20 +1113,24 @@ def supervise(args,plan):
                                     permission=args.approve,optimizer_updates=0,training_transitions=0))
     write_new(slot/"admission.json",material)
     started=time.monotonic();charged=0;rows=[];error=None;dispatched=0;peak=0;p=None;uuid=None
+    comparison={}
     try:
         ul_material=ul_inputs(args,plan) if args.phase=="ul2" else None
-        if args.phase=="ul2b":
+        if args.phase in ("ul2b","ul2b-r1"):
             from . import ul2b
             ul_material=ul2b.reader_material(args,plan)
-        cm_inventory=h.r38_plan(args.d1)[1] if args.phase=="cm2" else None
+        cm_inventory=h.r38_plan(args.d1)[1] if args.phase in ("cm2","cm2-r1") else None
+        if args.phase=="cm2-r1":cm_inventory=(cm_inventory,cm_r38_material(args))
         for d in material["episode_schedule"]:
+            if args.phase=="cm2-r1" and not cm_r1_gate(rows):break
             need(charged+d["horizon"]<=CAP[args.phase],"BUDGET")
             ep=slot/f"episode_{d['index']:02d}";ep.mkdir(mode=0o700)
             write_new(ep/"dispatch.json",dict(d,charge=d["horizon"],optimizer_updates=0,training_transitions=0))
             charged+=d["horizon"];dispatched+=1
             env=os.environ.copy();env.pop("PYTHONPATH",None);env.pop("PYTHONHOME",None)
             for key in ("RANK","LOCAL_RANK","WORLD_SIZE","MASTER_ADDR","MASTER_PORT"):env.pop(key,None)
-            if args.phase=="ul2b":env["CUDA_VISIBLE_DEVICES"]=""
+            if args.phase in ("ul2b","ul2b-r1","cm2-r1"):
+                env["CUDA_VISIBLE_DEVICES"]="";env["JAX_PLATFORMS"]="cpu"
             env.update(CMUL_CLAIM_NONCE=nonce,PYTHONNOUSERSITE="1",PYTHONDONTWRITEBYTECODE="1",OMP_NUM_THREADS="1",
                        OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="1",WANDB_DISABLED="true")
             with (ep/"worker.log").open("xb") as log:
@@ -832,10 +1148,13 @@ def supervise(args,plan):
             need(size_tree(slot)<OUTPUT_CAP and (ep/"worker.log").stat().st_size<LOG_CAP,"OUTPUT_POST_GUARD")
             row=replay_episode(args.phase,ep,d,plan,ul_material,cm_inventory)
             rows.append(row);print(json.dumps(row,sort_keys=True),flush=True)
+        if args.phase=="ul2b-r1":comparison=dict(matched_overlap=ul_r1_comparison(rows))
     except BaseException as exc:
         error=type(exc).__name__+": "+str(exc)
         if p is not None:kill_child(p)
-    complete=error is None and dispatched==len(material["episode_schedule"])==len(rows) and charged==CAP[args.phase]
+    gated_prefix=(args.phase=="cm2-r1" and bool(rows) and not cm_r1_gate(rows)
+                  and dispatched==len(rows)<len(material["episode_schedule"]) and charged==128*len(rows))
+    complete=error is None and (gated_prefix or (dispatched==len(material["episode_schedule"])==len(rows) and charged==CAP[args.phase]))
     journal_dispatches=journal_results=0
     for ep in slot.glob("episode_*"):
         j=ep/"journal.jsonl"
@@ -856,7 +1175,10 @@ def supervise(args,plan):
               physics_substeps=sum(r["physics_substeps"] for r in rows),optimizer_updates=0,training_transitions=0,
               scientific_acceptance=False,continuation_authorized=False,disposition=disposition(args.phase,rows) if complete else "HOLD_TECHNICAL",
               error=error,elapsed_seconds=time.monotonic()-started,peak_sampled_gpu_mib=peak if args.phase=="ul2" else None)
-    write_new(slot/"evaluation.json",dict(episodes=rows,**term))
+    if args.phase in ("cm2-r1","ul2b-r1"):
+        term.update(controls_cap=CAP[args.phase],undispatched_controls=CAP[args.phase]-charged)
+        if args.phase=="cm2-r1":term["scientific_prefix_stop"]=bool(gated_prefix)
+    write_new(slot/"evaluation.json",dict(episodes=rows,**term,**(comparison if complete else {})))
     write_new(slot/"terminal.json",term)
     print(json.dumps(term,sort_keys=True),flush=True);need(complete,"NATIVE_STOP")
 
@@ -872,8 +1194,8 @@ def worker(args,plan):
     # Exclusive worker claim even if someone separately re-invokes internal route.
     write_new(ep/"worker_claim.json",dict(pid=os.getpid(),phase=args.phase,episode=args.episode))
     resource.setrlimit(resource.RLIMIT_FSIZE,(32*1024**2,32*1024**2))
-    if args.phase=="cm2":cm_episode(args,plan,ep)
-    elif args.phase=="ul2b":
+    if args.phase in ("cm2","cm2-r1"):cm_episode(args,plan,ep)
+    elif args.phase in ("ul2b","ul2b-r1"):
         from . import ul2b
         ul2b.episode(args,plan,ep)
     else:ul_episode(args,plan,ep)
@@ -884,17 +1206,26 @@ def replay(args,plan):
     term=json.loads((slot/"terminal.json").read_bytes());old=json.loads((slot/"evaluation.json").read_bytes())
     need(term["complete"] and term["status"]=="COMPLETE_EVALUATION","REPLAY_COMPLETE_ONLY")
     ul=ul_inputs(args,plan) if args.phase=="ul2" else None
-    if args.phase=="ul2b":
+    if args.phase in ("ul2b","ul2b-r1"):
         from . import ul2b
         ul=ul2b.reader_material(args,plan)
-    cm_inventory=h.r38_plan(args.d1)[1] if args.phase=="cm2" else None
+    cm_inventory=h.r38_plan(args.d1)[1] if args.phase in ("cm2","cm2-r1") else None
+    if args.phase=="cm2-r1":cm_inventory=(cm_inventory,cm_r38_material(args))
     rows=[]
     for d in schedule(args.phase,plan):
+        if args.phase=="cm2-r1" and not cm_r1_gate(rows):break
         ep=slot/f"episode_{d['index']:02d}"
         need(json.loads((ep/"dispatch.json").read_bytes())==dict(d,charge=d["horizon"],optimizer_updates=0,training_transitions=0),"REPLAY_DISPATCH")
         rows.append(replay_episode(args.phase,ep,d,plan,ul,cm_inventory))
-    need(h.canonical(rows)==h.canonical(old["episodes"]) and term["charged_controls"]==sum(x["charged_controls"] for x in rows)==CAP[args.phase]
+    charged=sum(x["charged_controls"] for x in rows)
+    if args.phase=="cm2-r1":
+        need(len(list(slot.glob("episode_*")))==len(rows) and charged<=CAP[args.phase]
+             and term["controls_cap"]==CAP[args.phase] and term["undispatched_controls"]==CAP[args.phase]-charged
+             and term["scientific_prefix_stop"]==(charged<CAP[args.phase]),"CM_R1_PREFIX_REPLAY")
+    else:need(charged==CAP[args.phase],"REPLAY_CAP")
+    need(h.canonical(rows)==h.canonical(old["episodes"]) and term["charged_controls"]==charged
          and term["actual_controls"]==sum(x["actual_controls"] for x in rows) and term["disposition"]==disposition(args.phase,rows),"REPLAY_ACCOUNTING")
+    if args.phase=="ul2b-r1":need(old["matched_overlap"]==ul_r1_comparison(rows),"UL_R1_COMPARISON_REPLAY")
     print(json.dumps(dict(status="INDEPENDENT_REPLAY_PASS",phase=args.phase,episodes=len(rows),charged_controls=term["charged_controls"],
                           actual_controls=term["actual_controls"],optimizer_updates=0,disposition=term["disposition"]),sort_keys=True))
 
@@ -906,7 +1237,7 @@ def main():
     for name in ("d1","playground","ul-source","clip","teacher"):ap.add_argument("--"+name,type=Path)
     ap.add_argument("--approve");ap.add_argument("--episode",type=int);ap.add_argument("--seed",type=int);ap.add_argument("--mode")
     args=ap.parse_args()
-    required=("d1","playground") if args.phase=="cm2" else ("ul_source","clip","teacher")
+    required=("d1","playground") if args.phase in ("cm2","cm2-r1") else ("ul_source","clip","teacher")
     for name in required:
         p=getattr(args,name);need(p is not None,"ARG_"+name);setattr(args,name,p.absolute())
     args.output_root=args.output_root.absolute()

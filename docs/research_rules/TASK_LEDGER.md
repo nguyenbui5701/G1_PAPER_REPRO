@@ -1689,3 +1689,6 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 - [x] 15 CPU regressions incl. compiled-model synthetic partial-edge ledger and pair tamper rejection; no G1 rollout, no SGD.
 - [ ] Owner clean-source Lab admission and one-use 4×207 evaluation (828 cap), independent replay and archive; retain partial failure without retry.
 - [ ] Review native tracking and physical contact; compare A when available; no UL3 or R38 transfer until separate review.
+
+## 2026-12-27 ICT — CM/UL R1 held implementation
+Verified the received full bundle and both native archives by exact SHA; all CM2 summary/ledger and UL2-B raw PD/contact/guard/accounting offline checks as scoped in ACTIVE_EXPERIMENT. Modified only existing research/cmul/native_eval.py, ul2b.py, launch.sh, test_native_eval.py and governance documentation; no new runner. Host 21 pass +1 optional skip, compile/shell/diff check PASS; native Lab 0, optimizer/training 0; pending owner GO for budgets 640/1024. Parent 63226769835ee39eb65f273a823de6b086613368. No promotion or other branch change.

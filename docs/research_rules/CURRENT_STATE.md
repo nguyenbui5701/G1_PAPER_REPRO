@@ -1728,3 +1728,6 @@ CM1/UL1 host replay unchanged (7ee4c97d40f983e225b5af7341d46c8013374f587c69c9b26
 
 ## 2026-12-27 ICT — UL2-B source/static PASS, native HOLD
 Owner GO UL2-B, MuJoCo CPU, source teacher full 4052D observation/29D action; retained UL2-A unchanged. Native compile / static source arithmetic / 15 regression tests passed, 0 physics controls and 0 SGD executed. New independent 828-cap one-use slot; explicit Lab run via existing launcher, scientific acceptance false. No claim of transferable grasp or Isaac trajectory parity; actual pair contact and source termination must be reviewed from native evidence. No LM/Recovery modifications. See ACTIVE_EXPERIMENT.
+
+## 2026-12-27 ICT — CM2-R1 / UL2-B-R1 source continuation
+Both historical runs COMPLETE_EVALUATION/scientific HOLD (CM2 852 actual/3072 charged, UL2-B 32/828; zero SGD). R1 source and host-only regressions complete, native and PPO HOLD pending owner approval and Lab exact preflight. CM2-R1 frozen R38 balance then controlled approach; UL2-B-R1 frozen teacher joint-aware ablations. See ACTIVE_EXPERIMENT. No LM, Recovery, main or historical checkpoint changes.
