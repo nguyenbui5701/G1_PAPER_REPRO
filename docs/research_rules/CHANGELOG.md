@@ -2291,3 +2291,9 @@ New branch-only documentation of Owner-selected HOMIE continuation from Recovery
 ## HM0 — Owner LP1 hash confirmation and host artifact admission (2026-12-27 ICT)
 Owner supplied Lab console SHA256 for LP1 `878ffc141e800ecf4f7591ba3bcaf752ffd605a94c34e8e0b87274e210a45ad6` and data `d3189f26ca166411a2992fa5d8e6c3ed5393cfc2aeac898e0274b38819cb197a`: both match inherited pins. This is owner-console provenance, not independently materialized or restored bytes. HM0 hash confirmation PASS; training-artifact schema/model admission remains pending Lab execution; deployed P2 typed actor/model and neutral bypass identity remain unverified. HM1 native and PPO HOLD.
 HOMIE host-only admission route and seven focused synthetic/rejection tests added to existing LP1 files. Old train/check/eval unchanged. No governance rule or root marker change.
+
+
+## HM0 Lab confirmation / HM1 held deployment design (2026-12-27 ICT)
+Owner supplied actual console receipt at HOMIE source HEAD `49081091584418a7e53d753ff96e7b9036bce7c4`: HM0_TRAINING_ARTIFACT_ADMISSION_PASS; LP1 SHA `878ffc141e800ecf4f7591ba3bcaf752ffd605a94c34e8e0b87274e210a45ad6`, data SHA `d3189f26ca166411a2992fa5d8e6c3ed5393cfc2aeac898e0274b38819cb197a`; actor 103→512→256→64→58 (29 mean/29 scale outputs), critic 216→256→256→256→256→1; normalizers_equal, synthetic_actor_deterministic, synthetic_actor_finite true; 29 ordered joints, nq/nv/nu 36/35/29, MuJoCo 3.2.7, 20ms / 10 substeps, .5 rad scale. ZERO controls, training transitions and optimizer updates. Deployment ABI and neutral bypass both explicitly false. Owner-console evidence only, not materialized artifact or scientific rollout. HM0 training-artifact admission completed; HM1 deployed-plant/neutral admission and runtime authorization remain held. No automatic PPO, checkpoint replacement or promotion.
+
+HM0 owner-console validation / HM1 deployment design only. Existing documentation updated; no runtime source change, no marker/authority changes.
