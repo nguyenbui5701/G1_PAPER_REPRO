@@ -91,7 +91,7 @@ class NativeContract(unittest.TestCase):
             with mock.patch.dict(os.environ,vals,clear=True):
                 self.assertEqual(n.child_environment("cm2-r2","test")["PYTHONPATH"],vals["PYTHONPATH"])
                 self.assertNotIn("PYTHONPATH",n.child_environment("ul2b-r2","test"))
-            for phase in ("ul2b-r2","ul2b-r3","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8","cm2-r6","cm2-r7","cm2-r8"):
+            for phase in ("ul2b-r2","ul2b-r3","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8","cm2-r6","cm2-r7","cm2-r8","cm2-r9"):
                 ul2=invoke(phase)
                 self.assertEqual(ul2.returncode,0,ul2.stderr)
                 self.assertNotIn("PYTHONPATH",json.loads(ul2.stdout))
@@ -303,7 +303,7 @@ class R1Contract(unittest.TestCase):
 
     def test_new_routes_preserve_legacy_pins_and_budget(self):
         from subprocess import check_output
-        for phase,cap,count in (("cm2-r1",640,5),("ul2b-r1",1024,16),("cm2-r2",512,4),("ul2b-r2",128,2),("cm2-r3",512,4),("ul2b-r3",64,1),("cm2-r4",512,4),("ul2b-r4",128,2),("cm2-r5",512,4),("ul2b-r5",128,2),("cm2-r6",640,5),("ul2b-r6",128,2),("cm2-r7",640,5),("ul2b-r7",128,2),("cm2-r8",640,5),("ul2b-r8",128,2)):
+        for phase,cap,count in (("cm2-r1",640,5),("ul2b-r1",1024,16),("cm2-r2",512,4),("ul2b-r2",128,2),("cm2-r3",512,4),("ul2b-r3",64,1),("cm2-r4",512,4),("ul2b-r4",128,2),("cm2-r5",512,4),("ul2b-r5",128,2),("cm2-r6",640,5),("ul2b-r6",128,2),("cm2-r7",640,5),("ul2b-r7",128,2),("cm2-r8",640,5),("ul2b-r8",128,2),("cm2-r9",640,5)):
             ds=n.schedule(phase,self.plan)
             self.assertEqual((len(ds),sum(x["horizon"] for x in ds)),(count,cap))
             sha=n.phase_sha(phase)
@@ -398,7 +398,7 @@ class R1Contract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(n,"cm_compile",side_effect=compile_), \
              mock.patch.object(n,"cm_parent_material",return_value=parent), \
              mock.patch.object(n,"cm_contacts",return_value=contacts),mock.patch.object(n,"cm_sensors",return_value=sensor):
-            for phase,dispatch in [(p,d) for p in ("cm2-r1","cm2-r2","cm2-r3","cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8") for d in n.schedule(p,self.plan)]:
+            for phase,dispatch in [(p,d) for p in ("cm2-r1","cm2-r2","cm2-r3","cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9") for d in n.schedule(p,self.plan)]:
                 ep=Path(tmp)/(phase+str(dispatch["index"]));ep.mkdir()
                 n.cm_episode(NS(phase=phase,mode=dispatch["mode"]),self.plan,ep)
                 rows=n.read_journal(ep)
@@ -948,5 +948,40 @@ class R1Contract(unittest.TestCase):
         self.assertEqual(n.cm_r8_contract()["shoulder_max_rad"],.28)
         self.assertEqual(n.phase_sha("cm2-r7"),"8cf1b119ac7abf951aebf5dca60e246a150148d89f7bb7b465d285c2ff1f2a7e")
         self.assertEqual(n.phase_sha("ul2b-r7"),"5389fce291b7630cdb427a59730461c0cc7494254d525c5b31a733fdb8f1042e")
+    def test_r9_lp1_leaky_integral_soft_touch_and_guards(self):
+        q0=np.zeros(36,float);q0[2]=.75;q0[3]=1.
+        sens=dict(linvel=[0.,0.,0.],gyro=[0.,0.,0.],imu_matrix=np.eye(3).ravel().tolist())
+        # Leaky integral accumulates on backward drift, clamps at INT_MAX, and decays back toward 0 inside deadband.
+        q_back=q0.copy();q_back[0]=-.030
+        c1,i1=n.cm_r9_cmd(q_back,sens,[0.,0.],0.,np.zeros(3,float))
+        self.assertAlmostEqual(float(i1[0]),.02*(.030-n.CM_R8_DEAD_XY),places=8)
+        self.assertAlmostEqual(float(c1[0]),n.CM_R8_KP[0]*(.030-n.CM_R8_DEAD_XY)+n.CM_R9_KI[0]*float(i1[0]),places=6)
+        hi=i1.copy()
+        for _ in range(200):c_ss,hi=n.cm_r9_cmd(q_back,sens,[0.,0.],0.,hi)
+        self.assertLessEqual(float(hi[0]),n.CM_R9_INT_MAX[0]+1e-12)
+        self.assertGreater(float(c_ss[0]),.24)
+        self.assertLess(float(c_ss[0]),n.CM_R8_CMD_MAX[0])
+        _,i_decay=n.cm_r9_cmd(q0,sens,[0.,0.],0.,hi)
+        self.assertAlmostEqual(float(i_decay[0]),n.CM_R9_INT_LEAK*float(hi[0]),places=8)
+        # Soft pre-contact touch cap applies below 12mm (capped at 0.0035 rad/ctrl), [5.0,8.0] N deadband, >12 N peak retreat.
+        lim=np.tile([-2.,2.],(29,1));raw=np.zeros(29,np.float32)
+        ids=[15,18];anchor=np.array([.2,.3]);previous=.18
+        prior=anchor-np.array([1.,n.CM_R4_ELBOW_RATIO])*previous
+        _,_,r_touch,_=n.cm_r9_target("LP1_HOLD3_CONTACT_ON",56,raw,np.zeros(29),lim,previous,.007,.007,0.,0.,0.,0,*ids,anchor,prior)
+        self.assertAlmostEqual(r_touch-previous,n.CM_R9_TOUCH_STEP)
+        _,_,r_dead,_=n.cm_r9_target("LP1_HOLD3_CONTACT_ON",70,raw,np.zeros(29),lim,previous,.0002,.0002,7.8,7.8,11.5,10,*ids,anchor,prior)
+        self.assertAlmostEqual(r_dead,previous)
+        _,_,r_peak,_=n.cm_r9_target("LP1_HOLD3_CONTACT_ON",71,raw,np.zeros(29),lim,previous,.0002,.0002,7.8,7.8,15.0,10,*ids,anchor,prior)
+        self.assertAlmostEqual(r_peak-previous,-.0007*(15.0-n.CM_R9_PEAK_RETREAT))
+        on=n.cm_r9_target("LP1_HOLD3_CONTACT_ON",70,raw,np.zeros(29),lim,previous,.0005,.0005,4.,5.,6.,10,*ids,anchor,prior)
+        wp=n.cm_r9_target("LP1_HOLD3_WRONG_PART",70,raw,np.zeros(29),lim,previous,.0005,.0005,4.,5.,6.,10,*ids,anchor,prior)
+        for a,b_ in zip(on,wp):np.testing.assert_array_equal(a,b_)
+        st=dict(mode="LP1_HOLD3_STANCE",survived=True,root_tilt_max=2.,root_height_min=.75,supported_foot_slip_rmse_m_s=.005,hold_mean_gap_A_m=.06)
+        rch_ok=dict(st,mode="LP1_HOLD3_REACH_NO_OBJECT",hold_mean_gap_A_m=.006)
+        self.assertTrue(n.cm_prefix_gate("cm2-r9",[st,rch_ok]))
+        self.assertEqual(n.GUARDS["cm2-r9"],n.GUARDS["cm2"])
+        self.assertEqual(n.cm_r9_contract()["shoulder_max_rad"],.28)
+        self.assertEqual(n.phase_sha("cm2-r8"),"07a7a3ab980dc6fb5b682fce3bcce40172675c6b3af6e5b7896b0d744277521f")
+        self.assertEqual(n.phase_sha("ul2b-r8"),"9b7ce984662e9dd1d1b9b55cf3fad3edde85d8e86780da33b2288975d56ed705")
 
 if __name__=="__main__":unittest.main()

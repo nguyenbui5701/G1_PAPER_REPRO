@@ -9,10 +9,10 @@ lab=/home/labrobot/nguyenbui/humanoid/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1
 unset PYTHONPATH PYTHONHOME
 case "$phase" in
-  cm2|cm2-r1|cm2-r2|cm2-r3|cm2-r4|cm2-r5|cm2-r6|cm2-r7|cm2-r8) py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
+  cm2|cm2-r1|cm2-r2|cm2-r3|cm2-r4|cm2-r5|cm2-r6|cm2-r7|cm2-r8|cm2-r9) py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
        args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}")
        permission=CM2_3072_0SGD
-       if [[ "$phase" == cm2-r6 || "$phase" == cm2-r7 || "$phase" == cm2-r8 ]]; then
+       if [[ "$phase" == cm2-r6 || "$phase" == cm2-r7 || "$phase" == cm2-r8 || "$phase" == cm2-r9 ]]; then
          sha=b1b929fc7393575ce9856d44dcada39b9f55ccbbb0e052a362e5518778090672
          permission=CM2R6_640_0SGD
          if [[ "$phase" == cm2-r7 ]]; then
@@ -21,6 +21,9 @@ case "$phase" in
          elif [[ "$phase" == cm2-r8 ]]; then
            sha=07a7a3ab980dc6fb5b682fce3bcce40172675c6b3af6e5b7896b0d744277521f
            permission=CM2R8_640_0SGD
+         elif [[ "$phase" == cm2-r9 ]]; then
+           sha=b1e4d90b0cd8df8c182c79a9a7b71a3da36f07c3a84e3e8a7926f11a0a975ec4
+           permission=CM2R9_640_0SGD
          fi
          args+=(--lp1-policy "${CMUL_LP1_POLICY:-$store/iarl_lateral_push_train_cd9XRY9Q/run/policy_0058097664.npz}")
          export CUDA_VISIBLE_DEVICES=""
@@ -86,7 +89,7 @@ case "$phase" in
        src=${CMUL_UL_SOURCE:-$store/ULTRA_146ddd5}
        args=(--ul-source "$src" --clip "${CMUL_UL_CLIP:-$store/cmul_host_inputs/ul2_motion/sub10_smallbox_011_072_092_078_080_080_080.pt}" --teacher "${CMUL_UL_TEACHER:-$src/ultra/weights/teacher_ultra_inference.pth}")
        ;;
-  *) echo 'Usage: launch.sh {cm2|cm2-r1|cm2-r2|cm2-r3|cm2-r4|cm2-r5|cm2-r6|cm2-r7|cm2-r8|ul2|ul2b|ul2b-r1|ul2b-r2|ul2b-r3|ul2b-r4|ul2b-r5|ul2b-r6|ul2b-r7|ul2b-r8} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
+  *) echo 'Usage: launch.sh {cm2|cm2-r1|cm2-r2|cm2-r3|cm2-r4|cm2-r5|cm2-r6|cm2-r7|cm2-r8|cm2-r9|ul2|ul2b|ul2b-r1|ul2b-r2|ul2b-r3|ul2b-r4|ul2b-r5|ul2b-r6|ul2b-r7|ul2b-r8} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
 esac
 slot="$store/iarl_${phase}_native_once_$sha"
 case "$action" in
