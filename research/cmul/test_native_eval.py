@@ -3,6 +3,8 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
+from importlib.machinery import ModuleSpec
 from pathlib import Path
 import numpy as np
 from . import native_eval as n
@@ -10,6 +12,35 @@ from . import native_eval as n
 class NativeContract(unittest.TestCase):
     def setUp(self):
         self.plan=n.frozen_plan()
+    def test_cm_r38_cpu_cuda_namespace(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {}, clear=True):
+            spec=ModuleSpec("nvidia.cuda_nvcc",None,is_package=True)
+            spec.submodule_search_locations=[d]
+            with mock.patch("importlib.util.find_spec",return_value=spec):
+                n.cm_r38_cpu_cuda_path()
+                self.assertEqual(os.environ["CUDA_ROOT"],str(Path(d).resolve()))
+                # Exact explicit value must never be overwritten.
+                os.environ["CUDA_ROOT"]="/configured/cuda"
+                n.cm_r38_cpu_cuda_path()
+                self.assertEqual(os.environ["CUDA_ROOT"],"/configured/cuda")
+            del os.environ["CUDA_ROOT"]
+            with mock.patch("importlib.util.find_spec",return_value=None):
+                n.cm_r38_cpu_cuda_path()
+                self.assertNotIn("CUDA_ROOT",os.environ)
+            with mock.patch("importlib.util.find_spec",side_effect=ModuleNotFoundError(name="nvidia")):
+                n.cm_r38_cpu_cuda_path()
+                self.assertNotIn("CUDA_ROOT",os.environ)
+            spec.origin=str(Path(d)/"__init__.py")
+            with mock.patch("importlib.util.find_spec",return_value=spec):
+                n.cm_r38_cpu_cuda_path()
+                self.assertNotIn("CUDA_ROOT",os.environ)
+            spec.origin=None
+            other=Path(d)/"other";other.mkdir()
+            spec.submodule_search_locations=[d,str(other)]
+            with mock.patch("importlib.util.find_spec",return_value=spec):
+                with self.assertRaisesRegex(RuntimeError,"CM_R38_CUDA_NAMESPACE_PATH_SET_CUDA_ROOT"):
+                    n.cm_r38_cpu_cuda_path()
+                self.assertNotIn("CUDA_ROOT",os.environ)
     def test_budget_and_labels(self):
         cm=n.schedule("cm2",self.plan);ul=n.schedule("ul2",self.plan)
         self.assertEqual((len(cm),sum(x["horizon"] for x in cm)),(24,3072))

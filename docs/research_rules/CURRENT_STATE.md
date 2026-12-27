@@ -1731,3 +1731,6 @@ Owner GO UL2-B, MuJoCo CPU, source teacher full 4052D observation/29D action; re
 
 ## 2026-12-27 ICT — CM2-R1 / UL2-B-R1 source continuation
 Both historical runs COMPLETE_EVALUATION/scientific HOLD (CM2 852 actual/3072 charged, UL2-B 32/828; zero SGD). R1 source and host-only regressions complete, native and PPO HOLD pending owner approval and Lab exact preflight. CM2-R1 frozen R38 balance then controlled approach; UL2-B-R1 frozen teacher joint-aware ablations. See ACTIVE_EXPERIMENT. No LM, Recovery, main or historical checkpoint changes.
+
+## 2026-12-27 ICT — CM2-R1 technical admission correction
+CM2-R1 Lab plan hit JAX CUDA namespace import fault before native; UL2-B-R1 static plan PASS, runtime not authorized. CM-only process-local compatibility correction and host regressions PASS (22/23, 1 optional asset skipped). Recheck exact new HEAD on Lab before native; budgets/guards/slots unchanged. No PPO.

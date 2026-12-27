@@ -373,6 +373,26 @@ def cm_numpy_actor(parts,obs):
         if i<3:z=z/(1.+np.exp(-np.clip(z,-80.,80.)))
     return np.tanh(z[:29]).astype(np.float32)
 
+def cm_r38_cpu_cuda_path():
+    """Avoid JAX 0.4.35's Path(None) on the installed CUDA namespace."""
+    # JAX consults CUDA_ROOT before importing nvidia.cuda_nvcc. Retain a
+    # configured value and leave ordinary packages / clean CPU venvs alone.
+    if "CUDA_ROOT" in os.environ:
+        return
+    from importlib.util import find_spec
+    try:
+        spec=find_spec("nvidia.cuda_nvcc")
+    except ModuleNotFoundError as e:
+        if e.name not in ("nvidia","nvidia.cuda_nvcc"):
+            raise
+        return
+    if spec is None or spec.origin is not None or spec.submodule_search_locations is None:
+        return
+    # A namespace has no __file__, but its actual installation paths exist.
+    roots={Path(x).resolve() for x in spec.submodule_search_locations if Path(x).is_dir()}
+    need(len(roots)==1,"CM_R38_CUDA_NAMESPACE_PATH_SET_CUDA_ROOT")
+    os.environ["CUDA_ROOT"]=str(next(iter(roots)))
+
 def cm_r38_material(args):
     """Read-only existing ledger + exact typed Brax restore on CPU; never restore Adam."""
     from research.loco_manipulation import runtime as rt, interface as abi
@@ -392,8 +412,9 @@ def cm_r38_material(args):
     need(all(mechanics[k]==m[k] for k in ("joints","actuators","default_pose","joints_declared","contact_pairs",
                                         "mesh_receipts","control_dt","physics_dt","substeps")),"CM_R38_MECHANICS")
     # Reuse the exact historical typed loader (architecture and normalizer).
-    # CPU inference only; no environment dispatch, NVCC shim, or optimizer.
+    # CPU inference only; no environment dispatch, vendor patch, or optimizer.
     need(os.environ.get("CUDA_VISIBLE_DEVICES")=="" and os.environ.get("JAX_PLATFORMS")=="cpu","CM_R38_CPU_ENV")
+    cm_r38_cpu_cuda_path()
     import jax
     import jax.numpy as jp
     import brax

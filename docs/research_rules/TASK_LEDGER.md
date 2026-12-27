@@ -1692,3 +1692,8 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 
 ## 2026-12-27 ICT — CM/UL R1 held implementation
 Verified the received full bundle and both native archives by exact SHA; all CM2 summary/ledger and UL2-B raw PD/contact/guard/accounting offline checks as scoped in ACTIVE_EXPERIMENT. Modified only existing research/cmul/native_eval.py, ul2b.py, launch.sh, test_native_eval.py and governance documentation; no new runner. Host 21 pass +1 optional skip, compile/shell/diff check PASS; native Lab 0, optimizer/training 0; pending owner GO for budgets 640/1024. Parent 63226769835ee39eb65f273a823de6b086613368. No promotion or other branch change.
+
+## 2026-12-27 ICT — R1 admission correction
+- [x] Isolate CM2-R1 JAX 0.4.35 namespace import fault from physical experiment; verify UL2-B-R1 plan static PASS from owner log.
+- [x] Reuse shared CM R38 material loader, add namespace regression, preserve exact R1 contract hashes and CPU/policy guards.
+- [ ] Owner new-HEAD Lab plan; after separate authorization, unconsumed one-use native diagnostics and archive review. No SGD.
