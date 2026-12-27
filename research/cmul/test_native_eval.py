@@ -91,7 +91,7 @@ class NativeContract(unittest.TestCase):
             with mock.patch.dict(os.environ,vals,clear=True):
                 self.assertEqual(n.child_environment("cm2-r2","test")["PYTHONPATH"],vals["PYTHONPATH"])
                 self.assertNotIn("PYTHONPATH",n.child_environment("ul2b-r2","test"))
-            for phase in ("ul2b-r2","ul2b-r3","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8","cm2-r6","cm2-r7","cm2-r8","cm2-r9"):
+            for phase in ("ul2b-r2","ul2b-r3","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10"):
                 ul2=invoke(phase)
                 self.assertEqual(ul2.returncode,0,ul2.stderr)
                 self.assertNotIn("PYTHONPATH",json.loads(ul2.stdout))
@@ -303,7 +303,7 @@ class R1Contract(unittest.TestCase):
 
     def test_new_routes_preserve_legacy_pins_and_budget(self):
         from subprocess import check_output
-        for phase,cap,count in (("cm2-r1",640,5),("ul2b-r1",1024,16),("cm2-r2",512,4),("ul2b-r2",128,2),("cm2-r3",512,4),("ul2b-r3",64,1),("cm2-r4",512,4),("ul2b-r4",128,2),("cm2-r5",512,4),("ul2b-r5",128,2),("cm2-r6",640,5),("ul2b-r6",128,2),("cm2-r7",640,5),("ul2b-r7",128,2),("cm2-r8",640,5),("ul2b-r8",128,2),("cm2-r9",640,5)):
+        for phase,cap,count in (("cm2-r1",640,5),("ul2b-r1",1024,16),("cm2-r2",512,4),("ul2b-r2",128,2),("cm2-r3",512,4),("ul2b-r3",64,1),("cm2-r4",512,4),("ul2b-r4",128,2),("cm2-r5",512,4),("ul2b-r5",128,2),("cm2-r6",640,5),("ul2b-r6",128,2),("cm2-r7",640,5),("ul2b-r7",128,2),("cm2-r8",640,5),("ul2b-r8",128,2),("cm2-r9",640,5),("cm2-r10",640,5)):
             ds=n.schedule(phase,self.plan)
             self.assertEqual((len(ds),sum(x["horizon"] for x in ds)),(count,cap))
             sha=n.phase_sha(phase)
@@ -398,7 +398,7 @@ class R1Contract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(n,"cm_compile",side_effect=compile_), \
              mock.patch.object(n,"cm_parent_material",return_value=parent), \
              mock.patch.object(n,"cm_contacts",return_value=contacts),mock.patch.object(n,"cm_sensors",return_value=sensor):
-            for phase,dispatch in [(p,d) for p in ("cm2-r1","cm2-r2","cm2-r3","cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9") for d in n.schedule(p,self.plan)]:
+            for phase,dispatch in [(p,d) for p in ("cm2-r1","cm2-r2","cm2-r3","cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10") for d in n.schedule(p,self.plan)]:
                 ep=Path(tmp)/(phase+str(dispatch["index"]));ep.mkdir()
                 n.cm_episode(NS(phase=phase,mode=dispatch["mode"]),self.plan,ep)
                 rows=n.read_journal(ep)
@@ -983,5 +983,20 @@ class R1Contract(unittest.TestCase):
         self.assertEqual(n.cm_r9_contract()["shoulder_max_rad"],.28)
         self.assertEqual(n.phase_sha("cm2-r8"),"07a7a3ab980dc6fb5b682fce3bcce40172675c6b3af6e5b7896b0d744277521f")
         self.assertEqual(n.phase_sha("ul2b-r8"),"9b7ce984662e9dd1d1b9b55cf3fad3edde85d8e86780da33b2288975d56ed705")
+    def test_r10_lp1_headroom_cmd_and_guards(self):
+        q0=np.zeros(36,float);q0[2]=.75;q0[3]=1.
+        sens=dict(linvel=[0.,0.,0.],gyro=[0.,0.,0.],imu_matrix=np.eye(3).ravel().tolist())
+        q_back=q0.copy();q_back[0]=-.048
+        hi=np.zeros(3,float)
+        for _ in range(80):c10,hi=n.cm_r10_cmd(q_back,sens,[0.,0.],0.,hi)
+        self.assertGreater(float(c10[0]),n.CM_R8_CMD_MAX[0])
+        self.assertLessEqual(float(c10[0]),n.CM_R10_CMD_MAX[0]+1e-7)
+        self.assertLessEqual(float(hi[0]),n.CM_R10_INT_MAX[0]+1e-12)
+        st=dict(mode="LP1_HOLD4_STANCE",survived=True,root_tilt_max=2.,root_height_min=.75,supported_foot_slip_rmse_m_s=.005,hold_mean_gap_A_m=.06)
+        rch_ok=dict(st,mode="LP1_HOLD4_REACH_NO_OBJECT",hold_mean_gap_A_m=.005)
+        self.assertTrue(n.cm_prefix_gate("cm2-r10",[st,rch_ok]))
+        self.assertEqual(n.GUARDS["cm2-r10"],n.GUARDS["cm2"])
+        self.assertEqual(n.cm_r10_contract()["shoulder_max_rad"],.28)
+        self.assertEqual(n.phase_sha("cm2-r9"),"b1e4d90b0cd8df8c182c79a9a7b71a3da36f07c3a84e3e8a7926f11a0a975ec4")
 
 if __name__=="__main__":unittest.main()
