@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PLAN = Path(__file__).with_name("host_plan.json")
 CAP = {"cm2":3072, "ul2":828, "ul2b":828, "cm2-r1":640, "ul2b-r1":1024}
 HORIZON = {"cm2":128, "ul2":207, "ul2b":207, "cm2-r1":128, "ul2b-r1":64}
-PERMISSION = {"cm2":"CM2_3072_0SGD", "ul2":"UL2_828_0SGD", "ul2b":"UL2B_828_0SGD", "cm2-r1":"CM2R1_640_0SGD", "ul2b-r1":"UL2BR1_1024_0SGD"}
+PERMISSION = {"cm2":"CM2_3072_0SGD", "ul2":"UL2_828_0SGD", "ul2b":"UL2B_828_0SGD", "cm2-r1":"CM2R1_WORKER_FIX_640_0SGD", "ul2b-r1":"UL2BR1_1024_0SGD"}
 CM_MODES = ("NO_OBJECT","CONTACT_OFF","CONTACT_ON","WRONG_PART")
 CM_R1_MODES=("R38_STANCE","R38_REACH_NO_OBJECT","R38_CONTACT_OFF","R38_CONTACT_ON","R38_WRONG_PART")
 CM_R1_FREQ=1.375
@@ -115,6 +115,8 @@ def frozen_plan():
 
 def cm_r1_contract():
     return dict(schema="IARL_CM2_R38_CPU_R1",parent_host_sha256=HOST_SHA,
+                execution_revision="worker_joint_index_fix",
+                supersedes_failed_slot_sha256="e3bfa5a48ff17994dec441aac22fef44ea5d7abf1dad353ffc38f7e452a47359",
                 r38_policy_sha256="360cba6a3db68c785f453091aa6d0d0a901a8d8cd27b1b71639874dbc3bde2f4",
                 r38_fullstate_sha256="2991ca3ec18dfab1f03470917ffe08950321096745651b2cbcebabb463048067",
                 normalizer_count=446693376,modes=list(CM_R1_MODES),controls_cap=640,
@@ -475,11 +477,12 @@ def cm_hand_gap(plan,center,axis):
     nearest=center+axis*np.clip(np.dot(c-center,axis),-.025,.025)
     return float(np.linalg.norm(c-nearest)-.05-plan["fixture"]["radius_m"])
 
-def cm_r1_target(mode,control,raw,default,lim,previous,gap,old_gap,force,joint):
+def cm_r1_target(mode,control,raw,default,lim,previous,gap,old_gap,force,joint_idx):
     """Bound a single shoulder residual; protect the actual balance action.
     No contact force is applied externally. Force feedback affects only target.
     """
     need(mode in CM_R1_MODES and np.isfinite([previous,gap,old_gap,force]).all() and force>=0,"CM_R1_MAP")
+    need(isinstance(joint_idx,(int,np.integer)) and not isinstance(joint_idx,(bool,np.bool_)) and 0<=joint_idx<29,"CM_R1_JOINT_INDEX")
     alpha=(0. if control<16 else (control-15)/48 if control<64 else 1. if control<96 else (127-control)/32)
     desired=CM_R1_RESIDUAL*alpha*alpha*(3.-2.*alpha)
     if mode=="R38_STANCE":desired=0.
@@ -494,7 +497,7 @@ def cm_r1_target(mode,control,raw,default,lim,previous,gap,old_gap,force,joint):
         if force>CM_R1_FORCE:desired=min(desired,max(0.,previous-step*np.clip((force-CM_R1_FORCE)/CM_R1_FORCE,0.,1.)))
     residual=float(np.clip(desired,max(0.,previous-step),min(CM_R1_RESIDUAL,previous+step)))
     raw_target=(default+np.float32(.5)*raw).astype(np.float64)
-    requested=raw_target.copy();requested[joint]-=residual
+    requested=raw_target.copy();requested[joint_idx]-=residual
     target=np.clip(requested,lim[:,0],lim[:,1])
     effective=((target-default)/.5).astype(np.float32)
     # No clipping beyond the already native control-range semantics.
@@ -559,7 +562,7 @@ def cm_episode(args,plan,ep):
     if r1:
         parent=cm_r38_material(args);default=parent["default"]
         need(np.allclose(model.actuator_ctrlrange,lim,rtol=0,atol=1e-9) and np.all(model.actuator_ctrllimited),"CM_R38_NATIVE_CTRL_RANGE")
-        joint=plan["cm2"]["joint_names"].index(plan["cm2"]["changed_joint"])
+        joint_idx=plan["cm2"]["joint_names"].index(plan["cm2"]["changed_joint"])
         hand=mj.mj_name2id(model,mj.mjtObj.mjOBJ_GEOM,"left_hand_collision")
         need(hand>=0 and model.geom_type[hand]==mj.mjtGeom.mjGEOM_CAPSULE and
              np.allclose(model.geom_size[hand,:2],[.05,.025],atol=1e-9,rtol=0),"CM_R1_HAND_GEOM")
@@ -575,7 +578,7 @@ def cm_episode(args,plan,ep):
             center=data.geom_xpos[hand].copy();axis=data.geom_xmat[hand].reshape(3,3)[:,2].copy()
             gap=cm_hand_gap(plan["cm2"],center,axis)
             if old_gap is None:old_gap=gap
-            target,effective,residual,raw_target=cm_r1_target(args.mode,k,raw,default,lim,previous,gap,old_gap,force,joint)
+            target,effective,residual,raw_target=cm_r1_target(args.mode,k,raw,default,lim,previous,gap,old_gap,force,joint_idx)
             detail=dict(sensors=sensors,obs=obs.tolist(),phase=obs_phase.tolist(),history=obs_history.tolist(),
                         raw_action=raw.tolist(),raw_target=raw_target.tolist(),effective_action=effective.tolist(),
                         residual_rad=residual,previous_residual_rad=previous,hand_center=center.tolist(),hand_axis=axis.tolist(),
@@ -588,7 +591,7 @@ def cm_episode(args,plan,ep):
             before=float(data.time);mj.mj_step(model,data)
             need(abs(float(data.time)-before-.002)<1e-8 and all(w.number==0 for w in data.warning),"CM_STEP_CLOCK_WARNING")
             need(np.isfinite(data.qvel).all(),"CM_NONFINITE_VELOCITY")
-            tilt=tilt_deg(data.qpos[3:7]);reason,joint,torque=violation("cm2",data.qpos[2],tilt,data.qpos[7:],lim,data.qfrc_actuator[6:],eff)
+            tilt=tilt_deg(data.qpos[3:7]);reason,joint_excess,torque=violation("cm2",data.qpos[2],tilt,data.qpos[7:],lim,data.qfrc_actuator[6:],eff)
             pair,total,unwanted,support,self_force,records=cm_contacts(mj,model,data,parts,hands,feet,floor)
             slip=[]
             for name in ("left_foot","right_foot"):
@@ -604,7 +607,7 @@ def cm_episode(args,plan,ep):
             tr.append(dict(qpos=data.qpos.tolist(),qvel=data.qvel.tolist(),torque=data.qfrc_actuator[6:].tolist(),
                            time=float(data.time),pair_A=pair["A"],pair_B=pair["B"],total_part_force=total,
                            unwanted=unwanted,self_force=self_force,foot_support=support,contact_records=records,foot_xy_speed=slip,
-                           root_height=float(data.qpos[2]),root_tilt=tilt,joint_excess=joint,force_excess=torque))
+                           root_height=float(data.qpos[2]),root_tilt=tilt,joint_excess=joint_excess,force_excess=torque))
             if reason:term=reason;break
         step_end(ep,k,dict(substeps=len(tr),terminal=term,trace=tr,**detail))
         if term:end=term;break
@@ -1173,6 +1176,16 @@ def supervise(args,plan):
                         need(uuid==g["uuid"] and g["used_mib"]<GPU_CAP,"GPU_MEMORY_CAP")
                         append_event(slot/"gpu.jsonl",dict(g,elapsed_s=time.monotonic()-started))
                     time.sleep(.5)
+                if p.returncode!=0:
+                    # Surface the cause in the outer log as well as the immutable
+                    # per-episode log; no retry or change to the failure ledger.
+                    print(f"CMUL_WORKER_LOG={ep/'worker.log'}",file=sys.stderr,flush=True)
+                    try:
+                        with (ep/"worker.log").open("rb") as failed_log:
+                            failed_log.seek(max(0,(ep/"worker.log").stat().st_size-4096))
+                            print(failed_log.read(4096).decode("utf-8",errors="replace"),file=sys.stderr,flush=True)
+                    except OSError:
+                        pass
                 need(p.returncode==0,"WORKER_FAILED_"+str(p.returncode));p=None
             need(size_tree(slot)<OUTPUT_CAP and (ep/"worker.log").stat().st_size<LOG_CAP,"OUTPUT_POST_GUARD")
             row=replay_episode(args.phase,ep,d,plan,ul_material,cm_inventory)

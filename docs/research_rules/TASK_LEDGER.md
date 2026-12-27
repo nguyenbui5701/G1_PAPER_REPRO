@@ -1699,3 +1699,6 @@ Verified the received full bundle and both native archives by exact SHA; all CM2
 - [ ] Owner new-HEAD Lab plan; after separate authorization, unconsumed one-use native diagnostics and archive review. No SGD.
 
 - [x] Review supplied HumanUP launcher; align CM2-R1-only dependency overlay/environment bootstrap and preserve it in worker; test synthetic launcher and worker environment. New HEAD requires fresh Lab plan, not historical baseline reruns.
+
+- [x] Reproduce first-control worker failure on old code, fix index/excess shadowing, validate all five complete synthetic producer/replay paths, add explicit type guard and worker traceback tail.
+- [ ] Obtain failed worker.log/journal or archive (old slot immutable); owner manually authorizes new exact-HEAD technical-correction slot, 640 cap/0 SGD, then review real native evidence.

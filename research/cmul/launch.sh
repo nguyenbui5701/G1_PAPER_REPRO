@@ -13,8 +13,8 @@ case "$phase" in
        args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}")
        permission=CM2_3072_0SGD
        if [[ "$phase" == cm2-r1 ]]; then
-         sha=e3bfa5a48ff17994dec441aac22fef44ea5d7abf1dad353ffc38f7e452a47359
-         permission=CM2R1_640_0SGD
+         sha=17e2f1d450e40390a07905ec63a1ff1a1a1bd3e56f22f26ab35b70c21772204d
+         permission=CM2R1_WORKER_FIX_640_0SGD
          # Same pinned M37 Python/overlay stack as Recovery and LM, CPU only.
          export CUDA_VISIBLE_DEVICES="" JAX_PLATFORMS=cpu JAX_ENABLE_X64=0
          export JAX_DEFAULT_MATMUL_PRECISION=highest XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_COMPILATION_CACHE=false

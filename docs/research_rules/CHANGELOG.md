@@ -1625,3 +1625,5 @@ Added contract-scoped variants and shared replay, no governance version change a
 - 2026-12-27 ICT: CM2-R1 admission-only JAX 0.4.35 CUDA namespace resolution before typed CPU restore, no package edits, no launcher/contract change; 22 host regressions pass, one optional asset skipped. UL2-B-R1 prior static PASS, no new physics or optimizer.
 
 - 2026-12-27 ICT: Scope known M37 runtime repair overlays and highest precision to CM2-R1 plan/run/read, retain overlays in supervisor worker, isolate stale environment variables, keep ULTRA and historical routes unchanged; 23/24 host tests pass (1 optional external asset skipped).
+
+- 2026-12-27 ICT: CM2-R1 worker loop index/excess variable collision fixed; all 640 synthetic controls and replay across five modes PASS, 24 host tests pass / 1 optional asset skipped. New execution revision and one-use owner token, old slot retained. Expose worker traceback tail on technical failure; unchanged scientific physics/action/gates, zero native/SGD by assistant.

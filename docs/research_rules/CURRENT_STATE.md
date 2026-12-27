@@ -1736,3 +1736,5 @@ Both historical runs COMPLETE_EVALUATION/scientific HOLD (CM2 852 actual/3072 ch
 CM2-R1 Lab plan hit JAX CUDA namespace import fault before native; UL2-B-R1 static plan PASS, runtime not authorized. CM-only process-local compatibility correction and host regressions PASS (22/23, 1 optional asset skipped). Recheck exact new HEAD on Lab before native; budgets/guards/slots unchanged. No PPO.
 
 - 2026-12-27 ICT: CM2-R1 admission correction extended with existing Recovery/LM three M37 repair overlays, CPU-only bootstrap and supervisor-child import parity. UL2-B-R1 unchanged. 23 host tests pass / 1 optional asset skipped; Lab admission pending.
+
+- 2026-12-27 ICT: CM2-R1 native STOP_TECHNICAL at first episode; owner console 1 dispatch/result, 0 verified completed controls. Deterministic code defect integer index overwritten by joint-excess float, reproduced in synthetic producer, fixed and all five complete synthetic runs replay. Fresh technical-correction slot 17e2f1d450e40390a07905ec63a1ff1a1a1bd3e56f22f26ab35b70c21772204d pending explicit owner run/worker-log confirmation. Old slot immutable; no PPO.

@@ -298,6 +298,15 @@ class R1Contract(unittest.TestCase):
                 self.assertIn("UNCLAIMED",out)
         self.assertEqual(n.phase_sha("ul2b"),"b9d27343963dc483e9c1331645509098be8d29e9e9b03db06d1ad38c24cb18b1")
         self.assertEqual(n.phase_sha("cm2"),n.HOST_SHA)
+        old_slot=n.cm_r1_contract()["supersedes_failed_slot_sha256"]
+        self.assertNotEqual(n.phase_sha("cm2-r1"),old_slot)
+        self.assertNotEqual(n.PERMISSION["cm2-r1"],"CM2R1_640_0SGD")
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            old=root/("iarl_cm2-r1_native_once_"+old_slot);old.mkdir()
+            (old/"terminal.json").write_text('{"status":"STOP_TECHNICAL"}')
+            self.assertFalse(n.slot_path(root,"cm2-r1").exists())
+            self.assertEqual(json.loads((old/"terminal.json").read_text())["status"],"STOP_TECHNICAL")
         self.assertEqual(n.GUARDS["cm2-r1"],n.GUARDS["cm2"])
         self.assertEqual(n.GUARDS["ul2b-r1"],n.GUARDS["ul2b"])
 
@@ -328,6 +337,8 @@ class R1Contract(unittest.TestCase):
         self.assertLess(off[2],on[2]);self.assertLess(loaded[2],on[2])
         np.testing.assert_array_equal(np.delete(on[0],joint),np.delete(on[3],joint))
         self.assertLessEqual(abs(on[2]-.05),n.CM_R1_SLEW*.02+1e-12)
+        with self.assertRaisesRegex(RuntimeError,"CM_R1_JOINT_INDEX"):
+            n.cm_r1_target("R38_STANCE",1,raw,default,lim,0.,.005,.005,0.,0.)
 
     def test_cm_gate_stops_only_valid_prefix(self):
         a=dict(mode="R38_STANCE",survived=True,root_tilt_max=5.,root_height_min=.72,
@@ -340,6 +351,47 @@ class R1Contract(unittest.TestCase):
         self.assertFalse(n.cm_r1_gate([a,r,dict(r,mode="R38_CONTACT_OFF",false_positive_controls=1)]))
         self.assertTrue(n.cm_r1_gate([a,r,dict(r,mode="R38_CONTACT_ON",survived=False)]))
 
+    def test_cm_r1_worker_multicontrol_and_replay(self):
+        """Exercise the actual worker loop, all modes, with synthetic mechanics."""
+        from types import SimpleNamespace as NS
+        plan=self.plan["cm2"]
+        inv=dict(jnt_range=[[-4,4]]*30,jnt_actfrcrange=[[-1000,1000]]*30)
+        lim=np.asarray(inv["jnt_range"])[1:];eff=np.asarray(inv["jnt_actfrcrange"])[1:,1]
+        default=np.asarray(plan["q_target_nominal"],np.float32)
+        raw=np.linspace(-.2,.2,29,dtype=np.float32)
+        parent=dict(default=default,act=lambda _:raw,receipt={"synthetic":True})
+        sensor=dict(linvel=[0.,0.,0.],gyro=[0.,0.,0.],imu_matrix=np.eye(3).ravel().tolist())
+        center=np.asarray(plan["fixture"]["center_A_m"])+[.1,0.,0.]
+        model=NS(actuator_ctrlrange=lim,actuator_ctrllimited=np.ones(29,bool),
+                 geom_type=[1],geom_size=np.array([[.05,.025,0.]]))
+        def data(_):
+            return NS(qpos=np.zeros(36),qvel=np.zeros(35),ctrl=np.zeros(29),time=0.,
+                      qfrc_actuator=np.zeros(35),warning=[],geom_xpos=center[None,:],
+                      geom_xmat=np.eye(3).reshape(1,9))
+        def step(_model,d):
+            d.time+=.002
+        mj=NS(MjData=data,mj_forward=lambda *_:None,mj_step=step,
+              mj_name2id=lambda *_:0,mjtObj=NS(mjOBJ_GEOM=1,mjOBJ_SITE=2),
+              mjtGeom=NS(mjGEOM_CAPSULE=1),mj_objectVelocity=lambda *_:None)
+        contacts=({"A":0.,"B":0.},0.,0.,2,0.,
+                  [dict(geom1="floor",geom2=name,normal_N=50.) for name in ("left_foot","right_foot")])
+        def compile_(_args,_plan,ep):
+            n.write_new(ep/"compiled.json",dict(compiled_limits=inv))
+            return mj,model,{}, {},{},0,lim,eff
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(n,"cm_compile",side_effect=compile_), \
+             mock.patch.object(n,"cm_r38_material",return_value=parent), \
+             mock.patch.object(n,"cm_contacts",return_value=contacts),mock.patch.object(n,"cm_sensors",return_value=sensor):
+            for dispatch in n.schedule("cm2-r1",self.plan):
+                ep=Path(tmp)/str(dispatch["index"]);ep.mkdir()
+                n.cm_episode(NS(phase="cm2-r1",mode=dispatch["mode"]),self.plan,ep)
+                rows=n.read_journal(ep)
+                self.assertEqual(len(rows),128)
+                self.assertTrue(all(r["substeps"]==10 and r["terminal"] is None for r in rows))
+                summary=n.replay_episode("cm2-r1",ep,dispatch,self.plan,cm_inventory=(inv,parent))
+                self.assertEqual(summary["actual_controls"],128)
+                self.assertEqual(summary["physics_substeps"],1280)
+                self.assertTrue(summary["actor_parity_verified"])
+                self.assertEqual(summary["reason"],"HORIZON")
     def test_cm_r1_replay_partial_and_rehashed_action_rejection(self):
         plan=self.plan["cm2"];dispatch=n.schedule("cm2-r1",self.plan)[0]
         inv=dict(jnt_range=[[-4,4]]*30,jnt_actfrcrange=[[-1000,1000]]*30)
