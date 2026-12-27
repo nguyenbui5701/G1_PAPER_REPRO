@@ -91,7 +91,7 @@ class NativeContract(unittest.TestCase):
             with mock.patch.dict(os.environ,vals,clear=True):
                 self.assertEqual(n.child_environment("cm2-r2","test")["PYTHONPATH"],vals["PYTHONPATH"])
                 self.assertNotIn("PYTHONPATH",n.child_environment("ul2b-r2","test"))
-            for phase in ("ul2b-r2","ul2b-r3","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10"):
+            for phase in ("ul2b-r2","ul2b-r3","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10","cm2-r11"):
                 ul2=invoke(phase)
                 self.assertEqual(ul2.returncode,0,ul2.stderr)
                 self.assertNotIn("PYTHONPATH",json.loads(ul2.stdout))
@@ -303,7 +303,7 @@ class R1Contract(unittest.TestCase):
 
     def test_new_routes_preserve_legacy_pins_and_budget(self):
         from subprocess import check_output
-        for phase,cap,count in (("cm2-r1",640,5),("ul2b-r1",1024,16),("cm2-r2",512,4),("ul2b-r2",128,2),("cm2-r3",512,4),("ul2b-r3",64,1),("cm2-r4",512,4),("ul2b-r4",128,2),("cm2-r5",512,4),("ul2b-r5",128,2),("cm2-r6",640,5),("ul2b-r6",128,2),("cm2-r7",640,5),("ul2b-r7",128,2),("cm2-r8",640,5),("ul2b-r8",128,2),("cm2-r9",640,5),("cm2-r10",640,5)):
+        for phase,cap,count in (("cm2-r1",640,5),("ul2b-r1",1024,16),("cm2-r2",512,4),("ul2b-r2",128,2),("cm2-r3",512,4),("ul2b-r3",64,1),("cm2-r4",512,4),("ul2b-r4",128,2),("cm2-r5",512,4),("ul2b-r5",128,2),("cm2-r6",640,5),("ul2b-r6",128,2),("cm2-r7",640,5),("ul2b-r7",128,2),("cm2-r8",640,5),("ul2b-r8",128,2),("cm2-r9",640,5),("cm2-r10",640,5),("cm2-r11",640,5)):
             ds=n.schedule(phase,self.plan)
             self.assertEqual((len(ds),sum(x["horizon"] for x in ds)),(count,cap))
             sha=n.phase_sha(phase)
@@ -393,12 +393,13 @@ class R1Contract(unittest.TestCase):
         contacts=({"A":0.,"B":0.},0.,0.,2,0.,
                   [dict(geom1="floor",geom2=name,normal_N=50.) for name in ("left_foot","right_foot")])
         def compile_(_args,_plan,ep):
-            n.write_new(ep/"compiled.json",dict(compiled_limits=inv))
+            extra=dict(solver_iterations=n.CM_R11_SOLVER_ITER,solver_ls_iterations=n.CM_R11_SOLVER_LS_ITER) if _args.phase=="cm2-r11" else {}
+            n.write_new(ep/"compiled.json",dict(compiled_limits=inv,**extra))
             return mj,model,{}, {},{},0,lim,eff
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(n,"cm_compile",side_effect=compile_), \
              mock.patch.object(n,"cm_parent_material",return_value=parent), \
              mock.patch.object(n,"cm_contacts",return_value=contacts),mock.patch.object(n,"cm_sensors",return_value=sensor):
-            for phase,dispatch in [(p,d) for p in ("cm2-r1","cm2-r2","cm2-r3","cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10") for d in n.schedule(p,self.plan)]:
+            for phase,dispatch in [(p,d) for p in ("cm2-r1","cm2-r2","cm2-r3","cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10","cm2-r11") for d in n.schedule(p,self.plan)]:
                 ep=Path(tmp)/(phase+str(dispatch["index"]));ep.mkdir()
                 n.cm_episode(NS(phase=phase,mode=dispatch["mode"]),self.plan,ep)
                 rows=n.read_journal(ep)
@@ -998,5 +999,32 @@ class R1Contract(unittest.TestCase):
         self.assertEqual(n.GUARDS["cm2-r10"],n.GUARDS["cm2"])
         self.assertEqual(n.cm_r10_contract()["shoulder_max_rad"],.28)
         self.assertEqual(n.phase_sha("cm2-r9"),"b1e4d90b0cd8df8c182c79a9a7b71a3da36f07c3a84e3e8a7926f11a0a975ec4")
+    def test_r11_solver_convergence_and_3joint_anchor(self):
+        lim=np.tile([-2.,2.],(29,1));raw=np.linspace(-.2,.2,29,dtype=np.float32);default=np.zeros(29,np.float32)
+        jnames=self.plan["cm2"]["joint_names"]
+        sp=jnames.index("left_shoulder_pitch_joint");el=jnames.index("left_elbow_joint")
+        h_ids=[jnames.index(jn) for jn in n.CM_R11_HOLD_JOINTS]
+        anchor5=np.array([.2,.5,0.,.17,-.02]);prior5=anchor5.copy()
+        # Hold phase (c=70): holds waist_yaw, left_shoulder_roll, left_shoulder_yaw at anchor while keeping legs/wrists raw.
+        t_on,_,r_on,rt_on=n.cm_r11_target("LP1_HOLD5_CONTACT_ON",70,raw,default,lim,.18,.0005,.0005,6.,6.,7.,10,sp,el,h_ids,anchor5,prior5)
+        t_wp,_,r_wp,_=n.cm_r11_target("LP1_HOLD5_WRONG_PART",70,raw,default,lim,.18,.0005,.0005,6.,6.,7.,10,sp,el,h_ids,anchor5,prior5)
+        np.testing.assert_array_equal(t_on,t_wp);self.assertEqual(r_on,r_wp)
+        np.testing.assert_allclose(t_on[h_ids],anchor5[2:])
+        other=[i for i in range(29) if i not in (sp,el,*h_ids)]
+        np.testing.assert_array_equal(t_on[other],rt_on[other])
+        # STANCE never overrides any joint.
+        t_st,_,_,rt_st=n.cm_r11_target("LP1_HOLD5_STANCE",70,raw,default,lim,0.,.06,.06,0.,0.,0.,0,sp,el,h_ids,anchor5,prior5)
+        np.testing.assert_array_equal(t_st,rt_st)
+        # Release after c>=96 slews hold joints gently toward raw_target at CM_R5_RELEASE_SLEW (0.25 rad/s -> 0.005 rad/step).
+        raw_far=raw.copy();raw_far[h_ids]=1.0
+        t_rel,_,_,_=n.cm_r11_target("LP1_HOLD5_CONTACT_ON",96,raw_far,default,lim,.18,.001,.001,0.,0.,0.,0,sp,el,h_ids,anchor5,prior5)
+        np.testing.assert_allclose(t_rel[h_ids],prior5[2:]+n.CM_R5_RELEASE_SLEW*.02)
+        c=n.cm_r11_contract()
+        self.assertEqual((c["solver_iterations"],c["solver_ls_iterations"]),(50,20))
+        self.assertEqual(c["anchored_hold_joints"],list(n.CM_R11_HOLD_JOINTS))
+        self.assertEqual(c["root_hold_cmd_max"],list(n.CM_R8_CMD_MAX))
+        self.assertEqual(c["shoulder_max_rad"],.28)
+        self.assertEqual(n.GUARDS["cm2-r11"],n.GUARDS["cm2"])
+        self.assertEqual(n.phase_sha("cm2-r10"),"1c969bd6a0d8e66f19df27b3cbf9a143a4932dd6b187b4801c35deee9239a89f")
 
 if __name__=="__main__":unittest.main()

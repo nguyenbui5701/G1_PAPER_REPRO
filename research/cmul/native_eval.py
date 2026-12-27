@@ -78,7 +78,8 @@ for new,old,cap,permission in (("cm2-r3","cm2-r2",512,"CM2R3_512_0SGD"),
                               ("cm2-r8","cm2-r7",640,"CM2R8_640_0SGD"),
                               ("ul2b-r8","ul2b-r7",128,"UL2BR8_128_0SGD"),
                               ("cm2-r9","cm2-r8",640,"CM2R9_640_0SGD"),
-                              ("cm2-r10","cm2-r9",640,"CM2R10_640_0SGD")):
+                              ("cm2-r10","cm2-r9",640,"CM2R10_640_0SGD"),
+                              ("cm2-r11","cm2-r10",640,"CM2R11_640_0SGD")):
     CAP[new]=cap; HORIZON[new]=HORIZON[old]; SUBSTEPS[new]=SUBSTEPS[old]
     DT[new]=DT[old]; DEADLINE[new]=DEADLINE[old]; PERMISSION[new]=permission
     GUARDS[new]=dict(GUARDS[old])
@@ -86,7 +87,7 @@ GUARDS["ul2b-r6"]["foot_ground_force_max"]=1200.
 GUARDS["ul2b-r7"]["foot_ground_force_max"]=1200.
 GUARDS["ul2b-r8"]["foot_ground_force_max"]=1200.
 CM_R38_PHASES=("cm2-r1","cm2-r2","cm2-r3","cm2-r4","cm2-r5")
-CM_LP1_PHASES=("cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10")
+CM_LP1_PHASES=("cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10","cm2-r11")
 CM_POLICY_PHASES=CM_R38_PHASES+CM_LP1_PHASES
 UL_B_PHASES=("ul2b","ul2b-r1","ul2b-r2","ul2b-r3","ul2b-r4","ul2b-r5","ul2b-r6","ul2b-r7","ul2b-r8")
 CM_PHASES=("cm2",)+CM_POLICY_PHASES
@@ -142,6 +143,10 @@ CM_R10_MODES=("LP1_HOLD4_STANCE","LP1_HOLD4_REACH_NO_OBJECT","LP1_HOLD4_CONTACT_
 CM_R10_KI=(5.,1.5,1.5)
 CM_R10_INT_MAX=(.08,.03,.08)
 CM_R10_CMD_MAX=(.36,.14,.35)
+CM_R11_MODES=("LP1_HOLD5_STANCE","LP1_HOLD5_REACH_NO_OBJECT","LP1_HOLD5_CONTACT_OFF","LP1_HOLD5_CONTACT_ON","LP1_HOLD5_WRONG_PART")
+CM_R11_SOLVER_ITER=50
+CM_R11_SOLVER_LS_ITER=20
+CM_R11_HOLD_JOINTS=("waist_yaw_joint","left_shoulder_roll_joint","left_shoulder_yaw_joint")
 # Frozen independently reviewed R1 stance, same deterministic seed; no rerun.
 CM_R2_STANCE=dict(survived=True,mode="R38_STANCE",root_tilt_max=3.3448086114182414,
     root_height_min=.7524744045294277,hold_mean_gap_A_m=.06347852243308355,
@@ -305,7 +310,19 @@ def cm_r10_contract():
         root_hold_ki=list(CM_R10_KI),root_hold_int_max=list(CM_R10_INT_MAX),
         root_hold_cmd_max=list(CM_R10_CMD_MAX))
 
+def cm_r11_contract():
+    return dict(cm_r10_contract(),schema="IARL_CM2_LP1_HOLD_CPU_R11",parent=phase_sha("cm2-r10"),
+        modes=list(CM_R11_MODES),
+        r10_archive_sha256="2a7d64e965a1226af2b89a7cb0b0b98959f3a04f73a460870ec9bde1d33a4597",
+        r10_contact_on_trace_sha256="44a2a8c50fcce7827001e6ec4c96a4a82c680fb83aaf46a09d622ab19a16ad0a",
+        root_hold_ki=list(CM_R9_KI),root_hold_int_max=list(CM_R9_INT_MAX),
+        root_hold_cmd_max=list(CM_R8_CMD_MAX),
+        solver_iterations=CM_R11_SOLVER_ITER,solver_ls_iterations=CM_R11_SOLVER_LS_ITER,
+        anchored_hold_joints=list(CM_R11_HOLD_JOINTS))
+
 def schedule(phase, plan):
+    if phase=="cm2-r11":
+        return [dict(index=i,seed=plan["cm2"]["seeds"][0],mode=m,horizon=128) for i,m in enumerate(CM_R11_MODES)]
     if phase=="cm2-r10":
         return [dict(index=i,seed=plan["cm2"]["seeds"][0],mode=m,horizon=128) for i,m in enumerate(CM_R10_MODES)]
     if phase=="cm2-r9":
@@ -338,6 +355,7 @@ def schedule(phase, plan):
     return [dict(index=i,seed=s,mode=mode,horizon=207) for i,s in enumerate(plan["ul2"]["seeds"])]
 
 def phase_sha(phase):
+    if phase=="cm2-r11":return h.sha(h.canonical(cm_r11_contract()))
     if phase=="cm2-r10":return h.sha(h.canonical(cm_r10_contract()))
     if phase=="cm2-r9":return h.sha(h.canonical(cm_r9_contract()))
     if phase=="cm2-r8":return h.sha(h.canonical(cm_r8_contract()))
@@ -429,7 +447,7 @@ def admission(args, plan):
         cm_inputs(args,plan)
         if args.phase in CM_POLICY_PHASES:
             material=cm_parent_material(args)
-            backend=dict(backend_contract=cm_r10_contract() if args.phase=="cm2-r10" else cm_r9_contract() if args.phase=="cm2-r9" else cm_r8_contract() if args.phase=="cm2-r8" else cm_r7_contract() if args.phase=="cm2-r7" else cm_r6_contract() if args.phase=="cm2-r6" else cm_r5_contract() if args.phase=="cm2-r5" else cm_r4_contract() if args.phase=="cm2-r4" else cm_r3_contract() if args.phase=="cm2-r3" else cm_r2_contract() if args.phase=="cm2-r2" else cm_r1_contract(),parent=material["receipt"],static_preflight=cm_r1_preflight(args,plan,material))
+            backend=dict(backend_contract=cm_r11_contract() if args.phase=="cm2-r11" else cm_r10_contract() if args.phase=="cm2-r10" else cm_r9_contract() if args.phase=="cm2-r9" else cm_r8_contract() if args.phase=="cm2-r8" else cm_r7_contract() if args.phase=="cm2-r7" else cm_r6_contract() if args.phase=="cm2-r6" else cm_r5_contract() if args.phase=="cm2-r5" else cm_r4_contract() if args.phase=="cm2-r4" else cm_r3_contract() if args.phase=="cm2-r3" else cm_r2_contract() if args.phase=="cm2-r2" else cm_r1_contract(),parent=material["receipt"],static_preflight=cm_r1_preflight(args,plan,material))
     elif args.phase in UL_B_PHASES:
         from . import ul2b
         backend=dict(backend_contract=ul2b.r8_contract() if args.phase=="ul2b-r8" else ul2b.r7_contract() if args.phase=="ul2b-r7" else ul2b.r6_contract() if args.phase=="ul2b-r6" else ul2b.r5_contract() if args.phase=="ul2b-r5" else ul2b.r4_contract() if args.phase=="ul2b-r4" else ul2b.r3_contract() if args.phase=="ul2b-r3" else ul2b.r2_contract() if args.phase=="ul2b-r2" else ul2b.r1_contract() if args.phase=="ul2b-r1" else ul2b.contract(),static_preflight=ul2b.preflight(args,plan))
@@ -510,7 +528,7 @@ def cm_compile(args,plan,ep):
     import mujoco
     need(mujoco.__version__=="3.2.7","CM_MUJOCO_VERSION")
     m,c,mesh,variants=cm_inputs(args,plan)
-    presence=args.mode not in ("NO_OBJECT","R38_STANCE","R38_REACH_NO_OBJECT","LP1_STANCE","LP1_REACH_NO_OBJECT","LP1_HOLD_STANCE","LP1_HOLD_REACH_NO_OBJECT","LP1_HOLD2_STANCE","LP1_HOLD2_REACH_NO_OBJECT","LP1_HOLD3_STANCE","LP1_HOLD3_REACH_NO_OBJECT","LP1_HOLD4_STANCE","LP1_HOLD4_REACH_NO_OBJECT")
+    presence=args.mode not in ("NO_OBJECT","R38_STANCE","R38_REACH_NO_OBJECT","LP1_STANCE","LP1_REACH_NO_OBJECT","LP1_HOLD_STANCE","LP1_HOLD_REACH_NO_OBJECT","LP1_HOLD2_STANCE","LP1_HOLD2_REACH_NO_OBJECT","LP1_HOLD3_STANCE","LP1_HOLD3_REACH_NO_OBJECT","LP1_HOLD4_STANCE","LP1_HOLD4_REACH_NO_OBJECT","LP1_HOLD5_STANCE","LP1_HOLD5_REACH_NO_OBJECT")
     files=variants["object" if presence else "no_object"]
     # Use an absolute, verified mesh path for each unchanged mesh basename.
     # No mesh asset bytes are copied to the evidence output.
@@ -560,9 +578,15 @@ def cm_compile(args,plan,ep):
     if presence:
         expected|={frozenset((gid("cm2_part_"+p["part"]),gid(p["robot_geom"]))) for p in plan["cm2"]["fixture"]["explicitly_pair_with"]}
     need(actual==expected and len(old_pairs)==5 and len(actual)==(31 if presence else 5),"CM_PAIR_COMPILE")
+    if args.phase=="cm2-r11":
+        # Fix MJX-inherited 3-iteration solver cap post-compile so 3-6N hand contact converges cleanly alongside ~327N foot contacts.
+        model.opt.iterations=CM_R11_SOLVER_ITER
+        model.opt.ls_iterations=CM_R11_SOLVER_LS_ITER
+        need(int(model.opt.iterations)==CM_R11_SOLVER_ITER and int(model.opt.ls_iterations)==CM_R11_SOLVER_LS_ITER,"CM_R11_SOLVER_OPT")
     write_new(ep/"compiled.json",dict(mujoco=mujoco.__version__,nq=36,nv=35,nu=29,pairs=len(actual),
               body_masses=model.body_mass.tolist(),robot_inertia_parity=True,compiled_limits=c,
-              original_mesh_count=len(mesh),scene_sha256=raw_sha(ep/"cm2_scene.xml"),robot_sha256=raw_sha(ep/"cm2_robot.xml")))
+              original_mesh_count=len(mesh),scene_sha256=raw_sha(ep/"cm2_scene.xml"),robot_sha256=raw_sha(ep/"cm2_robot.xml"),
+              **(dict(solver_iterations=int(model.opt.iterations),solver_ls_iterations=int(model.opt.ls_iterations)) if args.phase=="cm2-r11" else {})))
     return mujoco,model,parts,hands,feet,floor,np.asarray(c["jnt_range"])[1:],np.asarray(c["jnt_actfrcrange"])[1:,1]
 
 def cm_contacts(mj,model,data,parts,hands,feet,floor):
@@ -1078,11 +1102,31 @@ def cm_r10_target(mode,*rest):
     need(mode in CM_R10_MODES,"CM_R10_MODE")
     return cm_r9_target(mode.replace("LP1_HOLD4_","LP1_HOLD3_"),*rest)
 
+def cm_r11_target(mode,control,raw,default,lim,previous,gap,old_gap,force,old_force,force_peak,contact_substeps,joint_idx,elbow_idx,hold_ids,anchor5,prior5):
+    """R9 soft touch & force deadband + settle-anchored waist_yaw / left_shoulder_roll / left_shoulder_yaw
+    to eliminate LP1's 1.375 Hz walking-gait torso twist (-14.8mm X) and lateral off-center slide (-38mm Y).
+    All 12 leg joints, waist_roll, waist_pitch, all 3 wrists, 0.28 rad shoulder cap, and guards unchanged.
+    """
+    need(mode in CM_R11_MODES and len(hold_ids)==3 and len(set([joint_idx,elbow_idx,*hold_ids]))==5
+         and all(isinstance(i,(int,np.integer)) and 0<=i<29 for i in hold_ids),"CM_R11_MAP")
+    a2=None if anchor5 is None else anchor5[:2]
+    p2=None if prior5 is None else prior5[:2]
+    t,_,residual,raw_target=cm_r9_target(mode.replace("LP1_HOLD5_","LP1_HOLD3_"),control,raw,default,lim,
+        previous,gap,old_gap,force,old_force,force_peak,contact_substeps,joint_idx,elbow_idx,a2,p2)
+    if control>=16 and mode!="LP1_HOLD5_STANCE":
+        need(anchor5 is not None and prior5 is not None and anchor5.shape==(5,) and prior5.shape==(5,)
+             and np.isfinite(anchor5).all() and np.isfinite(prior5).all(),"CM_R11_ANCHOR")
+        h_ids=list(hold_ids)
+        h_step=.02*(CM_R5_RELEASE_SLEW if control>=96 else CM_R1_SLEW)
+        desired_h=anchor5[2:] if control<96 else raw_target[h_ids]
+        t[h_ids]=np.clip(np.clip(desired_h,prior5[2:]-h_step,prior5[2:]+h_step),lim[h_ids,0],lim[h_ids,1])
+    return t,((t-default)/.5).astype(np.float32),residual,raw_target
+
 def cm_r1_preflight(args,plan,parent):
     # Compile and perform static reset FK/sensor/actor checks only, no mj_step.
     from types import SimpleNamespace
     previews=[]
-    for mode in (("LP1_HOLD4_STANCE","LP1_HOLD4_CONTACT_ON") if args.phase=="cm2-r10" else ("LP1_HOLD3_STANCE","LP1_HOLD3_CONTACT_ON") if args.phase=="cm2-r9" else ("LP1_HOLD2_STANCE","LP1_HOLD2_CONTACT_ON") if args.phase=="cm2-r8" else ("LP1_HOLD_STANCE","LP1_HOLD_CONTACT_ON") if args.phase=="cm2-r7" else ("LP1_STANCE","LP1_CONTACT_ON") if args.phase=="cm2-r6" else ("R38_STANCE","R38_CONTACT_ON")):
+    for mode in (("LP1_HOLD5_STANCE","LP1_HOLD5_CONTACT_ON") if args.phase=="cm2-r11" else ("LP1_HOLD4_STANCE","LP1_HOLD4_CONTACT_ON") if args.phase=="cm2-r10" else ("LP1_HOLD3_STANCE","LP1_HOLD3_CONTACT_ON") if args.phase=="cm2-r9" else ("LP1_HOLD2_STANCE","LP1_HOLD2_CONTACT_ON") if args.phase=="cm2-r8" else ("LP1_HOLD_STANCE","LP1_HOLD_CONTACT_ON") if args.phase=="cm2-r7" else ("LP1_STANCE","LP1_CONTACT_ON") if args.phase=="cm2-r6" else ("R38_STANCE","R38_CONTACT_ON")):
         a=SimpleNamespace(**dict(vars(args),mode=mode))
         with tempfile.TemporaryDirectory() as tmp:
             mj,m,parts,hands,feet,floor,lim,eff=cm_compile(a,plan,Path(tmp))
@@ -1109,8 +1153,8 @@ def cm_r1_gate(rows):
     """A valid scientific prefix is complete; never launch later stages after failure."""
     if not rows:return True
     last=rows[-1]
-    if last["mode"] in ("R38_STANCE","LP1_STANCE","LP1_HOLD_STANCE","LP1_HOLD2_STANCE","LP1_HOLD3_STANCE","LP1_HOLD4_STANCE"):return last["survived"]
-    if last["mode"] in ("R38_REACH_NO_OBJECT","LP1_REACH_NO_OBJECT","LP1_HOLD_REACH_NO_OBJECT","LP1_HOLD2_REACH_NO_OBJECT","LP1_HOLD3_REACH_NO_OBJECT","LP1_HOLD4_REACH_NO_OBJECT"):
+    if last["mode"] in ("R38_STANCE","LP1_STANCE","LP1_HOLD_STANCE","LP1_HOLD2_STANCE","LP1_HOLD3_STANCE","LP1_HOLD4_STANCE","LP1_HOLD5_STANCE"):return last["survived"]
+    if last["mode"] in ("R38_REACH_NO_OBJECT","LP1_REACH_NO_OBJECT","LP1_HOLD_REACH_NO_OBJECT","LP1_HOLD2_REACH_NO_OBJECT","LP1_HOLD3_REACH_NO_OBJECT","LP1_HOLD4_REACH_NO_OBJECT","LP1_HOLD5_REACH_NO_OBJECT"):
         ref=rows[0]
         return (last["survived"] and last["root_tilt_max"]<=ref["root_tilt_max"]+3.
                 and last["root_height_min"]>=ref["root_height_min"]-.03
@@ -1118,7 +1162,7 @@ def cm_r1_gate(rows):
                 and last["hold_mean_gap_A_m"]<=ref["hold_mean_gap_A_m"]-.005
                 and last["supported_foot_slip_rmse_m_s"] is not None and ref["supported_foot_slip_rmse_m_s"] is not None
                 and last["supported_foot_slip_rmse_m_s"]<=ref["supported_foot_slip_rmse_m_s"]+.03)
-    if last["mode"] in ("R38_CONTACT_OFF","LP1_CONTACT_OFF","LP1_HOLD_CONTACT_OFF","LP1_HOLD2_CONTACT_OFF","LP1_HOLD3_CONTACT_OFF","LP1_HOLD4_CONTACT_OFF"):return last["survived"] and last["false_positive_controls"]==0
+    if last["mode"] in ("R38_CONTACT_OFF","LP1_CONTACT_OFF","LP1_HOLD_CONTACT_OFF","LP1_HOLD2_CONTACT_OFF","LP1_HOLD3_CONTACT_OFF","LP1_HOLD4_CONTACT_OFF","LP1_HOLD5_CONTACT_OFF"):return last["survived"] and last["false_positive_controls"]==0
     # Always attempt the matched label control after ON, even if ON fails.
     return True
 
@@ -1152,7 +1196,7 @@ def cm_episode(args,plan,ep):
             sensors=cm_sensors(mj,model,data)
             if args.phase=="cm2-r10":
                 cmd,hold_int=cm_r10_cmd(data.qpos,sensors,ref_xy,ref_yaw,hold_int)
-            elif args.phase=="cm2-r9":
+            elif args.phase in ("cm2-r9","cm2-r11"):
                 cmd,hold_int=cm_r9_cmd(data.qpos,sensors,ref_xy,ref_yaw,hold_int)
             else:
                 cmd=cm_r8_cmd(data.qpos,sensors,ref_xy,ref_yaw) if args.phase=="cm2-r8" else cm_r7_cmd(data.qpos,sensors,ref_xy,ref_yaw) if args.phase=="cm2-r7" else None
@@ -1162,7 +1206,10 @@ def cm_episode(args,plan,ep):
             gap=cm_hand_gap(plan["cm2"],center,axis)
             if old_gap is None:old_gap=gap
             elbow_idx=plan["cm2"]["joint_names"].index("left_elbow_joint")
+            hold_ids=[plan["cm2"]["joint_names"].index(jn) for jn in CM_R11_HOLD_JOINTS]
             target,effective,residual,raw_target=(
+                cm_r11_target(args.mode,k,raw,default,lim,previous,gap,old_gap,force,old_force,force_peak,contact_substeps,joint_idx,elbow_idx,hold_ids,anchor,prior)
+                    if args.phase=="cm2-r11" else
                 cm_r10_target(args.mode,k,raw,default,lim,previous,gap,old_gap,force,old_force,force_peak,contact_substeps,joint_idx,elbow_idx,anchor,prior)
                     if args.phase=="cm2-r10" else
                 cm_r9_target(args.mode,k,raw,default,lim,previous,gap,old_gap,force,old_force,force_peak,contact_substeps,joint_idx,elbow_idx,anchor,prior)
@@ -1182,17 +1229,20 @@ def cm_episode(args,plan,ep):
                 cm_r2_target(args.mode,k,raw,default,lim,previous,gap,old_gap,force,joint_idx,
                     plan["cm2"]["joint_names"].index("left_elbow_joint")) if args.phase=="cm2-r2"
                 else cm_r1_target(args.mode,k,raw,default,lim,previous,gap,old_gap,force,joint_idx))
-            if args.phase in ("cm2-r3","cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10"):
+            if args.phase=="cm2-r11":
+                prior=target[[joint_idx,elbow_idx,*hold_ids]].copy()
+                if k<16:anchor=prior.copy()
+            elif args.phase in ("cm2-r3","cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10"):
                 prior=target[[joint_idx,elbow_idx]].copy()
                 if k<16:anchor=prior.copy()
             detail=dict(sensors=sensors,obs=obs.tolist(),phase=obs_phase.tolist(),history=obs_history.tolist(),
                         raw_action=raw.tolist(),raw_target=raw_target.tolist(),effective_action=effective.tolist(),
                         residual_rad=residual,previous_residual_rad=previous,hand_center=center.tolist(),hand_axis=axis.tolist(),
                         gap_A_m=gap,previous_gap_A_m=old_gap,feedback_force_N=force,
-                        **(dict(previous_feedback_force_N=old_force) if args.phase in ("cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10") else {}),
-                        **(dict(feedback_peak_force_N=force_peak,feedback_contact_substeps=contact_substeps) if args.phase in ("cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10") else {}),
-                        **(dict(command=cmd.tolist()) if args.phase in ("cm2-r7","cm2-r8","cm2-r9","cm2-r10") else {}),
-                        **(dict(root_hold_integral=hold_int.tolist()) if args.phase in ("cm2-r9","cm2-r10") else {}))
+                        **(dict(previous_feedback_force_N=old_force) if args.phase in ("cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10","cm2-r11") else {}),
+                        **(dict(feedback_peak_force_N=force_peak,feedback_contact_substeps=contact_substeps) if args.phase in ("cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10","cm2-r11") else {}),
+                        **(dict(command=cmd.tolist()) if args.phase in ("cm2-r7","cm2-r8","cm2-r9","cm2-r10","cm2-r11") else {}),
+                        **(dict(root_hold_integral=hold_int.tolist()) if args.phase in ("cm2-r9","cm2-r10","cm2-r11") else {}))
         else:target=cm_target(plan["cm2"],args.mode,k)
         need(np.all(target>=lim[:,0]) and np.all(target<=lim[:,1]),"CM_TARGET_LIMIT")
         step_begin(ep,k,target);data.ctrl[:]=target
@@ -1211,7 +1261,7 @@ def cm_episode(args,plan,ep):
             unsupported=0 if support else unsupported+1
             # Wrong-part labels never modify force gates or trajectory.
             if total>20:reason=reason or "CONTACT_FORCE_CAP"
-            if unwanted>1 or pair["B"]>1 or (args.mode in ("CONTACT_OFF","R38_CONTACT_OFF","LP1_CONTACT_OFF","LP1_HOLD_CONTACT_OFF","LP1_HOLD2_CONTACT_OFF","LP1_HOLD3_CONTACT_OFF","LP1_HOLD4_CONTACT_OFF") and pair["A"]>1) or self_force>1:
+            if unwanted>1 or pair["B"]>1 or (args.mode in ("CONTACT_OFF","R38_CONTACT_OFF","LP1_CONTACT_OFF","LP1_HOLD_CONTACT_OFF","LP1_HOLD2_CONTACT_OFF","LP1_HOLD3_CONTACT_OFF","LP1_HOLD4_CONTACT_OFF","LP1_HOLD5_CONTACT_OFF") and pair["A"]>1) or self_force>1:
                 reason=reason or "UNINTENDED_CONTACT"
             if unsupported*.002>=GUARDS["cm2"]["unsupported_s"]:reason=reason or "FOOT_SUPPORT_LOST"
             tr.append(dict(qpos=data.qpos.tolist(),qvel=data.qvel.tolist(),torque=data.qfrc_actuator[6:].tolist(),
@@ -1223,7 +1273,7 @@ def cm_episode(args,plan,ep):
         if term:end=term;break
         if r1:
             old_force=force
-            force=float(np.mean([s["pair_A"] for s in tr])) if args.phase in ("cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10") else tr[-1]["pair_A"]
+            force=float(np.mean([s["pair_A"] for s in tr])) if args.phase in ("cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10","cm2-r11") else tr[-1]["pair_A"]
             force_peak=float(max(s["pair_A"] for s in tr))
             contact_substeps=int(sum(s["pair_A"]>=1. for s in tr))
             previous=residual;old_gap=gap
@@ -1497,7 +1547,10 @@ def replay_episode(phase,ep,dispatch,plan,ul_material=None,cm_inventory=None):
         return ul2b.replay_episode(ep,dispatch,rows,res,summary,ul_material)
     if phase in CM_PHASES:
         # Recompute safety, targets and dwell from saved trace. No learned claim.
-        compiled=json.loads((ep/"compiled.json").read_bytes())["compiled_limits"]
+        compiled_doc=json.loads((ep/"compiled.json").read_bytes())
+        compiled=compiled_doc["compiled_limits"]
+        if phase=="cm2-r11":
+            need(compiled_doc.get("solver_iterations")==CM_R11_SOLVER_ITER and compiled_doc.get("solver_ls_iterations")==CM_R11_SOLVER_LS_ITER,"CM_R11_SOLVER_REPLAY")
         r1=phase in CM_POLICY_PHASES
         if r1:
             cm_inventory,parent=cm_inventory
@@ -1519,7 +1572,9 @@ def replay_episode(phase,ep,dispatch,plan,ul_material=None,cm_inventory=None):
                       LP1_HOLD3_STANCE="NO_OBJECT",LP1_HOLD3_REACH_NO_OBJECT="NO_OBJECT",
                       LP1_HOLD3_CONTACT_OFF="CONTACT_OFF",LP1_HOLD3_CONTACT_ON="CONTACT_ON",LP1_HOLD3_WRONG_PART="WRONG_PART",
                       LP1_HOLD4_STANCE="NO_OBJECT",LP1_HOLD4_REACH_NO_OBJECT="NO_OBJECT",
-                      LP1_HOLD4_CONTACT_OFF="CONTACT_OFF",LP1_HOLD4_CONTACT_ON="CONTACT_ON",LP1_HOLD4_WRONG_PART="WRONG_PART")[source_mode]
+                      LP1_HOLD4_CONTACT_OFF="CONTACT_OFF",LP1_HOLD4_CONTACT_ON="CONTACT_ON",LP1_HOLD4_WRONG_PART="WRONG_PART",
+                      LP1_HOLD5_STANCE="NO_OBJECT",LP1_HOLD5_REACH_NO_OBJECT="NO_OBJECT",
+                      LP1_HOLD5_CONTACT_OFF="CONTACT_OFF",LP1_HOLD5_CONTACT_ON="CONTACT_ON",LP1_HOLD5_WRONG_PART="WRONG_PART")[source_mode]
             default=parent["default"];phase_vec=np.array([0.,np.pi],np.float32)
             previous_history=np.zeros(29,np.float32)
             obs_phase=phase_vec.copy();obs_history=previous_history.copy()
@@ -1534,12 +1589,12 @@ def replay_episode(phase,ep,dispatch,plan,ul_material=None,cm_inventory=None):
         unst=0;step_count=0;errors=[];hold=[];false_positive=0;tp=fp=fn=0;slip=[]
         for k,r in enumerate(rows):
             if r1:
-                if phase in ("cm2-r9","cm2-r10"):
+                if phase in ("cm2-r9","cm2-r10","cm2-r11"):
                     cmd,hold_int=(cm_r10_cmd if phase=="cm2-r10" else cm_r9_cmd)(pre_q,r["sensors"],ref_xy,ref_yaw,hold_int)
                     need(np.allclose(hold_int,np.asarray(r["root_hold_integral"],float),rtol=0,atol=1e-10),"CM_R9_INT_REPLAY")
                 else:
                     cmd=cm_r8_cmd(pre_q,r["sensors"],ref_xy,ref_yaw) if phase=="cm2-r8" else cm_r7_cmd(pre_q,r["sensors"],ref_xy,ref_yaw) if phase=="cm2-r7" else None
-                if phase in ("cm2-r7","cm2-r8","cm2-r9","cm2-r10"):
+                if phase in ("cm2-r7","cm2-r8","cm2-r9","cm2-r10","cm2-r11"):
                     need(np.allclose(cmd,np.asarray(r["command"],np.float32),rtol=0,atol=1e-7),"CM_R7_CMD_REPLAY")
                 obs=cm_r38_observation(pre_q,pre_v,r["sensors"],default,obs_phase,obs_history,command=cmd)
                 need(np.array_equal(obs,np.asarray(r["obs"],np.float32))
@@ -1550,7 +1605,10 @@ def replay_episode(phase,ep,dispatch,plan,ul_material=None,cm_inventory=None):
                 hand_gap=cm_hand_gap(plan["cm2"],r["hand_center"],r["hand_axis"])
                 if old_gap is None:old_gap=hand_gap
                 elbow_idx=plan["cm2"]["joint_names"].index("left_elbow_joint")
+                hold_ids=[plan["cm2"]["joint_names"].index(jn) for jn in CM_R11_HOLD_JOINTS]
                 target,effective,residual,raw_target=(
+                    cm_r11_target(source_mode,k,raw,default,limits,previous,hand_gap,old_gap,feedback,old_feedback,feedback_peak,feedback_substeps,joint,elbow_idx,hold_ids,anchor,prior)
+                        if phase=="cm2-r11" else
                     cm_r10_target(source_mode,k,raw,default,limits,previous,hand_gap,old_gap,feedback,old_feedback,feedback_peak,feedback_substeps,joint,elbow_idx,anchor,prior)
                         if phase=="cm2-r10" else
                     cm_r9_target(source_mode,k,raw,default,limits,previous,hand_gap,old_gap,feedback,old_feedback,feedback_peak,feedback_substeps,joint,elbow_idx,anchor,prior)
@@ -1570,12 +1628,15 @@ def replay_episode(phase,ep,dispatch,plan,ul_material=None,cm_inventory=None):
                     cm_r2_target(source_mode,k,raw,default,limits,previous,hand_gap,old_gap,feedback,joint,
                         plan["cm2"]["joint_names"].index("left_elbow_joint")) if phase=="cm2-r2"
                     else cm_r1_target(source_mode,k,raw,default,limits,previous,hand_gap,old_gap,feedback,joint))
-                if phase in ("cm2-r3","cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10"):
+                if phase=="cm2-r11":
+                    prior=target[[joint,elbow_idx,*hold_ids]].copy()
+                    if k<16:anchor=prior.copy()
+                elif phase in ("cm2-r3","cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10"):
                     prior=target[[joint,elbow_idx]].copy()
                     if k<16:anchor=prior.copy()
-                if phase in ("cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10"):
+                if phase in ("cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10","cm2-r11"):
                     need(np.allclose(old_feedback,r["previous_feedback_force_N"],rtol=0,atol=1e-12),"CM_R4_FORCE_HISTORY_REPLAY")
-                if phase in ("cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10"):
+                if phase in ("cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10","cm2-r11"):
                     need(np.allclose(feedback_peak,r["feedback_peak_force_N"],rtol=0,atol=1e-12)
                          and feedback_substeps==r["feedback_contact_substeps"],"CM_R5_CONTACT_STATS_REPLAY")
                 need(np.array_equal(raw_target,r["raw_target"]) and np.array_equal(effective,np.asarray(r["effective_action"],np.float32))
@@ -1623,7 +1684,7 @@ def replay_episode(phase,ep,dispatch,plan,ul_material=None,cm_inventory=None):
                 pre_q=np.asarray(r["trace"][-1]["qpos"]);pre_v=np.asarray(r["trace"][-1]["qvel"])
                 need(pre_v.shape==(35,) and np.isfinite(pre_v).all(),"CM_R1_REPLAY_VELOCITY")
                 old_feedback=feedback
-                feedback=float(np.mean([s["pair_A"] for s in r["trace"]])) if phase in ("cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10") else r["trace"][-1]["pair_A"]
+                feedback=float(np.mean([s["pair_A"] for s in r["trace"]])) if phase in ("cm2-r4","cm2-r5","cm2-r6","cm2-r7","cm2-r8","cm2-r9","cm2-r10","cm2-r11") else r["trace"][-1]["pair_A"]
                 feedback_peak=float(max(s["pair_A"] for s in r["trace"]))
                 feedback_substeps=int(sum(s["pair_A"]>=1. for s in r["trace"]))
                 previous=residual;old_gap=hand_gap
@@ -1735,7 +1796,7 @@ def ul_r1_comparison(rows,*,r2=False,r4=False,r5=False,r6=False,r7=False,r8=Fals
 
 def cm_prefix_gate(phase,rows):
     if phase in CM_LP1_PHASES:
-        if rows and rows[-1]["mode"] in ("LP1_REACH_NO_OBJECT","LP1_HOLD_REACH_NO_OBJECT","LP1_HOLD2_REACH_NO_OBJECT","LP1_HOLD3_REACH_NO_OBJECT","LP1_HOLD4_REACH_NO_OBJECT"):
+        if rows and rows[-1]["mode"] in ("LP1_REACH_NO_OBJECT","LP1_HOLD_REACH_NO_OBJECT","LP1_HOLD2_REACH_NO_OBJECT","LP1_HOLD3_REACH_NO_OBJECT","LP1_HOLD4_REACH_NO_OBJECT","LP1_HOLD5_REACH_NO_OBJECT"):
             gap=rows[-1]["hold_mean_gap_A_m"]
             if gap is None or gap>.010:return False
         return cm_r1_gate(rows)
@@ -1753,7 +1814,7 @@ def disposition(phase,rows):
         on,wrong=rows[-2:]
         ok=(on["contact_gate"] and not wrong["contact_gate"] and on["trace_sha256"]==wrong["trace_sha256"]
             and rows[2]["false_positive_controls"]==0 and rows[1]["hold_mean_gap_A_m"] is not None and rows[1]["hold_mean_gap_A_m"]<=.010)
-        tag="R10" if phase=="cm2-r10" else "R9" if phase=="cm2-r9" else "R8" if phase=="cm2-r8" else "R7" if phase=="cm2-r7" else "R6"
+        tag="R11" if phase=="cm2-r11" else "R10" if phase=="cm2-r10" else "R9" if phase=="cm2-r9" else "R8" if phase=="cm2-r8" else "R7" if phase=="cm2-r7" else "R6"
         return f"{tag}_CONTACT_FEASIBILITY_REVIEW" if ok else "HOLD_CONTACT_FEASIBILITY_OR_MATCH"
     if phase=="ul2b-r8":
         return disposition("ul2b-r2",rows).replace("R2","R8")
