@@ -1443,4 +1443,144 @@ class Stage2V51Tests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     d.v51_collection_replay(slot,row,dict(rep,roles={"BEST":"R38","FINAL":"R38"}))
 
+def v60_trace(n=8,t=100,drops=(),falls=()):
+    m={k:np.zeros((n,t),np.float32) for k in d.V60_TRACE};m["tilt"]+=5.;m["slide"]+=.02
+    for i in drops:m["drop"][i,60:]=1
+    for i in falls:m["fall"][i,70:]=1
+    return m
+
+
+def v60_small():
+    return dict(V60_LANES=8,V60_T=16,V60_CAP=128,V60_ROLLOUTS=2,V60_WARM=1,V60_PASSES=1,V60_MINIBATCHES=2,V60_ATTEMPTS=4,
+                V60_VALIDATE_EVERY=1,V60_EVAL_LANES=8,V60_EVAL_T=100,V60_EVAL_CONTROLS=800)
+
+
+class TrayV60Tests(unittest.TestCase):
+    def test_v60_schedule_contract_and_seeds(self):
+        rows=d.v60_schedule();c=d.v60_run_contract();json.loads(d.terrain.canonical(c))
+        self.assertEqual(len(rows),1+140+14+15)
+        self.assertEqual(sum(r["physical_controls"] for r in rows),d.V60_PHYSICAL)
+        self.assertEqual(sum(r["optimizer_attempts"] for r in rows),8960)
+        seeds=[d.V60_SEED,d.V60_VAL_SEED,*d.V60_SUITE_SEEDS.values()];self.assertEqual(len(set(seeds)),7)
+        self.assertFalse(set(seeds)&{x for q in d.V51_POPULATION_SEEDS for x in q})
+        self.assertFalse(c["continuation_authorized"] or c["scientific_acceptance"])
+        self.assertEqual(c["parent"]["policy_sha256"],d.V51_RUN_FINAL_SHA)
+        self.assertGreater(d.V60_SLOT,Path());self.assertNotEqual(d.V60_SLOT,d.V51_SLOT)
+
+    def test_v60_reward_failures(self):
+        f=dict(o=np.zeros((1,70)),rel=np.array([[.01,0,.01]]),tup=np.array([[0,0,1.]]),tv=np.zeros((1,3)),tw=np.zeros((1,3)),
+               pads=np.array([[0,0,1.,0,0,1.]]),torso=np.ones(1),h=np.array([.75]),below=np.array([-.01]))
+        z=np.zeros((1,29));best=d.v60_reward(np,f,z,z)[0][0];self.assertGreater(best,.1)
+        for change,want in ((dict(rel=np.array([[.2,0,.01]])),(True,False)),(dict(h=np.array([.4])),(False,True)),
+                            (dict(tup=np.array([[1.,0,0.]])),(True,False)),(dict(below=np.array([.2])),(True,False))):
+            r,drop,fall,_,_=d.v60_reward(np,dict(f,**change),z,z)
+            self.assertEqual((bool(drop[0]),bool(fall[0])),want);self.assertLess(r[0],-1.)
+
+    def test_v60_shift_and_action(self):
+        o=np.random.default_rng(0).normal(size=(3,103)).astype(np.float32);o[0,70:99]=0
+        x=d.v60_shift(np,o);same=[*range(27),*range(41,85),*range(99,103)]
+        np.testing.assert_array_equal(x[:,same],o[:,same])
+        np.testing.assert_allclose(o[:,27:41]-x[:,27:41],np.tile(d.V60_VIEW_DQ,(3,1)),atol=1e-6)
+        np.testing.assert_array_equal(x[0,85:99],o[0,85:99])
+        np.testing.assert_allclose(o[1:,85:99]-x[1:,85:99],np.tile(d.V60_VIEW_DL,(2,1)),atol=1e-6)
+        lo=np.full(29,-.6);hi=np.full(29,.7);q=d.v60_action(np,np.random.default_rng(1).normal(size=(50,29))*9,lo,hi)
+        self.assertTrue(np.all(np.abs(q)<=1) and np.all(q[:,:15]>=-.6) and np.all(q[:,:15]<=.7))
+        np.testing.assert_allclose(d.v60_action(np,np.zeros((1,29)),lo,hi)[0,15:],np.clip(d.V60_ARM_COMMAND,-1,1),atol=1e-6)
+
+    def test_v60_summary_and_acceptance(self):
+        s=d.v60_eval_summary(v60_trace(256,100));self.assertTrue(d.v60_accept(s)["passed"]);self.assertEqual(s["held"],256)
+        s=d.v60_eval_summary(v60_trace(256,100,drops=range(20)));self.assertEqual((s["held"],s["tray_drops"]),(236,20))
+        self.assertFalse(d.v60_accept(s)["passed"])
+        s=d.v60_eval_summary(v60_trace(256,100,falls=range(6)));self.assertEqual(s["robot_falls"],6)
+        self.assertTrue(d.v60_accept(s)["checks"]["held"]);self.assertFalse(d.v60_accept(s)["checks"]["robot_fall"])
+        # A robot that goes down after losing the tray is a tray drop first.
+        self.assertEqual(d.v60_eval_summary(v60_trace(8,100,drops=[1],falls=[1]))["robot_falls"],0)
+        s=d.v60_eval_summary(v60_trace(8,100,drops=range(8)));self.assertFalse(d.v60_accept(s)["passed"]);d.v60_score(s)
+        a_,b_=(d.v60_eval_summary(v60_trace(8,100,**k)) for k in (dict(drops=[0,1]),dict(falls=[0])))
+        self.assertGreater(d.v60_score(a_),d.v60_score(b_))
+
+    def test_v60_learning_rate(self):
+        self.assertEqual(d.v60_next_lr(3e-4,[0.],1),d.V60_LR_WARM);self.assertEqual(d.v60_next_lr(3e-4,[0.],d.V60_WARM),d.V60_LR)
+        self.assertLess(d.v60_next_lr(3e-5,[.019],9),3e-5);self.assertGreater(d.v60_next_lr(3e-5,[.001],9),3e-5)
+        self.assertEqual(d.v60_next_lr(1e-5,[.5],9),d.V60_LR_MIN)
+
+    def test_v60_ledger_checkpoints_review_and_tamper(self):
+        with TemporaryDirectory() as tmp, patch.multiple(d,**v60_small()):
+            slot=Path(tmp).resolve();led=d.V60Ledger(slot);rows=d.v60_schedule();adam=0;lr=d.V60_LR_WARM
+            pins={k:dict(name=f"p{k}",**d.terrain.write(slot/f"p{k}",str(k).encode())) for k in (0,1,2)}
+            d.terrain.record(slot/"initial_policy.json",dict(policy=pins[0]))
+            for row in rows:
+                i=led.begin(row["kind"],row["rollout"])
+                if row["kind"]=="rollout":
+                    r=row["rollout"];learn=r>d.V60_WARM;kl=[.01,.01] if learn else [0.,0.];nxt=d.v60_next_lr(lr,kl,r)
+                    rep=dict(finite=True,kl=kl,updates=2,adam_before=0,learning_rate=lr,next_learning_rate=nxt,actor_changed=learn,stats={});lr=nxt
+                else:
+                    who=dict(INIT=0,CANDIDATE=row["rollout"],BEST=1,FINAL=2)[row["mode"]];m=v60_trace(drops=[0] if who==2 else [])
+                    rep=dict(trace=d.cp_archive.archive(slot,f"v60_eval_{i:04d}.npz",**m),summary=d.v60_eval_summary(m),suite=row["suite"],
+                             mode=row["mode"],seed=row["seed"],policy_sha256=pins[who]["sha256"])
+                    if row["kind"]=="validation":
+                        d.terrain.record(slot/f"snapshot_{who:04d}.json",dict(rollout=who,policy=pins[who],fullstate=pins[who]))
+                self.assertTrue(d.v60_collection_replay(slot,row,rep));led.end(i,True,rep)
+            q=d.v60_replay_ledger(slot);self.assertTrue(q["complete"]);self.assertEqual(q["optimizer_updates"],4)
+            self.assertEqual(q["charged_controls"],sum(r["physical_controls"] for r in rows))
+            self.assertEqual([c["rollout"] for c in d.v60_checkpoints(slot)],[1,2])
+            rev=d.v60_review_summary(slot);self.assertFalse(rev["continuation_authorized"]);self.assertEqual(set(rev["suites"]),set(d.V60_SUITES))
+            path=d.train.evpath(slot,1,"result");old=path.read_bytes();x=json.loads(old);x["report"]["next_learning_rate"]=1e-4
+            path.write_bytes(d.terrain.canonical(x))
+            with self.assertRaises(RuntimeError):d.v60_replay_ledger(slot)
+            path.write_bytes(old);t=slot/"v60_eval_0000.npz";t.write_bytes(t.read_bytes()[:-1]+b"x")
+            with self.assertRaises(RuntimeError):d.v60_replay_ledger(slot)
+
+    def test_v60_initial_gate_stops(self):
+        with TemporaryDirectory() as tmp, patch.multiple(d,**v60_small()):
+            slot=Path(tmp).resolve();row=d.v60_schedule()[0];pin=d.terrain.write(slot/"p",b"x")
+            d.terrain.record(slot/"initial_policy.json",dict(policy=pin))
+            for i,(m,want) in enumerate(((v60_trace(drops=range(5)),True),(v60_trace(drops=range(7)),False),(v60_trace(falls=[0]),False))):
+                (slot/"v60_eval_0000.npz").unlink(missing_ok=True)
+                rep=dict(trace=d.cp_archive.archive(slot,"v60_eval_0000.npz",**m),summary=d.v60_eval_summary(m),suite=row["suite"],mode="INIT",
+                         seed=row["seed"],policy_sha256=pin["sha256"])
+                self.assertEqual(d.v60_collection_replay(slot,row,rep),want)
+
+    def test_consumed_v60_slot_blocks_gpu(self):
+        with TemporaryDirectory() as tmp:
+            slot=Path(tmp).resolve()
+            with patch.object(d,"V60_SLOT",slot),patch.object(d.terrain,"STORAGE",slot), \
+                 patch.object(d.rt,"FREE_RESERVE",0),patch.object(d,"v60_admission",return_value=({},b"",{},{})), \
+                 patch.object(d.rt,"gpu_sample") as gpu:
+                with self.assertRaisesRegex(RuntimeError,"PPO_SLOT_CONSUMED"):
+                    d.train.supervise(Path("x"),"h",route=d.v60_route())
+                gpu.assert_not_called()
+
+    @unittest.skipUnless(os.getenv("LM51_STAGE2_EVAL"),"exact consumed V5.1-STAGE2 6327-file archive")
+    def test_actual_v51_evidence_and_v60_admission(self):
+        slot=Path(os.environ["LM51_STAGE2_EVAL"]).resolve();proof,oldraw=d.retained_v51(slot)
+        self.assertEqual(proof["parent_checkpoint"]["label"],"V51_100");self.assertEqual(proof["disposition"],"C1_PASS_REVIEW")
+        oldplan=json.loads(oldraw);current=dict(head="a"*40,tree="b"*40)
+        with patch.object(d,"retained_v51",return_value=(proof,oldraw)),patch.object(d,"source_check",return_value=current):
+            def old(hp,hd):return oldplan,b"host",{},{}
+            def bad(hp,hd):return dict(oldplan,training_authorized=False),b"host",{},{}
+            with patch.object(d,"v51_admission",new=old):plan,_,_,_=d.v60_admission(Path("h"),current["head"])
+            self.assertEqual(plan["schema"],d.V60_SCHEMA);json.loads(d.terrain.canonical(plan))
+            with patch.object(d,"v51_admission",new=bad),self.assertRaisesRegex(RuntimeError,"V60_PRIOR_V51_PLAN_PIN"):
+                d.v60_admission(Path("h"),current["head"])
+        for k in ("lm2_scene.xml","lm2_robot.xml"):
+            self.assertEqual(d.terrain.sha((slot/k).read_bytes()),plan["geometry"]["files"][k]["sha256"])
+
+    @unittest.skipUnless(os.getenv("LM51_STAGE2_EVAL"),"exact consumed V5.1-STAGE2 6327-file archive")
+    def test_v60_model_and_reset_physics(self):
+        try:import mujoco
+        except Exception:self.skipTest("MuJoCo not installed")
+        slot=Path(os.environ["LM51_STAGE2_EVAL"]).resolve();plan=json.loads((slot/"plan.json").read_bytes())
+        raw=[(slot/k).read_bytes() for k in ("lm2_scene.xml","lm2_robot.xml")]
+        m=d.v60_model(mujoco,*raw);h=d.v60_model(mujoco,*raw,mass=.7,friction=.6)
+        self.assertAlmostEqual(m.body_mass[31],.3);self.assertAlmostEqual(h.body_mass[31],.7)
+        np.testing.assert_array_equal(m.body_mass[:31],h.body_mass[:31]);self.assertEqual(int((h.pair_friction[:,0]!=m.pair_friction[:,0]).sum()),16)
+        pool=d.v60_reset_pool(mujoco,m,plan,1,8);f=d.v60_features(np,np.tile(pool["q"],(8,1)),pool["v"],pool["sen"],d.v60_sensor_map(m),
+            np.asarray(plan["geometry"]["base_default_pose"]))
+        r,drop,fall,tilt,slide=d.v60_reward(np,f,np.zeros((8,29)),np.zeros((8,29)))
+        self.assertFalse(drop.any() or fall.any());self.assertLess(tilt.max(),1.);self.assertLess(slide.max(),.005)
+        # Tray starts just above both pads and moves with the robot, not through it.
+        data=mujoco.MjData(m);data.qpos[:]=pool["q"];mujoco.mj_forward(m,data);self.assertTrue(all(c.dist>-1e-3 for c in data.contact if m.geom("lm2_empty_tray_geom").id in c.geom))
+
+
 if __name__=="__main__":unittest.main()

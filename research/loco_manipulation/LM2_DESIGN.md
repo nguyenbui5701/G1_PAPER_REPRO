@@ -1754,3 +1754,29 @@ V5.1-STAGE2 (`--phase stage2_v51`, slot `iarl_lm2-a_v51_stage2_once_d7ba7d6bec0f
 Read-out: population pass in both cohorts -> propose Stage 3 (freeze this policy, add tray and object residual) to the Owner; hold passes but yaw fails -> address yaw sway only; nominal falls exceed R38 -> recovery training before Stage 3. Success is not predicted.
 
 Verification: CPU regression with actual V4.3/V4.4/V4.5/V5.0 archives, population runner driven by recorded V5.0 native traces, exact restore of the real `V50_80` fullstate, and an uncommitted 10-rollout JAX CPU run of `v51_fit` on synthetic dynamics. No MJX or GPU was executed in the workspace.
+
+## 2026-12-27 ICT — V5.1-STAGE2 passes C1; V6.0-TRAY puts a real free tray on the holders
+
+Authenticated `iarl_lm2-a-v51-stage2-ppo_native_yhjwT4.tar.gz` (`317,676,752` B, SHA256 `c397490cc83f53e47e8813051ad83deb67bd8759b0804b64ccc2248a0e76bfb3`), 6,327-file manifest `f8edb065f955ed4de4f2d9debb7b3b7f342b0c2f4ad0d3c0abc43930f8fc796d`, source `96fc82d7e45037dcd25eef04b693964bf797c9b3`: `COMPLETE_TRAINING` / `C1_PASS_REVIEW`, `26,545,408` controls, `2,400/2,400` Adam, survival `16/16`, tracking pairs `16/16`, strict C1 `8/8` pose and `8/8` nominal, population screen passed in both cohorts (hold `64/64` and `58/64`, candidate falls `0`). `3,823` s, peak `5,076` MiB. `BEST=FINAL=V51_100`.
+
+Correction: the V5.0 entry called a strict 16/16 near-unattainable. That holds only for a policy merely equal to R38; V5.1 tracks better than R38 on x, y and yaw and passes 16/16.
+
+Why C1 is not yet a tray pose (CPU MuJoCo 3.2.7 surrogate, closed-loop parity with the Lab evaluation within about `0.4` cm holder RMSE and `1` deg tilt):
+1. V5.1 as delivered stands for 20 s without a fall (`0/48`), but a real free tray slides off in `0.3..1.1` s in `36/36` trials. The pads sit about `13` deg nose-down, `20..25` deg under load, because the wrists have Kp 2 and saturate.
+2. Commanding the arms level makes the legs fall in about `90` controls: the leg network reads arm state far outside its training data.
+3. Subtracting the constant posture offset from the arm part of the observation removes that coupling. A closer, narrower hold (holder tops at x `0.25`, y `+-0.09`, z `0.12` m in the pelvis frame) then keeps the tray for 20 s in about `56..58%` of trials with no training and no robot fall. The same policy gives `28/48` in MJX with the Lab solver settings (3 iterations, 5 line-search).
+4. Two reward/optimiser traps were found off-line and removed: a live reward that turned negative (dropping the tray and being reset became the better choice), and drift of the warm start under a fresh critic (critic-only rollouts first, then a weak anchor to the parent action mean, removed after rollout 30 because it otherwise blocks learning the first seconds after placement).
+
+V6.0-TRAY (`--phase tray_v60`, slot `iarl_lm2-a_v60_tray_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731`):
+- real free `0.3` kg class tray (`0.15..0.5` kg trained), new level-pad arm posture, `V51_100` actor with a constant arm-view offset, new tray-aware critic, `140` rollouts of `4096 x 64` (`36,700,160` transitions, `<=8,960` Adam), five `256`-lane 20 s evaluation suites.
+- SteadyTray basis: tray held by contact and friction only, upright-object and contact rewards, tray-loss termination, and a base that keeps adapting before any freeze. The actor still sees only the 103 proprioceptive values; tray state goes to the critic. The frozen object residual (paper Stage 3) starts only after this stage passes.
+- The environment is a compact MJX loop on the authenticated `lm2_scene.xml`/`lm2_robot.xml` (visual meshes removed, physics unchanged), not the Playground wrapper. Zero command only; no walking claim.
+- Technical gate before any SGD: the untrained start must hold the tray in at least `25%` of 256 lanes for 20 s with at most `10%` robot falls. Otherwise the run stops.
+- Acceptance, fixed before training, on the `nominal` suite (`0.2..0.4` kg, new seed): tray held for 20 s in at least `95%` of lanes with Wilson lower bound `>=0.90`, robot falls `<=2%`, tray tilt P95 `<=12` deg, RMS velocity `<=0.12` m/s in x and y and `<=0.25` rad/s in yaw. `push`, `low_friction`, `heavy` and `light` are reported only.
+- Controls cap `44,380,160`, `28,800` s watchdog, every evaluation trace archived and replayed.
+
+Off-line rehearsal of the recipe: two chained CPU runs with batches of `1024 x 64`: `9.8M` transitions with the anchor, then `9.2M` without it. Deterministic policy, new seeds, `0.2..0.4` kg, 20 s: `255/256` held (Wilson `0.978..0.999`), `0` robot falls, tilt mean/P95 `4.9/8.1` deg, RMS velocity `0.041/0.029` m/s and `0.126` rad/s. MJX with Lab solver settings: `64/64`. Report-only stresses (`n=128`): `0.5..0.7` kg `111`, `0.05..0.1` kg `128`, friction `0.6` `128`, `0.3` m/s kicks every 4 s `116`, `0.5` m/s kicks `32` with `24` robot falls. With the anchor kept on, retention stalled near `60%`. The Lab schedule (one run, larger batches, anchor for 30 rollouts) is close to, not identical with, this rehearsal, and the rehearsal weights are not used on the Lab.
+
+Read-out: pass -> freeze and start the object residual (cylinders on the tray); held below 95% but rising at the end -> extend; robot falls above 2% -> recovery first. Success is not predicted.
+
+Verification: unit tests with the actual V5.1 archive, exact agreement of reward, features, view shift and action map between the repository code and the surrogate, and a small end-to-end MJX CPU run of `v60_train` with ledger, checkpoint and review replay. The full Lab-size run and GPU memory were not tested.

@@ -1700,3 +1700,8 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 - V5.0-STAGE2 archive replayed and reviewed: held posture `13/16`, strict `HOLD_C1`. `DONE`
 - V5.1-STAGE2 continuation and 128-pair population screen. `IMPLEMENTED`
 - V5.1-STAGE2 plan/run/bundle on the Lab host. `PENDING_OWNER`
+
+## 2026-12-27 ICT — V5.1-STAGE2 reviewed (C1_PASS_REVIEW); V6.0-TRAY with a real free tray
+- V5.1-STAGE2 archive replayed and reviewed: `C1_PASS_REVIEW`. `DONE`
+- V6.0-TRAY free-tray standing stage. `IMPLEMENTED`
+- V6.0-TRAY plan/run/bundle on the Lab host. `PENDING_OWNER`

@@ -426,12 +426,12 @@ def admission(host_path,head,phase="d0"):
 
 
 def source_check(head,phase="d0"):
-    need(phase in ("d0","d1","coord","coord_train","coord_v43","coord_v44","coord_v45","stage2_v50","stage2_v51"),"COORD_PHASE")
+    need(phase in ("d0","d1","coord","coord_train","coord_v43","coord_v44","coord_v45","stage2_v50","stage2_v51","tray_v60"),"COORD_PHASE")
     root=rt.ROOT
     parent,tree={"d0":(PARENT,TREE),"d1":(D0_HEAD,D0_TREE),"coord":(D1_HEAD,D1_TREE),
                  "coord_train":(COORD_HEAD,COORD_TREE),"coord_v43":(COORD_RUN_HEAD,COORD_RUN_TREE),
                  "coord_v44":(V43_RUN_HEAD,V43_RUN_TREE),"coord_v45":(V44_RUN_HEAD,V44_RUN_TREE),"stage2_v50":(V45_RUN_HEAD,V45_RUN_TREE),
-                 "stage2_v51":(V50_RUN_HEAD,V50_RUN_TREE)}[phase]
+                 "stage2_v51":(V50_RUN_HEAD,V50_RUN_TREE),"tray_v60":(V51_RUN_HEAD,V51_RUN_TREE)}[phase]
     need(rt.git(root,"symbolic-ref","--short","HEAD")==rt.BRANCH
          and rt.git(root,"rev-parse","HEAD")==head
          and rt.git(root,"rev-list","--parents","-n","1",head).split()==[head,parent]
@@ -6692,6 +6692,615 @@ def v51_worker(slot,token):
     return v.clone(train.worker,ns)(slot,token,route=v51_route())
 
 
+V51_RUN_HEAD="96fc82d7e45037dcd25eef04b693964bf797c9b3"
+V51_RUN_TREE="ea36c8c610ac39739d4dc56a068c3e59baf08d0a"
+V51_RUN_MANIFEST="f8edb065f955ed4de4f2d9debb7b3b7f342b0c2f4ad0d3c0abc43930f8fc796d"
+V51_RUN_PLAN_SHA="7c3bede22c44bb94c533346936d732233f59cd29eadf17c218584be9c33088bd"
+V51_RUN_TERMINAL_SHA="f2137e60a690dbd0bd668be77a7c379564ba61f80431cadfe6cf73db1efebf74"
+V51_RUN_TRAINING_SHA="bfbd51e2eee75538a34354bd58b4ebabcec0cede290f6431c6bbc73641fa616c"
+V51_RUN_FINAL_SHA="67cdc08e33c0ea27336e7ecca10f54929c8cb504e992286d634e368e80582b37"
+V51_RUN_FULLSTATE_SHA="b4da75e6146af712aa54067bb93248e930cd8e3d0b6d81f0372b1162bd820fbe"
+V60_SCHEMA="IARL_LM2_A_V60_FREE_TRAY_PPO_ONCE_1"
+V60_SLOT=terrain.STORAGE/("iarl_lm2-a_v60_tray_once_"+a.LM2_HOST_SHA256)
+V60_LANES=4096
+V60_T=64
+V60_CAP=V60_LANES*V60_T
+V60_ROLLOUTS=140
+V60_WARM=5
+V60_PASSES=4
+V60_MINIBATCHES=16
+V60_ATTEMPTS=V60_ROLLOUTS*V60_PASSES*V60_MINIBATCHES
+V60_VALIDATE_EVERY=10
+V60_EVAL_LANES=256
+V60_EVAL_T=1000
+V60_EVAL_CONTROLS=V60_EVAL_LANES*V60_EVAL_T
+V60_SETTLE=50
+V60_LIMIT=1000
+V60_RESETS=512
+V60_WATCHDOG=28800
+V60_LR_WARM=3e-4
+V60_LR=3e-5
+V60_LR_MIN=1e-5
+V60_LR_MAX=5e-4
+V60_KL_STOP=.02
+V60_KL_HIGH=.016
+V60_KL_LOW=.008
+V60_GAMMA=.99
+V60_LAMBDA=.95
+V60_CLIP=.2
+V60_VALUE_COEF=.5
+V60_ENTROPY=1e-3
+# Weak pull towards the V51_100 action mean, in units of the action std. Keeps
+# a warm start that already stands from drifting while the new critic is poor.
+# Off afterwards: kept on, it blocked learning the first seconds after placement.
+V60_ANCHOR=.02
+V60_ANCHOR_ROLLOUTS=30
+V60_STD=(.10,.06)
+V60_STD_RANGE=(.05,.30)
+V60_CRITIC_WIDTHS=(122,256,256,1)
+# Tray masses [kg]; rows 0-7 are trained, 8 and 9 are held out for stress suites.
+V60_MASSES=(.15,.2,.25,.3,.35,.4,.45,.5,.7,.05)
+V60_FRICTIONS=(.8,.6)
+V60_RESET_VEL=.3
+V60_SEED=26023001
+V60_REL0=(.010,0.)
+V60_DROP=dict(tilt_deg=45.,slide_m=.12,below_pads_m=.08)
+V60_FALL=dict(pelvis_m=.5,torso_up=.5)
+V60_SUITES=dict(nominal=dict(masses=(1,2,3,4,5),mu=0,push=0.),
+                push=dict(masses=(1,2,3,4,5),mu=0,push=.3),
+                low_friction=dict(masses=(1,2,3,4,5),mu=1,push=0.),
+                heavy=dict(masses=(8,),mu=0,push=0.),
+                light=dict(masses=(9,),mu=0,push=0.))
+V60_SUITE_SEEDS={k:26023101+i for i,k in enumerate(V60_SUITES)}
+V60_VAL_SEED=26023201
+V60_FINAL_MODES=("INIT","BEST","FINAL")
+V60_PHYSICAL=(V60_EVAL_CONTROLS*(1+V60_ROLLOUTS//V60_VALIDATE_EVERY+len(V60_FINAL_MODES)*len(V60_SUITES))
+              +V60_ROLLOUTS*V60_CAP)
+V60_TRANSITIONS=V60_ROLLOUTS*V60_CAP
+V60_GATE_INIT=dict(minimum_held=.25,maximum_fall=.10)
+V60_ACCEPT=dict(held=.95,held_wilson_lower=.90,robot_fall=.02,tilt_p95_deg=12.,rms_vx=.12,rms_vy=.12,rms_wz=.25)
+# Level-pad IK solution (holder tops at x .25, y +-.09, z .12 m in the pelvis
+# frame) and its loaded-equilibrium command, both found off-line with a real
+# free tray. DQ/DL are the constant arm offsets to the posture V51_100 knows.
+V60_ARM_POSE=(0.10153,-0.02507,-0.29684,0.11252,0.07263,-0.26857,0.28061,0.10153,0.02507,0.29684,0.11252,-0.07263,-0.26857,-0.28061)
+V60_ARM_COMMAND=(-0.23532,-0.47021,-0.55541,-0.98753,0.23813,-1.01518,0.413,-0.26124,0.43537,0.53953,-1.00447,-0.14828,-0.9796,-0.64248)
+V60_VIEW_DQ=(0.1374,-0.05241,-0.20199,-0.26148,0.07441,-0.10479,0.10886,0.12526,0.02934,0.21113,-0.27446,-0.02363,-0.04965,-0.22435)
+V60_VIEW_DL=(0.2853,-0.12376,-0.40657,-0.54909,0.23424,-0.41743,0.20588,0.25643,0.07626,0.4249,-0.57169,-0.15303,-0.30037,-0.44603)
+V60_NOISE=np.r_[np.full(3,.1),np.full(3,.2),np.full(3,.05),np.zeros(3),np.full(29,.03),np.full(29,1.5)].astype(np.float32)
+# Alive term: holding the tray must stay worth more than dropping it, or early
+# training learns to drop the tray and be reset (seen off-line).
+V60_DROP_REWARD=-1.5
+V60_FALL_REWARD=-3.
+V60_WEIGHTS=dict(alive=1.5,vel=1.,yaw=.5,up=.5,level=1.5,center=1.,pads=.5,spin=.3,slide=-.5,tvel=-.2,
+                 rate=-.05,post=-.3,vd=-.6,yd=-.15,lean=-1.)
+V60_TRACE=("tilt","slide","vx","vy","wz","drop","fall")
+
+
+def retained_v51(slot=None):
+    """Authenticate the consumed 6327-file V5.1 slot that passed C1."""
+    slot=V51_SLOT if slot is None else Path(slot)
+    need(slot.resolve()==slot and slot.is_dir() and not slot.is_symlink(),"V60_RETAINED_SLOT")
+    files=sorted(slot.iterdir())
+    need(len(files)==6327 and all(f.is_file() and not f.is_symlink() for f in files),"V60_RETAINED_FILES")
+    manifest={f.name:terrain.receipt(f) for f in files}
+    need(terrain.sha(terrain.canonical(manifest))==V51_RUN_MANIFEST
+         and manifest["plan.json"]["sha256"]==V51_RUN_PLAN_SHA
+         and manifest["terminal.json"]["sha256"]==V51_RUN_TERMINAL_SHA
+         and manifest["training.json"]["sha256"]==V51_RUN_TRAINING_SHA,"V60_RETAINED_MANIFEST")
+    raw=(slot/"plan.json").read_bytes();plan=json.loads(raw)
+    t=json.loads((slot/"terminal.json").read_bytes());tr_rep=json.loads((slot/"training.json").read_bytes())
+    ledger,_=v51_ledger_replay(slot);cps=v51_checkpoints(slot);rev=v51_review_summary(slot)
+    need(plan["source"]==dict(head=V51_RUN_HEAD,tree=V51_RUN_TREE) and plan["schema"]==V51_SCHEMA
+         and terrain.canonical(plan["training"])==terrain.canonical(v51_run_contract())
+         and t["status"]=="COMPLETE_TRAINING" and t["error"] is None and t["plan_sha256"]==V51_RUN_PLAN_SHA
+         and ledger["complete"] and ledger["accounting_verified"] and all(t[k]==x for k,x in ledger.items())
+         and tr_rep["ledger"]==ledger and tr_rep["checkpoints"]==cps and tr_rep["pilot_review"]==rev
+         and rev["roles"]=={"BEST":"V51_100","FINAL":"V51_100"} and rev["disposition"]=="C1_PASS_REVIEW"
+         and rev["population"]["by_mode"]["V51_100"]["passed"]
+         and all(c["policy"]["sha256"]==V51_RUN_FINAL_SHA and c["fullstate"]["sha256"]==V51_RUN_FULLSTATE_SHA
+                 for c in cps),"V60_PRIOR_V51")
+    return dict(parent_checkpoint=cps[1],manifest_sha256=V51_RUN_MANIFEST,plan_sha256=V51_RUN_PLAN_SHA,
+                terminal=manifest["terminal.json"],training=manifest["training.json"],ledger=ledger,
+                disposition=rev["disposition"]),raw
+
+
+def v60_run_contract():
+    lists=lambda x:{k:(list(q) if isinstance(q,tuple) else q) for k,q in x.items()}
+    return dict(schema=V60_SCHEMA,stage="LM2_A_FREE_TRAY_STANDING",
+        parent=dict(kind="V51_100_policy_fresh_privileged_critic",policy_sha256=V51_RUN_FINAL_SHA,adam="fresh",
+            frozen_reference_r38=a.R38_POLICY_SHA256,normalizer_count=a.R38_NORMALIZER_COUNT,
+            authorized_by="owner_direction_2026_12_27"),
+        consumed_v51_stage2=dict(head=V51_RUN_HEAD,tree=V51_RUN_TREE,manifest_sha256=V51_RUN_MANIFEST,
+            plan_sha256=V51_RUN_PLAN_SHA,terminal_sha256=V51_RUN_TERMINAL_SHA,training_sha256=V51_RUN_TRAINING_SHA,
+            disposition="C1_PASS_REVIEW"),
+        model=dict(files=["lm2_scene.xml","lm2_robot.xml"],visual_meshes_removed=True,tray="free_joint_no_weld",
+            tray_placed="once_at_reset",masses_kg=list(V60_MASSES),trained_mass_rows=list(range(8)),
+            holder_friction=list(V60_FRICTIONS),solver_unchanged=True),
+        command=[0.,0.,0.],episode_controls=V60_LIMIT,actor_observation="103_proprioceptive_only",
+        critic_observation="122_privileged_tray_state",
+        posture=dict(arm_pose=list(V60_ARM_POSE),arm_command=list(V60_ARM_COMMAND),
+            view_dq=list(V60_VIEW_DQ),view_dl=list(V60_VIEW_DL),arm_trim_action=1.),
+        reward=dict(weights=dict(V60_WEIGHTS),drop=V60_DROP_REWARD,fall=V60_FALL_REWARD,dt=a.DT),
+        termination=dict(drop=dict(V60_DROP),fall=dict(V60_FALL)),
+        ppo=dict(lanes=V60_LANES,unroll=V60_T,rollouts=V60_ROLLOUTS,critic_only_rollouts=V60_WARM,passes=V60_PASSES,
+            minibatches=V60_MINIBATCHES,optimizer_attempt_cap=V60_ATTEMPTS,learning_rate=[V60_LR_WARM,V60_LR],
+            learning_rate_range=[V60_LR_MIN,V60_LR_MAX],kl=[V60_KL_LOW,V60_KL_HIGH,V60_KL_STOP],gamma=V60_GAMMA,
+            gae_lambda=V60_LAMBDA,clip=V60_CLIP,std=list(V60_STD),std_range=list(V60_STD_RANGE),entropy=V60_ENTROPY,
+            initial_policy_anchor=V60_ANCHOR,anchor_rollouts=V60_ANCHOR_ROLLOUTS),
+        evaluation=dict(lanes=V60_EVAL_LANES,controls=V60_EVAL_T,settle_controls=V60_SETTLE,
+            suites={k:lists(x) for k,x in V60_SUITES.items()},
+            suite_seeds=dict(V60_SUITE_SEEDS),validation_seed=V60_VAL_SEED,modes=list(V60_FINAL_MODES),
+            initial_gate=dict(V60_GATE_INIT),acceptance=dict(V60_ACCEPT),acceptance_suite="nominal",
+            stress_suites_report_only=True),
+        native_controls_authorized=V60_PHYSICAL,optimizer_updates_authorized=V60_ATTEMPTS,
+        watchdog_seconds=V60_WATCHDOG,continuation_authorized=False,scientific_acceptance=False)
+
+
+def v60_admission(host_path,head):
+    current=source_check(head,"tray_v60")
+    proof,oldraw=retained_v51()
+    oldsource=dict(head=V51_RUN_HEAD,tree=V51_RUN_TREE)
+    prior_plan,raw,files,env=v.clone(v51_admission,dict(vars(sys.modules[__name__]),
+                source_check=lambda h,p:oldsource if h==V51_RUN_HEAD and p=="stage2_v51" else None))(
+                    host_path,V51_RUN_HEAD)
+    need(terrain.canonical(prior_plan)==oldraw and terrain.sha(oldraw)==V51_RUN_PLAN_SHA,"V60_PRIOR_V51_PLAN_PIN")
+    plan=dict(prior_plan,source=current,schema=V60_SCHEMA,prior_v51_stage2=proof,
+              prior_v51_plan_sha256=V51_RUN_PLAN_SHA,training=v60_run_contract(),
+              runtime_authorized=True,training_authorized=True,matched_eval_authorized=True,
+              continuation_authorized=False,scientific_acceptance=False,parent_selected=None,
+              optimizer_updates=0,training_transitions=0)
+    return plan,raw,files,env
+
+
+def v60_schedule():
+    def row(kind,r,controls,attempts=0,**k):
+        return dict(kind=kind,rollout=r,physical_controls=controls,optimizer_attempts=attempts,pass_id=None,minibatch=None,**k)
+    rows=[row("initial",0,V60_EVAL_CONTROLS,suite="nominal",mode="INIT",seed=V60_VAL_SEED)]
+    for r in range(1,V60_ROLLOUTS+1):
+        rows.append(row("rollout",r,V60_CAP,V60_PASSES*V60_MINIBATCHES))
+        if r%V60_VALIDATE_EVERY==0:rows.append(row("validation",r,V60_EVAL_CONTROLS,suite="nominal",mode="CANDIDATE",seed=V60_VAL_SEED))
+    rows.extend(row("final",V60_ROLLOUTS,V60_EVAL_CONTROLS,suite=q,mode=m,seed=V60_SUITE_SEEDS[q])
+                for q in V60_SUITES for m in V60_FINAL_MODES)
+    return [dict(index=i,**x) for i,x in enumerate(rows)]
+
+
+class V60Ledger(train.Ledger):
+    def __init__(self,slot):super().__init__(slot,v60_schedule())
+
+
+def v60_model(mujoco,scene,robot,mass=None,friction=None):
+    """The authenticated LM2 scene with its free tray. Visual meshes carry no
+    mass and no collision here; removing them changes no dynamics."""
+    import re
+    import xml.etree.ElementTree as ET
+    r=ET.fromstring(robot)
+    for x in list(r.iter("asset")):
+        for y in list(x):
+            if y.tag=="mesh":x.remove(y)
+    for x in list(r.iter()):
+        for y in list(x):
+            if y.tag=="geom" and y.get("mesh"):
+                need(y.get("mass") is None,"V60_MESH_MASS");x.remove(y)
+    s=r.find("sensor");s=ET.SubElement(r,"sensor") if s is None else s
+    for q in ("left","right"):
+        for k,tag in (("px","framepos"),("pz","framezaxis")):
+            ET.SubElement(s,tag,name=f"v60_{k}_{q}",objtype="site",objname=f"lm2_{q}_holder_top")
+    ET.SubElement(s,"framezaxis",name="v60_tz",objtype="body",objname="torso_link")
+    text=re.sub(r"<keyframe>.*?</keyframe>","",scene.decode(),flags=re.S)
+    m=mujoco.MjModel.from_xml_string(text,{"lm2_robot.xml":ET.tostring(r)})
+    need((m.nq,m.nv,m.nu,m.nbody,m.njnt)==(43,41,29,32,31) and m.neq==m.nmocap==0
+         and m.body(lm2.TRAY).id==31 and m.opt.timestep==.002,"V60_MODEL")
+    if mass is not None:
+        k=mass/m.body_mass[31];m.body_mass[31]*=k;m.body_inertia[31]*=k;mujoco.mj_setConst(m,mujoco.MjData(m))
+    if friction is not None:
+        ids=[i for i in range(m.npair) if (mujoco.mj_id2name(m,mujoco.mjtObj.mjOBJ_PAIR,i) or "").startswith("lm2_tray_contact_")]
+        need(len(ids)==16,"V60_TRAY_PAIRS");m.pair_friction[ids,:2]=friction
+    return m
+
+
+def v60_reset_pool(mujoco,m,plan,seed,count=V60_RESETS,vel=V60_RESET_VEL):
+    """Exact MuJoCo reset states: IK arm pose, level tray resting on both pads."""
+    pose=np.asarray(plan["geometry"]["pose_target"],np.float64).copy();pose[15:]=V60_ARM_POSE
+    d=mujoco.MjData(m);d.qpos[:36]=np.r_[0,0,.755,1,0,0,0,pose];d.qpos[36:]=[5,0,.02,1,0,0,0];mujoco.mj_forward(m,d)
+    ids=[m.site(f"lm2_{q}_holder_top").id for q in ("left","right")]
+    p=d.site_xpos[ids].copy();n=sum(d.site_xmat[i].reshape(3,3)[:,2] for i in ids)
+    y=p[0]-p[1];y/=np.linalg.norm(y);n-=n@y*y;n/=np.linalg.norm(n);x=np.cross(y,n);quat=np.zeros(4)
+    mujoco.mju_mat2Quat(quat,np.c_[x,y,n].ravel())
+    q=np.r_[d.qpos[:36],p.mean(0)+x*V60_REL0[0]+n*(lm2.TRAY_SIZE[2]/2+lm2.GAP),quat]
+    u=np.random.default_rng(seed).uniform(-1,1,(count,3))*vel;V=np.zeros((count,41));sen=np.zeros((count,m.nsensordata))
+    V[:,:2]=u[:,:2];V[:,5]=u[:,2];V[:,35]=u[:,0]-u[:,2]*q[37];V[:,36]=u[:,1]+u[:,2]*q[36];V[:,40]=u[:,2]
+    for i in range(count):
+        d.qpos[:]=q;d.qvel[:]=V[i];mujoco.mj_forward(m,d);sen[i]=d.sensordata
+    need(np.isfinite(sen).all(),"V60_RESET_POOL")
+    return dict(q=q.astype(np.float32),v=V.astype(np.float32),sen=sen.astype(np.float32))
+
+
+def v60_sensor_map(m):
+    names=dict(lv="local_linvel_pelvis",gy="gyro_pelvis",pl="v60_px_left",pr="v60_px_right",
+               zl="v60_pz_left",zr="v60_pz_right",tz="v60_tz")
+    return {k:slice(int(m.sensor(x).adr[0]),int(m.sensor(x).adr[0])+3) for k,x in names.items()}
+
+
+def v60_features(xp,q,v_,sen,smap,default):
+    """Batched physical features. The tray is seen by reward/critic only."""
+    S=lambda k:sen[:,smap[k]]
+    w,x,y,z=(q[:,i] for i in (3,4,5,6));st=lambda *u:xp.stack(u,-1)
+    g=-st(2*(x*z-w*y),2*(y*z+w*x),1-2*(x*x+y*y))
+    yaw=xp.arctan2(2*(w*z+x*y),1-2*(y*y+z*z));cy,sy=xp.cos(yaw),xp.sin(yaw)
+    rot=lambda p:st(cy*p[:,0]+sy*p[:,1],-sy*p[:,0]+cy*p[:,1],p[:,2])
+    c=(S("pl")+S("pr"))/2;tw,tx,ty,tz=(q[:,i] for i in (39,40,41,42))
+    up=st(2*(tx*tz+tw*ty),2*(ty*tz-tw*tx),1-2*(tx*tx+ty*ty))
+    o=xp.concatenate((S("lv"),S("gy"),g,xp.zeros_like(g),q[:,7:36]-default,v_[:,6:35]),-1)
+    return dict(o=o,rel=rot(q[:,36:39]-c),tup=rot(up),tv=rot(v_[:,35:38]-v_[:,:3]),tw=v_[:,38:41],
+                pads=xp.concatenate((S("zl"),S("zr")),-1),torso=S("tz")[:,2],h=q[:,2],below=c[:,2]-q[:,38])
+
+
+def v60_huber(xp,x):return xp.where(x<=1,x,2*xp.sqrt(xp.maximum(x,1.))-1)
+
+
+def v60_reward(xp,f,action,previous):
+    """SteadyTray-style terms: upright object, on-pad object, quiet standing."""
+    o=f["o"];vx,vy,wz=o[:,0],o[:,1],o[:,5];deg=180./math.pi
+    tilt=deg*xp.arccos(xp.clip(f["tup"][:,2],-1.,1.));pads=deg*xp.arccos(xp.clip(f["pads"][:,xp.asarray([2,5])],-1.,1.))
+    slide=xp.sqrt((f["rel"][:,0]-V60_REL0[0])**2+(f["rel"][:,1]-V60_REL0[1])**2)
+    v2=vx**2+vy**2;hub=lambda x:v60_huber(xp,x)
+    raw=dict(alive=xp.ones_like(vx),vel=xp.exp(-v2/.15**2),yaw=xp.exp(-wz**2/.25**2),up=xp.exp(-(1-f["torso"])/.02),
+        level=xp.exp(-(tilt/10)**2),center=xp.exp(-(slide/.03)**2),pads=xp.exp(-xp.max(pads/12,axis=1)**2),
+        spin=xp.exp(-(f["tw"][:,0]**2+f["tw"][:,1]**2)),slide=hub((slide/.03)**2),
+        tvel=hub((f["tv"][:,0]**2+f["tv"][:,1]**2)/.1**2),rate=xp.sum((action-previous)**2,1),
+        post=xp.sum(o[:,12:27]**2,1),vd=hub(v2/.15**2),yd=hub(wz**2/.25**2),lean=hub(((o[:,6]+.05)/.10)**2))
+    drop=(tilt>V60_DROP["tilt_deg"])|(slide>V60_DROP["slide_m"])|(f["below"]>V60_DROP["below_pads_m"])
+    fall=(f["h"]<V60_FALL["pelvis_m"])|(f["torso"]<V60_FALL["torso_up"])
+    r=a.DT*sum(w*raw[k] for k,w in V60_WEIGHTS.items())
+    return xp.where(fall,V60_FALL_REWARD,xp.where(drop,V60_DROP_REWARD,r)),drop,fall,tilt,slide
+
+
+def v60_shift(xp,state):
+    """Present the tray posture to the V51 networks as the arm posture they were
+    trained in. Zero history right after a reset is a placeholder, not an action."""
+    on=(xp.sum(xp.abs(state[:,85:99]),-1,keepdims=True)>0).astype(state.dtype)
+    dq=xp.asarray(V60_VIEW_DQ,state.dtype);dl=xp.asarray(V60_VIEW_DL,state.dtype)
+    return xp.concatenate((state[:,:27],state[:,27:41]-dq,state[:,41:85],state[:,85:99]-dl*on,state[:,99:]),-1)
+
+
+def v60_action(xp,latent,lo,hi):
+    s=xp.tanh(latent);l=xp.concatenate((xp.maximum(xp.asarray(lo[:15]),-1.),-xp.ones(14)));h=xp.concatenate((xp.minimum(xp.asarray(hi[:15]),1.),xp.ones(14)))
+    return xp.clip(xp.concatenate((s[:,:15],xp.asarray(V60_ARM_COMMAND,s.dtype)+s[:,15:]),-1),l.astype(s.dtype),h.astype(s.dtype))
+
+
+def v60_value(xp,p,x):
+    for i in range(3):
+        x=x@p[str(i)]["w"]+p[str(i)]["b"]
+        if i<2:x=xp.tanh(x)
+    return x[:,0]
+
+
+def v60_kernels(jax,xp,ox,mjx,mujoco,plan,files,actor,lanes=V60_LANES,horizon=V60_T,minibatch=None):
+    """MJX free-tray environment and PPO. `actor(policy,state)` returns latent mean."""
+    minibatch=lanes*horizon//V60_MINIBATCHES if minibatch is None else minibatch
+    scene,robot=files["lm2_scene.xml"],files["lm2_robot.xml"]
+    models=[v60_model(mujoco,scene,robot,mass=x) for x in V60_MASSES];m0=models[0];smap=v60_sensor_map(m0)
+    frictions=np.stack([v60_model(mujoco,scene,robot,friction=x).pair_friction for x in V60_FRICTIONS])
+    M=mjx.put_model(m0);D0=mjx.make_data(M);F=lambda x:xp.asarray(np.asarray(x),xp.float32)
+    vary=("body_mass","body_inertia","body_invweight0","dof_invweight0")
+    table={k:F(np.stack([getattr(m,k) for m in models])) for k in vary};mus=F(frictions)
+    default=F(plan["geometry"]["base_default_pose"]);lo,hi=coordinated_bounds(plan);noise=xp.asarray(V60_NOISE)
+    pool={k:F(x) for k,x in v60_reset_pool(mujoco,v60_model(mujoco,scene,robot),plan,V60_SEED).items()}
+    def physics(q,v_,w,mass,mu,action):
+        m=M.tree_replace({**{k:table[k][mass] for k in vary},"pair_friction":mus[mu]})
+        d=D0.replace(qpos=q,qvel=v_,qacc_warmstart=w,ctrl=default+.5*action)
+        d=jax.lax.scan(lambda d,_:(mjx.step(m,d),None),d,None,length=10)[0]
+        return d.qpos,d.qvel,d.qacc_warmstart,d.sensordata
+    physics=jax.vmap(physics)
+    def fresh(key,n):
+        k1,k2=jax.random.split(key);i=jax.random.randint(k1,(n,),0,V60_RESETS);z=xp.zeros((n,29),xp.float32)
+        return dict(q=xp.broadcast_to(pool["q"],(n,43)),v=pool["v"][i],w=xp.zeros((n,41),xp.float32),sen=pool["sen"][i],
+                    seen=z,last=z,t=xp.zeros((n,),xp.int32),dphase=2*math.pi*a.DT*jax.random.uniform(k2,(n,),xp.float32,1.25,1.5))
+    def observe(s,key):
+        f=v60_features(xp,s["q"],s["v"],s["sen"],smap,default)
+        phase=xp.maximum(s["t"]-1,0)*s["dphase"]
+        ph=xp.stack((xp.cos(phase),xp.cos(phase+math.pi),xp.sin(phase),xp.sin(phase+math.pi)),-1).astype(xp.float32)
+        o=xp.concatenate((f["o"]+noise*jax.random.uniform(key,f["o"].shape,xp.float32,-1.,1.),s["seen"],ph),-1)
+        pr=xp.concatenate((f["o"],s["seen"],ph,10*f["rel"],f["tup"],f["tv"],f["tw"],f["pads"],f["h"][:,None]),-1)
+        return o,pr
+    def advance(s,action,mass,mu):
+        q,v_,w,sen=physics(s["q"],s["v"],s["w"],mass,mu,action)
+        # The delivered observation carries the previous action one control late.
+        return dict(s,q=q,v=v_,w=w,sen=sen,seen=s["last"],last=action,t=s["t"]+1)
+    mean=lambda p,o:actor(p["policy"],v60_shift(xp,o))
+    logstd=lambda p:xp.clip(p["policy"]["log_std"],math.log(V60_STD_RANGE[0]),math.log(V60_STD_RANGE[1]))
+    logp=lambda z,mu,ls:xp.sum(-.5*((z-mu)*xp.exp(-ls))**2-ls,-1)
+    b_finite=b.finite_tree;masses=xp.arange(lanes)%8;mu0=xp.zeros((lanes,),xp.int32)
+    @jax.jit
+    def start(key):
+        k1,k2=jax.random.split(key);s=fresh(k1,lanes);return s,observe(s,k2)
+    @jax.jit
+    def collect(p,s,obs,key):
+        ls=logstd(p)
+        def tick(c,_):
+            s,(o,pr),key=c;key,k1,k2,k3=jax.random.split(key,4)
+            mu=mean(p,o);z=mu+xp.exp(ls)*jax.random.normal(k1,mu.shape,mu.dtype);act=v60_action(xp,z,lo,hi)
+            n=advance(s,act,masses,mu0);f=v60_features(xp,n["q"],n["v"],n["sen"],smap,default)
+            r,drop,fall,tilt,slide=v60_reward(xp,f,act,xp.where((n["t"]==1)[:,None],act,s["last"]))
+            # A diverged lane is a failed lane: penalised, counted and reset.
+            bad=~(xp.all(xp.isfinite(n["q"]),-1)&xp.all(xp.isfinite(n["v"]),-1)&xp.isfinite(r))
+            fall=fall|bad;r=xp.where(bad,V60_FALL_REWARD,r)
+            done=drop|fall;late=(n["t"]>=V60_LIMIT)&~done
+            on=observe(n,k2);r=r+xp.where(late,V60_GAMMA*v60_value(xp,p["value"],on[1]),0.)
+            end=done|late;b=fresh(k3,lanes);pick=lambda x,y:xp.where(end.reshape((-1,)+(1,)*(x.ndim-1)),x,y)
+            nx=jax.tree_util.tree_map(pick,b,n);ob=jax.tree_util.tree_map(pick,observe(nx,k2),on)
+            row=dict(o=o,s=pr,z=z,lp=logp(z,mu,ls),r=r,d=end,v=v60_value(xp,p["value"],pr))
+            return (nx,ob,key),(row,dict(drop=drop,fall=fall,late=late,tilt=tilt,slide=slide,length=xp.where(end,n["t"],0),bad=bad))
+        (s,obs,_),(b,log)=jax.lax.scan(tick,(s,obs,key),None,length=horizon)
+        last=v60_value(xp,p["value"],obs[1]);nxt=xp.concatenate((b["v"][1:],last[None]))
+        def back(g,x):
+            r,d,v0,v1=x;c=1-d.astype(xp.float32);g=r+V60_GAMMA*c*v1-v0+V60_GAMMA*V60_LAMBDA*c*g;return g,g
+        adv=jax.lax.scan(back,xp.zeros(lanes),(b["r"],b["d"],b["v"],nxt),reverse=True)[1]
+        flat=lambda x:x.reshape((lanes*horizon,)+x.shape[2:])
+        batch={k:flat(b[k]) for k in ("o","s","z","lp")};batch.update(adv=flat(adv),ret=flat(adv+b["v"]))
+        ends=xp.sum(b["d"]);stats=dict(drops=xp.sum(log["drop"]&~log["fall"]),falls=xp.sum(log["fall"]),timeouts=xp.sum(log["late"]),
+            mean_reward=xp.mean(b["r"]),mean_tilt=xp.mean(xp.where(xp.isfinite(log["tilt"]),log["tilt"],180.)),
+            mean_length=xp.sum(log["length"])/xp.maximum(ends,1),diverged=xp.sum(log["bad"]),
+            finite=b_finite(jax,xp,batch)&(xp.sum(log["bad"])<=1e-3*lanes*horizon))
+        return s,obs,batch,stats
+    def loss(p,b,anchor,pull):
+        mu=mean(p,b["o"]);ls=logstd(p);ratio=xp.exp(logp(b["z"],mu,ls)-b["lp"])
+        adv=(b["adv"]-b["adv"].mean())/(b["adv"].std()+1e-6)
+        pl=-xp.mean(xp.minimum(ratio*adv,xp.clip(ratio,1-V60_CLIP,1+V60_CLIP)*adv))
+        vl=xp.mean((v60_value(xp,p["value"],b["s"])-b["ret"])**2)
+        kl=xp.mean(ratio-1-xp.log(ratio))
+        off=jax.lax.stop_gradient(mean(dict(policy=anchor),b["o"]))
+        al=.5*xp.mean(xp.sum(((mu-off)*xp.exp(-jax.lax.stop_gradient(ls)))**2,-1))
+        return pl+V60_VALUE_COEF*vl-V60_ENTROPY*xp.sum(ls)+pull*al,dict(kl=kl,policy_loss=pl,value_loss=vl,anchor=al)
+    tx=ox.chain(ox.clip_by_global_norm(1.),ox.scale_by_adam())
+    @jax.jit
+    def update(p,opt,batch,ids,lr,learn,anchor,pull):
+        b=jax.tree_util.tree_map(lambda x:x[ids],batch)
+        (_,m),g=jax.value_and_grad(loss,has_aux=True)(p,b,anchor,pull)
+        g=dict(g,policy=jax.tree_util.tree_map(lambda x:x*learn,g["policy"]))
+        gn=ox.global_norm(g);u,nxt=tx.update(g,opt)
+        q=ox.apply_updates(p,jax.tree_util.tree_map(lambda x:-lr*x,u))
+        q=dict(q,policy=dict(q["policy"],log_std=xp.where(learn>0,logstd(q),q["policy"]["log_std"])))
+        return q,nxt,dict(m,grad_norm=gn,finite=b_finite(jax,xp,(q,nxt,gn)))
+    def evaluator(n,t):
+        @jax.jit
+        def run(p,key,mass,mu,push):
+            k0,k1,key=jax.random.split(key,3);s=fresh(k0,n);o=observe(s,k1)[0]
+            def tick(c,i):
+                s,o,key=c;key,k1,k2=jax.random.split(key,3)
+                angle=jax.random.uniform(k2,(n,),xp.float32,0.,2*math.pi);kick=xp.where(i%200==199,push,0.)
+                s=dict(s,v=s["v"].at[:,0].add(kick*xp.cos(angle)).at[:,1].add(kick*xp.sin(angle)))
+                act=v60_action(xp,mean(p,o),lo,hi);s=advance(s,act,mass,mu)
+                f=v60_features(xp,s["q"],s["v"],s["sen"],smap,default);_,drop,fall,tilt,slide=v60_reward(xp,f,act,act)
+                bad=~(xp.all(xp.isfinite(s["q"]),-1)&xp.isfinite(tilt))
+                row=dict(tilt=tilt,slide=slide,vx=f["o"][:,0],vy=f["o"][:,1],wz=f["o"][:,5],drop=drop,fall=fall|bad)
+                return (s,observe(s,k1)[0],key),{k:xp.nan_to_num(x.astype(xp.float32),nan=180.) for k,x in row.items()}
+            tr=jax.lax.scan(tick,(s,o,key),xp.arange(t))[1]
+            return {k:x.T for k,x in tr.items()}
+        return run
+    return SimpleNamespace(start=start,collect=collect,update=update,tx=tx,evaluator=evaluator,minibatch=minibatch,
+                           batch=lanes*horizon,mean=mean,pool=pool,observe=observe,advance=advance,smap=smap,default=default)
+
+
+def v60_wilson(k,n):
+    z=1.96;p=k/n;d=1+z*z/n;c=(p+z*z/2/n)/d;h=z*math.sqrt(p*(1-p)/n+z*z/4/n/n)/d
+    return [round(c-h,6),round(c+h,6)]
+
+
+def v60_eval_summary(m):
+    """Replayable from the archived traces. Only the first failure of a lane counts."""
+    n,t=m["tilt"].shape
+    need(set(m)==set(V60_TRACE) and all(x.shape==(n,t) and x.dtype==np.float32 and np.isfinite(x).all() for x in m.values()),"V60_TRACE")
+    bad=(m["drop"]>0)|(m["fall"]>0);failed=bad.any(1);first=np.where(failed,bad.argmax(1),t);lane=np.arange(n)
+    fall=failed&(m["fall"][lane,np.minimum(first,t-1)]>0);held=~failed;k=int(held.sum())
+    out=dict(lanes=n,controls=t,held=k,held_wilson=v60_wilson(k,n),robot_falls=int(fall.sum()),tray_drops=int((failed&~fall).sum()),
+             median_controls=float(np.median(first)))
+    if k:
+        q={x:m[x][held][:,V60_SETTLE:].astype(np.float64) for x in ("tilt","slide","vx","vy","wz")}
+        r=lambda x:round(float(x),6)
+        out.update(tilt_mean_deg=r(q["tilt"].mean()),tilt_p95_deg=r(np.percentile(q["tilt"],95)),slide_mean_m=r(q["slide"].mean()),
+                   slide_last_m=r(q["slide"][:,-1].mean()),**{"rms_"+x:r(np.sqrt((q[x]**2).mean())) for x in ("vx","vy","wz")})
+    return out
+
+
+def v60_accept(s):
+    n=s["lanes"];q=V60_ACCEPT
+    checks=dict(held=s["held"]>=q["held"]*n and s["held_wilson"][0]>=q["held_wilson_lower"],
+                robot_fall=s["robot_falls"]<=q["robot_fall"]*n)
+    for k in ("tilt_p95_deg","rms_vx","rms_vy","rms_wz"):checks[k]=k in s and s[k]<=q[k]
+    return dict(checks={k:bool(x) for k,x in checks.items()},passed=bool(all(checks.values())))
+
+
+def v60_score(s):
+    """Fewer robot falls dominate, then retention, then tray level."""
+    return [s["held"]-2*s["robot_falls"],-s.get("tilt_mean_deg",180.)]
+
+
+def v60_next_lr(lr,kls,rollout):
+    if rollout<V60_WARM:return V60_LR_WARM
+    if rollout==V60_WARM:return V60_LR
+    k=max(kls);lr=lr*.8 if k>V60_KL_HIGH else lr*1.1 if k<V60_KL_LOW else lr
+    return float(min(max(lr,V60_LR_MIN),V60_LR_MAX))
+
+
+def v60_collection_replay(slot,row,rep):
+    if row["kind"]=="rollout":
+        n=len(rep["kl"]);learn=row["rollout"]>V60_WARM
+        ok=rep["finite"] is True and rep["updates"]==n and 0<n<=V60_PASSES*V60_MINIBATCHES
+        ok&=all(math.isfinite(x) and x>=-1e-6 for x in rep["kl"]) and (n==V60_PASSES*V60_MINIBATCHES or rep["kl"][-1]>V60_KL_STOP)
+        ok&=all(x<=V60_KL_STOP for x in rep["kl"][:-1])
+        ok&=rep["actor_changed"] is learn and (learn or max(rep["kl"])<=1e-6)
+        ok&=rep["next_learning_rate"]==v60_next_lr(rep["learning_rate"],rep["kl"],row["rollout"])
+        return bool(ok)
+    name=f"v60_eval_{row['index']:04d}.npz";need(rep["trace"]["name"]==name,"V60_TRACE_NAME")
+    m=load_npz(slot/name,rep["trace"]);s=v60_eval_summary(m)
+    need(s==rep["summary"] and m["tilt"].shape==(V60_EVAL_LANES,V60_EVAL_T) and rep["suite"]==row["suite"]
+         and rep["mode"]==row["mode"] and rep["seed"]==row["seed"],"V60_EVAL_REPLAY")
+    if row["kind"]=="initial":
+        need(rep["policy_sha256"]==json.loads((slot/"initial_policy.json").read_bytes())["policy"]["sha256"],"V60_INITIAL_PIN")
+        return bool(s["held"]>=V60_GATE_INIT["minimum_held"]*s["lanes"] and s["robot_falls"]<=V60_GATE_INIT["maximum_fall"]*s["lanes"])
+    return True
+
+
+def v60_ledger_replay(slot):
+    rows=v60_schedule();paths=set(slot.glob("event_*.json"));charged=attempts=updates=transitions=done=dispatched=0
+    lr=V60_LR_WARM;ended=False;reports=[]
+    for row in rows:
+        d,r_=(train.evpath(slot,row["index"],k) for k in ("dispatch","result"))
+        if d not in paths:break
+        need(not ended and json.loads(d.read_bytes())==row,"V60_DISPATCH_REPLAY")
+        paths.remove(d);dispatched+=1;charged+=row["physical_controls"];attempts+=row["optimizer_attempts"]
+        if r_ not in paths:ended=True;break
+        paths.remove(r_);res=json.loads(r_.read_bytes());rep=res["report"]
+        need(res["dispatch"]==terrain.receipt(d) and type(res["ok"])==bool
+             and res["ok"]==v60_collection_replay(slot,row,rep),"V60_RESULT_REPLAY")
+        if row["kind"]=="rollout":
+            need(rep["learning_rate"]==lr and rep["adam_before"]==(0 if row["rollout"]==V60_WARM+1 else v60_adam(reports)),"V60_ADAM_REPLAY")
+            lr=rep["next_learning_rate"];updates+=rep["updates"];transitions+=row["physical_controls"]
+        reports.append(dict(row=row,report=rep))
+        if not res["ok"]:ended=True;break
+        done+=1
+    need(not paths,"V60_EVENT_ORPHAN")
+    return dict(charged_controls=charged,optimizer_attempts=attempts,optimizer_updates=updates,
+                skipped_optimizer_slots=attempts-updates,training_transitions=transitions,dispatched_events=dispatched,
+                completed_events=done,accounting_verified=True,complete=done==len(rows)),reports
+
+
+def v60_adam(reports):
+    last=[x["report"] for x in reports if x["row"]["kind"]=="rollout"]
+    return last[-1]["adam_before"]+last[-1]["updates"] if last else 0
+
+
+def v60_replay_ledger(slot):return v60_ledger_replay(slot)[0]
+
+
+def v60_checkpoints(slot):
+    """Re-derive BEST from the archived validation traces, then read both files."""
+    ledger,reports=v60_ledger_replay(slot);val=[x for x in reports if x["row"]["kind"]=="validation"]
+    need(len(val)==V60_ROLLOUTS//V60_VALIDATE_EVERY,"V60_VALIDATIONS")
+    best=max(val,key=lambda x:(v60_score(x["report"]["summary"]),-x["row"]["rollout"]));out=[]
+    for x in (best,val[-1]):
+        cp=json.loads((slot/f"snapshot_{x['row']['rollout']:04d}.json").read_bytes())
+        need(cp["rollout"]==x["row"]["rollout"] and cp["policy"]["sha256"]==x["report"]["policy_sha256"],"V60_SNAPSHOT_PIN")
+        for k in ("policy","fullstate"):terrain.read_pinned(slot/cp[k]["name"],{q:cp[k][q] for q in ("bytes","sha256")})
+        out.append(cp)
+    pins=dict(INIT=json.loads((slot/"initial_policy.json").read_bytes())["policy"]["sha256"],
+              BEST=out[0]["policy"]["sha256"],FINAL=out[1]["policy"]["sha256"])
+    need(all(x["report"]["policy_sha256"]==pins[x["row"]["mode"]] for x in reports if x["row"]["kind"]=="final"),"V60_FINAL_PIN")
+    return out
+
+
+def v60_review_summary(slot):
+    ledger,reports=v60_ledger_replay(slot);need(ledger["complete"],"V60_REVIEW_INCOMPLETE")
+    table={q:{} for q in V60_SUITES}
+    for x in reports:
+        if x["row"]["kind"]=="final":table[x["row"]["suite"]][x["row"]["mode"]]=x["report"]["summary"]
+    gate={m:v60_accept(table["nominal"][m]) for m in V60_FINAL_MODES}
+    return dict(suites=table,acceptance=gate,disposition="TRAY_PASS_REVIEW" if gate["BEST"]["passed"] or gate["FINAL"]["passed"] else "HOLD_TRAY",
+                validation=[dict(rollout=x["row"]["rollout"],held=x["report"]["summary"]["held"],robot_falls=x["report"]["summary"]["robot_falls"])
+                            for x in reports if x["row"]["kind"]=="validation"],
+                scientific_acceptance=False,continuation_authorized=False)
+
+
+def v60_restore(api,plan):
+    """V51_100 actor only. The object-free critic never saw a tray, so it is new."""
+    ser=api["serialization"];cp=plan["prior_v51_stage2"]["parent_checkpoint"]
+    need(cp["policy"]["sha256"]==V51_RUN_FINAL_SHA and cp["ff_beta"]==V51_BETA and cp["arm_view"]==V51_VIEW,"V60_PARENT_PIN")
+    raw=terrain.read_pinned(V51_SLOT/cp["policy"]["name"],{k:cp["policy"][k] for k in ("bytes","sha256")})
+    return ser.msgpack_restore(raw)
+
+
+def v60_init(jax,xp,key,policy):
+    keys=jax.random.split(key,3);w=V60_CRITIC_WIDTHS
+    value={str(i):dict(w=(xp.zeros((n,m),xp.float32) if i==2 else jax.random.normal(keys[i],(n,m),xp.float32)/math.sqrt(n)),
+                       b=xp.zeros((m,),xp.float32)) for i,(n,m) in enumerate(zip(w,w[1:]))}
+    p=jax.tree_util.tree_map(lambda x:xp.array(x,copy=True),policy)
+    ls=np.log(np.r_[np.full(15,V60_STD[0]),np.full(14,V60_STD[1])]).astype(np.float32)
+    return dict(policy=dict(p,log_std=xp.asarray(ls)),value=value)
+
+
+def v60_fit(api,plan,slot,ledger):
+    import mujoco
+    from mujoco import mjx
+    need(rt.NATIVE_AUTHORIZED and plan["schema"]==V60_SCHEMA and plan["training_authorized"] and plan["runtime_authorized"]
+         and terrain.canonical(plan["training"])==terrain.canonical(v60_run_contract()),"V60_FIT_AUTH")
+    nets,base_parts=pre.typed_parent(api,plan)
+    files={k:(slot/k).read_bytes() for k in ("lm2_scene.xml","lm2_robot.xml")}
+    for k,x in files.items():need(terrain.sha(x)==plan["geometry"]["files"][k]["sha256"],"V60_SCENE_PIN")
+    norm=base_parts[0];xp=api["jp"]
+    def actor(p,state):return v51_actor(xp,nets.policy_network.apply,p,dict(state=state),norm)[0]
+    frozen=terrain.sha(api["serialization"].to_bytes(base_parts))
+    out=v60_train(api,plan,slot,ledger,mujoco,mjx,files,actor,v60_restore(api,plan))
+    need(terrain.sha(api["serialization"].to_bytes(base_parts))==frozen,"V60_R38_FROZEN")
+    return out
+
+
+def v60_train(api,plan,slot,ledger,mujoco,mjx,files,actor,policy):
+    jax,xp,ox,ser=api["jax"],api["jp"],api["optax"],api["serialization"];host=jax.device_get
+    k=v60_kernels(jax,xp,ox,mjx,mujoco,plan,files,actor,V60_LANES,V60_T)
+    key,sub=jax.random.split(jax.random.PRNGKey(V60_SEED));params=v60_init(jax,xp,sub,policy)
+    run=k.evaluator(V60_EVAL_LANES,V60_EVAL_T);digest=lambda p:terrain.sha(ser.to_bytes(host(p)))
+    raw=ser.to_bytes(host(params["policy"]))
+    terrain.record(slot/"initial_policy.json",dict(policy=dict(name="policy_INIT.msgpack",**terrain.write(slot/"policy_INIT.msgpack",raw))))
+    initial=params["policy"];rows=v60_schedule()
+    def evaluate(kind,rollout,p):
+        row=rows[ledger.index];suite=V60_SUITES[row["suite"]];idx=ledger.begin(kind,rollout)
+        mass=xp.asarray(np.resize(suite["masses"],V60_EVAL_LANES),xp.int32);mu=xp.full((V60_EVAL_LANES,),suite["mu"],xp.int32)
+        m={q:np.asarray(x) for q,x in host(run(dict(policy=p),jax.random.PRNGKey(row["seed"]),mass,mu,xp.float32(suite["push"]))).items()}
+        rep=dict(trace=cp_archive.archive(slot,f"v60_eval_{idx:04d}.npz",**m),summary=v60_eval_summary(m),suite=row["suite"],
+                 mode=row["mode"],seed=row["seed"],policy_sha256=digest(p))
+        ok=v60_collection_replay(slot,row,rep);ledger.end(idx,ok,rep)
+        s=rep["summary"];print("LM2_V60_EVAL",kind,rollout,row["suite"],row["mode"],"held",s["held"],"/",s["lanes"],"falls",s["robot_falls"],
+              "tilt95",s.get("tilt_p95_deg"),flush=True)
+        need(ok,"V60_"+kind.upper()+"_GATE");return s
+    evaluate("initial",0,params["policy"]);print("LM2_V60_TRAY_PREFLIGHT_PASS",flush=True)
+    opt=k.tx.init(params);adam=0;lr=V60_LR_WARM;key,sub=jax.random.split(key);state,obs=k.start(sub);best=None;kept={}
+    for rollout in range(1,V60_ROLLOUTS+1):
+        learn=rollout>V60_WARM;pull=V60_ANCHOR if rollout<=V60_ANCHOR_ROLLOUTS else 0.
+        if rollout==V60_WARM+1:opt=k.tx.init(params);adam=0
+        idx=ledger.begin("rollout",rollout);key,sub=jax.random.split(key);before=digest(params["policy"])
+        state,obs,batch,stats=k.collect(params,state,obs,sub);stats=host(stats);finite=bool(stats.pop("finite"));kls=[];vls=[];ans=[]
+        for _ in range(V60_PASSES if finite else 0):
+            key,sub=jax.random.split(key);perm=jax.random.permutation(sub,k.batch)
+            for j in range(V60_MINIBATCHES):
+                p2,o2,m=k.update(params,opt,batch,perm[j*k.minibatch:(j+1)*k.minibatch],xp.float32(lr),xp.float32(learn),initial,xp.float32(pull));m=host(m)
+                if not bool(m["finite"]):finite=False;break
+                params,opt=p2,o2;kls.append(float(m["kl"]));vls.append(float(m["value_loss"]));ans.append(float(m["anchor"]))
+                if kls[-1]>V60_KL_STOP:break
+            if not finite or kls[-1]>V60_KL_STOP:break
+        nxt=v60_next_lr(lr,kls or [0.],rollout)
+        rep=dict(finite=finite,kl=kls,updates=len(kls),adam_before=adam,learning_rate=lr,next_learning_rate=nxt,
+                 actor_changed=digest(params["policy"])!=before,value_loss=vls[-1] if vls else None,anchor=ans[-1] if ans else None,stats={q:float(x) for q,x in stats.items()})
+        ok=v60_collection_replay(slot,rows[idx],rep) if kls else False;ledger.end(idx,ok,rep);need(ok,"V60_ROLLOUT")
+        adam+=len(kls);lr=nxt;del batch
+        if rollout%5==0:print("LM2_V60_ROLLOUT",rollout,f"/{V60_ROLLOUTS}","drops",int(stats["drops"]),"falls",int(stats["falls"]),
+                              "reward",round(float(stats["mean_reward"])*50,3),"tilt",round(float(stats["mean_tilt"]),2),"lr",lr,flush=True)
+        if rollout%V60_VALIDATE_EVERY:continue
+        score=v60_score(evaluate("validation",rollout,params["policy"]));tag=f"V60_{rollout}"
+        pol=ser.to_bytes(host(params["policy"]));full=ser.to_bytes(host(dict(params=params,optimizer_state=opt,adam=adam,learning_rate=lr,rollout=rollout)))
+        cp=dict(label=tag,rollout=rollout,adam=adam,learning_rate=lr,resume_authorized=False,
+                policy=dict(name=f"policy_{tag}.msgpack",**terrain.write(slot/f"policy_{tag}.msgpack",pol)),
+                fullstate=dict(name=f"fullstate_{tag}.msgpack",**terrain.write(slot/f"fullstate_{tag}.msgpack",full)))
+        terrain.record(slot/f"snapshot_{rollout:04d}.json",cp)
+        if best is None or score>best[0]:best=(score,cp,jax.tree_util.tree_map(xp.array,params["policy"]))
+        final=cp
+    actors=dict(INIT=initial,BEST=best[2],FINAL=params["policy"])
+    while ledger.index<len(rows):evaluate("final",V60_ROLLOUTS,actors[rows[ledger.index]["mode"]])
+    return [best[1],final]
+
+
+def v60_route():
+    return SimpleNamespace(RUNTIME_GO=True,SLOT=V60_SLOT,PHYSICAL=V60_PHYSICAL,ATTEMPTS=V60_ATTEMPTS,
+        WATCHDOG=V60_WATCHDOG,WORKER_MODULE="research.loco_manipulation.lm2_a_v42_d0",
+        admission=v60_admission,Ledger=V60Ledger,replay_ledger=v60_replay_ledger,
+        checkpoints=v60_checkpoints,review_summary=v60_review_summary)
+
+
+def v60_worker(slot,token):
+    ns=dict(vars(train),ppo=SimpleNamespace(**{**vars(cp_ppo),"train":v60_fit}))
+    return v.clone(train.worker,ns)(slot,token,route=v60_route())
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     group=parser.add_mutually_exclusive_group(required=True)
@@ -6701,7 +7310,7 @@ def main(argv=None):
     group.add_argument("--worker",type=Path,help=argparse.SUPPRESS)
     parser.add_argument("--host-plan",type=Path);parser.add_argument("--expected-head")
     parser.add_argument("--token",help=argparse.SUPPRESS)
-    parser.add_argument("--phase",choices=("d0","d1","coord","coord_train","coord_v43","coord_v44","coord_v45","stage2_v50","stage2_v51"),default="d0")
+    parser.add_argument("--phase",choices=("d0","d1","coord","coord_train","coord_v43","coord_v44","coord_v45","stage2_v50","stage2_v51","tray_v60"),default="d0")
     args=parser.parse_args(argv)
     rt.assert_host()
     need(args.phase!="coord" or args.plan,"COORD_HOST_ONLY_NO_NATIVE")
@@ -6713,7 +7322,19 @@ def main(argv=None):
         if args.worker==V45_SLOT:return v45_worker(args.worker,args.token)
         if args.worker==V50_SLOT:return v50_worker(args.worker,args.token)
         if args.worker==V51_SLOT:return v51_worker(args.worker,args.token)
+        if args.worker==V60_SLOT:return v60_worker(args.worker,args.token)
         return worker(args.worker,args.token,args.phase)
+    if args.phase=="tray_v60":
+        need(args.host_plan is not None and args.expected_head is not None,"V60_RUN_ARGS")
+        if args.plan:
+            plan,_,_,_=v60_admission(args.host_plan,args.expected_head)
+            print(terrain.canonical(dict(status="HOST_V60_TRAY_PPO_PLAN_COMPLETE",
+                source=plan["source"],plan_sha256=terrain.sha(terrain.canonical(plan)),
+                consumed_v51_stage2=plan["prior_v51_stage2"],
+                contract=plan["training"],native_controls=0,optimizer_updates=0,training_transitions=0)).decode(),end="")
+            return
+        need(args.run_training,"V60_RUN_MODE")
+        return train.supervise(args.host_plan,args.expected_head,route=v60_route())
     if args.phase=="stage2_v51":
         need(args.host_plan is not None and args.expected_head is not None,"V51_RUN_ARGS")
         if args.plan:
