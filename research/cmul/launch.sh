@@ -8,7 +8,22 @@ sha=066af231e5388ebedf4bab31627aa159051c9a4bfe3cd08c2bfd30d5fe3d1094
 lab=/home/labrobot/nguyenbui/humanoid/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1
 unset PYTHONPATH PYTHONHOME
+module=research.cmul.native_eval
 case "$phase" in
+  cm3-s1|cm3-s2)
+       py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
+       module=research.cmul.cm3
+       args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}" --lp1-policy "${CMUL_LP1_POLICY:-$store/iarl_lateral_push_train_cd9XRY9Q/run/policy_0058097664.npz}")
+       if [[ "$phase" == cm3-s1 ]]; then
+         sha=5d740e5d7f79761c6cc9abdae091374f496274493a34ba4609a8f49a3557e9be
+         permission=CM3S1_65536_0SGD
+       else
+         sha=6bbe6d5e53a7dc8f388ca07bffa199955d691144cdb0b590c13b496e8cc2212e
+         permission=CM3S2_4M_512SGD
+       fi
+       export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
+       unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
+       ;;
   cm2|cm2-r1|cm2-r2|cm2-r3|cm2-r4|cm2-r5|cm2-r6|cm2-r7|cm2-r8|cm2-r9|cm2-r10|cm2-r11) py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
        args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}")
        permission=CM2_3072_0SGD
@@ -98,7 +113,7 @@ case "$phase" in
        src=${CMUL_UL_SOURCE:-$store/ULTRA_146ddd5}
        args=(--ul-source "$src" --clip "${CMUL_UL_CLIP:-$store/cmul_host_inputs/ul2_motion/sub10_smallbox_011_072_092_078_080_080_080.pt}" --teacher "${CMUL_UL_TEACHER:-$src/ultra/weights/teacher_ultra_inference.pth}")
        ;;
-  *) echo 'Usage: launch.sh {cm2|cm2-r1|cm2-r2|cm2-r3|cm2-r4|cm2-r5|cm2-r6|cm2-r7|cm2-r8|cm2-r9|cm2-r10|cm2-r11|ul2|ul2b|ul2b-r1|ul2b-r2|ul2b-r3|ul2b-r4|ul2b-r5|ul2b-r6|ul2b-r7|ul2b-r8|ul2b-r9} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
+  *) echo 'Usage: launch.sh {cm2|cm2-r1..cm2-r11|cm3-s1|cm3-s2|ul2|ul2b|ul2b-r1..ul2b-r9} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
 esac
 slot="$store/iarl_${phase}_native_once_$sha"
 case "$action" in
@@ -132,7 +147,7 @@ if [[ "$action" == fetch-clip && ( "$phase" == ul2 || "$phase" == ul2b || "$phas
   exec "$py" -B -m research.cmul.host_audit fetch-ul-clip --output-dir "$(dirname "${args[3]}")" --confirm-noncommercial-permission
 fi
 [[ "$head" =~ ^[a-f0-9]{40}$ ]] || { echo 'Exact 40-character reviewed HEAD required.' >&2; exit 2; }
-cmd=("$py" -B -m research.cmul.native_eval "$action" "$phase" --expected-head "$head" --output-root "$store" "${args[@]}")
+cmd=("$py" -B -m "$module" "$action" "$phase" --expected-head "$head" --output-root "$store" "${args[@]}")
 case "$action" in
  plan|read) exec "${cmd[@]}";;
  run)

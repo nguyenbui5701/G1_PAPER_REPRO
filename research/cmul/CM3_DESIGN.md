@@ -1,7 +1,7 @@
 # CM3 — ContactMimic Whole-Body Contact-Conditioned PPO Design (HELD)
 
-Status: **OFFLINE DESIGN COMPLETE / IMPLEMENTATION & RUNTIME HOLD** (`runtime_authorized = false`, `optimizer_updates = 0`).
-Branch: `experiment/iarl-v1-cm-ul-native`. No executable training code, GPU run, or PPO updates are authorized by this document.
+Status: **CM3-S0 HOST IMPLEMENTATION & STATIC VERIFICATION COMPLETE / NATIVE GPU PREFLIGHT (`CM3-S1`) & PPO PILOT (`CM3-S2`) HELD** (`runtime_authorized = false`, `optimizer_updates = 0`).
+Branch: `experiment/iarl-v1-cm-ul-native`. Implemented in `research/cmul/cm3.py`, `research/cmul/test_cm3.py`, and `research/cmul/launch.sh`; native GPU execution requires explicit owner `plan` + one-use run tokens (`CM3S1_65536_0SGD`, `CM3S2_4M_512SGD`).
 
 ---
 
@@ -67,9 +67,9 @@ Directly implementing ContactMimic's core augmentation scheme to prevent the pol
 ### 3.2 Staged Authorization & Budget (Pending Explicit Owner GO)
 | Stage | Scope | Budget | SGD Updates | Pass Gate |
 |---|---|---|---:|---|
-| **CM3-S0** | Host static contract, obs/reward/augmentation unit tests, zero-init residual identity vs `LP1` | `0` native | `0` | All host tests PASS, `Δa = 0` bit-identical to `LP1` |
-| **CM3-S1** | Native MJX preflight (GPU VRAM `< 11,673 MiB`, contact solver parity vs CPU `iter=50`, 1-step GAE/grad finite) | `65,536` controls | `0` | Finite grads, `0` NaN, VRAM PASS, MJX-vs-CPU contact parity PASS |
-| **CM3-S2** | Bounded ContactMimic PPO pilot (fresh Adam, frozen `LP1` prior, `1024–2048` MJX envs) | `2,097,152` transitions | `<= 256` Adam | Matched CPU eval (`iter=50`, `5×128` deterministic + `±2 cm` OOD fixture perturbation): `CONTACT_ON dwell >= 10` (`>= 1 N` all 10 substeps), `CONTACT_OFF fp == 0`, `WRONG_PART` rejected, `0` guard violations |
+| **CM3-S0** | Host static contract, obs/reward/augmentation unit tests, zero-init residual identity vs `LP1` | `0` native | `0` | All host tests PASS, `Δa = 0` bit-identical to `LP1` (**DONE**) |
+| **CM3-S1** | Native MJX preflight (GPU VRAM `< 11,673 MiB`, contact solver parity vs CPU `iter=50`, 1-step GAE/grad finite) | `65,536` controls (`1024×64`) | `0` | Finite grads, `0` NaN, VRAM PASS, MJX (`iter=10`) vs CPU (`iter=50`) contact parity PASS (`CM3S1_65536_0SGD`) |
+| **CM3-S2** | Bounded ContactMimic PPO pilot (fresh Adam cosine `5e-4 -> 1e-4`, frozen `LP1` prior, `1024` MJX envs × `128` steps × `32` rollouts) | `4,194,304` transitions | `<= 512` Adam | Independent CPU MuJoCo eval (`iter=50`, `5×128` matched CM2 + `2×128` `±2 cm` OOD perturbations): `CONTACT_ON dwell >= 10` (`>= 1 N` all 10 substeps), `CONTACT_OFF fp == 0`, `WRONG_PART` rejected, `0` guard violations (`CM3S2_4M_512SGD`) |
 
 ### 3.3 Immutable Guardrails & Falsifiers
 - **Immutable:** `GUARDS["cm2"]` (`20 N`, `1 N`, `.001 rad`, `.05 Nm`, `.10 s`), `LP1` weights (`policy_0058097664.npz`), `host_plan.json`, `cm2_robot.xml` robot inertias/PD/limits, and all historical `CM2`/`UL2-B`/`LM`/`Recovery` slots and code.
