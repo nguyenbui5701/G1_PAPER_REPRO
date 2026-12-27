@@ -2282,3 +2282,7 @@ See ACTIVE_EXPERIMENT.md U280 HOLD review. Archive a0a3baf292029d49b74892c0a36c0
 - `terrain_runtime.py`: `humanup_m1_s2_getup_bundle/init/step`, `HUMANUP_M1_S2_GETUP_CFG`, V10 transition and recenter overrides; opt-in `getup` argument of the closed-loop rollout; trace fields `getup_active`, `getup_tick`, `joint_speed_max`.
 - `stage_b_contact.py`: environment value `6`, pinned GU1 policy and motion file (`IARL_GETUP_POLICY`, `IARL_GETUP_MOTION` override locations only), stored P2-v9 numbers, get-up metrics.
 - Launcher accepts the P2-v10 mode; two unit tests added; blob pins updated. Values `0` to `5` keep their behaviour.
+
+
+## v2.6.24-HOMIE (2026-12-27 ICT)
+New branch-only documentation of Owner-selected HOMIE continuation from Recovery `083140f147288f980fe506b5c42f2208c79c0eca`. Append branch-specific scope and integrated HM0–HM6 roadmap to existing files, source/recovery evidence index; no new files/runtime/marker/legacy root/other branches.

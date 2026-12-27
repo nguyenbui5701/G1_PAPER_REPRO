@@ -2515,3 +2515,30 @@ See ACTIVE_EXPERIMENT.md U280 HOLD review. Archive a0a3baf292029d49b74892c0a36c0
 
 - GU1 training. Lab run `iarl_getup_train_yDQ52WRf` (HEAD `50094aaa21fc5b41cccead203e08f245586e86b6`, archive SHA256 `c0b2d95bb0744e3e5ba62c3daf911ad91ce485f58889e455a5fcebfd850b7232`): 100 M steps in 3632 s, no error. GO. Selected `getup_0065077248.npz` (SHA256 `3c4629cfb6904964bd9c4ce4a90e00873bacc7cbe71957918b81bed42fe074b2`): `957/960` stand, `957/960` standing at the end, head contact `3/960`.
 - P2-v10 before the lab run. Host-CPU system check, 72 lying poses, seeds 300-308: clean `62` -> `72` of 72, falls `11` -> `0`, head contact above half body weight during the get-up `6` -> `0`, during the roll `15` -> `11`, median peak joint speed `25.4` -> `5.0` rad/s, median time to handoff `3.7` -> `4.7` s. 44 pushes while walking: `43` stand in both. MJX and CPU agree on 12 poses for 9 s: 12/12 stand on the first attempt, median height difference below 8 mm. Known weakness: friction. With all contact friction scaled by 0.5 the policy alone stands `204/240`, by 0.35 only `86/240`; sensor noise and one control (20 ms) of extra delay cost at most `2/240`.
+
+
+## HM0 HOMIE source audit — 2026-12-27 ICT
+Paper RSS2025 DOI 10.15607/RSS.2025.XXI.070; arXiv 2502.13013v2, III-B and Appendix A. Upstream source `03323bce3f3df269c71ce0cbddfb9abc1d4d9a48`, reviewed selected local blobs, not executed.
+- `README.md`: Git blob `d43154133130dca4a948644e67ebb92ab146c359`
+- `LICENSE`: Git blob `f821082ea1ea19ce1b5c72edc9c37e29f49ec511`
+- `HomieRL/README.md`: Git blob `a14d9aa2b1cffdb2324ea6d06659b6cf3be0bdd4`
+- `HomieRL/legged_gym/legged_gym/envs/g1/g1_29dof_config.py`: Git blob `7561e0f12a251ee13827dbe5c09683b6bff75366`
+- `HomieRL/legged_gym/legged_gym/envs/base/legged_robot_config.py`: Git blob `0193bcee6028445c6bf6833488e008d214cca761`
+- `HomieRL/legged_gym/legged_gym/envs/base/legged_robot.py`: Git blob `eb2176d862b264333ea96c5e5ed307ac42d33189`
+- `HomieRL/legged_gym/resources/robots/g1_description/g1.urdf`: Git blob `aae5441336316faae7865ec4de514129317b9eeb`
+- `HomieRL/rsl_rl/rsl_rl/algorithms/him_ppo.py`: Git blob `aefde297512a8c74ad29271338e502a051367964`
+- `HomieRL/rsl_rl/rsl_rl/modules/him_actor_critic.py`: Git blob `3a35fc380e45885c781eb42579a113ad47f8f2bb`
+
+Recovery base `083140f147288f980fe506b5c42f2208c79c0eca` source blobs, unchanged:
+- `research/active_recovery/lateral_push.py`: Git blob `39dcf40dd3b79c71021568e585e76c6b0b1c31f0`
+- `research/active_recovery/lateral_push.sh`: Git blob `4be4c543fa996ed4c9410519c532974c97663ffe`
+- `research/active_recovery/test_lateral_push.py`: Git blob `ea8fca052ef91483eb45c1de25a116915ced81c2`
+- `research/active_recovery/stage_b_contact.py`: Git blob `e96a74bba94c6601e6c24b0ee126be41eafdb046`
+- `research/active_recovery/terrain_runtime.py`: Git blob `5b241b692de92ac85651295be131a040948314ea`
+- `research/active_recovery/getup.py`: Git blob `3e91efd985af9375d32c32c399c7bca316829267`
+- `research/active_recovery/getup.sh`: Git blob `c5196fdb89b84879e16305f4d89ae77ad62aad6e`
+- `G1_RESEARCH_RULES.md`: Git blob `9650b5d31a65f1484a1af2d0dffd1ec6d637af3d`
+
+Recorded LP1/GU1 artifact hashes and reviewed evidence in ACTIVE_EXPERIMENT HM0. No local binary admission, no scientific/runtime PASS.
+
+HM0 static verification (2026-12-27 ICT): 35/35 host assertions PASS: 27 named movable joints of HOMIE versus 29-name LP1 test inventory, both legs same named order, waist pitch/roll only additions, declared obs/action dims, 20ms control interval, source height range, reward coefficients, source-vs-paper height response, knee sign/midpoint test, LP1 mirror involution, 9 upstream and 8 Recovery Git blobs, documentation-only diff. At absolute height error .10 m the source gives .670320 versus printed squared formula .960789 (unweighted). Knee contribution at ±.10m, normalized knee .25/.75, both -.01875 per joint versus 0 at .5; not a directional-only signal. Existing LP1/GU1 unit tests 1 PASS, 4 SKIP due absent data (no simulation in skipped cases). Static 29 names from existing test inventory, not restored live actuator schema. LP1/GU1 artifact and native admission remain HOLD; no controls or SGD. No executable source modifications.

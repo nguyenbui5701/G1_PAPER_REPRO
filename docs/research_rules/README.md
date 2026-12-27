@@ -151,3 +151,7 @@ Owner explicit GO R4Q-R2; original R4Q f7a25475dd0b1dcdd51a56829851cf5fbd42bdc8 
 
 ## IARL MASTER DIRECTIVE v2.6.23-V1 — Source-backed full recovery (2026-12-19 ICT; Owner direction)
 Active [CORE_RULES v2.6.23-V1](CORE_RULES.md), [CURRENT_STATE](CURRENT_STATE.md), [ACTIVE_EXPERIMENT](ACTIVE_EXPERIMENT.md): source-backed HumanUP isolated recovery, followed by teacher qualification and Berkeley DAgger. Edit-first/minimal checks; no B3 controller sweep, no runtime approval from documentation.
+
+
+## v2.6.24-HOMIE — Branch-specific overview
+Only on `experiment/iarl-v1-homie`: see [CORE_RULES](CORE_RULES.md) and [ACTIVE_EXPERIMENT](ACTIVE_EXPERIMENT.md) for HOMIE roadmap. Direct child of Recovery `083140f147288f980fe506b5c42f2208c79c0eca`, no new runtime authority. The original Recovery workflow and root legacy parser remain unchanged.
