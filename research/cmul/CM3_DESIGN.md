@@ -1,7 +1,7 @@
 # CM3 — ContactMimic Whole-Body Contact-Conditioned PPO Design (HELD)
 
-Status: **CM3-S2 COMPLETE_EVALUATION / HOLD_CM3_CONTACT_PPO (SOLVER PARITY 100% PROVEN) → CM3-S3 HELD IMPLEMENTATION READY** (`runtime_authorized = false`).
-Branch: `experiment/iarl-v1-cm-ul-native`. Implemented in `research/cmul/cm3.py`, `research/cmul/test_cm3.py`, and `research/cmul/launch.sh`; native GPU execution requires explicit owner `plan` + one-use run token (`CM3S3_5M_2560SGD`).
+Status: **CM3-S3 COMPLETE_EVALUATION (EV=0.989, 21.4 mm 3D WHOLE-BODY TRACKING, 0% OFF FP) → CM3-S4 HELD IMPLEMENTATION READY** (`runtime_authorized = false`).
+Branch: `experiment/iarl-v1-cm-ul-native`. Implemented in `research/cmul/cm3.py`, `research/cmul/test_cm3.py`, and `research/cmul/launch.sh`; native GPU execution requires explicit owner `plan` + one-use run token (`CM3S4_7M_3840SGD`).
 
 ---
 
@@ -97,3 +97,21 @@ Directly implementing ContactMimic's core augmentation scheme to prevent the pol
 | **Reward & Discovery** | Flat `exp(-gap/0.04)`, `OFF -16`, symmetric `±3 cm` | Two-scale linear+exp approach tracking `g_ref(t): 40→3 mm` + dense hold + `0.20*min(dwell,15)` bonus + `OFF -8` + `1.5*exp(-drift^2/0.025^2)` bracing; **asymmetric `X ∈ [-4.5, +2.5] cm`, `YZ ∈ [-2.5, +2.5] cm`** (`25%` envs); `S3_RES_CAP_RAD = 0.15/0.18/0.40 rad` |
 | **Budget & Speed** | `32` rollouts (`4.19M`), `512` Adam (`4×4`), `iter=10/10`, `1800 s` | `40` rollouts (`5,242,880`), `<= 2,560` Adam (`4×16`, `mb=8192`), **cached `init_st` autoreset (0 `mjx.forward`/step)** + single contact decode + `iter=8/8` (live parity-gated), `3,600 s` deadline |
 | **CPU Eval & Gate** | `7×128` CPU `iter=50/20`, `CM3_REACH_NO_OBJECT c_bar=0` | Same `7×128` CPU `iter=50/20` (`GUARDS["cm2"]` unchanged), `CM3_REACH_NO_OBJECT mode_intent=True`; pass label `CM3_S3_CONTACT_PASS_REVIEW` |
+
+---
+
+## 5. `CM3-S3` Empirical Audit (`1cf0db62...`) & `CM3-S4` Contact-Closing Design (`6ae03036...`)
+
+### 5.1 Verified `CM3-S3` Results (`iarl_cm3-s3_native_bEMmdp.tar.gz`, `HEAD 1075778`)
+- **All 6 `CM3-S3` Fixes Verified Empirically:** Completed `5,242,880` transitions (`2,560` Adam) in `1,669.5 s` (`34.9 s/rollout`, `peak GPU = 2,917 MiB`, `0` NaN, `0` KL soft-stops, MJX `iter=8/8` parity **`0/122` zero-force**). Critic `explained_var = 0.989` (`value_loss = 0.02`), return climbed monotonically `404.2 → 593.3`, `root_drift` dropped `19.3 → 6.1 mm` (`rx = -4.3 mm`, `tilt = 2.08°`, `slip = 0.0032 m/s`), `off_fp_rate` hit `0.0%` (`OFF min_gap = 34.5 mm`), and 3D closed-loop tracking converged to **`21.4 ± 0.8 mm`** across `ON` (`21.4 mm`), `OOD+` (`23.1 mm`), and `OOD-` (`21.8 mm`) with whole-body root shift (`rx = -0.6 / -6.6 / -13.9 mm`).
+- **Exact Root Causes of the `21.4 mm` Standoff Wall (`HOLD_CM3_CONTACT_PPO`):**
+  1. **Lethal contact-spike termination (`hard_fail` on `tot_max > 25 N`):** Max tilt across all 5.24M steps was only `13.36° << 35°` (zero falls), yet `hard_fail_rate` was `83.5%` at R1 and spiked `3.4% → 6.2%` at R36–R38 as `onGap` crossed `23 → 21.3 mm` (`onFx = 97–108 N`), destroying `-315` future reward on exploratory contact spikes and making `21.5 mm` hover mathematically optimal.
+  2. **Unfiltered 50 Hz arm white noise (`std_arms = 0.349 → 0.333`, `ENTROPY_COEF = 0.002`):** `±15–20 mm / 20 ms` jumps caused `50–155 N` 1-substep rigid impact spikes and could not hold the `~1.8 mm` `1–20 N` contact band.
+  3. **Initial interpenetration in `PERTURBED_ON`:** `X_min = -4.5 cm` exceeded the `37.6 mm` resting hand gap (`~11%` envs spawned penetrating at `t=0`, spiking `155 N`).
+  4. **Approach delay until `k=64`:** `cmd_skip` lacked an `ON`-only approach envelope (`on_approach_alpha = mode_intent * alpha_t`), leaving `gap = 33.4 mm` at `k=63`.
+
+### 5.2 `CM3-S4` Held Contract (`6ae03036c3449e676e102d1a8fa7040d5dd4824abd48d5c502c15da30135a05b`, Token `CM3S4_7M_3840SGD`)
+- **Fall-only training termination (`~all_fin | rz < 0.55 | tilt > 35°`):** Contact force > `20 N` / unwanted / B / self incur bounded non-lethal graded penalties (`-2.5*(tot-14)/6 - 6*(tot>20) - 4*clip((tot-20)/20, 0, 2)`) plus continuous `0 → 1.5 → 5.5 N` force bridge (`+1.0*clip(f_a_mean/1.5, 0, 1)`) and 4-control release grace (`t=96..99`). Independent CPU eval keeps `GUARDS["cm2"]` (`20 N / 1 N`) 100% immutable.
+- **Causal EMA residual smoothing (`beta = 0.40`, identical in MJX training & CPU eval) + gentle annealing `std`:** `S4_INIT_LOG_STD = log([0.10]*12 + [0.12]*3 + [0.18]*7 + [0.12]*7)`, `LOG_STD_MIN = log(0.02)`, `ENTROPY_COEF = 0.0005` (`6.9×` smaller 50 Hz velocity spikes; preserves exact zero-init identity).
+- **Non-penetrating `PERTURBED_ON` (`X ∈ [-2.8, +2.5] cm`, `gap_0 >= 9.6 mm`) + `18D` `cmd_skip` (`121D` actor / `129D` critic) with `on_approach_alpha`:** Smooth ramp `0 → 1` over `t=16..55`, plateau `1` over `t=56..95` matching `g_ref(t): 35 → 3 mm` by `t=54`.
+- **Budget & Observability:** `60` rollouts (`7,864,320` transitions, `<= 3,840` Adam, `~40 min << 4,500 s` deadline), factorized per-rollout telemetry (`on_touch_frac`, `on_over20_frac`, `unw_rate`, `self_rate`, `fall_rate`, `std_larm_mean`), and `-3.0 * on_over20_frac` in `BEST` selection. Pass label: `CM3_S4_CONTACT_PASS_REVIEW`.

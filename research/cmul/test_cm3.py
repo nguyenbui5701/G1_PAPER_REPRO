@@ -304,7 +304,7 @@ class CM3ContractAndMathTests(unittest.TestCase):
     def test_launcher_cm3_routes_and_status(self):
         launcher = n.ROOT / "research/cmul/launch.sh"
         with tempfile.TemporaryDirectory() as td:
-            for phase in ("cm3-s1", "cm3-s2", "cm3-s3"):
+            for phase in ("cm3-s1", "cm3-s2", "cm3-s3", "cm3-s4"):
                 out = subprocess.check_output(
                     ["bash", str(launcher), phase, "status"],
                     env=dict(os.environ, CMUL_STORAGE=td),
@@ -487,6 +487,149 @@ class CM3ContractAndMathTests(unittest.TestCase):
                 self.assertFalse(rows[4]["contact_gate"])
                 self.assertEqual(rows[2]["false_positive_controls"], 0)
                 self.assertEqual(cm3.cpu_eval_disposition(rows, pass_label="CM3_S3_CONTACT_PASS_REVIEW"), "CM3_S3_CONTACT_PASS_REVIEW")
+
+    def test_s4_contract_and_historical_pins(self):
+        c4 = cm3.s4_contract()
+        self.assertFalse(c4["runtime_authorized"])
+        self.assertEqual(c4["arch"], "cm3_s4_cmd_skip")
+        self.assertEqual(c4["actor_obs_dim"], 121)
+        self.assertEqual(c4["critic_obs_dim"], 129)
+        self.assertEqual(c4["cmd_skip_dim"], 18)
+        self.assertEqual(c4["res_ema_beta"], 0.40)
+        self.assertTrue(c4["fall_only_training_termination"])
+        self.assertEqual(c4["perturb_x_range_m"], [-0.028, 0.025])
+        self.assertEqual(c4["training_transitions_cap"], 7864320)
+        self.assertEqual(c4["optimizer_updates_cap"], 3840)
+        self.assertEqual(c4["entropy_coef"], 0.0005)
+        self.assertEqual(c4["parent_s3_sha256"], cm3.s3_contract_sha())
+        self.assertEqual(c4["s3_archive_sha256"], cm3.S3_ARCHIVE_SHA)
+        self.assertEqual(cm3.permission_token("cm3-s4"), "CM3S4_7M_3840SGD")
+        # Historical S1/S2/S3 pins immutable
+        self.assertEqual(cm3.s1_contract_sha(), "a73213aeb434737e5113b96c1f80aec4d3992900a03445ae3b125fa6f82ef347")
+        self.assertEqual(cm3.s2_contract_sha(), "40d95883310a2aa69e1a023f8f301647c282a1be4aa05aeb542e9782284a7e11")
+        self.assertEqual(cm3.s3_contract_sha(), "1cf0db621ee7f5cb7e59a41d1135bc9519312dc3dacf848c9d543beb21b5e65b")
+        launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
+        self.assertIn(cm3.s4_contract_sha(), launch_txt)
+
+    def test_s4_obs_on_approach_alpha_ema_and_reward_landscape(self):
+        obs103 = np.linspace(-0.5, 0.5, 103, dtype=np.float32)
+        mean = np.zeros(103, dtype=np.float32)
+        std = np.ones(103, dtype=np.float32)
+        pelvis = np.array([0.0, 0.0, 0.75])
+        hand = np.array([0.20, 0.20, 0.70])
+        tgt = np.array([0.26, 0.22, 0.68])
+
+        # ON approach alpha: 0 at t=10, ramps 0->1 over [16,56), 1 at t=56..95, strictly 0 in OFF
+        self.assertEqual(cm3.s4_approach_alpha(10, True), 0.0)
+        self.assertGreater(cm3.s4_approach_alpha(35, True), 0.4)
+        self.assertEqual(cm3.s4_approach_alpha(56, True), 1.0)
+        self.assertEqual(cm3.s4_approach_alpha(70, False), 0.0)
+
+        o_on_40 = cm3.build_s4_actor_obs_np(obs103, mean, std, True, 40, pelvis, np.eye(3), hand, tgt, cm3.schedule_cue(40, True), [0.0, 0.0], 0.0, [0.0, 0.0], 0.0)
+        o_off_40 = cm3.build_s4_actor_obs_np(obs103, mean, std, False, 40, pelvis, np.eye(3), hand, tgt, cm3.schedule_cue(40, True), [0.0, 0.0], 0.0, [0.0, 0.0], 0.0)
+        o_on_70 = cm3.build_s4_actor_obs_np(obs103, mean, std, True, 70, pelvis, np.eye(3), hand, tgt, cm3.schedule_cue(70, True), [0.0, 0.0], 0.0, [0.0, 0.0], 0.0)
+        o_off_70 = cm3.build_s4_actor_obs_np(obs103, mean, std, False, 70, pelvis, np.eye(3), hand, tgt, cm3.schedule_cue(70, True), [0.0, 0.0], 0.0, [0.0, 0.0], 0.0)
+        self.assertEqual(o_on_70.shape, (121,))
+        # At t=40 (approach), ON vs OFF differ ONLY on mode_intent (105) and on_approach_alpha (106)
+        self.assertEqual(np.where(np.abs(o_on_40 - o_off_40) > 0)[0].tolist(), [105, 106])
+        # At t=70 (hold), ON vs OFF differ ONLY on c_bar_a (103), mode_intent (105), on_approach_alpha (106)
+        self.assertEqual(np.where(np.abs(o_on_70 - o_off_70) > 0)[0].tolist(), [103, 105, 106])
+        self.assertEqual(cm3.build_critic_obs_np(o_on_70, 5.5, 0.0, 0.0, 0.0, 0.0, 0.15, 160.0, 165.0).shape, (129,))
+
+        # Zero-init + causal EMA smoothing parity
+        params = cm3.init_s4_params_np(seed=26021804)
+        mu0, ls0 = cm3.cm3_s4_actor_np(params["policy"], o_on_70)
+        np.testing.assert_array_equal(mu0, np.zeros(29, dtype=np.float32))
+        self.assertTrue(np.all((ls0 >= cm3.S4_LOG_STD_MIN - 1e-6) & (ls0 <= cm3.S4_LOG_STD_MAX + 1e-6)))
+        base_raw = np.zeros(29, dtype=np.float32)
+        lim = np.tile([-2.0, 2.0], (29, 1))
+        _, _, dq1 = cm3.cm3_apply_action_np(base_raw, np.full(29, 10.0, np.float32), base_raw, lim, res_cap=cm3.S4_RES_CAP_RAD, prev_dq=np.zeros(29, np.float32), ema_beta=cm3.S4_RES_EMA_BETA)
+        np.testing.assert_allclose(dq1[15:22], 0.40 * 0.40, atol=1e-5)
+        np.testing.assert_allclose(dq1[22:], 0.40 * 0.25, atol=1e-5)
+
+        # Monotonic S4 contact landscape: hover 20mm < hover 5mm < kiss 0.3N < partial 1.5N < steady 5.5N dwell >> over-cap 22N >> slam 40N
+        z = np.zeros(29, dtype=np.float32)
+        r_hov20 = cm3.cm3_s4_step_reward_np(cm3.MODE_CONTACT_ON, 75, 0.020, 0.0, 0.0, 0, 0, 0.0, 0.0, 0.0, 0.0, 2, 0.004, 0.75, 2.0, 0.0, 0.0, 0.0, 0.0, z, z)
+        r_hov5 = cm3.cm3_s4_step_reward_np(cm3.MODE_CONTACT_ON, 75, 0.005, 0.0, 0.0, 0, 0, 0.0, 0.0, 0.0, 0.0, 2, 0.004, 0.75, 2.0, 0.0, 0.0, 0.0, 0.0, z, z)
+        r_kiss = cm3.cm3_s4_step_reward_np(cm3.MODE_CONTACT_ON, 75, 0.0, 0.3, 0.5, 0, 0, 0.0, 0.0, 0.0, 0.5, 2, 0.004, 0.75, 2.0, 0.0, 0.0, 0.0, 0.0, z, z)
+        r_part = cm3.cm3_s4_step_reward_np(cm3.MODE_CONTACT_ON, 75, 0.0, 1.5, 2.0, 5, 0, 0.0, 0.0, 0.0, 2.0, 2, 0.004, 0.75, 2.0, 0.0, 0.0, 0.0, 0.0, z, z)
+        r_good = cm3.cm3_s4_step_reward_np(cm3.MODE_CONTACT_ON, 75, 0.0, 5.5, 6.0, 10, 10, 0.0, 0.0, 0.0, 6.0, 2, 0.004, 0.75, 2.0, 0.0, 0.0, 0.0, 0.0, z, z)
+        r_over22 = cm3.cm3_s4_step_reward_np(cm3.MODE_CONTACT_ON, 75, 0.0, 18.0, 22.0, 10, 1, 0.0, 0.0, 0.0, 22.0, 2, 0.004, 0.75, 2.0, 0.0, 0.0, 0.0, 0.0, z, z)
+        r_slam40 = cm3.cm3_s4_step_reward_np(cm3.MODE_CONTACT_ON, 75, 0.0, 30.0, 40.0, 10, 1, 0.0, 0.0, 0.0, 40.0, 2, 0.004, 0.75, 2.0, 0.0, 0.0, 0.0, 0.0, z, z)
+        self.assertLess(r_hov20, r_hov5)
+        self.assertLess(r_hov5, r_kiss)
+        self.assertLess(r_kiss, r_part)
+        self.assertLess(r_part, r_good)
+        self.assertGreater(r_good, r_over22)
+        self.assertGreater(r_hov5, r_over22)
+        self.assertGreater(r_over22, r_slam40)
+        # Release grace at t=97 has no early-touch penalty vs t=105
+        r_rel97 = cm3.cm3_s4_step_reward_np(cm3.MODE_CONTACT_ON, 97, 0.0, 1.0, 1.0, 5, 0, 0.0, 0.0, 0.0, 1.0, 2, 0.004, 0.75, 2.0, 0.0, 0.0, 0.0, 0.0, z, z)
+        r_rel105 = cm3.cm3_s4_step_reward_np(cm3.MODE_CONTACT_ON, 105, 0.0, 1.0, 1.0, 5, 0, 0.0, 0.0, 0.0, 1.0, 2, 0.004, 0.75, 2.0, 0.0, 0.0, 0.0, 0.0, z, z)
+        self.assertAlmostEqual(r_rel97 - r_rel105, 2.0, places=5)
+
+    def test_s4_checkpoint_roundtrip_and_synthetic_cpu_eval(self):
+        params = cm3.init_s4_params_np(seed=104)
+        params["policy"]["layers"]["2"]["w"][64 + 3, 15] = -0.20  # on_approach_alpha skip
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "policy_CM3_S4_BEST.npz"
+            rec = cm3.save_checkpoint_npz(p, params["policy"], dict(arch="cm3_s4_cmd_skip", role="BEST", rollout=45))
+            self.assertGreater(rec["bytes"], 1000)
+            loaded, meta = cm3.load_checkpoint_npz(p)
+            self.assertEqual(meta["arch"], "cm3_s4_cmd_skip")
+            for i in range(3):
+                np.testing.assert_array_equal(loaded["layers"][str(i)]["w"], params["policy"]["layers"][str(i)]["w"])
+                np.testing.assert_array_equal(loaded["layers"][str(i)]["b"], params["policy"]["layers"][str(i)]["b"])
+
+            plan = self.plan
+            lim = np.asarray([[-4.0, 4.0]] * 29)
+            eff = np.asarray([1000.0] * 29)
+            default = np.asarray(plan["cm2"]["q_target_nominal"], np.float32)
+            lp1 = dict(
+                norm=dict(mean=dict(state=np.zeros(103, np.float32)), std=dict(state=np.ones(103, np.float32))),
+                default=default, act=lambda _: np.zeros(29, np.float32),
+            )
+            center_a = np.asarray(plan["cm2"]["fixture"]["center_A_m"], float)
+            sens = dict(linvel=[0.0, 0.0, 0.0], gyro=[0.0, 0.0, 0.0], imu_matrix=np.eye(3).ravel().tolist())
+            mj = NS(
+                MjData=lambda _: NS(
+                    qpos=np.asarray(plan["cm2"]["qpos_reset"], float).copy(),
+                    qvel=np.zeros(35, float), ctrl=np.zeros(29, float), time=0.0,
+                    qfrc_actuator=np.zeros(35, float), geom_xpos=center_a[None, :].copy(),
+                    geom_xmat=np.eye(3).reshape(1, 9).copy(), site_xpos=np.array([[0.0, 0.0, 0.75]]),
+                ),
+                mj_forward=lambda *_: None,
+                mj_step=lambda _m, d: setattr(d, "time", d.time + 0.002),
+                mj_name2id=lambda *_: 0,
+                mjtObj=NS(mjOBJ_GEOM=1, mjOBJ_SITE=2),
+                mj_objectVelocity=lambda *_: None,
+            )
+
+            def fake_contacts(_mj, _m, data, parts, _h, _f, _fl):
+                k_approx = int(round(data.time / 0.02))
+                fa = 5.5 if (64 <= k_approx < 96) and bool(parts) else 0.0
+                recs = [dict(geom1="floor", geom2="left_foot", normal_N=160.0), dict(geom1="floor", geom2="right_foot", normal_N=160.0)]
+                if fa > 0.0:
+                    recs.append(dict(geom1="cm2_part_A", geom2="left_hand_collision", normal_N=fa))
+                return {"A": fa, "B": 0.0}, fa, 0.0, 2, 0.0, recs
+
+            with mock.patch.object(n, "cm_sensors", return_value=sens), \
+                 mock.patch.object(n, "cm_contacts", side_effect=fake_contacts):
+                rows = []
+                for idx_e, spec in enumerate(cm3.S3_CPU_EVAL_MODES[:5]):
+                    ep = Path(td) / f"s4_ep_{idx_e}"
+                    ep.mkdir()
+                    def _comp(_a, _p, ep_, *, presence=True, fixture_offset=(0.0, 0.0, 0.0), s=spec):
+                        n.write_new(ep_ / "compiled.json", dict(solver_iterations=50, solver_ls_iterations=20))
+                        parts_d = {1: "A"} if s[0] in ("CM3_CONTACT_ON", "CM3_WRONG_PART") else {}
+                        return mj, NS(), parts_d, {}, {}, 0, lim, eff
+                    with mock.patch.object(cm3, "cm3_compile_cpu_eval", side_effect=_comp):
+                        rows.append(cm3.run_cpu_eval_episode(NS(), plan, ep, lp1, loaded, spec, s4=True))
+                self.assertEqual(rows[3]["trace_sha256"], rows[4]["trace_sha256"])
+                self.assertTrue(rows[3]["contact_gate"])
+                self.assertFalse(rows[4]["contact_gate"])
+                self.assertEqual(rows[2]["false_positive_controls"], 0)
+                self.assertEqual(cm3.cpu_eval_disposition(rows, pass_label="CM3_S4_CONTACT_PASS_REVIEW"), "CM3_S4_CONTACT_PASS_REVIEW")
 
 
 if __name__ == "__main__":
