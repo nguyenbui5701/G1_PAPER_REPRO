@@ -1734,3 +1734,5 @@ Both historical runs COMPLETE_EVALUATION/scientific HOLD (CM2 852 actual/3072 ch
 
 ## 2026-12-27 ICT — CM2-R1 technical admission correction
 CM2-R1 Lab plan hit JAX CUDA namespace import fault before native; UL2-B-R1 static plan PASS, runtime not authorized. CM-only process-local compatibility correction and host regressions PASS (22/23, 1 optional asset skipped). Recheck exact new HEAD on Lab before native; budgets/guards/slots unchanged. No PPO.
+
+- 2026-12-27 ICT: CM2-R1 admission correction extended with existing Recovery/LM three M37 repair overlays, CPU-only bootstrap and supervisor-child import parity. UL2-B-R1 unchanged. 23 host tests pass / 1 optional asset skipped; Lab admission pending.

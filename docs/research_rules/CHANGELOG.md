@@ -1623,3 +1623,5 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 Added contract-scoped variants and shared replay, no governance version change and no runtime authorization. CM offers R38 CPU balance/conditional contact approach and UL offers the four fixed teacher mapping modes. Old contracts and frozen host pins unchanged; see ACTIVE_EXPERIMENT.
 
 - 2026-12-27 ICT: CM2-R1 admission-only JAX 0.4.35 CUDA namespace resolution before typed CPU restore, no package edits, no launcher/contract change; 22 host regressions pass, one optional asset skipped. UL2-B-R1 prior static PASS, no new physics or optimizer.
+
+- 2026-12-27 ICT: Scope known M37 runtime repair overlays and highest precision to CM2-R1 plan/run/read, retain overlays in supervisor worker, isolate stale environment variables, keep ULTRA and historical routes unchanged; 23/24 host tests pass (1 optional external asset skipped).

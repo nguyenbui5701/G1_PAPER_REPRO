@@ -15,7 +15,11 @@ case "$phase" in
        if [[ "$phase" == cm2-r1 ]]; then
          sha=e3bfa5a48ff17994dec441aac22fef44ea5d7abf1dad353ffc38f7e452a47359
          permission=CM2R1_640_0SGD
+         # Same pinned M37 Python/overlay stack as Recovery and LM, CPU only.
          export CUDA_VISIBLE_DEVICES="" JAX_PLATFORMS=cpu JAX_ENABLE_X64=0
+         export JAX_DEFAULT_MATMUL_PRECISION=highest XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_COMPILATION_CACHE=false
+         unset LD_LIBRARY_PATH PYTHONOPTIMIZE JAX_PLATFORM_NAME XLA_FLAGS JAX_COMPILATION_CACHE_DIR
+         unset XLA_PYTHON_CLIENT_MEM_FRACTION XLA_PYTHON_CLIENT_ALLOCATOR
        fi;;
   ul2|ul2b|ul2b-r1)
        if [[ "$phase" == ul2b || "$phase" == ul2b-r1 ]]; then
@@ -49,6 +53,21 @@ case "$action" in
    tar -C "$store" -czf "$output" -- "${files[@]}"
    sha256sum "$output"; echo "CMUL_ARCHIVE=$output"; exit 0;;
 esac
+# Status/bundle above remain independent of Python or Lab overlay availability.
+if [[ "$phase" == cm2-r1 ]]; then
+  base=${lab%/*}
+  paths=(
+    "$base/G1_M3_11E_PPO_CLOUDPICKLE_OVERLAY_V1/overlays/cloudpickle_20261107_111524_3962615"
+    "$base/G1_M3_11D_PPO_GYM_ISOLATED_REPAIR_V1/overlays/wheels_20261107_111000_3952924"
+    "$base/G1_M3_11C_PPO_MANIFEST_REPAIR_V1/overlays/wheels_20261107_110316_3940764"
+    "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}"
+    "$PWD"
+  )
+  for path in "${paths[@]}"; do
+    [[ -d "$path" ]] || { echo "CMUL_CM_R38_OVERLAY_MISSING: $path" >&2; exit 2; }
+  done
+  export PYTHONPATH="$(IFS=:; echo "${paths[*]}")"
+fi
 [[ -n "$py" && -x "$py" ]] || { echo 'Set CMUL_PY_UL for Isaac Gym Python 3.8, CMUL_PY_CM for MuJoCo 3.2.7, or CMUL_PY_ULB for CPU MuJoCo 3.2.7 with trimesh 4.5.3.' >&2; exit 2; }
 if [[ "$action" == fetch-clip && ( "$phase" == ul2 || "$phase" == ul2b || "$phase" == ul2b-r1 ) ]]; then
   exec "$py" -B -m research.cmul.host_audit fetch-ul-clip --output-dir "$(dirname "${args[3]}")" --confirm-noncommercial-permission

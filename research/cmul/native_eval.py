@@ -1113,6 +1113,19 @@ def child_command(args,ep,d,nonce):
             ["--d1",str(args.d1),"--playground",str(args.playground)] if args.phase in ("cm2","cm2-r1") else
             ["--ul-source",str(args.ul_source),"--clip",str(args.clip),"--teacher",str(args.teacher)])
 
+def child_environment(phase,nonce):
+    env=os.environ.copy()
+    # The CM R38 CPU route now receives the pinned historical repair overlays
+    # from launch.sh. Keep exactly those paths for worker import parity.
+    if phase!="cm2-r1":env.pop("PYTHONPATH",None)
+    env.pop("PYTHONHOME",None)
+    for key in ("RANK","LOCAL_RANK","WORLD_SIZE","MASTER_ADDR","MASTER_PORT"):env.pop(key,None)
+    if phase in ("ul2b","ul2b-r1","cm2-r1"):
+        env["CUDA_VISIBLE_DEVICES"]="";env["JAX_PLATFORMS"]="cpu"
+    env.update(CMUL_CLAIM_NONCE=nonce,PYTHONNOUSERSITE="1",PYTHONDONTWRITEBYTECODE="1",OMP_NUM_THREADS="1",
+               OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="1",WANDB_DISABLED="true")
+    return env
+
 def kill_child(p):
     if p.poll() is None:
         os.killpg(p.pid,signal.SIGTERM)
@@ -1148,12 +1161,7 @@ def supervise(args,plan):
             ep=slot/f"episode_{d['index']:02d}";ep.mkdir(mode=0o700)
             write_new(ep/"dispatch.json",dict(d,charge=d["horizon"],optimizer_updates=0,training_transitions=0))
             charged+=d["horizon"];dispatched+=1
-            env=os.environ.copy();env.pop("PYTHONPATH",None);env.pop("PYTHONHOME",None)
-            for key in ("RANK","LOCAL_RANK","WORLD_SIZE","MASTER_ADDR","MASTER_PORT"):env.pop(key,None)
-            if args.phase in ("ul2b","ul2b-r1","cm2-r1"):
-                env["CUDA_VISIBLE_DEVICES"]="";env["JAX_PLATFORMS"]="cpu"
-            env.update(CMUL_CLAIM_NONCE=nonce,PYTHONNOUSERSITE="1",PYTHONDONTWRITEBYTECODE="1",OMP_NUM_THREADS="1",
-                       OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="1",WANDB_DISABLED="true")
+            env=child_environment(args.phase,nonce)
             with (ep/"worker.log").open("xb") as log:
                 p=subprocess.Popen(child_command(args,ep,d,nonce),cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
                 while p.poll() is None:

@@ -1,6 +1,8 @@
 """CPU-only regression: synthetic ledgers, not simulator/scientific evidence."""
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -41,6 +43,54 @@ class NativeContract(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,"CM_R38_CUDA_NAMESPACE_PATH_SET_CUDA_ROOT"):
                     n.cm_r38_cpu_cuda_path()
                 self.assertNotIn("CUDA_ROOT",os.environ)
+    def test_cm_r38_launcher_overlay_and_worker_environment(self):
+        # Isolated shell fixture, fake interpreter, no JAX import or physics.
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d)
+            repo=base/"repo";launcher=repo/"research/cmul/launch.sh"
+            launcher.parent.mkdir(parents=True)
+            lab=base/"G1_M3_7_G1_MJX_GPU_ONE_STEP_V1"
+            src=(Path(n.__file__).with_name("launch.sh")).read_text()
+            old="lab=/home/labrobot/nguyenbui/humanoid/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1"
+            self.assertEqual(src.count(old),1)
+            launcher.write_text(src.replace(old,"lab="+str(lab)))
+            overlays=[
+                base/"G1_M3_11E_PPO_CLOUDPICKLE_OVERLAY_V1/overlays/cloudpickle_20261107_111524_3962615",
+                base/"G1_M3_11D_PPO_GYM_ISOLATED_REPAIR_V1/overlays/wheels_20261107_111000_3952924",
+                base/"G1_M3_11C_PPO_MANIFEST_REPAIR_V1/overlays/wheels_20261107_110316_3940764",
+                lab/"source/mujoco_playground_2025",repo]
+            for path in overlays:path.mkdir(parents=True,exist_ok=True)
+            fake=base/"fake_python"
+            fake.write_text("#!"+sys.executable+"\nimport json,os; print(json.dumps(dict(os.environ)))\n")
+            fake.chmod(0o700)
+            env=dict(os.environ,CMUL_PY_CM=str(fake),CMUL_PY_ULB=str(fake),
+                     CMUL_PLAYGROUND=str(overlays[3]),CMUL_STORAGE=str(base),
+                     PYTHONPATH="/ambient",JAX_PLATFORMS="cuda",XLA_FLAGS="--bad",
+                     LD_LIBRARY_PATH="/ambient",JAX_PLATFORM_NAME="gpu",
+                     XLA_PYTHON_CLIENT_MEM_FRACTION=".9")
+            def invoke(phase,action="plan"):
+                return subprocess.run(["bash",str(launcher),phase,action,"0"*40],
+                    env=env,capture_output=True,text=True,timeout=10)
+            out=invoke("cm2-r1")
+            self.assertEqual(out.returncode,0,out.stderr)
+            vals=json.loads(out.stdout)
+            self.assertEqual(vals["PYTHONPATH"],os.pathsep.join(map(str,overlays)))
+            self.assertEqual(vals["JAX_PLATFORMS"],"cpu")
+            self.assertEqual(vals["CUDA_VISIBLE_DEVICES"],"")
+            self.assertEqual(vals["JAX_DEFAULT_MATMUL_PRECISION"],"highest")
+            for key in ("LD_LIBRARY_PATH","XLA_FLAGS","JAX_PLATFORM_NAME","XLA_PYTHON_CLIENT_MEM_FRACTION"):
+                self.assertNotIn(key,vals)
+            with mock.patch.dict(os.environ,vals,clear=True):
+                worker=n.child_environment("cm2-r1","test")
+                self.assertEqual(worker["PYTHONPATH"],vals["PYTHONPATH"])
+                self.assertEqual(worker["JAX_PLATFORMS"],"cpu")
+                self.assertNotIn("PYTHONPATH",n.child_environment("ul2b-r1","test"))
+            overlays[0].rmdir()
+            self.assertIn("CMUL_CM_R38_OVERLAY_MISSING",invoke("cm2-r1").stderr)
+            self.assertEqual(invoke("cm2-r1","status").returncode,0)
+            ul=invoke("ul2b-r1")
+            self.assertEqual(ul.returncode,0,ul.stderr)
+            self.assertNotIn("PYTHONPATH",json.loads(ul.stdout))
     def test_budget_and_labels(self):
         cm=n.schedule("cm2",self.plan);ul=n.schedule("ul2",self.plan)
         self.assertEqual((len(cm),sum(x["horizon"] for x in cm)),(24,3072))

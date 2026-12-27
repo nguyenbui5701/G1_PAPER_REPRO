@@ -1697,3 +1697,5 @@ Verified the received full bundle and both native archives by exact SHA; all CM2
 - [x] Isolate CM2-R1 JAX 0.4.35 namespace import fault from physical experiment; verify UL2-B-R1 plan static PASS from owner log.
 - [x] Reuse shared CM R38 material loader, add namespace regression, preserve exact R1 contract hashes and CPU/policy guards.
 - [ ] Owner new-HEAD Lab plan; after separate authorization, unconsumed one-use native diagnostics and archive review. No SGD.
+
+- [x] Review supplied HumanUP launcher; align CM2-R1-only dependency overlay/environment bootstrap and preserve it in worker; test synthetic launcher and worker environment. New HEAD requires fresh Lab plan, not historical baseline reruns.
