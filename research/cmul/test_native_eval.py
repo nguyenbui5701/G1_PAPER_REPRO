@@ -91,7 +91,7 @@ class NativeContract(unittest.TestCase):
             with mock.patch.dict(os.environ,vals,clear=True):
                 self.assertEqual(n.child_environment("cm2-r2","test")["PYTHONPATH"],vals["PYTHONPATH"])
                 self.assertNotIn("PYTHONPATH",n.child_environment("ul2b-r2","test"))
-            for phase in ("ul2b-r2","ul2b-r3","ul2b-r4","ul2b-r5"):
+            for phase in ("ul2b-r2","ul2b-r3","ul2b-r4","ul2b-r5","ul2b-r6","cm2-r6"):
                 ul2=invoke(phase)
                 self.assertEqual(ul2.returncode,0,ul2.stderr)
                 self.assertNotIn("PYTHONPATH",json.loads(ul2.stdout))
@@ -303,7 +303,7 @@ class R1Contract(unittest.TestCase):
 
     def test_new_routes_preserve_legacy_pins_and_budget(self):
         from subprocess import check_output
-        for phase,cap,count in (("cm2-r1",640,5),("ul2b-r1",1024,16),("cm2-r2",512,4),("ul2b-r2",128,2),("cm2-r3",512,4),("ul2b-r3",64,1),("cm2-r4",512,4),("ul2b-r4",128,2),("cm2-r5",512,4),("ul2b-r5",128,2)):
+        for phase,cap,count in (("cm2-r1",640,5),("ul2b-r1",1024,16),("cm2-r2",512,4),("ul2b-r2",128,2),("cm2-r3",512,4),("ul2b-r3",64,1),("cm2-r4",512,4),("ul2b-r4",128,2),("cm2-r5",512,4),("ul2b-r5",128,2),("cm2-r6",640,5),("ul2b-r6",128,2)):
             ds=n.schedule(phase,self.plan)
             self.assertEqual((len(ds),sum(x["horizon"] for x in ds)),(count,cap))
             sha=n.phase_sha(phase)
@@ -396,9 +396,9 @@ class R1Contract(unittest.TestCase):
             n.write_new(ep/"compiled.json",dict(compiled_limits=inv))
             return mj,model,{}, {},{},0,lim,eff
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(n,"cm_compile",side_effect=compile_), \
-             mock.patch.object(n,"cm_r38_material",return_value=parent), \
+             mock.patch.object(n,"cm_parent_material",return_value=parent), \
              mock.patch.object(n,"cm_contacts",return_value=contacts),mock.patch.object(n,"cm_sensors",return_value=sensor):
-            for phase,dispatch in [(p,d) for p in ("cm2-r1","cm2-r2","cm2-r3","cm2-r4","cm2-r5") for d in n.schedule(p,self.plan)]:
+            for phase,dispatch in [(p,d) for p in ("cm2-r1","cm2-r2","cm2-r3","cm2-r4","cm2-r5","cm2-r6") for d in n.schedule(p,self.plan)]:
                 ep=Path(tmp)/(phase+str(dispatch["index"]));ep.mkdir()
                 n.cm_episode(NS(phase=phase,mode=dispatch["mode"]),self.plan,ep)
                 rows=n.read_journal(ep)
@@ -481,9 +481,35 @@ class R1Contract(unittest.TestCase):
         self.assertEqual(c["jnt_solref_limit"],self.b.R5_JNT_SOLREF)
         self.assertEqual(c["jnt_solimp_limit"],self.b.R5_JNT_SOLIMP)
         self.assertFalse(c["runtime_authorized"])
+    def test_ul_r6_replay_grf_guard_separation_and_tamper(self):
+        b=self.b
+        rows=[self._ul_replay_treatment("ul2b-r6",index) for index in (0,1)]
+        comp=n.ul_r1_comparison(rows,r6=True)
+        self.assertEqual(len(comp),1)
+        self.assertEqual(comp[0]["baseline_mode"],b.R6_MODES[0])
+        self.assertEqual(comp[0]["mode"],b.R6_MODES[1])
+        self.assertEqual(comp[0]["overlap_full_controls"],1)
+        self.assertIn("max_foot_net_force_N",rows[0])
+        self.assertIn("max_non_foot_net_force_N",rows[0])
+        # Verify foot-ground GRF separation: 800N on feet allowed under R6 (rejected under legacy),
+        # >1200N on feet rejected, and >500N on any non-foot body or object STILL rejected.
+        root=np.array([0.,0.,.8,0.,0.,0.,1.]);q=np.zeros(29);lim=np.tile([-1.,1.],(29,1));tau=np.zeros(29);cap=np.ones(29)*50.
+        net_foot=np.zeros((40,3));net_foot[b.FEET[1],2]=800.
+        self.assertEqual(b.guard(root,q,lim,tau,cap,net_foot)[0],"NET_FORCE_CAP")
+        self.assertIsNone(b.guard(root,q,lim,tau,cap,net_foot,foot_force_max=b.R6_FOOT_FORCE_MAX)[0])
+        net_foot[b.FEET[1],2]=1250.
+        self.assertEqual(b.guard(root,q,lim,tau,cap,net_foot,foot_force_max=b.R6_FOOT_FORCE_MAX)[0],"NET_FORCE_CAP")
+        net_body=np.zeros((40,3));net_body[0,2]=550.
+        self.assertEqual(b.guard(root,q,lim,tau,cap,net_body,foot_force_max=b.R6_FOOT_FORCE_MAX)[0],"NET_FORCE_CAP")
+        net_obj=np.zeros((40,3));net_obj[39,2]=550.
+        self.assertEqual(b.guard(root,q,lim,tau,cap,net_obj,foot_force_max=b.R6_FOOT_FORCE_MAX)[0],"NET_FORCE_CAP")
+        c=b.r6_contract()
+        self.assertEqual(c["guard"]["net_body_force_max"],500.)
+        self.assertEqual(c["guard"]["foot_ground_force_max"],1200.)
+        self.assertFalse(c["runtime_authorized"])
     def _ul_replay_treatment(self,phase,index):
         b=self.b;v,net,points=UL2BContract().scene()
-        r5=phase=="ul2b-r5";r4=phase in ("ul2b-r4","ul2b-r5");r3=phase=="ul2b-r3";r2=phase=="ul2b-r2" or r3;diag_raw=r2 or r4
+        r6=phase=="ul2b-r6";r5=phase in ("ul2b-r5","ul2b-r6");r4=phase in ("ul2b-r4","ul2b-r5","ul2b-r6");r3=phase=="ul2b-r3";r2=phase=="ul2b-r2" or r3;diag_raw=r2 or r4
         grounded_off=-.0245
         ref=v.copy()
         if r4:
@@ -508,7 +534,7 @@ class R1Contract(unittest.TestCase):
         inv=dict(joint_ranges=lim.tolist(),geom_body=[],**(dict(grounded_root_z_offset_m=grounded_off) if r4 else {}))
         mat=(clip,model,norm,None,[str(i) for i in range(29)],lim,eff)
         dispatch=n.schedule(phase,self.plan)[index];mode=dispatch["mode"]
-        self.assertEqual(mode,b.R5_MODES[index] if r5 else b.R4_MODES[index] if r4 else b.R3_MODE if r3 else b.R2_MODES[index] if r2 else "JOINT_AWARE_RATE")
+        self.assertEqual(mode,b.R6_MODES[index] if r6 else b.R5_MODES[index] if r5 else b.R4_MODES[index] if r4 else b.R3_MODE if r3 else b.R2_MODES[index] if r2 else "JOINT_AWARE_RATE")
         zeros=np.zeros(29,np.float32);prev_q=zeros.copy();prev_qd=zeros.copy();history=zeros.copy();previous=v[13:42].astype(float).copy()
         reset=dict(state=v.tolist(),net=np.zeros((40,3)).tolist(),contacts=[],clock=0,
                    **(dict(root_z_offset_m=grounded_off if index==1 else 0.) if r4 else {}))
@@ -543,10 +569,11 @@ class R1Contract(unittest.TestCase):
                 prev_q=pre[13:42];prev_qd=pre[42:71];history=effective;previous=target;v=post
             path=ep/"observations.npz";np.savez_compressed(path,**{k:np.stack([x[k] for x in snapshots]) for k in snapshots[0]})
             n.episode_end(ep,"ROOT_GUARD",reset,dict(observations_sha256=n.raw_sha(path),clip_sha256=b.h.CLIP_SHA,
-                contract_sha256=b.r5_contract_sha() if r5 else b.r4_contract_sha() if r4 else b.r3_contract_sha() if r3 else b.r2_contract_sha() if r2 else b.r1_contract_sha()))
+                contract_sha256=b.r6_contract_sha() if r6 else b.r5_contract_sha() if r5 else b.r4_contract_sha() if r4 else b.r3_contract_sha() if r3 else b.r2_contract_sha() if r2 else b.r1_contract_sha()))
             row=n.replay_episode(phase,ep,dispatch,self.plan,ul_material=(mat,points,inv))
             self.assertEqual((row["actual_controls"],row["valid_full_controls"]),(2,1))
-            expect_sem=(("raw_full_isaac_stiff_limit_grounded" if index==1 else "raw_full_isaac_stiff_limit_ref_vel") if r5 else
+            expect_sem=(("raw_full_isaac_stiff_limit_grf_grounded" if index==1 else "raw_full_isaac_stiff_limit_grf_ref_vel") if r6 else
+                        ("raw_full_isaac_stiff_limit_grounded" if index==1 else "raw_full_isaac_stiff_limit_ref_vel") if r5 else
                         ("raw_full_isaac_mech_grounded_zero_vel" if index==1 else "raw_full_isaac_mech_ref_vel") if r4 else
                         ("raw_sim2sim_source_demo_ref_pos" if r3 else "raw_sim2sim_second_current" if index==1 else "raw_full_history") if r2 else
                         "effective_target_div_3")
@@ -785,5 +812,54 @@ class R1Contract(unittest.TestCase):
         self.assertEqual(n.GUARDS["ul2b-r5"],n.GUARDS["ul2b"])
         self.assertEqual(n.phase_sha("cm2-r4"),"8aa1e5085b0c1d333c55417619488fe340646e23c479330e1c98aea100db8867")
         self.assertEqual(n.phase_sha("ul2b-r4"),"a02f58fb6473e81cd65969823bd9f0855c0f0a85899a4fd2000edcd299d34eb5")
+    def test_r6_lp1_loader_hover_press_gate_and_guards(self):
+        from types import SimpleNamespace as NS
+        # 1. Pure-NumPy LP1 .npz loader parity + SHA pin rejection.
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"lp1.npz"
+            rng=np.random.default_rng(42)
+            np.savez_compressed(p,
+                mean_state=np.zeros(103,np.float32),std_state=np.ones(103,np.float32),
+                policy__hidden_0__kernel=rng.normal(0,.05,(103,32)).astype(np.float32),
+                policy__hidden_0__bias=np.zeros(32,np.float32),
+                policy__hidden_1__kernel=rng.normal(0,.05,(32,58)).astype(np.float32),
+                policy__hidden_1__bias=np.zeros(58,np.float32))
+            raw_bytes=p.read_bytes()
+            args=NS(lp1_policy=p,d1=Path(tmp))
+            with self.assertRaisesRegex(RuntimeError,"CM_LP1_POLICY_PIN"):
+                n.cm_lp1_material(args)
+            fake_pin=dict(n.CM_LP1_PIN,bytes=len(raw_bytes),sha256=n.h.sha(raw_bytes))
+            fake_m=dict(default_pose=self.plan["cm2"]["q_target_nominal"])
+            with mock.patch.dict(n.CM_LP1_PIN,fake_pin), mock.patch.object(n.h,"r38_plan",return_value=(fake_m,{})):
+                mat=n.cm_lp1_material(args)
+                a=mat["act"](np.linspace(-.1,.1,103,dtype=np.float32))
+                self.assertEqual(a.shape,(29,))
+                self.assertTrue(np.all(np.abs(a)<=1.))
+                self.assertEqual(mat["receipt"]["policy_kind"],"LP1_NPZ")
+        # 2. LP1 R6 target: STANCE stays at raw_target, press starts at c=54, hover=4mm, touch=0.006, deadband & release.
+        lim=np.tile([-2.,2.],(29,1));raw=np.zeros(29,np.float32)
+        ids=[15,18];anchor=np.array([.2,.3]);previous=.18
+        prior=anchor-np.array([1.,n.CM_R4_ELBOW_RATIO])*previous
+        t_st,_,r_st,rt_st=n.cm_r6_target("LP1_STANCE",60,raw,np.zeros(29),lim,0.,.06,.06,0.,0.,0.,0,*ids,anchor,prior)
+        np.testing.assert_array_equal(t_st,rt_st);self.assertEqual(r_st,0.)
+        _,_,r_hov,_=n.cm_r6_target("LP1_CONTACT_ON",30,raw,np.zeros(29),lim,previous,.004,.004,0.,0.,0.,0,*ids,anchor,prior)
+        self.assertAlmostEqual(r_hov,previous)
+        _,_,r_touch,_=n.cm_r6_target("LP1_CONTACT_ON",54,raw,np.zeros(29),lim,previous,.0035,.0035,0.,0.,0.,0,*ids,anchor,prior)
+        self.assertAlmostEqual(r_touch-previous,n.CM_R6_TOUCH_STEP)
+        _,_,r_dead,_=n.cm_r6_target("LP1_CONTACT_ON",70,raw,np.zeros(29),lim,previous,.0002,.0002,6.,6.,8.,10,*ids,anchor,prior)
+        self.assertAlmostEqual(r_dead,previous)
+        on=n.cm_r6_target("LP1_CONTACT_ON",70,raw,np.zeros(29),lim,previous,.0005,.0005,4.,5.,6.,10,*ids,anchor,prior)
+        wp=n.cm_r6_target("LP1_WRONG_PART",70,raw,np.zeros(29),lim,previous,.0005,.0005,4.,5.,6.,10,*ids,anchor,prior)
+        for a,b_ in zip(on,wp):np.testing.assert_array_equal(a,b_)
+        # 3. Prefix gate uses fresh LP1_STANCE (not R38 CM_R2_STANCE) + 10mm reach cap.
+        st=dict(mode="LP1_STANCE",survived=True,root_tilt_max=2.,root_height_min=.75,supported_foot_slip_rmse_m_s=.005,hold_mean_gap_A_m=.06)
+        rch_ok=dict(st,mode="LP1_REACH_NO_OBJECT",hold_mean_gap_A_m=.006)
+        rch_far=dict(st,mode="LP1_REACH_NO_OBJECT",hold_mean_gap_A_m=.015)
+        self.assertTrue(n.cm_prefix_gate("cm2-r6",[st,rch_ok]))
+        self.assertFalse(n.cm_prefix_gate("cm2-r6",[st,rch_far]))
+        self.assertEqual(n.disposition("cm2-r6",[st,dict(rch_ok,survived=False)]),"HOLD_CM_LP1_REACH")
+        self.assertEqual(n.GUARDS["cm2-r6"],n.GUARDS["cm2"])
+        self.assertEqual(n.phase_sha("cm2-r5"),"0dc191915c270ffb9ce4b0dde56dc9efae30a01df9f64253e9c0847fd71cabcf")
+        self.assertEqual(n.phase_sha("ul2b-r5"),"c8e1c921f00bb4238fb8dd6ab3d64508bbbf87558a1219318b9fcee37bae9269")
 
 if __name__=="__main__":unittest.main()
