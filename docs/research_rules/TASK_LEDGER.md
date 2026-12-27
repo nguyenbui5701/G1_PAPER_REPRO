@@ -1702,3 +1702,5 @@ Verified the received full bundle and both native archives by exact SHA; all CM2
 
 - [x] Reproduce first-control worker failure on old code, fix index/excess shadowing, validate all five complete synthetic producer/replay paths, add explicit type guard and worker traceback tail.
 - [ ] Obtain failed worker.log/journal or archive (old slot immutable); owner manually authorizes new exact-HEAD technical-correction slot, 640 cap/0 SGD, then review real native evidence.
+
+- CM2-R1 / UL2-B-R1 archive audit COMPLETE, physical gates HOLD; CM2-R2 / UL2-B-R2 source + CPU regression COMPLETE, Lab static plan and explicit one-use native GO PENDING. No automatic retry/PPO/LM or Recovery modification.

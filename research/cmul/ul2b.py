@@ -107,6 +107,22 @@ def r1_contract():
 
 def r1_contract_sha():return h.sha(h.canonical(r1_contract()))
 
+R2_MODES=("SIM_RESET_FULL_OBS","SIM_RESET_MASKED_HISTORY")
+R2_DT=1/(60*SUB)
+
+def r2_contract():
+    return dict(schema="IARL_UL2B_MJ_NATIVE_R2",parent=r1_contract_sha(),
+        r1_archive_sha256="ac0bc115b168bd1a2d50c9469f830dde2b710f95b27344bdab2519ffdacb9d6f",
+        modes=list(R2_MODES),horizon=64,episodes=2,controls_cap=128,
+        sim2sim_source="146ddd5f63987f9b41304b368e40f69990e63ec2",
+        reset_root_z_offset_m=.01,reset_object_z_offset_m=0.,zero_velocities=True,noise=False,
+        physics_dt=R2_DT,control_dt=1/60,substeps=SUB,
+        target_mapping="original_3x_raw_no_new_projection",history_second_lookahead="current_q_qd_in_masked_mode",
+        teacher_mask="none_in_full; source_sim2sim_in_masked",guard=contract()["guard"],
+        optimizer_updates=0,training_transitions=0,runtime_authorized=False)
+
+def r2_contract_sha():return h.sha(h.canonical(r2_contract()))
+
 def mapped_target(mode,raw,q,qd,previous,lim):
     """Pure position treatment; no changes to actual joint state, gains or caps.
     Dynamic prediction is an empirical braking heuristic, not a viability proof.
@@ -165,7 +181,7 @@ def graph(v,points):
     return (d/(mag+1e-6)*np.exp(-5*mag)).reshape(-1)
 def contact_labels(net):return (np.abs(net).sum(axis=-1)>.1).astype(np.float32)
 
-def observation(v,net,ref1,ref16,action,prev_q,prev_qd,points):
+def observation(v,net,ref1,ref16,action,prev_q,prev_qd,points,*,sim2sim=False):
     """Pure full-observation port of pinned retarget teacher; same history for both lookaheads."""
     v=np.asarray(v,np.float32);net=np.asarray(net,np.float32)
     need(v.shape==(630,) and net.shape==(39,3) and np.isfinite(v).all() and np.isfinite(net).all(),"OBS_STATE")
@@ -173,19 +189,21 @@ def observation(v,net,ref1,ref16,action,prev_q,prev_qd,points):
     H=heading(q[0]);g=qinv(H); contact=contact_labels(net)
     sel=np.zeros(39,np.float32);sel[list(CONTACT_IDS)]=1
     nowig=graph(v,points)
-    def pack(ref):
+    def pack(ref,history_q,history_qd):
         ref=np.asarray(ref,np.float32);bp=ref[84:201].reshape(39,3);br=ref[201:357].reshape(39,4)
         Hobj=heading(v[3:7]);go=qinv(Hobj)
         prop=[b[0,2:3],rotate(g,b-b[0])[1:],tan(qmul(g,q)),rotate(g,vel),rotate(g,ang),contact*sel,
               rotate(g,bp-b),relative_rot(q,br,H),(ref[591:630]-contact)*sel,rotate(g,bp-b[0]),
               tan(qmul(g,br)),rotate(g,ref[357:474].reshape(39,3)-vel),rotate(g,ref[474:591].reshape(39,3)-ang),
-              action,v[13:42],v[42:71],np.zeros(29,np.float32),prev_q,prev_qd]
+              action,v[13:42],v[42:71],np.zeros(29,np.float32),history_q,history_qd]
         obj=[rotate(go,v[78:81]),rotate(go,v[81:84]),rotate(go,ref[71:74]-v[71:74]),
              relative_rot(v[74:78],ref[74:78],Hobj),rotate(go,ref[78:81]-v[78:81]),rotate(go,ref[81:84]-v[81:84])]
         a=np.concatenate([np.asarray(x).reshape(-1) for x in prop]);b0=np.concatenate([np.asarray(x).reshape(-1) for x in obj])
         need(a.shape==(1771,) and b0.shape==(21,),"OBS_LAYOUT")
         return np.concatenate((a,b0,nowig,graph(ref,points)-nowig))
-    result=np.concatenate((pack(ref1),pack(ref16))).astype(np.float32)
+    result=np.concatenate((pack(ref1,prev_q,prev_qd),
+        pack(ref16,v[13:42] if sim2sim else prev_q,v[42:71] if sim2sim else prev_qd))).astype(np.float32)
+    if sim2sim:result=masked_ablation(result)
     need(result.shape==(4052,) and np.isfinite(result).all(),"OBS_ABI")
     return result
 
@@ -251,6 +269,8 @@ def build_model(args,material):
     ET.SubElement(b,"freejoint",dict(name="ul2b_object_free"))
     ET.SubElement(b,"geom",dict(name="ul2b_object_geom",type="mesh",mesh="ul2b_object_mesh",contype="1",conaffinity="1",
                   density="25",friction="0.6 0.01 0.01",solimp="0.99 0.99 0.01",solref="0.01 1"))
+    dt=R2_DT if getattr(args,"phase",None)=="ul2b-r2" else DT
+    if dt!=DT:x.find("option").set("timestep",repr(dt))
     xml=ET.tostring(x,encoding="unicode");m=mj.MjModel.from_xml_string(xml)
     clip,model,norm,amp,order,lim,eff=material
     ids=np.array([mj.mj_name2id(m,mj.mjtObj.mjOBJ_BODY,k) for k in BODY_NAMES]);obj=mj.mj_name2id(m,mj.mjtObj.mjOBJ_BODY,OBJECT)
@@ -264,7 +284,7 @@ def build_model(args,material):
     need(np.allclose(native_lim,lim,rtol=0,atol=5e-6) and np.allclose(m.jnt_actfrcrange[jids,1],eff,rtol=0,atol=1e-6)
          and np.all(m.jnt_limited[jids]) and np.all(m.jnt_actfrclimited[jids]) and np.all(m.actuator_ctrllimited)
          and np.all(m.actuator_ctrlrange[:,1]>=cap) and np.all(m.actuator_ctrlrange[:,0]<=-cap)
-         and m.opt.timestep==DT and m.opt.gravity[2]==-9.81,"NATIVE_LIMITS_CLOCK")
+         and m.opt.timestep==dt and m.opt.gravity[2]==-9.81,"NATIVE_LIMITS_CLOCK")
     mesh=trimesh.load(opath,process=False,force="mesh");points,_=trimesh.sample.sample_surface_even(mesh,count=256,seed=2024)
     need(0<len(points)<=256,"SURFACE_POINTS")
     points=(points-np.mean(mesh.vertices,axis=0)).astype(np.float32)
@@ -279,9 +299,9 @@ def build_model(args,material):
     inv=dict(mujoco=mj.__version__,trimesh=trimesh.__version__,model_sha256=h.sha(xml.encode()),body_names=list(BODY_NAMES),
              geom_body=gbody,geom_names=[m.geom(i).name for i in range(m.ngeom)],joint_names=order,joint_ranges=native_lim.tolist(),
              effort=eff.tolist(),kp=KP.tolist(),kd=KD.tolist(),object_mass=float(m.body_mass[obj]),object_inertia=m.body_inertia[obj].tolist(),
-             object_com=m.body_ipos[obj].tolist(),object_points_sha256=h.sha(points.astype("<f4").tobytes()),physics_dt=DT,
+             object_com=m.body_ipos[obj].tolist(),object_points_sha256=h.sha(points.astype("<f4").tobytes()),physics_dt=dt,
              robot_mass=float(m.body_mass[ids].sum()),dof_damping=m.dof_damping[jvel].tolist(),dof_armature=m.dof_armature[jvel].tolist(),
-             body_mass=m.body_mass[ids].tolist(),object=OBJECT,hand_geoms=hand_geoms,control_dt=DT*SUB,object_geom=int(gbody.index(39)))
+             body_mass=m.body_mass[ids].tolist(),object=OBJECT,hand_geoms=hand_geoms,control_dt=dt*SUB,object_geom=int(gbody.index(39)))
     return mj,m,ids,obj,jpos,jvel,points,inv,xml
 
 def pose_state(mj,m,d,ids,obj,jpos,jvel,net):
@@ -297,7 +317,7 @@ def pose_state(mj,m,d,ids,obj,jpos,jvel,net):
     need(r.shape==(630,) and np.isfinite(r).all(),"ACTUAL_STATE")
     return r
 
-def reset(mj,m,d,clip,jpos,jvel,lim):
+def reset(mj,m,d,clip,jpos,jvel,lim,*,sim_reset=False):
     ref=clip[0]
     mj.mj_resetData(m,d)
     d.qpos[:3]=ref[:3];d.qpos[3:7]=ref[3:7][[3,0,1,2]]
@@ -305,8 +325,21 @@ def reset(mj,m,d,clip,jpos,jvel,lim):
     d.qpos[jpos]=np.clip(ref[13:42],lim[:,0],lim[:,1]);d.qvel[jvel]=ref[42:71]
     d.qpos[36:39]=ref[71:74];d.qpos[38]+=.1;d.qpos[39:43]=ref[74:78][[3,0,1,2]]
     d.qvel[35:38]=ref[78:81];d.qvel[38:41]=rotate(qinv(ref[74:78]),ref[81:84])
+    if sim_reset:
+        d.qpos[2]+=.01;d.qpos[38]=ref[73];d.qvel[:]=0.
     d.ctrl[:]=0.;mj.mj_forward(m,d)
     need(d.time==0 and np.isfinite(d.qpos).all() and np.isfinite(d.qvel).all(),"RESET")
+
+def reset_reference_matches(v,ref,lim,sim_reset=False):
+    root=ref[:13].copy();obj=ref[71:84].copy();qvel=ref[42:71]
+    if sim_reset:
+        root[2]+=.01;root[7:13]=0.;obj[7:13]=0.;qvel=np.zeros(29)
+    else:obj[2]+=.1
+    return (np.allclose(v[:13],root,atol=1e-4,rtol=0)
+        and np.allclose(v[13:42],np.clip(ref[13:42],lim[:,0],lim[:,1]),atol=1e-5,rtol=0)
+        and np.allclose(v[42:71],qvel,atol=1e-5,rtol=0)
+        and np.allclose(v[71:74],obj[:3],atol=1e-5,rtol=0)
+        and np.allclose(v[74:84],obj[3:13],atol=1e-4,rtol=0))
 
 def contact_summary(records,gbody):
     net=np.zeros((40,3));pair=np.zeros(2);floor=0.;other=0.
@@ -344,13 +377,12 @@ def guard(root,q,lim,torque,cap,net):
 def preflight(args,plan,*,native=True):
     mat=pinned_material(args,plan,native=native)
     pack=build_model(args,mat);mj,m,ids,obj,jpos,jvel,points,inv,xml=pack
-    d=mj.MjData(m);reset(mj,m,d,mat[0],jpos,jvel,np.asarray(inv["joint_ranges"]))
+    r2=getattr(args,"phase",None)=="ul2b-r2"
+    d=mj.MjData(m);reset(mj,m,d,mat[0],jpos,jvel,np.asarray(inv["joint_ranges"]),sim_reset=r2)
     _,(net,pair,floor,other)=contacts(mj,m,d,inv["geom_body"])
     v=pose_state(mj,m,d,ids,obj,jpos,jvel,net[:39])
     clip,model,norm,_,order,lim,eff=mat
-    need(np.allclose(v[:13],clip[0,:13],atol=1e-4,rtol=0) and np.allclose(v[13:42],np.clip(clip[0,13:42],lim[:,0],lim[:,1]),atol=1e-5,rtol=0)
-         and np.allclose(v[42:71],clip[0,42:71],atol=1e-5,rtol=0)
-         and np.allclose(v[71:74],clip[0,71:74]+[0,0,.1],atol=1e-5,rtol=0) and np.allclose(v[74:84],clip[0,74:84],atol=1e-4,rtol=0),"RESET_REFERENCE")
+    need(reset_reference_matches(v,clip[0],lim,r2),"RESET_REFERENCE")
     zeros=np.zeros(29,np.float32)
     need(guard(v[:13],v[13:42],np.asarray(inv["joint_ranges"]),zeros,eff*.8,net)[0] is None,"PRECHECK_RESET_GUARD")
     obs=observation(v,net[:39],clip[1],clip[16],zeros,zeros,zeros,points)
@@ -358,8 +390,16 @@ def preflight(args,plan,*,native=True):
     error=float(np.max(np.abs(action-actor64(model,norm,obs))))
     need(error<=2e-4 and d.time==0,"PRECHECK_ACTOR")
     masked=h.forward(model,norm,masked_ablation(obs)[None])[1][0]
+    if r2:
+        masked_obs=observation(v,net[:39],clip[1],clip[16],zeros,zeros,zeros,points,sim2sim=True)
+        masked=h.forward(model,norm,masked_obs[None])[1][0]
+        error=max(error,float(np.max(np.abs(masked-actor64(model,norm,masked_obs)))))
+        need(error<=2e-4,"R2_MASKED_PRECHECK_ACTOR")
     return dict(compiled=inv,preview_actor_max_abs=error,masked_action_delta_rms=float(np.sqrt(np.mean((action-masked)**2))),
                 native_controls=0,optimizer_updates=0,physics_substeps=0,model_compiled=True,
+                **(dict(reset_velocity_max=float(np.abs(d.qvel).max()),
+                    root_z_offset_m=float(v[2]-clip[0,2]),object_z_offset_m=float(v[73]-clip[0,73]),
+                    r2_observation_modes=list(R2_MODES),exact_control_dt=float(m.opt.timestep*SUB)) if r2 else {}),
                 reset_body_position_rmse_m=float(np.sqrt(np.mean(np.sum((v[84:201].reshape(39,3)-clip[0,84:201].reshape(39,3))**2,axis=1)))))
 
 def reader_material(args,plan):
@@ -373,25 +413,26 @@ def episode(args,plan,ep):
     clip,model,norm,amp,order,lim,eff=mat
     mj,m,ids,obj,jpos,jvel,points,inv,xml=build_model(args,mat)
     lim=np.asarray(inv["joint_ranges"]);cap=eff*.8
-    d=mj.MjData(m);reset(mj,m,d,clip,jpos,jvel,lim)
+    r2=args.phase=="ul2b-r2";dt=R2_DT if r2 else DT
+    d=mj.MjData(m);reset(mj,m,d,clip,jpos,jvel,lim,sim_reset=r2)
     init_records,(net,pair,floor,other)=contacts(mj,m,d,inv["geom_body"])
     v=pose_state(mj,m,d,ids,obj,jpos,jvel,net[:39])
     reason,_,_,_=guard(v[:13],v[13:42],lim,np.zeros(29),cap,net)
     need(reason is None,"INITIAL_GUARD")
     n.write_new(ep/"compiled.json",inv)
     reset_info=dict(state=v.tolist(),net=net.tolist(),contacts=init_records,qpos=d.qpos.tolist(),qvel=d.qvel.tolist(),clock=0,
-                    source_reset_object_z_offset_m=.1,reference_frame=0)
+                    source_reset_object_z_offset_m=0. if r2 else .1,reference_frame=0)
     n.episode_init(ep)
     last_action=np.zeros(29,np.float32);prev_q=last_action.copy();prev_qd=last_action.copy()
     miss=np.zeros(2,np.int64);snapshots=[];end="HORIZON"
     gbody=inv["geom_body"]
     r1=args.phase=="ul2b-r1"
-    mode=args.mode if r1 else "ORIGINAL"
+    mode=args.mode if r1 or r2 else "ORIGINAL"
     previous=v[13:42].astype(np.float64).copy()
     # Final real frame 207 is last post-state; lookahead past the real clip holds final reference exactly.
-    for k in range(R1_HORIZON if r1 else HORIZON):
+    for k in range(R1_HORIZON if r1 or r2 else HORIZON):
         pre=v.copy();pre_net=net[:39].astype(np.float32)
-        obs=observation(pre,pre_net,clip[min(k+1,207)],clip[min(k+16,207)],last_action,prev_q,prev_qd,points)
+        obs=observation(pre,pre_net,clip[min(k+1,207)],clip[min(k+16,207)],last_action,prev_q,prev_qd,points,sim2sim=r2 and mode==R2_MODES[1])
         raw,aa,_=h.forward(model,norm,obs[None]);a=aa[0]
         parity=float(np.max(np.abs(a-actor64(model,norm,obs))))
         need(parity<=2e-4 and np.max(np.abs(a))<=1,"ACTOR_PARITY")
@@ -402,7 +443,7 @@ def episode(args,plan,ep):
         effective=(target/3.).astype(np.float32) if r1 and mode!="ORIGINAL" else a.copy()
         treatment=dict(raw_target=raw_target.tolist(),mapped_target=target.tolist(),
                        previous_target=previous.tolist(),effective_action=effective.tolist(),
-                       intervened=(np.abs(target-raw_target)>1e-8).tolist()) if r1 else {}
+                       intervened=(np.abs(target-raw_target)>1e-8).tolist()) if r1 or r2 else {}
         n.step_begin(ep,k,a)
         tr=[];term=None;stop_stats=None
         for sub in range(SUB):
@@ -411,7 +452,7 @@ def episode(args,plan,ep):
             torque=np.clip(requested,-cap,cap);d.ctrl[:]=torque
             before=float(d.time)
             mj.mj_step(m,d)
-            need(abs(d.time-before-DT)<1e-8 and all(w.number==0 for w in d.warning)
+            need(abs(d.time-before-dt)<1e-8 and all(w.number==0 for w in d.warning)
                  and np.isfinite(d.qpos).all() and np.isfinite(d.qvel).all(),"PHYSICS_STEP")
             # Contact and actuator force from this integration substep, before refreshing poststate.
             actual=d.qfrc_actuator[jvel].copy()
@@ -424,7 +465,7 @@ def episode(args,plan,ep):
                            q=qafter.tolist(),qd=qdafter.tolist(),torque=actual.tolist(),contact_records=rec,
                            pair_normal_N=pair.tolist(),object_floor_normal_N=float(floor),object_other_normal_N=float(other),
                            root_height=float(root[2]),root_tilt=tilt,joint_excess=gap,force_excess=fx,
-                           **(dict(requested_torque=requested.tolist()) if r1 else {})))
+                           **(dict(requested_torque=requested.tolist()) if r1 or r2 else {})))
             if term:break
         mj.mj_forward(m,d)
         v=pose_state(mj,m,d,ids,obj,jpos,jvel,net[:39])
@@ -441,8 +482,8 @@ def episode(args,plan,ep):
     with path.open("xb") as f:
         np.savez_compressed(f,**{k:np.stack([s[k] for s in snapshots]) for k in snapshots[0]})
         f.flush();os.fsync(f.fileno())
-    n.episode_end(ep,end,reset_info,dict(observations_sha256=n.raw_sha(path),clip_sha256=h.CLIP_SHA,contract_sha256=r1_contract_sha() if r1 else contract_sha(),
-                   hand_object_pair_force_available=True,physics_time_s=sum(r["substeps"] for r in n.read_journal(ep))*DT))
+    n.episode_end(ep,end,reset_info,dict(observations_sha256=n.raw_sha(path),clip_sha256=h.CLIP_SHA,contract_sha256=r2_contract_sha() if r2 else r1_contract_sha() if r1 else contract_sha(),
+                   hand_object_pair_force_available=True,physics_time_s=sum(r["substeps"] for r in n.read_journal(ep))*dt))
 
 def replay_episode(ep,dispatch,rows,res,summary,material):
     from . import native_eval as n
@@ -452,8 +493,9 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
     import json
     need(json.loads((ep/"compiled.json").read_bytes())==inv,"COMPILED_REPLAY")
     r1=dispatch["mode"] in R1_MODES
-    mode=dispatch["mode"] if r1 else "ORIGINAL"
-    need(res["extra"]["contract_sha256"]==(r1_contract_sha() if r1 else contract_sha()) and res["extra"]["clip_sha256"]==h.CLIP_SHA,"CONTRACT_REPLAY")
+    r2=dispatch["mode"] in R2_MODES;dt=R2_DT if r2 else DT
+    mode=dispatch["mode"] if r1 or r2 else "ORIGINAL"
+    need(res["extra"]["contract_sha256"]==(r2_contract_sha() if r2 else r1_contract_sha() if r1 else contract_sha()) and res["extra"]["clip_sha256"]==h.CLIP_SHA,"CONTRACT_REPLAY")
     path=ep/"observations.npz"
     need(n.raw_sha(path)==res["extra"]["observations_sha256"],"OBS_PIN")
     with zipfile.ZipFile(path) as z:need(sum(x.file_size for x in z.infolist())<=16*1024**2,"TRACE_SIZE")
@@ -466,9 +508,7 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
     reset=res["reset"];q0=np.asarray(reset["state"],np.float32);net,*_=contact_summary(reset["contacts"],inv["geom_body"])
     need(np.array_equal(net,np.asarray(reset["net"])) and np.array_equal(q0,a["pre_state"][0])
          and np.array_equal(net[:39].astype(np.float32),a["pre_net"][0]) and reset["clock"]==0,"RESET_LEDGER")
-    need(np.allclose(q0[:13],clip[0,:13],atol=1e-4,rtol=0) and np.allclose(q0[13:42],np.clip(clip[0,13:42],lim[:,0],lim[:,1]),atol=1e-5,rtol=0)
-         and np.allclose(q0[42:71],clip[0,42:71],atol=1e-5,rtol=0) and np.allclose(q0[71:74],clip[0,71:74]+[0,0,.1],atol=1e-5,rtol=0)
-         and np.allclose(q0[74:84],clip[0,74:84],atol=1e-4,rtol=0),"RESET_REFERENCE")
+    need(reset_reference_matches(q0,clip[0],lim,r2),"RESET_REFERENCE")
     need(guard(q0[:13],q0[13:42],lim,np.zeros(29),cap,net)[0] is None,"RESET_REPLAY_GUARD")
     prev_q=np.zeros(29,np.float32);prev_qd=prev_q.copy();last_action=prev_q.copy();miss=np.zeros(2,np.int64)
     clocks=0;holds=[];bilat_expected=bilat_actual=0;peak=np.zeros(2);mask_d=[];object_errors=[];orient=[];body=[];root=[];joint=[];floor_counts=0;target_excess_max=0.;n_full=0
@@ -478,7 +518,7 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
     for k,r in enumerate(rows):
         pre,post=a["pre_state"][k],a["post_state"][k]
         if k:need(np.array_equal(pre,post_prev) and np.array_equal(a["pre_net"][k],net_prev),"STATE_CONTINUITY")
-        o=observation(pre,a["pre_net"][k],clip[min(k+1,207)],clip[min(k+16,207)],last_action,prev_q,prev_qd,points)
+        o=observation(pre,a["pre_net"][k],clip[min(k+1,207)],clip[min(k+16,207)],last_action,prev_q,prev_qd,points,sim2sim=r2 and mode==R2_MODES[1])
         expected=h.forward(model,norm,o[None])[1][0];action=a["action"][k]
         need(np.array_equal(o,a["obs"][k]) and np.allclose(expected,action,atol=2e-6,rtol=0)
              and np.allclose(actor64(model,norm,o),action,atol=2e-4,rtol=0)
@@ -489,7 +529,7 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
         raw_target=3*action.astype(np.float64)
         target=mapped_target(mode,raw_target,pre[13:42],pre[42:71],previous,lim) if r1 else raw_target
         effective=(target/3.).astype(np.float32) if r1 and mode!="ORIGINAL" else action
-        if r1:
+        if r1 or r2:
             changed=np.abs(target-raw_target)>1e-8
             need(np.array_equal(raw_target,r["raw_target"]) and np.array_equal(previous,r["previous_target"])
                  and np.allclose(target,r["mapped_target"],atol=1e-12,rtol=0)
@@ -507,7 +547,7 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
             qbefore=np.asarray(s["q"]);qdbefore=np.asarray(s["qd"])
             need(np.isfinite(qbefore).all() and np.isfinite(qdbefore).all(),"SUBSTEP_FINITE")
             requested=(target-qb)*KP-qd*KD
-            if r1:need(np.allclose(requested,s["requested_torque"],rtol=0,atol=1e-10),"R1_REQUESTED_TORQUE_REPLAY")
+            if r1 or r2:need(np.allclose(requested,s["requested_torque"],rtol=0,atol=1e-10),"R1_REQUESTED_TORQUE_REPLAY")
             tau=np.asarray(s["torque"]);need(np.allclose(tau,np.clip(requested,-cap,cap),rtol=0,atol=1e-5),"PD_REPLAY")
             net,pair,floor,other=contact_summary(s["contact_records"],inv["geom_body"])
             need(np.allclose(np.r_[pair,floor,other],np.r_[s["pair_normal_N"],s["object_floor_normal_N"],s["object_other_normal_N"]],atol=1e-8,rtol=0),"PAIR_REPLAY")
@@ -515,7 +555,7 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
             need(abs(gap-s["joint_excess"])<1e-7 and abs(fx-s["force_excess"])<1e-6 and abs(tilt-s["root_tilt"])<1e-8
                  and s["root_height"]==s["root"][2],"GUARD_REPLAY")
             need(actual_stop is None or j==r["substeps"]-1,"STOP_SUBSTEP")
-            clocks+=1;need(abs(s["time"]-clocks*DT)<1e-7,"CLOCK")
+            clocks+=1;need(abs(s["time"]-clocks*dt)<1e-7,"CLOCK")
             peak=np.maximum(peak,pair);pair_ok.append(bool(np.all(pair>=1)));floor_ok.append(floor<1)
         need(np.allclose(post[13:42],qbefore,rtol=0,atol=2e-6) and np.allclose(post[42:71],qdbefore,rtol=0,atol=2e-5)
              and np.allclose(post[:3],r["trace"][-1]["root"][:3],rtol=0,atol=2e-6)
@@ -536,7 +576,7 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
             root.append(float(np.linalg.norm(post[:3]-ref[:3])))
             body.append(float(np.mean(np.sum((post[84:201].reshape(39,3)-ref[84:201].reshape(39,3))**2,axis=1))))
             joint.append(float(np.mean((post[13:42]-ref[13:42])**2)))
-            if r1:frame_errors.append(dict(frame=k+1,body_sq=body[-1],joint_sq=joint[-1],
+            if r1 or r2:frame_errors.append(dict(frame=k+1,body_sq=body[-1],joint_sq=joint[-1],
                                            root_sq=root[-1]**2,object_sq=object_errors[-1]**2))
         prev_q=pre[13:42];prev_qd=pre[42:71];last_action=effective;previous=target.copy();post_prev=post;net_prev=a["post_net"][k]
     rms=lambda x:math.sqrt(float(np.mean(np.square(x)))) if x else None
@@ -549,7 +589,7 @@ def replay_episode(ep,dispatch,rows,res,summary,material):
                    object_height_max_m=float(a["post_state"][:,73].max()),max_action_target_excess_rad=target_excess_max,
                    mean_offline_mask_action_delta_rms=float(np.mean(mask_d)),actor_parity_verified=True,observation_recomputed=True,
                    grasp_success=None)
-    if r1:
+    if r1 or r2:
         summary.update(raw_target_excess_max_rad=raw_excess_max,intervention_controls_by_joint=dict(zip(order,interventions.tolist())),
-                       matched_frame_errors=frame_errors,history_semantics="effective_target_div_3" if mode!="ORIGINAL" else "raw_original")
+                       matched_frame_errors=frame_errors,history_semantics=("raw_sim2sim_second_current" if mode==R2_MODES[1] else "raw_full_history") if r2 else "effective_target_div_3" if mode!="ORIGINAL" else "raw_original")
     return summary

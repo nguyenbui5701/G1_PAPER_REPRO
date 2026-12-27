@@ -1738,3 +1738,5 @@ CM2-R1 Lab plan hit JAX CUDA namespace import fault before native; UL2-B-R1 stat
 - 2026-12-27 ICT: CM2-R1 admission correction extended with existing Recovery/LM three M37 repair overlays, CPU-only bootstrap and supervisor-child import parity. UL2-B-R1 unchanged. 23 host tests pass / 1 optional asset skipped; Lab admission pending.
 
 - 2026-12-27 ICT: CM2-R1 native STOP_TECHNICAL at first episode; owner console 1 dispatch/result, 0 verified completed controls. Deterministic code defect integer index overwritten by joint-excess float, reproduced in synthetic producer, fixed and all five complete synthetic runs replay. Fresh technical-correction slot 17e2f1d450e40390a07905ec63a1ff1a1a1bd3e56f22f26ab35b70c21772204d pending explicit owner run/worker-log confirmation. Old slot immutable; no PPO.
+
+- 2026-12-27 ICT: CM2-R1 and UL2-B-R1 technical evaluation complete, scientific HOLD. CM2-R2 measured-distance shoulder/elbow reach and UL2-B-R2 deterministic sim2sim-inspired resets/observation/clock implemented as separate held 512/128-control zero-SGD diagnostics; no native result or PPO admission. See ACTIVE_EXPERIMENT.
