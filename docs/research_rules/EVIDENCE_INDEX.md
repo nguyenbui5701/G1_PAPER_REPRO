@@ -2012,3 +2012,6 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 
 ## 2026-12-27 ICT — V6.1 passes its tray gates but ignores small commands; V6.2 continues it
 - V6.1 archive `iarl_tray_carry_train_evibXtyO.tar.gz` (`31,598,689` B, SHA256 `d5d110f294eb975c2c7ba129f54ef81a10cf0bf9187297d741bc4ba79548f8a4`); best `tray_0072155136.npz` SHA256 `fcfd45a7ef2c9bc1ba84d0258545e5fda9254264bbd4cd005b7ea2501277cae1`; start policy of V6.2, checked by `tray_carry.sh`.
+
+## 2026-12-28 ICT — V6.2 passes every gate and is frozen; V7.0 object residual teacher
+- V6.2 archive `iarl_tray_carry_train_LekMCg8F.tar.gz` (`32,149,979` B, SHA256 `c551038500f558744e87243e616040b1c20896d8cb06f8a3b75493159708e3af`); best `tray_0160038912.npz` SHA256 `8478cf6cf730e08e93cb974e784e037cec23baeaea94fe1d73fa3d135c84c371`; frozen base of V7.0, checked by `object_carry.sh` and the program.

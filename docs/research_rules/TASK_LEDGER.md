@@ -1715,3 +1715,8 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 - V6.1 tray carry on the Lab: gates passed, speed tracking deficient. `DONE`
 - V6.2 `check` then `train` on the Lab host. `PENDING_OWNER`
 - Object residual on a frozen base: waits for the V6.2 gates. `BLOCKED`
+
+## 2026-12-28 ICT — V6.2 passes every gate and is frozen; V7.0 object residual teacher
+- V6.2 on the Lab: all gates passed, frozen. `DONE`
+- V7.0 object teacher `check` then `train` on the Lab host. `PENDING_OWNER`
+- V7.1 student with delayed, noisy object pose: waits for V7.0. `BLOCKED`

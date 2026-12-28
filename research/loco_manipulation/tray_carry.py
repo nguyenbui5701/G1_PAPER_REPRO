@@ -78,7 +78,7 @@ def init_params(base, seed=0):
                 log_std=np.log(np.r_[np.full(15, STD[0]), np.full(14, STD[1])]).astype(np.float32))
 
 
-def flatten(p): return {**{f'{n}__{i}__{k}': np.asarray(x) for n in ('base', 'arm', 'value') for i, l in enumerate(p[n]) for k, x in zip('wb', l)}, 'log_std': np.asarray(p['log_std'])}
+def flatten(p): return {**{f'{n}__{i}__{k}': np.asarray(x) for n in p if n != 'log_std' for i, l in enumerate(p[n]) for k, x in zip('wb', l)}, 'log_std': np.asarray(p['log_std'])}
 
 
 def save_policy(path, params, mean, std, meta):
@@ -101,14 +101,17 @@ def mlp(act, layers, x):
     return x
 
 
+def leg_view(xp, o):
+    """What the leg network is shown: calibrated commands, waist without its offset, LP1's own mean arm state."""
+    n = o.shape[0]; moved = (xp.abs(o[:, 70:99]).sum(1, keepdims=True) > 0).astype(o.dtype); row = lambda v: xp.broadcast_to(xp.asarray(v, o.dtype), (n, 14))
+    v = lambda a: xp.asarray(a, o.dtype); c = o[:, 9:12]; c = xp.clip(v(CMD_GAIN) * c + v(CMD_OFFSET) * xp.tanh(c / v(.03)), -v(CMD_MAX), v(CMD_MAX))
+    return xp.concatenate([o[:, :9], c, o[:, 12:26], o[:, 26:27] - WAIST, row(LP1_ARM_Q), o[:, 41:56], row(np.zeros(14)), o[:, 70:85], row(LP1_ARM_A) * moved, o[:, 99:]], 1)
+
+
 def latent(xp, p, o, mean, std):
     """15 leg/waist latents from the LP1 network, 14 arm latents from the arm network."""
-    n = o.shape[0]; moved = (xp.abs(o[:, 70:99]).sum(1, keepdims=True) > 0).astype(o.dtype)
-    row = lambda v: xp.broadcast_to(xp.asarray(v, o.dtype), (n, 14))
-    v = lambda a: xp.asarray(a, o.dtype); c = o[:, 9:12]; c = xp.clip(v(CMD_GAIN) * c + v(CMD_OFFSET) * xp.tanh(c / v(.03)), -v(CMD_MAX), v(CMD_MAX))
-    seen = xp.concatenate([o[:, :9], c, o[:, 12:26], o[:, 26:27] - WAIST, row(LP1_ARM_Q), o[:, 41:56], row(np.zeros(14)), o[:, 70:85], row(LP1_ARM_A) * moved, o[:, 99:]], 1)
     swish = lambda x: x / (1 + xp.exp(-xp.clip(x, -60, 60)))
-    return xp.concatenate([mlp(swish, p['base'], (seen - mean) / std)[:, :15], mlp(xp.tanh, p['arm'], (o - mean) / std)], 1)
+    return xp.concatenate([mlp(swish, p['base'], (leg_view(xp, o) - mean) / std)[:, :15], mlp(xp.tanh, p['arm'], (o - mean) / std)], 1)
 
 
 def joint_target(action):
@@ -117,7 +120,8 @@ def joint_target(action):
 
 
 # ---- robot, tray, task ------------------------------------------------------------------------------------------
-def build_model(files, tray=.3, grip=.8, ground=1., body=None, gain=None):
+def build_model(files, tray=.3, grip=.8, ground=1., body=None, gain=None, extra=None):
+    """`extra(root)` may add bodies after the tray (object stage); robot and tray keep their state addresses."""
     import mujoco as mj
     r = ET.fromstring(files['lm2_robot.xml'])
     for x in list(r.iter()):
@@ -132,8 +136,9 @@ def build_model(files, tray=.3, grip=.8, ground=1., body=None, gain=None):
         ET.SubElement(s, 'framepos', name='px_' + q, objtype='site', objname=f'lm2_{q}_holder_top')
         ET.SubElement(s, 'framezaxis', name='pz_' + q, objtype='site', objname=f'lm2_{q}_holder_top')
     ET.SubElement(s, 'framezaxis', name='torso_z', objtype='body', objname='torso_link')
+    if extra is not None: extra(r)
     m = mj.MjModel.from_xml_string(re.sub(r'<keyframe>.*?</keyframe>', '', files['lm2_scene.xml'].decode(), flags=re.S), {'lm2_robot.xml': ET.tostring(r)})
-    need((m.nq, m.nv, m.nu, m.neq) == (43, 41, 29, 0) and m.opt.timestep == DT / SUBSTEPS and m.body('lm2_empty_tray').id == 31, 'MODEL')
+    need((m.nq, m.nv, m.nu, m.neq) == ((43, 41, 29, 0) if extra is None else (50, 47, 29, 0)) and m.opt.timestep == DT / SUBSTEPS and m.body('lm2_empty_tray').id == 31, 'MODEL')
     m.opt.iterations = m.opt.ls_iterations = 10
     m.jnt_actfrcrange[1:30] = np.stack([-PEAK, PEAK], 1)
     for i in range(m.npair):
@@ -155,7 +160,7 @@ def load_scene(folder):
 class Carry:
     """N robots, each with its own free tray, stepped by mujoco.rollout threads."""
 
-    def __init__(self, files, n, threads, seed=0, tray=(.15, .5), grip=(.6, 1.), vary=True, variants=16, reset_vel=.3, noise=1.):
+    def __init__(self, files, n, threads, seed=0, tray=(.15, .5), grip=(.6, 1.), vary=True, variants=16, reset_vel=.3, noise=1., build=build_model):
         import mujoco as mj
         from mujoco import rollout
         need(mj.__version__ == '3.2.7', 'MUJOCO_VERSION'); self.mj, self.roll, self.n, self.noise = mj, rollout, n, noise
@@ -163,20 +168,20 @@ class Carry:
         for i in range(variants if vary or tray[0] != tray[1] else 1):
             f = (i + .5) / variants; kw = dict(tray=tray[0] + f * (tray[1] - tray[0]), grip=r.uniform(*grip))
             if vary: kw.update(ground=r.uniform(.6, 1.3), body=r.uniform(.93, 1.07, 31), gain=r.uniform(.92, 1.08, ACT))
-            models.append(build_model(files, **kw))
+            models.append(build(files, **kw))
         self.which = np.arange(n) % len(models); self.models = [models[i] for i in self.which]; m = self.m = models[0]
         self.data = [mj.MjData(m) for _ in range(threads)]; adr = lambda s: slice(int(m.sensor(s).adr[0]), int(m.sensor(s).adr[0]) + 3)
         self.a = {k: adr(v) for k, v in dict(lv='local_linvel_pelvis', gy='gyro_pelvis', pl='px_left', pr='px_right', zl='pz_left', zr='pz_right', tz='torso_z').items()}
         lim = m.jnt_range[1:30]; self.lo, self.hi = lim[:, 0].copy(), lim[:, 1].copy()
         # Reset: standing, holders level, tray 1 mm above both pads.
-        d = self.data[0]; d.qpos[:36] = np.r_[0, 0, .755, 1, 0, 0, 0, BODY, ARM_POSE]; d.qpos[36:] = [5, 0, .02, 1, 0, 0, 0]; mj.mj_forward(m, d)
+        d = self.data[0]; d.qpos[:36] = np.r_[0, 0, .755, 1, 0, 0, 0, BODY, ARM_POSE]; d.qpos[36:43] = [5, 0, .02, 1, 0, 0, 0]; mj.mj_forward(m, d); extra = d.qpos[43:].copy()
         ids = [m.site(f'lm2_{s}_holder_top').id for s in ('left', 'right')]; p = d.site_xpos[ids].copy(); z = sum(d.site_xmat[i].reshape(3, 3)[:, 2] for i in ids)
         y = p[0] - p[1]; y /= np.linalg.norm(y); z -= z @ y * y; z /= np.linalg.norm(z); x = np.cross(y, z); quat = np.zeros(4); mj.mju_mat2Quat(quat, np.c_[x, y, z].ravel())
-        self.q0 = np.r_[d.qpos[:36], p.mean(0) + x * REL0[0] + z * .010, quat]
-        u = r.uniform(-1, 1, (256, 3)) * reset_vel; V = np.zeros((256, 41)); S = np.zeros((256, m.nsensordata))
+        self.q0 = np.r_[d.qpos[:36], p.mean(0) + x * REL0[0] + z * .010, quat, extra]
+        u = r.uniform(-1, 1, (256, 3)) * reset_vel; V = np.zeros((256, m.nv)); S = np.zeros((256, m.nsensordata))
         V[:, :2], V[:, 5] = u[:, :2], u[:, 2]; V[:, 35] = u[:, 0] - u[:, 2] * self.q0[37]; V[:, 36] = u[:, 1] + u[:, 2] * self.q0[36]; V[:, 40] = u[:, 2]
         for i in range(256): d.qpos[:], d.qvel[:] = self.q0, V[i]; mj.mj_forward(m, d); S[i] = d.sensordata
-        self.pool = V, S; self.level = 1.; k = dict(q=43, v=41, w=41, s=m.nsensordata, seen=ACT, last=ACT, cmd=3, want=3, err=3)
+        self.pool = V, S; self.level = 1.; self.nq, self.nv = m.nq, m.nv; k = dict(q=m.nq, v=m.nv, w=m.nv, s=m.nsensordata, seen=ACT, last=ACT, cmd=3, want=3, err=3)
         for a_, b in k.items(): setattr(self, a_, np.zeros((n, b)))
         self.t = np.zeros(n, int); self.start = np.zeros(n, int); self.next_push = np.zeros(n, int); self.dphase = np.zeros(n); self.fixed = None
         self.reset(np.ones(n, bool))
@@ -209,11 +214,15 @@ class Carry:
                     tv=rot(v[:, 35:38] - v[:, :3]), tw=v[:, 38:41], pads=np.c_[S[:, a['zl']], S[:, a['zr']]], torso=S[:, a['tz']][:, 2],
                     h=q[:, 2], below=pad[:, 2] - q[:, 38], err=self.err)
 
+    def phase(self): return np.maximum(self.t - 1, 0) * self.dphase
+
     def observe(self, f=None):
-        f = self.features() if f is None else f; ph = np.maximum(self.t - 1, 0) * self.dphase
+        f = self.features() if f is None else f; ph = self.phase()
         ph = np.c_[np.cos(ph), np.cos(ph + np.pi), np.sin(ph), np.sin(ph + np.pi)]; o = np.c_[f['o'], self.seen, ph]
         p = np.c_[o, 10 * f['rel'], f['up'], f['tv'], f['tw'], f['pads'], f['h'], 5 * f['err']]
         return (o + self.noise * NOISE * self.rng.uniform(-1, 1, o.shape)).astype(np.float32), p.astype(np.float32)
+
+    def privileged(self): return Carry.observe(self)[1]
 
     def step(self, action):
         """One 20 ms control. Pushes come first; returns reward, tray lost, robot fallen, time-out, measures."""
@@ -221,12 +230,12 @@ class Carry:
         if self.fixed is None and len(due):
             self.push(FULL['push'] * self.level * self.rng.uniform(.3, 1., len(due)), due); self.next_push[due] += self.rng.integers(150, 300, len(due))
         go = np.minimum(np.maximum(self.t - self.start, 0) / 50, 1)[:, None]; self.cmd = self.want * go
-        prev = np.where((self.t == 0)[:, None], action, self.last); self.seen = self.last.copy(); self.last = action.copy()
+        prev = np.where((np.abs(self.last).sum(1) == 0)[:, None], action, self.last); self.seen = self.last.copy(); self.last = action.copy()
         u = np.clip(joint_target(action), self.lo, self.hi); st = np.concatenate([np.zeros((self.n, 1)), self.q, self.v], 1)
         out, sen = self.roll.rollout(self.models, self.data, st, u[:, None], nstep=SUBSTEPS, skip_checks=False, initial_warmstart=self.w, persistent_pool=True)
-        x = out[:, -1]; bad = ~np.isfinite(x).all(1) | (np.abs(np.nan_to_num(x[:, 44:])).max(1) > 200)
-        if bad.any(): x = x.copy(); x[bad] = np.r_[0, self.q0, np.zeros(41)]
-        self.q, self.v, self.s = x[:, 1:44].copy(), x[:, 44:].copy(), np.nan_to_num(sen[:, -1]); self.t += 1; f = self.features()
+        x = out[:, -1]; bad = ~np.isfinite(x).all(1) | (np.abs(np.nan_to_num(x[:, 1 + self.nq:])).max(1) > 200)
+        if bad.any(): x = x.copy(); x[bad] = np.r_[0, self.q0, np.zeros(self.nv)]
+        self.q, self.v, self.s = x[:, 1:1 + self.nq].copy(), x[:, 1 + self.nq:].copy(), np.nan_to_num(sen[:, -1]); self.t += 1; f = self.features()
         self.err += AVERAGE * (f['o'][:, [0, 1, 5]] - self.cmd - self.err)   # f['err'] is this array
         r, lost, fall, k = reward(f, action, prev); fall |= bad; lost &= ~fall
         r = np.where(fall, -3., np.where(lost, -1.5, r)); return r.astype(np.float32), lost, fall, (self.t >= 1000) & ~fall & ~lost, k
@@ -249,25 +258,30 @@ def wilson(k, n):
     z = 1.96; p = k / n; d = 1 + z * z / n; c = p + z * z / 2 / n; h = z * math.sqrt(p * (1 - p) / n + z * z / 4 / n / n); return [round((c - h) / d, 4), round((c + h) / d, 4)]
 
 
-def evaluate(files, policy, threads, lanes=32, T=1000, seed=7001, tray=(.2, .4), suites=SUITES, vary=False, trace=None):
+def evaluate(files, policy, threads, lanes=32, T=1000, seed=7001, tray=(.2, .4), suites=SUITES, vary=False, trace=None, make=None, detail=None):
     """Deterministic policy with sensor noise. All suites run side by side; pushes hit every 4 s in random directions."""
-    names = list(suites); n = lanes * len(names); E = Carry(files, n, threads, seed, tray=tray, grip=(.8, .8), vary=vary, reset_vel=.2)
+    names = list(suites); n = lanes * len(names); E = (make or Carry)(files, n, threads, seed, tray=tray, grip=(.8, .8), vary=vary, reset_vel=.2)
     E.fixed = np.repeat([suites[k]['cmd'] for k in names], lanes, 0).astype(float); size = np.repeat([suites[k]['push'] for k in names], lanes)
-    E.reset(np.ones(n, bool)); E.start[:] = 50; end = np.full(n, T); why = np.zeros(n, np.int8); K = {k: np.zeros((T, n) + s, np.float32) for k, s in dict(tilt=(), slide=(), err=(3,)).items()}
+    E.reset(np.ones(n, bool)); E.start[:] = 50; end = np.full(n, T); why = np.zeros(n, np.int8); K = {}; kick = np.repeat([suites[k].get('kick', 0.) for k in names], lanes)
     for t in range(T):
-        if t % 200 == 199: E.push(size, np.arange(n))
-        _, lost, fall, _, k = E.step(policy(E.observe()[0])); new = (why == 0) & (lost | fall); end[new] = t; why[new] = np.where(fall[new], 2, 1)
-        for q in K: K[q][t] = k[q]
+        if t % 200 == 199:
+            E.push(size, np.arange(n))
+            if kick.any(): E.kick(kick, np.arange(n))
+        _, lost, fall, _, k = E.step(policy(E.observe()[0])); new = (why == 0) & (lost | fall); end[new] = t; why[new] = np.where(fall[new], 2, np.where(k['gone'][new], 3, 1) if 'gone' in k else 1)
+        for q, x in k.items(): K.setdefault(q, np.zeros((T,) + x.shape, np.float32))[t] = x
         if why.any():   # park failed lanes, they are finished
             m = why > 0; E.q[m], E.v[m], E.w[m] = E.q0, 0, 0
     out = {}
     for i, name in enumerate(names):
         s = slice(i * lanes, (i + 1) * lanes); ok = why[s] == 0; h = int(ok.sum()); r = dict(lanes=lanes, held=h, wilson=wilson(h, lanes), lost=int((why[s] == 1).sum()), falls=int((why[s] == 2).sum()), median_s=float(np.median(end[s]) * DT))
+        if 'gone' in K: r['object_lost'] = int((why[s] == 3).sum())
         if h:
             q = lambda k: K[k][100:, s][:, ok]
             r.update(tilt_mean=round(float(q('tilt').mean()), 2), tilt_p95=round(float(np.percentile(q('tilt'), 95)), 2), slide_cm=round(float(q('slide').mean() * 100), 2),
                      mean_error=q('err').astype(float).mean((0, 1)).round(3).tolist(), rms_error=np.sqrt((q('err').astype(float) ** 2).mean((0, 1))).round(3).tolist())
+            if 'gone' in K: r.update(object_tilt_mean=round(float(q('otilt').mean()), 2), object_tilt_p95=round(float(np.percentile(q('otilt'), 95)), 2), object_slide_cm=round(float(q('oslide').mean() * 100), 2))
         out[name] = r
+    if detail is not None: detail.update(why=why, robots=E)
     if trace: np.savez_compressed(trace, names=names, end=end, why=why, **{k: v[::5].astype(np.float16) for k, v in K.items()})
     return out
 
@@ -289,9 +303,27 @@ def import_jax():
     import jax; print('TRAY_DEVICE', jax.default_backend(), jax.devices(), flush=True); return jax
 
 
-def train(a):
+FROZEN = ()     # parameter groups that are not trained
+
+
+def keep_loss(jp, stop, p, mu, parent, o, mean, std):
+    """Stay near LP1's gait."""
+    ref = latent(jp, dict(base=parent, arm=stop(p['arm'])), o, mean, std)[:, :15]; return ((jp.tanh(mu[:, :15]) - jp.tanh(ref)) ** 2).sum(1).mean()
+
+
+def start_params(a, base): return (load_policy(a.policy), sha(a.policy)) if a.policy else (init_params(base, a.seed), LP1_SHA)
+
+
+def hard_tests(files, policy, a):
+    return {f'{k}_{q}': evaluate(files, policy, a.threads, a.final_lanes // 2, seed=9101, tray=w, suites={k: SUITES[k]}, vary=q == 'varied')[k]
+            for q, w in (('heavy', (.7, .7)), ('varied', (.15, .5))) for k in ('stand', 'walk04')}
+
+
+def train(a, task=None):
+    """PPO. `task` is a module with the same names as this one (object stage); default: this module."""
+    X = task or sys.modules[__name__]
     jax = import_jax(); import jax.numpy as jp, optax
-    files = load_scene(a.scene); base, mean, std = load_lp1(a.lp1); params = load_policy(a.policy) if a.policy else init_params(base, a.seed); start = sha(a.policy) if a.policy else LP1_SHA
+    files = load_scene(a.scene); base, mean, std = load_lp1(a.lp1); params, start = X.start_params(a, base)
     out = Path(a.out); out.mkdir(parents=True); log = open(out / 'train.jsonl', 'x')
     def emit(tag, row): log.write(json.dumps({tag: row}) + '\n'); log.flush(); print('TRAY_' + tag.upper(), json.dumps(row), flush=True)
     to = lambda t: jax.tree_util.tree_map(jp.asarray, t); params = to(params); parent = to([tuple(l) for l in base]); M, S = jp.asarray(mean), jp.asarray(std)
@@ -300,32 +332,31 @@ def train(a):
 
     @jax.jit
     def act(p, o, s, k):
-        mu = latent(jp, p, o, M, S); ls = logstd(p); z = mu + jp.exp(ls) * jax.random.normal(k, mu.shape); return z, jp.tanh(z), logp(z, mu, ls), value(p, s)
-    value_j = jax.jit(value); mean_j = jax.jit(lambda p, o: jp.tanh(latent(jp, p, o, M, S)))
+        mu = X.latent(jp, p, o, M, S); ls = logstd(p); z = mu + jp.exp(ls) * jax.random.normal(k, mu.shape); return z, jp.tanh(z), logp(z, mu, ls), value(p, s)
+    value_j = jax.jit(value); mean_j = jax.jit(lambda p, o: jp.tanh(X.latent(jp, p, o, M, S)))
 
     def loss(p, b, learn):
-        mu = latent(jp, p, b['o'], M, S); ls = logstd(p); lr_ = logp(b['z'], mu, ls) - b['lp']; ratio = jp.exp(lr_)
+        mu = X.latent(jp, p, b['o'], M, S); ls = logstd(p); lr_ = logp(b['z'], mu, ls) - b['lp']; ratio = jp.exp(lr_)
         pg = -jp.minimum(ratio * b['adv'], jp.clip(ratio, .8, 1.2) * b['adv']).mean(); vl = ((value(p, b['s']) - b['ret']) ** 2).mean(); kl = (ratio - 1 - lr_).mean()
-        ref = latent(jp, dict(base=parent, arm=jax.lax.stop_gradient(p['arm'])), b['o'], M, S)[:, :15]
-        keep = ((jp.tanh(mu[:, :15]) - jp.tanh(ref)) ** 2).sum(1).mean()   # stay near LP1's gait
+        keep = X.keep_loss(jp, jax.lax.stop_gradient, p, mu, parent, b['o'], M, S)
         return learn * (pg + a.keep * keep - a.entropy * ls.sum()) + .5 * vl, dict(kl=kl, value_loss=vl, keep=keep)
 
     opt = optax.chain(optax.clip_by_global_norm(1.), optax.scale_by_adam()); state = opt.init(params)
 
     @jax.jit
     def update(p, s, b, lr, learn):
-        (_, i), g = jax.value_and_grad(loss, has_aux=True)(p, b, learn); u, s = opt.update(g, s); q = jax.tree_util.tree_map(lambda x, d: x - lr * d, p, u)
+        (_, i), g = jax.value_and_grad(loss, has_aux=True)(p, b, learn); g = {k: jax.tree_util.tree_map(jp.zeros_like, v) if k in X.FROZEN else v for k, v in g.items()}; u, s = opt.update(g, s); q = jax.tree_util.tree_map(lambda x, d: x - lr * d, p, u)
         return q, s, dict(i, finite=jp.isfinite(optax.global_norm(g)))
 
-    E = Carry(files, a.envs, a.threads, a.seed); E.level = a.level; key = jax.random.PRNGKey(a.seed); rng = np.random.default_rng(a.seed)
+    E = X.Carry(files, a.envs, a.threads, a.seed); E.level = a.level; key = jax.random.PRNGKey(a.seed); rng = np.random.default_rng(a.seed)
     E.reset(np.ones(a.envs, bool)); E.t[:] = 0; o, s = E.observe(); steps = it = 0; t0 = time.time(); best = None; lr = 3e-4; size = a.envs * a.unroll; mb = size // a.minibatches; next_eval = 0
 
     def check(steps):
         nonlocal best
-        pn = jax.tree_util.tree_map(np.asarray, params); f = out / f'tray_{steps:010d}.npz'; ev = evaluate(files, lambda x: np.asarray(mean_j(params, x)), a.threads, a.eval_lanes)
-        save_policy(f, pn, mean, std, dict(steps=steps, level=E.level, start=start)); v = score(ev); emit('eval', dict(policy=f.name, score=round(v, 2), level=round(E.level, 2), suites=ev))
+        pn = jax.tree_util.tree_map(np.asarray, params); f = out / f'tray_{steps:010d}.npz'; ev = X.evaluate(files, lambda x: np.asarray(mean_j(params, x)), a.threads, a.eval_lanes)
+        X.save_policy(f, pn, mean, std, dict(steps=steps, level=E.level, start=start)); v = X.score(ev); emit('eval', dict(policy=f.name, score=round(v, 2), level=round(E.level, 2), suites=ev))
         if best is None or v > best[0]: best = (v, f.name, ev)
-        (out / 'result.json').write_text(json.dumps(dict(schema=SCHEMA, start=start, best=best[1], best_sha256=sha(out / best[1]), eval=best[2], steps=steps, wall_s=round(time.time() - t0),
+        (out / 'result.json').write_text(json.dumps(dict(schema=X.SCHEMA, start=start, best=best[1], best_sha256=sha(out / best[1]), eval=best[2], steps=steps, wall_s=round(time.time() - t0),
                                                          args={k: str(v) for k, v in vars(a).items()}), indent=2))
     while steps < a.steps and time.time() - t0 < 3600 * a.max_hours:
         if steps >= next_eval: check(steps); next_eval += a.eval_every
@@ -334,7 +365,7 @@ def train(a):
         B = {k: [] for k in ('o', 's', 'z', 'lp', 'v', 'r', 'd')}; nl = nf = mv = mf = 0; tl = 0.
         for _ in range(a.unroll):
             key, k = jax.random.split(key); z, ac, lp, v = (np.asarray(x) for x in act(params, o, s, k)); r, lost, fall, late, m = E.step(ac)
-            if late.any(): r = r + a.gamma * late * np.asarray(value_j(params, E.observe()[1]))
+            if late.any(): r = r + a.gamma * late * np.asarray(value_j(params, E.privileged()))
             done = lost | fall | late; go = np.abs(E.want).sum(1) > 0; mv += int(go.sum()); mf += int(((lost | fall) & go).sum()); nl += int(lost.sum()); nf += int(fall.sum()); tl += float(np.median(m['tilt']))
             for n_, x in zip(B, (o, s, z, lp, v, r, done)): B[n_].append(x)
             E.reset(done); o, s = E.observe()
@@ -355,10 +386,9 @@ def train(a):
         if learn and fail < a.raise_below: E.level = min(1., E.level + .01)   # harder pushes and faster commands
         if it % 5 == 0: emit('train', dict(steps=steps, sps=round(steps / (time.time() - t0)), level=round(E.level, 2), lost=nl, falls=nf, fail_per_1000=round(fail, 2), reward=round(float(B['r'].mean() / DT), 3),
                                            tilt=round(tl / a.unroll, 2), kl=round(max(kls), 4), lr=lr, keep=round(float(info['keep']), 4), value=round(float(info['value_loss']), 4)))
-    check(steps); final = evaluate(files, numpy_policy(load_policy(out / best[1]), mean, std), a.threads, a.final_lanes, seed=9001, trace=out / 'final_trace.npz')
-    hard = {f'{k}_{q}': evaluate(files, numpy_policy(load_policy(out / best[1]), mean, std), a.threads, a.final_lanes // 2, seed=9101, tray=w, suites={k: SUITES[k]}, vary=q == 'varied')[k]
-            for q, w in (('heavy', (.7, .7)), ('varied', (.15, .5))) for k in ('stand', 'walk04')}
-    verdict = accept(final); r = json.loads((out / 'result.json').read_text()); r.update(final=final, hard=hard, acceptance=verdict); (out / 'result.json').write_text(json.dumps(r, indent=2))
+    check(steps); policy = X.numpy_policy(X.load_policy(out / best[1]), mean, std); final = X.evaluate(files, policy, a.threads, a.final_lanes, seed=9001, trace=out / 'final_trace.npz')
+    hard = X.hard_tests(files, policy, a)
+    verdict = X.accept(final); r = json.loads((out / 'result.json').read_text()); r.update(final=final, hard=hard, acceptance=verdict); (out / 'result.json').write_text(json.dumps(r, indent=2))
     emit('final', dict(policy=best[1], suites=final, hard=hard, acceptance=verdict))
 
 

@@ -1814,3 +1814,18 @@ Verification: unit tests with the actual V5.1 archive, exact agreement of reward
 **Rehearsal** (`4 M` steps, 48 lanes, selection seed, not independent): `46..48` held in all suites except walking with pushes `38`; sideways error `-0.11`, above its limit. Training is stable, but the rehearsal does not show that these two gates will pass.
 
 **Next.** Pass: freeze and train the object residual (SteadyTray). Otherwise treat the failing gate only.
+
+## 2026-12-28 ICT — V6.2 passes every gate and is frozen; V7.0 object residual teacher
+
+**Findings before training** (CPU, V6.2 frozen, no residual):
+1. MuJoCo 3.2.7 gives a cylinder on a box one contact point, so it cannot stand. The object now stands on 8 small beads on its rim; measured tip and slide angles match statics (tested).
+2. Objects were first placed while the robot was still finding its balance. Episodes now start from settled standing states.
+3. The tray shook with `3.7` m/s2 (RMS, horizontal) even when standing, `70%` of it at 15 to 25 Hz: V6.2 has no memory and passes sensor noise to the joints. Without noise it is about `0.4`. Low-pass filters cost push robustness. A linear estimator from 6 sensor frames and 4 actions gives `1.2` standing and `1.9` walking with no clear loss in pushes. It uses on-board signals only, is fitted at the start of a run and stored in the policy file.
+
+**V7.0.** SteadyTray stage 3: frozen base; encoder with a 64-value code; FiLM on all hidden layers of both frozen networks and an additive correction, both zero at the start. Teacher input: estimated proprioception and the true object/tray state. Cylinders in the paper's range (radius `2.1..4.5` cm, height `7.5..20` cm, `0.05..1` kg, friction `0.5..1`, shifted centre of mass). Pushes to robot and object. Extra reward: object upright and centred, low object speed, low tray acceleration. Differences from the paper: an MLP with the linear estimator instead of a 32-frame transformer; a lost object ends the episode at once.
+
+**Acceptance, fixed before the Lab run** (256 lanes, 20 s). Stable objects (tip angle `>=15` deg): stand `>=95%`, walk `0.2`/`0.4`, turn, sideways `>=90%`, robot pushes `0.5` m/s and object kicks `0.3` m/s `>=80%`, walking with pushes `>=60%`. All objects: stand `>=85%`, walking `>=70%`. Falls and speed errors as in V6.2. Slender objects are also reported alone.
+
+**Rehearsal** (`8 M` steps, 192 lanes, all / stable objects): stand `106 -> 174` / `87 -> 125 of 130`; walk `0.2` `49 -> 119` / `49 -> 111`; walk `0.4` `37 -> 99` / `37 -> 94`. Pushes stay weak (`8/32` standing, `3/32` walking, all objects). The gates are not met in the rehearsal; gains slow down after `4 M` steps.
+
+**Next.** Pass: distil the student. Only push gates fail: extend with more pushes. Walking gates fail: reduce tray acceleration in the base.
