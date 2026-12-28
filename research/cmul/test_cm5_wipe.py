@@ -35,12 +35,12 @@ class CM5WipeUnitTests(unittest.TestCase):
         self.assertEqual(c["training_transitions_cap"], 6_291_456)
         self.assertEqual(c["optimizer_updates_cap"], 3_072)
         self.assertEqual(cm5w.phase_sha("cm5-wipe"), sha)
-        self.assertEqual(cm5w.permission_token("cm5-wipe"), "CM5_WIPE_R3_6M_3072SGD")
+        self.assertEqual(cm5w.permission_token("cm5-wipe"), "CM5_WIPE_R4_6M_3072SGD")
         # Historical CM4/CM3 contracts untouched
         self.assertEqual(cm4.s3_contract_sha(), "aba28332c6a318b92322e36a5174ae0b3fdfdb6e043f6134f71e2b4cc5c1d389")
         launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
         self.assertIn(sha, launch_txt)
-        self.assertIn("CM5_WIPE_R3_6M_3072SGD", launch_txt)
+        self.assertIn("CM5_WIPE_R4_6M_3072SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
             r = subprocess.run(
@@ -318,6 +318,7 @@ class CM5WipeUnitTests(unittest.TestCase):
             eng = cm5w._make_jax_wipe_engine(_Jax, jp, _Opt, mjx_m, mjm, mjxm, ids, plan, lp1_mat, lim, eff)
             par = cm5w._run_wipe_solver_parity(None, plan, td_p, _Mj, mjx_m, mjm, mjxm, ids, eng, lp1_mat, lim)
             self.assertTrue(par["parity_pass"])
+            self.assertIn("min_gap_x_m", par)
             p = cm5w.init_wipe_params_np(seed=7)
             pol = tmap(lambda x: jp.asarray(x, np.float32), p["policy"]); val = tmap(lambda x: jp.asarray(x, np.float32), p["value"])
             mw, cw, ww, ow = cm5w.make_wipe_env_specs(5)

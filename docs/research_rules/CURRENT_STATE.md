@@ -1809,3 +1809,11 @@ CM2-R1 Lab plan hit JAX CUDA namespace import fault before native; UL2-B-R1 stat
 - **`cm4-probe` (`CM4_PROBE_PAPER_PASS`) & `cm4-noaug` (`CM4_NOAUG_ABLATION_COMPLETE`):** COMPLETE & UNCHANGED (no rerun needed).
 - **`cm4-bm` R2 (`4056ed05...`, SHA256 `5ff3139e...`, `STOP_TECHNICAL` `n.CM_R1_SCALE`, immutable) → R3 Held:** `312394e72c9cac8e62fe7646ad623b39e751c40b6b8307c3b42577595109ff85` (`CM4_BM_R3_5M_2560SGD`). Fixed `0.5` LP1 action scale + `mjx.make_data(mj_model)` + AST/E2E mock worker test.
 - **`cm5-wipe` R2 (`3e111c29...`, SHA256 `1649afc4...`, `STOP_TECHNICAL` `KeyError: 'jnt_range'`, immutable) → R3 Held:** `761d2622edae2a36561542868a19210c6f4ebf62e48f2cc5bfb14e6ea9c322b7` (`CM5_WIPE_R3_6M_3072SGD`). Returned `compiled` from `build_cm5_wipe_xml_blobs` (`jnt_range`/`jnt_actfrcrange`), fixed latent `n.CM_R1_SCALE` → `0.5`, `mjx.make_data(mj_model)`, and verified full compile + parity + JAX/MJX/Optax + CPU eval E2E mock. `runtime_authorized=false`.
+
+
+## 2026-12-28 ICT — ContactMimic Paper Verification Suite on `CM4` 100% COMPLETE; `cm5-wipe` R4 Held Ready
+- **All 4 ContactMimic paper experiments on `CM4` COMPLETE (`cm4_paper_eval.py` frozen):**
+  - `cm4-probe`: `CM4_PROBE_PAPER_PASS` (§4.2 Fig. 4 `3/3` controllable + §4.6 Table 4 `Obs_proprio_103` `0.950–0.988`, `Layer 2` `0.972–0.985`).
+  - `cm4-bm` R3 (`312394e7...`, SHA256 `88580d8d...`): `CM4_BM_ABLATION_COMPLETE` (`2,497` Adam, `EV=0.99985` — §4.4 Table 3: tight MPJPE `0.00–0.07 cm`, Impulse `-76%`, Disp `-75%`, cross-hand leakage `RB=2.67 N / LA=5.36 N`).
+  - `cm4-noaug` (`046f98ff...`, SHA256 `b893ad02...`): `CM4_NOAUG_ABLATION_COMPLETE` (`2,497` Adam, `EV=0.999` — §4.5 Fig. 5: `T_NOM` Imp `-70%`, `T_FAR` Imp `-81%`, `dw_both=0`).
+- **`cm5-wipe` R3 (`761d2622...`, SHA256 `667f471a...`, `STOP_TECHNICAL` `cpu_active=0` in parity probe, immutable) → R4 Held:** `09c927e35d9a988fbdeff74f24068c514e995cfe40e4eb81b671a90128339940` (`CM5_WIPE_R4_6M_3072SGD`) with closed-loop gap/force-regulated parity reach (`reach in [0, 0.65]` targeting `4–11 N`). `runtime_authorized=false`.

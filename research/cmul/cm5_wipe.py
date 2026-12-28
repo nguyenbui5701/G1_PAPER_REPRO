@@ -40,7 +40,7 @@ from research.cmul import host_audit as h
 from research.cmul import native_eval as n
 
 CM5_WIPE_PHASE = "cm5-wipe"
-CM5_WIPE_PERMISSION = "CM5_WIPE_R3_6M_3072SGD"
+CM5_WIPE_PERMISSION = "CM5_WIPE_R4_6M_3072SGD"
 CM4_S3_ARCHIVE_SHA = "74625fea2618ea9d68ef4fe70b2c01da7219076c10a7c6ac4ff01d446708fa4e"
 
 # Whiteboard geometry (world frame at reset pelvis=[0,0,0.755], facing +X)
@@ -146,7 +146,7 @@ def need(ok, label):
 def wipe_contract():
     return dict(
         schema="IARL_CM5_WIPE_WHITEBOARD_PPO_V1",
-        execution_revision="cm5_wipe_frictional_surface_v3",
+        execution_revision="cm5_wipe_frictional_surface_v4",
         parent_cm4_s3_sha256=cm4.s3_contract_sha(),
         cm4_s3_archive_sha256=CM4_S3_ARCHIVE_SHA,
         lp1_pin=dict(n.CM_LP1_PIN),
@@ -1276,23 +1276,33 @@ def _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids,
     cpu_act = mjx_act = cpu_zero = mjx_zero = 0
     diffs = []
     tang_max = cpu_f_max = mjx_f_max = 0.0
+    min_gx = 999.0
+    reach = 0.0
+    last_fb = 0.0
 
-    for k in range(80):
+    for k in range(100):
         sens = n.cm_sensors(mj, cpu_m, cpu_d)
         cmd, hold_int = n.cm_r9_cmd(cpu_d.qpos, sens, ref_xy, ref_yaw, hold_int)
         obs = n.cm_r38_observation(cpu_d.qpos, cpu_d.qvel, sens, default, phase_v, hist, command=cmd)
         raw = lp1_mat["act"](obs)
-        u = float(np.clip((k - 10.0) / 36.0, 0.0, 1.0)) if k < 68 else float(np.clip((79.0 - k) / 12.0, 0.0, 1.0))
-        a = u * u * (3.0 - 2.0 * u)
+        gx = hand_board_gap_np(cpu_d.geom_xpos, cpu_d.geom_xmat, cids["hand_r"], BOARD_X_SURF_NOM)
+        min_gx = min(min_gx, gx)
+        if 10 <= k < 84:
+            if last_fb < 4.0:
+                reach = min(0.65, reach + (0.035 if gx > 0.005 else 0.015))
+            elif last_fb > 11.0:
+                reach = max(0.0, reach - 0.012)
+        else:
+            reach = max(0.0, reach - 0.04)
         dq = np.zeros(ACTION_DIM, dtype=np.float64)
-        dq[r_sp] = -0.28 * a
-        dq[r_el] = -0.12 * a
-        dq[r_sr] = 0.14 * a * math.sin(0.25 * max(0, k - 20))
+        dq[r_sp] = -reach
+        dq[r_el] = -0.50 * reach
+        dq[r_sr] = 0.14 * min(1.0, reach / 0.35) * math.sin(0.25 * max(0, k - 20))
         target = np.clip((default + 0.5 * raw).astype(np.float64) + dq, lim[:, 0], lim[:, 1])
         hist = ((target - default.astype(np.float64)) / 0.5).astype(np.float32)
 
-        gx = hand_board_gap_np(cpu_d.geom_xpos, cpu_d.geom_xmat, cids["hand_r"], BOARD_X_SURF_NOM)
-        near = gx < 0.015
+        near = (gx < 0.020) or (last_fb > 0.0)
+        ctrl_fb_max = 0.0
         for _ in range(10):
             if near:
                 d_sync = d_mjx.replace(
@@ -1310,6 +1320,7 @@ def _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids,
             mj.mj_step(cpu_m, cpu_d)
             fb_c, _, _, _, has_bh = wipe_cpu_contacts(mj, cpu_m, cpu_d, cids["board"], cids["hand_r"], foot_ids, cids["floor"])
             cpu_f_max = max(cpu_f_max, fb_c)
+            ctrl_fb_max = max(ctrl_fb_max, fb_c)
             if fb_mv is not None:
                 mjx_f_max = max(mjx_f_max, fb_mv); tang_max = max(tang_max, ft_mv)
             if has_bh:
@@ -1319,6 +1330,7 @@ def _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids,
                     mjx_act += 1
                     if fb_mv == 0.0: mjx_zero += 1
                     diffs.append(abs(fb_c - fb_mv))
+        last_fb = ctrl_fb_max
         phase_v = np.fmod(phase_v + np.float32(2.0 * np.pi * 0.02 * n.CM_R1_FREQ) + np.float32(np.pi), np.float32(2.0 * np.pi)) - np.float32(np.pi)
 
     mean_diff = float(np.mean(diffs)) if diffs else 999.0
@@ -1328,7 +1340,7 @@ def _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids,
         and mjx_zero_rate <= 0.10 and mean_diff <= 2.5 and cpu_f_max >= 1.5
     )
     return dict(
-        board_pos_err_m=board_pos_err, cpu_active=cpu_act, cpu_zero=cpu_zero,
+        board_pos_err_m=board_pos_err, min_gap_x_m=min_gx, cpu_active=cpu_act, cpu_zero=cpu_zero,
         mjx_active=mjx_act, mjx_zero=mjx_zero, mjx_zero_rate=mjx_zero_rate,
         same_state_diff_mean_N=mean_diff, cpu_force_max_N=cpu_f_max,
         mjx_force_max_N=mjx_f_max, mjx_tangential_friction_max_N=tang_max,
