@@ -7,6 +7,10 @@ pose. HOMIE lets the network find the squat itself, but our action is bounded to
 bend, and with the moving reference the HM2 weights stay valid. The height reference is the only new input (number 104);
 its weights start at zero, so the starting policy is HM2 exactly.
 
+Small commands: with the usual exp(-error^2) reward, ignoring a 0.2 m/s or 0.4 rad/s command costs almost nothing and the
+first HM3 policy did ignore them. `--precise` (fine-tuning stage HM3b) adds a penalty on the error relative to the size of
+the command, a penalty for keeping the swing foot down, and trains many small single-axis commands, which is what lining up with an object needs.
+
   python height.py eval  --data D.npz --policy P.npz
   python height.py train --data D.npz --policy HM2.npz --out DIR
 """
@@ -84,17 +88,20 @@ def torso_up(dq, lean, names):
 class HeightEnv(U.UpperEnv):
     """35% of the commands are squats at zero speed, 12% slow walks at 0.5-0.76 m, the rest is HM2. The deepest squat is a curriculum."""
 
-    def __init__(self, W, norm, seed=0):
-        self.table = pose_table(W.names); n = W.n; self.h = np.full(n, H0); self.goal_h = np.full(n, H0); self.goal_cmd = np.zeros((n, 3), np.float32); self.depth = .3
+    def __init__(self, W, norm, seed=0, precise=False):
+        self.precise = precise; self.table = pose_table(W.names); n = W.n; self.h = np.full(n, H0); self.goal_h = np.full(n, H0); self.goal_cmd = np.zeros((n, 3), np.float32); self.depth = .3
         super().__init__(W, norm, seed); self.arms.ratio = 1.; self.follow()
 
     def level(self): return self.depth
     def advance(self): self.depth = min(1., self.depth + .05)
 
     def resample(self, m, k):
-        r = self.rng; u = r.random(k); c = self.sample_cmd(k); low = u < .35; slow = (u >= .35) & (u < .47); g = np.full(k, H0)
+        r = self.rng; u = r.random(k); c = self.sample_cmd(k); g = np.full(k, H0)
+        low = u < (.25 if self.precise else .35); slow = ~low & (u < (.4 if self.precise else .47))
         c[low] = 0.; g[low] = H0 - (H0 - H_MIN) * self.depth * r.random(int(low.sum())) ** .7   # deep squats a little more often
         c[slow] = r.uniform(-1, 1, (int(slow.sum()), 3)) * (.4, .2, .4); g[slow] = r.uniform(max(.5, H0 - (H0 - H_MIN) * self.depth), H0, int(slow.sum()))
+        if self.precise:
+            one = ~low & (r.random(k) < .5); j = int(one.sum()); x = np.zeros((j, 3)); x[np.arange(j), r.integers(0, 3, j)] = r.uniform(.1, .5, j) * r.choice([-1, 1], j); c[one] = x
         self.goal_cmd[m], self.goal_h[m] = c, g
 
     def follow(self):
@@ -110,7 +117,14 @@ class HeightEnv(U.UpperEnv):
     def push(self):
         v = self.W.v[:, :2].copy(); super().push(); s = np.clip((self.h - .2) / .5, .2, 1); self.W.v[:, :2] = v + s[:, None] * (self.W.v[:, :2] - v); hit = self.since == 0; self.mag[hit] *= s[hit]
 
-    def extra_reward(self, z): return 2. * np.exp(-10. * np.abs(z - self.h))
+    def extra_reward(self, z):
+        r = 2. * np.exp(-10. * np.abs(z - self.h))
+        if self.precise:   # error of the 0.5 s average velocity relative to the command; zero commands are covered by the HM2 drift penalty
+            e, c = self.ema - self.cmd, self.cmd; a, b = np.linalg.norm(c[:, :2], axis=1), np.abs(c[:, 2])
+            r = r - (self.since >= self.window) * 1.5 * ((a > .01) * np.minimum(np.linalg.norm(e[:, :2], axis=1) / (a + .1), 1.) + (b > .01) * np.minimum(np.abs(e[:, 2]) / (b + .1), 1.))
+            # Standing still is a trap: it already earns half of the gait reward. The foot whose turn it is to swing must leave the ground.
+            x = np.fmod(self.ph + np.pi, L.TWO_PI) / L.TWO_PI; swing = (x > .3) & (x < .7); r = r - 1.5 * (swing & self.con).any(1) * (np.maximum(a, b) > .01)
+        return r
 
     def observe(self, noise=1.):
         o, p = L.PushEnv.observe(self, noise); return view(o, self.dq, self.lean, self.w, self.mean[0], self.h), view(p, self.dq, self.lean, self.w, self.mean[1], self.h)
@@ -146,6 +160,23 @@ def evaluate(z, meta, params, norm, threads, reps=6, seed=11):
             row.update(dict(speed=f(V[250:][:, ok].mean())) if v else dict(moved=f(np.linalg.norm(X[349, ok] - X[50, ok], axis=1).mean()), speed_after=f(V[550:][:, ok].mean())))
         out[('walk' if v else 'squat') + f'_{hh}|{a}'] = row
     return out
+
+
+TRACK = [(.2, 0, 0), (.4, 0, 0), (.8, 0, 0), (-.3, 0, 0), (0, .2, 0), (0, -.2, 0), (0, .4, 0), (0, -.4, 0), (0, 0, .2), (0, 0, -.2), (0, 0, .4), (0, 0, -.4), (0, 0, .8)]
+
+
+def evaluate_tracking(z, meta, params, norm, threads, reps=4):
+    """Reached / commanded velocity (1 = exact, 0 = command ignored) for single-axis commands, seconds 4-10."""
+    pol = L.np_policy(params, norm); J = [(m, h) for m, h in (('own', H0), ('carry', H0), ('carry', .6))]; n = len(J) * len(TRACK) * reps; W = L.Walkers(z, meta, n, threads); E = L.PushEnv(W, 1); T = pose_table(W.names)
+    key = W.m.key('knees_bent').qpos; W.q[:], W.v[:] = key, 0; wrap = lambda x: np.fmod(x + np.pi, L.TWO_PI) - np.pi; E.last[:] = 0; E.dph[:] = meta['phase_dt']; E.ph[:] = wrap(np.tile(np.arange(reps) / reps * L.TWO_PI, n // reps)[:, None] + (0., np.pi))
+    ji = np.repeat(np.arange(len(J)), len(TRACK) * reps); c = np.tile(np.repeat(np.array(TRACK, np.float32), reps, 0), (len(J), 1)); arm = np.array([J[i][0] != 'own' for i in ji]); goal = np.array([J[i][1] for i in ji]); h = np.full(n, H0)
+    W.step(np.tile(W.qdef, (n, 1)), 1); dead = np.zeros(n, bool); S = []; carry = U.pose('carry', W.names)
+    for t in range(500):
+        h += np.clip(goal - h, -RATE * DT, RATE * DT); dq, tgt, lean = lookup(T, h); E.cmd[:] = c * (t > 50); w = arm * min(1., t / 50); a = pol(view(E.observe(0.)[0], dq, lean, w, norm['mean_state'], h)); a[arm, ARM] = carry * min(1., t / 50) / .5
+        dead |= W.step(np.clip(W.qdef + tgt + .5 * a, W.lo, W.hi)) | (W.rot()[:, 2, 2] < .45) | (W.q[:, 2] < .42); W.q[dead], W.v[dead] = key, 0; E.last = a.astype(np.float32); E.ph = wrap(E.ph + E.dph)
+        if t >= 200: S.append(np.concatenate([W.sensor('local_linvel_pelvis')[:, :2], W.sensor('gyro_pelvis')[:, 2:]], 1))
+    ratio = (np.mean(S, 0) * c).sum(1) / (c ** 2).sum(1); ratio[dead] = 0.; r = ratio.reshape(len(J), len(TRACK), reps).mean(2)
+    return dict(commands=TRACK, falls=int(dead.sum()), **{f'{m}_{x}': [round(float(v), 2) for v in r[i]] for i, (m, x) in enumerate(J)}, error=round(float(np.minimum(np.abs(1 - r), 1.).mean()), 3))
 
 
 # ---- P2 deployment suites (numpy only, except policy_fn) ---------------------------------------------------------
@@ -210,17 +241,18 @@ class HeightTask(U.ArmTask):
     name = 'HEIGHT'
     def load(self, a, z):
         params, norm = extend(*L.load_policy(a.policy)); return params, norm, extend(*L.load_policy(a.parent or a.policy))[0]
-    def env(self, W, norm, a): E = HeightEnv(W, norm, a.seed); E.depth = max(.3, a.start_ratio); return E
+    def env(self, W, norm, a): E = HeightEnv(W, norm, a.seed, a.precise); E.depth = max(.3, a.start_ratio); return E
     def mirror(self, o, idx, sign, xp): return xp.concatenate([L.mirror_obs(o[..., :L.OBS], idx, sign, xp), o[..., L.OBS:]], -1)
     def evaluate(self, z, meta, p, norm, threads):
-        """Score: HM2 score (walking and arms at full height) + squat fall rate + 5 x height error (m) + 0.5 x distance crept while squatting (m)."""
+        """Score: HM2 score (walking and arms at full height) + squat fall rate + 5 x height error (m) + 0.5 x distance crept while squatting (m)
+        + mean relative error of single-axis commands."""
         old, bad = super().evaluate(z, meta, *standing(p, norm), threads); hs = evaluate(z, meta, p, norm, threads); v = list(hs.values())
         s = bad[1] + sum(x['falls'] for x in v) / sum(x['trials'] for x in v) + np.mean([5 * x.get('height_error', .2) + .5 * x.get('moved', 0. if 'speed' in x else 1.) for x in v])
-        return dict(height=hs, **old), (bad[0], round(float(s), 4))
+        tr = evaluate_tracking(z, meta, p, norm, threads); return dict(height=hs, track=tr, **old), (bad[0], round(float(s) + tr['error'], 4))
 
 
 def main():
-    p = U.parser(); p.description = __doc__; p.set_defaults(explore=0., keep=.1, start_push=1.2, fall_rate=.04); a = p.parse_args(); t = HeightTask()
+    p = U.parser(); p.description = __doc__; p.add_argument('--precise', action='store_true'); p.set_defaults(explore=0., keep=.1, start_push=1.2, fall_rate=.04); a = p.parse_args(); t = HeightTask()
     if a.command == 'train':
         if not a.out: p.error('train needs --out')
         U.train(a, t)

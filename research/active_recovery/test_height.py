@@ -33,5 +33,12 @@ class Height(unittest.TestCase):
         self.assertTrue((E.cmd[E.h < .45] == 0).all()); self.assertLess(E.h.min(), .45); o, p = E.observe(0.); self.assertEqual((o.shape[1], p.shape[1]), (L.OBS + 1, L.PRIV + 1))
         idx, sign = L.mirror_maps(self.names); t = H.HeightTask(); np.testing.assert_allclose(t.mirror(t.mirror(o, idx, sign, np), idx, sign, np), o, atol=1e-6)
 
+    def test_precise_commands_and_penalty(self):
+        E = H.HeightEnv(self.W, self.norm, 0, precise=True); E.depth = 1.; m = np.ones(64, bool); c = []
+        for _ in range(20): E.resample(m, 64); c.append(E.goal_cmd.copy())
+        c = np.concatenate(c); self.assertGreater(((c != 0).sum(1) == 1).mean(), .25); self.assertGreater((np.abs(c).sum(1) == 0).mean(), .2)
+        E.since[:] = 999; E.con[:] = True; E.h[:] = H.H0; z = np.full(64, H.H0); E.cmd[:] = 0; E.ema[:] = 0; r0 = E.extra_reward(z); E.cmd[:] = (0, .2, 0); r1 = E.extra_reward(z); E.ema[:] = E.cmd; E.con[:] = False
+        np.testing.assert_allclose(r0, 2., atol=1e-6); self.assertLess(r1.max(), 1.1); np.testing.assert_allclose(E.extra_reward(z), 2., atol=1e-6)
+
 
 if __name__ == '__main__': unittest.main()
