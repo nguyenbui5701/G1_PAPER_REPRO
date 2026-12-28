@@ -78,6 +78,7 @@ class UpperEnv(L.PushEnv):
         self.mean = norm['mean_state'], norm['mean_privileged_state']
         self.arms = ArmCommand(W, W.n, seed + 1); self.own_share = own
         self.want = np.ones(W.n); self.w = np.ones(W.n); self.ema = np.zeros((W.n, 3))
+        self.base = self.ref = W.qdef; self.torso_up = np.array([.073, 0., 1.]); self.z_min = .42   # height.py moves these with the commanded height
         super().__init__(W, seed)
         if payload:   # HOMIE randomises the hand load; model 0 stays nominal and is the one used for evaluation
             import mujoco as mj
@@ -87,6 +88,11 @@ class UpperEnv(L.PushEnv):
 
     def sample_cmd(self, k):
         c = super().sample_cmd(k); c[self.rng.random(k) < .2] = 0.; return c   # manipulation is mostly done standing
+
+    def resample(self, m, k): self.cmd[m] = self.sample_cmd(k)
+    def extra_reward(self, z): return 0.
+    def level(self): return self.arms.ratio
+    def advance(self): self.arms.ratio = min(1., self.arms.ratio + .05)
 
     def reset(self, m):
         super().reset(m); k = int(m.sum())
@@ -105,12 +111,12 @@ class UpperEnv(L.PushEnv):
         out[:, ARM] = w * arm + (1 - w) * act[:, ARM]; return out.astype(np.float32), own
 
     def step(self, act):
-        W = self.W; self.push(); act, own = self.apply(act); bad = W.step(np.clip(W.qdef + .5 * act, W.lo, W.hi))
-        z, up = W.q[:, 2], W.rot()[:, 2, 2]; fall = bad | (up < .45) | (z < .42)
+        W = self.W; self.push(); act, own = self.apply(act); bad = W.step(np.clip(self.base + .5 * act, W.lo, W.hi))
+        z, up = W.q[:, 2], W.rot()[:, 2, 2]; fall = bad | (up < .45) | (z < self.z_min)
         load = np.linalg.norm(np.stack([W.sensor('left_foot_force'), W.sensor('right_foot_force')], 1), axis=2); con = load > .04 * W.weight
         first = (self.air > 0) & (con | self.con); self.air += DT; free = self.since < self.window
         lin, gy = W.sensor('local_linvel_pelvis'), W.sensor('gyro_pelvis'); tz = W.sensor('upvector_torso'); wt = W.sensor('global_angvel_torso')
-        q = W.q[:, 7:]; e = np.abs(q - W.qdef); e[~own, ARM] = 0.; c = self.cmd; still = np.linalg.norm(c, axis=1) < .01
+        q = W.q[:, 7:]; e = np.abs(q - self.ref); e[~own, ARM] = 0.; c = self.cmd; still = np.linalg.norm(c, axis=1) < .01
         hw = np.ones((self.n, 4)); hw[np.abs(c[:, 1]) > .1] = (0., 1., 0., 1.)
         x = np.clip((np.fmod(self.ph + np.pi, TWO_PI)) / TWO_PI, 0, 1); bez = lambda s: s ** 3 + 3 * s * s * (1 - s)
         rz = .15 * np.where(x <= .5, bez(2 * x), 1 - bez(2 * x - 1))
@@ -121,7 +127,7 @@ class UpperEnv(L.PushEnv):
         self.ema += DT / .5 * (np.concatenate([lin[:, :2], gy[:, 2:]], 1) - self.ema); drift = np.abs(self.ema - c)
         r = (1.5 * np.exp(-((c[:, :2] - lin[:, :2]) ** 2).sum(1) / .25) + 1.5 * np.exp(-(c[:, 2] - gy[:, 2]) ** 2 / .25)
              - ~free * (1. * np.minimum(drift[:, :2].sum(1), 1.) + .7 * np.minimum(drift[:, 2], 1.))
-             - .15 * (wt[:, :2] ** 2).sum(1) - 2. * ((tz - (.073, 0., 1.)) ** 2).sum(1)
+             - .15 * (wt[:, :2] ** 2).sum(1) - 2. * ((tz - self.torso_up) ** 2).sum(1)
              + 2. * (np.minimum(self.air - .2, .3) * first).sum(1) - .01 * np.maximum(load - 500, 0).sum(1)
              - 1. * (np.maximum(self.slo - q, 0) + np.maximum(q - self.shi, 0))[:, :LOW].sum(1)
              - .1 * e[:, self.knee].sum(1) * ~free
@@ -130,6 +136,7 @@ class UpperEnv(L.PushEnv):
                         - .25 * (speed[:, None] * con).sum(1)))
         qa, lim = q[:, self.ankle], W.jr[self.ankle]
         r = r - 1. * (np.maximum(lim[:, 0] + .1 - qa, 0) + np.maximum(qa - lim[:, 1] + .1, 0)).sum(1)
+        r = r + self.extra_reward(z)
         da = (act - self.last) ** 2; da[~own, ARM] = 0.
         r = np.clip(r + free * .35 - .01 * da.sum(1), -8, 8) * DT - 4. * fall
         self.air *= ~con; self.con = con; self.last = act
@@ -137,7 +144,7 @@ class UpperEnv(L.PushEnv):
         end = (self.since == 100) | (fall & (self.since < 100)); self.stats += list(zip(self.mag[end], fall[end]))
         timeout = (self.t >= 1000) & ~fall
         m = self.cmd_t > 500; k = int(m.sum())
-        if k: self.cmd[m] = self.sample_cmd(k); self.cmd_t[m] = 0; self.want[m] = self.rng.random(k) >= self.own_share; self.ema[m] = self.cmd[m]
+        if k: self.resample(m, k); self.cmd_t[m] = 0; self.want[m] = self.rng.random(k) >= self.own_share; self.ema[m] = self.cmd[m]
         return r.astype(np.float32), fall, timeout, free, own
 
 
@@ -264,15 +271,26 @@ def suite_lines(s):
     for k, v in s['push'].items(): yield f"push {k} " + ' '.join(f'{a}={b}' for a, b in v.items())
 
 
+class ArmTask:
+    """What `train` needs to know about HM2; height.py supplies the HM3 version."""
+    name = 'UPPER'
+    def load(self, a, z): params, norm = L.load_policy(a.policy); return params, norm, L.load_policy(a.parent or a.policy)[0]
+    def env(self, W, norm, a): E = UpperEnv(W, norm, a.seed); E.arms.ratio = a.start_ratio; return E
+    def mirror(self, o, idx, sign, xp): return L.mirror_obs(o, idx, sign, xp)
+    def evaluate(self, z, meta, p, norm, threads):
+        ev = evaluate(z, meta, p, norm, threads); push = L.evaluate(z, meta, p, norm, threads); return dict(upper=ev, push=push), score(ev, push)
+
+
 # ---- PPO --------------------------------------------------------------------------------------------------------
-def train(a):
+def train(a, task=None):
+    task = task or ArmTask()
     L.import_jax()
     import jax, jax.numpy as jp, optax
-    z, meta = L.load_data(a.data); params, norm = L.load_policy(a.policy); out = Path(a.out); out.mkdir(parents=True); log = open(out / 'train.jsonl', 'x')
-    emit = lambda tag, row: (log.write(json.dumps({tag: row}) + '\n'), log.flush(), print('UPPER_' + tag.upper(), json.dumps(row), flush=True))
-    parent = jax.tree_util.tree_map(jp.asarray, L.load_policy(a.parent or a.policy)[0]['policy'])
+    z, meta = L.load_data(a.data); params, norm, parent = task.load(a, z); out = Path(a.out); out.mkdir(parents=True); log = open(out / 'train.jsonl', 'x')
+    emit = lambda tag, row: (log.write(json.dumps({tag: row}) + '\n'), log.flush(), print(task.name + '_' + tag.upper(), json.dumps(row), flush=True))
+    parent = jax.tree_util.tree_map(jp.asarray, parent['policy'])
     b = params['policy'][-1][1].copy(); b[ACT:] += a.explore; params['policy'][-1] = (params['policy'][-1][0], b); params = jax.tree_util.tree_map(jp.asarray, params)
-    W = L.Walkers(z, meta, a.envs, a.threads, variants=16, seed=a.seed); E = UpperEnv(W, norm, a.seed); E.arms.ratio = a.start_ratio; E.limit = a.start_push; W.step(np.tile(W.qdef, (a.envs, 1)), 1)
+    W = L.Walkers(z, meta, a.envs, a.threads, variants=16, seed=a.seed); E = task.env(W, norm, a); E.limit = a.start_push; W.step(np.tile(W.qdef, (a.envs, 1)), 1)
     idx, sign = L.mirror_maps(meta['joint_names']); nm = {k: jp.asarray(v) for k, v in norm.items()}; sw = jax.nn.swish
     opt = optax.chain(optax.clip_by_global_norm(1.), optax.inject_hyperparams(optax.adam)(learning_rate=a.lr)); state = opt.init(params)
 
@@ -291,7 +309,7 @@ def train(a):
         m = mask(b['own']); mu, sd = dist(p['policy'], b['o']); ratio = jp.exp(logp(mu, sd, b['u'], m) - logp(b['mu'], b['sd'], b['u'], m))
         pg = -jp.minimum(ratio * b['adv'], jp.clip(ratio, .8, 1.2) * b['adv']).mean()
         v = value(p['value'], b['pr']); vl = .5 * ((v - b['ret']) ** 2).mean() / b['rv']
-        mm, _ = dist(p['policy'], L.mirror_obs(b['o'], idx, sign, jp)); sym = (((jp.tanh(mm)[..., idx] * sign - jp.tanh(mu)) ** 2) * m).sum(-1).mean()
+        mm, _ = dist(p['policy'], task.mirror(b['o'], idx, sign, jp)); sym = (((jp.tanh(mm)[..., idx] * sign - jp.tanh(mu)) ** 2) * m).sum(-1).mean()
         pm, _ = dist(parent, b['o']); keep = (((jp.tanh(pm) - jp.tanh(mu)) ** 2).sum(-1) * b['own']).mean()   # with its own arms the policy stays close to LP1, pushes included
         kl = jp.minimum(((jp.log(sd / b['sd']) + (b['sd'] ** 2 + (b['mu'] - mu) ** 2) / (2 * sd ** 2) - .5) * m).sum(-1), 1.).mean(); ent = (jp.log(sd) * m).sum(-1).mean()
         return jp.where(freeze, 0., pg + a.mirror * sym + a.keep * keep - a.entropy * ent) + vl, dict(kl=kl, vl=vl, sym=sym, keep=keep, sd=(sd * m).sum() / m.sum())
@@ -326,33 +344,37 @@ def train(a):
             k = np.mean(kls); rate = float(np.clip(rate * (.7 if k > 2 * a.kl else 1.2 if k < .5 * a.kl else 1.), 2e-5, 1e-3)); state[1].hyperparams['learning_rate'] = jp.asarray(rate)
         # Arm range and push size have separate curricula; the arm one looks only at robots that are never pushed.
         fps = float(np.mean(hist[-120:]))
-        if len(hist) >= 120 and fps < a.fall_rate and E.arms.ratio < 1: E.arms.ratio = min(1., E.arms.ratio + .05); hist.clear()
+        if len(hist) >= 120 and fps < a.fall_rate and E.level() < 1: E.advance(); hist.clear()
         if len(E.stats) > 1500:
             s = np.array(E.stats[-3000:]); top = s[s[:, 0] > .75 * E.limit]; fr = top[:, 1].mean() if len(top) else 1.
             if fr < .25: E.limit = min(a.max_push, E.limit + .05)
             E.stats = E.stats[-500:] if fr < .25 else E.stats[-3000:]
         stop = steps >= a.steps or time.time() - t0 >= 3600 * a.max_hours
         if it % 5 == 0 or stop:
-            emit('train', dict(steps=steps, sps=round(steps / (time.time() - t0)), arm_ratio=round(E.arms.ratio, 2), falls_per_s=round(fps, 3), push_limit=round(E.limit, 2),
+            emit('train', dict(steps=steps, sps=round(steps / (time.time() - t0)), level=round(E.level(), 2), falls_per_s=round(fps, 3), push_limit=round(E.limit, 2),
                                reward=round(float(B['r'].mean() / DT), 3), lr=round(rate, 7), **{k: round(float(v), 4) for k, v in info.items()}))
         if steps >= next_eval or stop:
             next_eval += a.eval_every; pn = jax.tree_util.tree_map(np.asarray, params); f = out / f'policy_{steps:010d}.npz'; L.save_policy(f, pn, norm)
-            ev = evaluate(z, meta, pn, norm, a.threads); push = L.evaluate(z, meta, pn, norm, a.threads); sc = score(ev, push)
-            emit('eval', dict(policy=f.name, score=sc, upper=ev, push=push))
-            if best is None or sc < best[0]: best = (sc, f.name, ev, push)
-            (out / 'result.json').write_text(json.dumps(dict(best=best[1], score=best[0], upper=best[2], push=best[3], final=f.name, final_score=sc, steps=steps,
+            ev, sc = task.evaluate(z, meta, pn, norm, a.threads)
+            emit('eval', dict(policy=f.name, score=sc, **ev))
+            if best is None or sc < best[0]: best = (sc, f.name, ev)
+            (out / 'result.json').write_text(json.dumps(dict(best=best[1], score=best[0], **best[2], final=f.name, final_score=sc, steps=steps,
                 wall_s=round(time.time() - t0), args={k: str(v) for k, v in vars(a).items()}), indent=2))   # kept current, so an interrupted run is still usable
-    print('UPPER_BEST', best[1], best[0], 'FINAL', f.name, sc, flush=True)
+    print(task.name + '_BEST', best[1], best[0], 'FINAL', f.name, sc, flush=True)
 
 
-def main():
+def parser():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('command', choices=('train', 'eval')); p.add_argument('--data', required=True); p.add_argument('--policy', required=True); p.add_argument('--parent'); p.add_argument('--out')
     p.add_argument('--threads', type=int, default=os.cpu_count()); p.add_argument('--seed', type=int, default=0); f = lambda n, t, d: p.add_argument('--' + n, type=t, default=d)
     f('steps', float, 100e6); f('envs', int, 4096); f('unroll', int, 24); f('epochs', int, 3); f('minibatches', int, 8); f('lr', float, 3e-4); f('kl', float, .02)
     f('gamma', float, .99); f('lam', float, .95); f('entropy', float, 1e-3); f('mirror', float, .02); f('keep', float, .2); f('critic-warmup', int, 10); f('explore', float, .3)
     f('start-ratio', float, 0.); f('fall-rate', float, .05); f('start-push', float, .8); f('max-push', float, 1.5); f('eval-every', float, 5e6); f('max-hours', float, 5.)
-    a = p.parse_args()
+    return p
+
+
+def main():
+    p = parser(); a = p.parse_args()
     if a.command == 'train':
         if not a.out: p.error('train needs --out')
         train(a)
