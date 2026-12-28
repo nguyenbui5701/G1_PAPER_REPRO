@@ -59,9 +59,24 @@ class CM5WipeUnitTests(unittest.TestCase):
         self.assertIn("CM5_WIPE_R5_6M_3072SGD", launch_txt)
         self.assertIn(sha2, launch_txt)
         self.assertIn("CM5_WIPE_S2_5M_2816SGD", launch_txt)
+        # CM5-WIPE-V2 compliant eraser + CAND_B geometry contract & launcher
+        cv2 = cm5w.wipe_v2_contract()
+        shav2 = cm5w.wipe_v2_contract_sha()
+        self.assertFalse(cv2["runtime_authorized"])
+        self.assertEqual(cv2["parent_wipe_s2_sha256"], sha2)
+        self.assertEqual(cv2["board_x_surf_nom_m"], 0.280)
+        self.assertEqual(cv2["board_eraser_solref"], "0.05 1.0")
+        self.assertEqual(cv2["wipe_window"], [44, 116])
+        self.assertEqual(cv2["res_ema_beta"], 0.55)
+        self.assertEqual(cv2["training_transitions_cap"], 7_340_032)
+        self.assertEqual(cv2["optimizer_updates_cap"], 3_584)
+        self.assertEqual(cm5w.phase_sha("cm5-wipe-v2"), shav2)
+        self.assertEqual(cm5w.permission_token("cm5-wipe-v2"), "CM5_WIPE_V2_7M_3584SGD")
+        self.assertIn(shav2, launch_txt)
+        self.assertIn("CM5_WIPE_V2_7M_3584SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
-            for ph, exp_sha in (("cm5-wipe", sha), ("cm5-wipe-s2", sha2)):
+            for ph, exp_sha in (("cm5-wipe", sha), ("cm5-wipe-s2", sha2), ("cm5-wipe-v2", shav2)):
                 r = subprocess.run(
                     ["bash", str(n.ROOT / "research/cmul/launch.sh"), ph, "status"],
                     capture_output=True, text=True, env=env, check=True,
@@ -201,6 +216,20 @@ class CM5WipeUnitTests(unittest.TestCase):
             bad_ck.write_bytes(b"tampered")
             with self.assertRaises(RuntimeError):
                 cm5w.load_wipe_init_policy(SimpleNamespace(wipe_init_policy=bad_ck))
+        # V2 XML solref & CAND_B center + all-7-modes survival gate
+        with mock.patch.object(n, "cm_inputs", return_value=(None, fake_compiled, {"pelvis.STL": Path("/abs/pelvis.STL")}, fake_variants)):
+            rob_v2, _, _ = cm5w.build_cm5_wipe_xml_blobs(None, None, presence=True, v2=True)
+        rv2 = ET.fromstring(rob_v2)
+        self.assertEqual(rv2.find(".//contact/pair[@name='cm5_wipe_pair_0']").get("solref"), "0.05 1.0")
+        self.assertIn("0.295000 -0.180000 0.800000", rv2.find("worldbody/body[@name='cm5_board_body']").get("pos"))
+        good7 = [dict(mode=m[0], survived=True, hold_dwell=35 if m[2] else 0, contact_wipe_dist_m=0.30 if m[2] else 0.0, air_sweep_dist_m=0.30 if m[3] else 0.0, wipe_yz_rmse_m=0.028 if m[3] else 0.0, fp_controls=0, board_force_peak=9.0 if m[2] else 0.0) for m in cm5w.WIPE_CPU_EVAL_MODES]
+        self.assertEqual(cm5w.wipe_cpu_eval_disposition(good7, phase="cm5-wipe-v2"), "CM5_WIPE_V2_PASS_REVIEW")
+        bad_near_off = [dict(r, survived=False) if r["mode"] == "WIPE_NEAR_OFF" else r for r in good7]
+        self.assertEqual(cm5w.wipe_cpu_eval_disposition(bad_near_off, phase="cm5-wipe-v2"), "HOLD_CM5_WIPE")
+        # V2 oval arc length ~40.0 cm
+        pts_v2 = [cm5w.wipe_target_yz_np(k, v2=True)[:2] for k in range(cm5w.WIPE_V2_START, cm5w.WIPE_V2_END + 1)]
+        arc_v2 = sum(math.hypot(pts_v2[i + 1][0] - pts_v2[i][0], pts_v2[i + 1][1] - pts_v2[i][1]) for i in range(len(pts_v2) - 1))
+        self.assertGreater(arc_v2, 0.38); self.assertLess(arc_v2, 0.42)
 
     def test_ast_attributes_and_wipe_compile_engine_parity_mock_e2e(self):
         # Static AST guard: every n.*, cm3.*, cm4.*, cm4exp.* attribute in cm5_wipe.py must exist
@@ -365,6 +394,15 @@ class CM5WipeUnitTests(unittest.TestCase):
             oa = eng["tx_actor"].init(pol); oc = eng["tx_critic"].init(val)
             val_w, oc_w = eng["apply_critic_only"](val, oc, vg, jp.float32(3e-3))
             eng["apply_adam"](pol, val_w, oa, oc_w, ag, vg, jp.float32(3e-4), jp.float32(3e-3))
+            # Also exercise V2 engine & parity end-to-end
+            td_v2 = td_p / "v2"; td_v2.mkdir()
+            _, _, mjm2, mjxm2, ids2, lim2, eff2 = cm5w._compile_mjx_wipe_model(None, plan, td_v2, v2=True)
+            eng2 = cm5w._make_jax_wipe_engine(_Jax, jp, _Opt, mjx_m, mjm2, mjxm2, ids2, plan, lp1_mat, lim2, eff2, v2=True)
+            p2 = cm5w.init_wipe_params_np(seed=9, v2=True)
+            pol2 = tmap(lambda x: jp.asarray(x, np.float32), p2["policy"]); val2 = tmap(lambda x: jp.asarray(x, np.float32), p2["value"])
+            st2 = eng2["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(3), 12), jp.asarray(mw), jp.asarray(cw), jp.asarray(ww), jp.asarray(ow))
+            _, traj2, boot2 = eng2["make_collector"](2)(dict(policy=pol2, value=val2), st2, _Jax.random.PRNGKey(4))
+            self.assertTrue(bool(np.all(np.asarray(traj2["all_fin"]) > 0.5)))
 
 
 if __name__ == "__main__":

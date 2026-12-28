@@ -43,8 +43,11 @@ CM5_WIPE_PHASE = "cm5-wipe"
 CM5_WIPE_PERMISSION = "CM5_WIPE_R5_6M_3072SGD"
 CM5_WIPE_S2_PHASE = "cm5-wipe-s2"
 CM5_WIPE_S2_PERMISSION = "CM5_WIPE_S2_5M_2816SGD"
+CM5_WIPE_V2_PHASE = "cm5-wipe-v2"
+CM5_WIPE_V2_PERMISSION = "CM5_WIPE_V2_7M_3584SGD"
 CM4_S3_ARCHIVE_SHA = "74625fea2618ea9d68ef4fe70b2c01da7219076c10a7c6ac4ff01d446708fa4e"
 CM5_WIPE_R5_ARCHIVE_SHA = "24fdc4927793a72e83d9f8a4b8168d4a2b8597bb864a3678b7984204063f3460"
+CM5_WIPE_S2_ARCHIVE_SHA = "1e10a0a13b8d613ae91de659a10bd195e9ea49efa26e6fcead619494000b1a7c"
 CM5_WIPE_R5_FINAL_PIN = dict(
     file="policy_CM5_WIPE_FINAL.npz",
     bytes=194310,
@@ -123,6 +126,26 @@ WIPE_S2_LR_ACTOR_MAX = 1.0e-3
 WIPE_S2_INIT_STD_CAP = np.array([0.10] * 12 + [0.11] * 3 + [0.14] * 7 + [0.095] * 7, dtype=np.float32)
 WIPE_S2_TARGET_FORCE_N = 6.5
 WIPE_S2_SOFT_FORCE_N = 14.0
+# CM5-WIPE-V2: FK-verified self-collision-free CAND_B geometry + compliant foam-eraser solref + low-lag EMA
+WIPE_V2_BOARD_NOM_CENTER = np.array([0.295, -0.18, 0.80], dtype=np.float64)  # front face x_surf = 0.280 m
+WIPE_V2_BOARD_X_SURF_NOM = round(float(WIPE_V2_BOARD_NOM_CENTER[0] - BOARD_HALF_SIZE[0]), 6)  # 0.280 m
+WIPE_V2_SOLREF = "0.05 1.0"
+WIPE_V2_START = 44
+WIPE_V2_END = 116  # 72 controls = 1.44 s (0.28 m/s around 40.0 cm oval)
+WIPE_V2_Y_CENTER = -0.20
+WIPE_V2_Y_AMP = 0.08
+WIPE_V2_Z_CENTER = 0.78
+WIPE_V2_Z_AMP = 0.045
+WIPE_V2_RES_CAP_RAD = np.array([0.15] * 12 + [0.22] * 3 + [0.20] * 7 + [0.70] * 7, dtype=np.float32)
+WIPE_V2_RES_EMA_BETA = 0.55
+WIPE_V2_INIT_LOG_STD = np.log(np.array([0.10] * 12 + [0.12] * 3 + [0.14] * 7 + [0.12] * 7, dtype=np.float32))
+WIPE_V2_ROLLOUTS = 56
+WIPE_V2_CRITIC_WARMUP_ROLLOUTS = 2
+WIPE_V2_TRANSITIONS = N_ENVS * HORIZON * WIPE_V2_ROLLOUTS  # 7,340,032
+WIPE_V2_MAX_ADAM = WIPE_V2_ROLLOUTS * WIPE_EPOCHS * WIPE_MINIBATCHES  # 3,584
+WIPE_V2_LR_ACTOR_INIT = 1.5e-4
+WIPE_V2_LR_ACTOR_MIN = 8.0e-5
+WIPE_V2_LR_ACTOR_MAX = 1.0e-3
 WIPE_DEADLINE = 4800
 GPU_CAP = 11264
 OUTPUT_CAP = 128 * 1024**2
@@ -245,11 +268,45 @@ def wipe_s2_contract_sha():
     return h.sha(h.canonical(wipe_s2_contract()))
 
 
+def wipe_v2_contract():
+    """CM5-WIPE-V2: FK-verified CAND_B geometry + compliant foam-eraser solref + low-lag EMA (R5/S2 untouched)."""
+    return dict(
+        wipe_contract(),
+        execution_revision="cm5_wipe_v2_compliant_eraser_candb_v1",
+        parent_wipe_s2_sha256=wipe_s2_contract_sha(),
+        wipe_s2_archive_sha256=CM5_WIPE_S2_ARCHIVE_SHA,
+        board_nom_center_m=[round(float(x), 6) for x in WIPE_V2_BOARD_NOM_CENTER],
+        board_x_surf_nom_m=WIPE_V2_BOARD_X_SURF_NOM,
+        board_eraser_solref=WIPE_V2_SOLREF,
+        wipe_window=[WIPE_V2_START, WIPE_V2_END],
+        wipe_oval_yz=[WIPE_V2_Y_CENTER, WIPE_V2_Y_AMP, WIPE_V2_Z_CENTER, WIPE_V2_Z_AMP],
+        res_cap_rad=[round(float(x), 4) for x in WIPE_V2_RES_CAP_RAD],
+        res_ema_beta=WIPE_V2_RES_EMA_BETA,
+        init_std=[round(float(math.exp(x)), 4) for x in WIPE_V2_INIT_LOG_STD],
+        rollouts=WIPE_V2_ROLLOUTS,
+        critic_warmup_rollouts=WIPE_V2_CRITIC_WARMUP_ROLLOUTS,
+        lr_actor_init=WIPE_V2_LR_ACTOR_INIT,
+        training_transitions_cap=WIPE_V2_TRANSITIONS,
+        optimizer_updates_cap=WIPE_V2_MAX_ADAM,
+        target_force_N=WIPE_S2_TARGET_FORCE_N,
+        soft_force_N=WIPE_S2_SOFT_FORCE_N,
+        smooth_force_regulation=True,
+        require_all_7_modes_survive=True,
+        runtime_authorized=False,
+    )
+
+
+def wipe_v2_contract_sha():
+    return h.sha(h.canonical(wipe_v2_contract()))
+
+
 def phase_sha(phase):
     if phase == CM5_WIPE_PHASE:
         return wipe_contract_sha()
     if phase == CM5_WIPE_S2_PHASE:
         return wipe_s2_contract_sha()
+    if phase == CM5_WIPE_V2_PHASE:
+        return wipe_v2_contract_sha()
     need(False, "UNKNOWN_PHASE_" + str(phase))
 
 
@@ -258,6 +315,8 @@ def permission_token(phase):
         return CM5_WIPE_PERMISSION
     if phase == CM5_WIPE_S2_PHASE:
         return CM5_WIPE_S2_PERMISSION
+    if phase == CM5_WIPE_V2_PHASE:
+        return CM5_WIPE_V2_PERMISSION
     need(False, "UNKNOWN_PHASE_" + str(phase))
 
 
@@ -275,53 +334,73 @@ def source_admission(head):
 # Pure-NumPy Wipe Reference Trajectory, Obs, Actor, Contact, & Reward Kernels
 # ---------------------------------------------------------------------------
 
-def wipe_target_yz_np(step_t):
+def _wipe_cfg(v2=False):
+    if v2:
+        return dict(
+            start=WIPE_V2_START, end=WIPE_V2_END, app_start=12,
+            yc=WIPE_V2_Y_CENTER, ay=WIPE_V2_Y_AMP, zc=WIPE_V2_Z_CENTER, az=WIPE_V2_Z_AMP,
+            board_center=WIPE_V2_BOARD_NOM_CENTER, x_surf_nom=WIPE_V2_BOARD_X_SURF_NOM,
+            res_cap=WIPE_V2_RES_CAP_RAD, ema_beta=WIPE_V2_RES_EMA_BETA,
+            init_log_std=WIPE_V2_INIT_LOG_STD,
+        )
+    return dict(
+        start=WIPE_START, end=WIPE_END, app_start=16,
+        yc=WIPE_Y_CENTER, ay=WIPE_Y_AMP, zc=WIPE_Z_CENTER, az=WIPE_Z_AMP,
+        board_center=BOARD_NOM_CENTER, x_surf_nom=BOARD_X_SURF_NOM,
+        res_cap=WIPE_RES_CAP_RAD, ema_beta=WIPE_RES_EMA_BETA,
+        init_log_std=WIPE_INIT_LOG_STD,
+    )
+
+
+def wipe_target_yz_np(step_t, *, v2=False):
     """Smooth oval wiping trajectory (y_ref, z_ref, vy_ref, vz_ref) in world frame."""
+    c = _wipe_cfg(v2)
     t = float(step_t)
-    if t < WIPE_START:
-        return WIPE_Y_CENTER - WIPE_Y_AMP, WIPE_Z_CENTER, 0.0, 0.0
-    if t >= WIPE_END:
-        return WIPE_Y_CENTER - WIPE_Y_AMP, WIPE_Z_CENTER, 0.0, 0.0
-    dt_tot = float(WIPE_END - WIPE_START) * 0.02  # 1.12 s
+    if t < c["start"] or t >= c["end"]:
+        return c["yc"] - c["ay"], c["zc"], 0.0, 0.0
+    dt_tot = float(c["end"] - c["start"]) * 0.02
     omega = 2.0 * math.pi / dt_tot
-    ang = 2.0 * math.pi * (t - WIPE_START) / float(WIPE_END - WIPE_START)
-    y = WIPE_Y_CENTER - WIPE_Y_AMP * math.cos(ang)
-    z = WIPE_Z_CENTER + WIPE_Z_AMP * math.sin(ang)
-    vy = WIPE_Y_AMP * omega * math.sin(ang)
-    vz = WIPE_Z_AMP * omega * math.cos(ang)
+    ang = 2.0 * math.pi * (t - c["start"]) / float(c["end"] - c["start"])
+    y = c["yc"] - c["ay"] * math.cos(ang)
+    z = c["zc"] + c["az"] * math.sin(ang)
+    vy = c["ay"] * omega * math.sin(ang)
+    vz = c["az"] * omega * math.cos(ang)
     return float(y), float(z), float(vy), float(vz)
 
 
-def wipe_app_alpha_np(step_t, wave_active):
+def wipe_app_alpha_np(step_t, wave_active, *, v2=False):
     if not bool(wave_active):
         return 0.0
+    c = _wipe_cfg(v2)
     t = float(step_t)
-    if t < 16.0:
+    if t < float(c["app_start"]):
         return 0.0
-    if t < float(WIPE_START):
-        u = max(0.0, min(1.0, (t - 15.0) / float(WIPE_START - 16)))
+    if t < float(c["start"]):
+        u = max(0.0, min(1.0, (t - float(c["app_start"] - 1)) / float(c["start"] - c["app_start"])))
         return u * u * (3.0 - 2.0 * u)
-    if t < float(WIPE_END):
+    if t < float(c["end"]):
         return 1.0
-    u = max(0.0, min(1.0, (127.0 - t) / float(HORIZON - WIPE_END)))
+    u = max(0.0, min(1.0, (127.0 - t) / float(HORIZON - c["end"])))
     return u * u * (3.0 - 2.0 * u)
 
 
-def wipe_cue_np(step_t, wave_active):
+def wipe_cue_np(step_t, wave_active, *, v2=False):
     if not bool(wave_active):
         return np.zeros(3, dtype=np.float32)
-    alpha = wipe_app_alpha_np(step_t, True)
-    is_wipe = 1.0 if (WIPE_START <= step_t < WIPE_END) else 0.0
-    is_act = 1.0 if (16 <= step_t < WIPE_END) else 0.0
+    c = _wipe_cfg(v2)
+    alpha = wipe_app_alpha_np(step_t, True, v2=v2)
+    is_wipe = 1.0 if (c["start"] <= step_t < c["end"]) else 0.0
+    is_act = 1.0 if (c["app_start"] <= step_t < c["end"]) else 0.0
     return np.array([alpha, is_wipe, is_act], dtype=np.float32)
 
 
 def build_wipe_actor_obs_np(
     obs_103, lp1_mean, lp1_std, contact_intent, wave_active, obj_present, step_t,
     pelvis_pos, imu_mat_9, hand_r_pos, x_surf,
-    qpos_root_xy, yaw, ref_xy, ref_yaw,
+    qpos_root_xy, yaw, ref_xy, ref_yaw, *, v2=False,
 ):
     """Build 124D proprioception-only actor observation (103D LP1 + 21D wipe cmd_skip)."""
+    c = _wipe_cfg(v2)
     norm_103 = (np.asarray(obs_103, dtype=np.float32) - np.asarray(lp1_mean, dtype=np.float32)) / np.asarray(lp1_std, dtype=np.float32)
     R = np.asarray(imu_mat_9, dtype=np.float64).reshape(3, 3)
     pel = np.asarray(pelvis_pos, dtype=np.float64)
@@ -329,14 +408,14 @@ def build_wipe_actor_obs_np(
     op = bool(obj_present)
     ci = bool(contact_intent) and op
     wa = bool(wave_active)
-    in_wipe = WIPE_START <= int(step_t) < WIPE_END
+    in_wipe = c["start"] <= int(step_t) < c["end"]
 
     c_bar = 1.0 if (ci and in_wipe) else 0.0
     intent_f = 1.0 if ci else 0.0
     wave_f = 1.0 if wa else 0.0
-    app_f = wipe_app_alpha_np(step_t, wa)
-    yr, zr, vyr, vzr = wipe_target_yz_np(step_t)
-    x_tgt = float(x_surf) if op else BOARD_X_SURF_NOM
+    app_f = wipe_app_alpha_np(step_t, wa, v2=v2)
+    yr, zr, vyr, vzr = wipe_target_yz_np(step_t, v2=v2)
+    x_tgt = float(x_surf) if op else c["x_surf_nom"]
     tgt_w = np.array([x_tgt, yr, zr], dtype=np.float64)
     if wa:
         p_t = ((R.T @ (tgt_w - pel)) / 0.5).astype(np.float32)
@@ -346,8 +425,8 @@ def build_wipe_actor_obs_np(
         p_t = np.zeros(3, dtype=np.float32)
         h_rt = np.zeros(3, dtype=np.float32)
         v_t = np.zeros(2, dtype=np.float32)
-    bx_obs = float(np.clip((float(x_surf) - BOARD_X_SURF_NOM) / 0.05, -2.0, 2.0)) if op else 0.0
-    cue = wipe_cue_np(step_t, wa)
+    bx_obs = float(np.clip((float(x_surf) - c["x_surf_nom"]) / 0.05, -2.0, 2.0)) if op else 0.0
+    cue = wipe_cue_np(step_t, wa, v2=v2)
     dx_w = float(ref_xy[0] - qpos_root_xy[0])
     dy_w = float(ref_xy[1] - qpos_root_xy[1])
     cy, sy = math.cos(yaw), math.sin(yaw)
@@ -364,7 +443,7 @@ def build_wipe_actor_obs_np(
     return np.concatenate([norm_103, cmd_21]).astype(np.float32)
 
 
-def init_wipe_params_np(seed=26022101):
+def init_wipe_params_np(seed=26022101, *, v2=False):
     rng = np.random.default_rng(seed)
 
     def _lin(din, dout, scale):
@@ -377,7 +456,7 @@ def init_wipe_params_np(seed=26022101):
             "1": _lin(WIPE_HIDDEN_DIMS[0] + WIPE_CMD_DIM, WIPE_HIDDEN_DIMS[1], math.sqrt(2.0)),
             "2": dict(w=np.zeros((WIPE_HIDDEN_DIMS[1] + WIPE_CMD_DIM, ACTION_DIM), dtype=np.float32), b=np.zeros(ACTION_DIM, dtype=np.float32)),
         },
-        log_std=WIPE_INIT_LOG_STD.astype(np.float32).copy(),
+        log_std=_wipe_cfg(v2)["init_log_std"].astype(np.float32).copy(),
     )
     val = {
         "0": _lin(WIPE_CRITIC_OBS_DIM, WIPE_HIDDEN_DIMS[0], math.sqrt(2.0)),
@@ -509,20 +588,22 @@ def wipe_step_reward_np(
     gap_x, yz_err, step_slide_m, f_mean, f_max, n_ge1, dwell_cur,
     unwanted_max, self_max, foot_sup_min, foot_slip_rmse,
     root_z_min, tilt_max_deg, jnt_ex_max, dx_l, dy_l, dyaw, delta_q, prev_delta_q,
-    *, s2=False, fex_max=0.0,
+    *, s2=False, v2=False, fex_max=0.0,
 ):
     """Pure-NumPy CM5-A Wipe Whiteboard reward (matching JAX step_single bit-for-bit)."""
+    c = _wipe_cfg(v2)
+    smooth = bool(s2 or v2)
     ci = bool(contact_intent) and bool(obj_present)
     wa = bool(wave_active)
     op = bool(obj_present)
-    in_app = 16 <= step_t < WIPE_START
-    in_wipe = WIPE_START <= step_t < WIPE_END
+    in_app = c["app_start"] <= step_t < c["start"]
+    in_wipe = c["start"] <= step_t < c["end"]
     all_ge1 = 1.0 if n_ge1 >= 10 else 0.0
     any_ge1 = 1.0 if n_ge1 > 0 else 0.0
 
     r_yz = (
         (3.5 * math.exp(-float(yz_err) / 0.030) + 1.5 * (1.0 - float(np.clip(float(yz_err) / 0.15, 0.0, 1.0))))
-        if s2 else
+        if smooth else
         (2.5 * math.exp(-float(yz_err) / 0.035) + 1.5 * (1.0 - float(np.clip(float(yz_err) / 0.15, 0.0, 1.0))))
     )
     r_task = 0.0
@@ -536,10 +617,10 @@ def wipe_step_reward_np(
             r_task = 0.8 * math.exp(-(dx_l * dx_l + dy_l * dy_l) / (0.030 * 0.030))
     elif ci:
         if in_app:
-            g_ref = 0.045 - 0.040 * float(np.clip((step_t - 16.0) / float(WIPE_START - 16), 0.0, 1.0))
+            g_ref = 0.045 - 0.040 * float(np.clip((step_t - float(c["app_start"])) / float(c["start"] - c["app_start"]), 0.0, 1.0))
             r_task = r_yz + 1.8 * math.exp(-abs(gap_x - g_ref) / 0.025) - 2.0 * max(0.0, f_max - 8.0) / 8.0
         elif in_wipe:
-            if s2:
+            if smooth:
                 r_task = (
                     r_yz
                     + 0.6 * math.exp(-max(0.0, gap_x) / 0.012)
@@ -548,7 +629,7 @@ def wipe_step_reward_np(
                     + 3.5 * all_ge1
                     + 2.5 * math.exp(-((f_mean - WIPE_S2_TARGET_FORCE_N) / 3.0) ** 2) * any_ge1
                     + 0.22 * float(min(int(dwell_cur), 32)) * all_ge1
-                    + 5.5 * float(np.clip(step_slide_m / 0.008, 0.0, 1.2)) * (float(n_ge1) / 10.0)
+                    + 5.5 * float(np.clip(step_slide_m / 0.006 if v2 else step_slide_m / 0.008, 0.0, 1.2)) * (float(n_ge1) / 10.0)
                     - 2.0 * max(0.0, f_max - WIPE_S2_SOFT_FORCE_N) / 6.0
                     - 2.0 * max(0.0, f_max - 20.0) / 5.0
                 )
@@ -564,10 +645,10 @@ def wipe_step_reward_np(
                     + 3.0 * float(np.clip(step_slide_m / 0.008, 0.0, 1.2)) * (float(n_ge1) / 10.0)
                     - 2.5 * max(0.0, f_max - WIPE_SOFT_FORCE_N) / 5.0
                 )
-        elif step_t >= WIPE_END + 4:
+        elif step_t >= c["end"] + 4:
             r_task = 1.5 * float(np.clip(gap_x / 0.045, 0.0, 1.0)) - 8.0 * (1.0 if f_max >= 0.5 else 0.0)
         else:
-            pen_pre = step_t < 16
+            pen_pre = step_t < c["app_start"]
             r_task = 0.8 * float(np.clip(gap_x / 0.025, 0.0, 1.0)) - 2.0 * (1.0 if (pen_pre and f_max >= 0.5) else 0.0)
     else:
         # WIPE_OFF: track EXACT SAME (y_ref, z_ref) wave while hovering ~4.5 cm off board with ZERO contact!
@@ -601,7 +682,7 @@ def wipe_step_reward_np(
     r_safe = (
         -8.0 * (1.0 if unwanted_max >= 0.5 else 0.0)
         - 8.0 * (1.0 if self_max >= 0.5 else 0.0)
-        - (0.0 if s2 else 6.0 * (1.0 if f_max > 20.0 else 0.0))
+        - (0.0 if smooth else 6.0 * (1.0 if f_max > 20.0 else 0.0))
         - 12.0 * (1.0 if (root_z_min < 0.55 or tilt_max_deg > 35.0) else 0.0)
         - 6.0 * (1.0 if jnt_ex_max > 0.001 else 0.0)
         - 6.0 * (1.0 if fex_max > 0.05 else 0.0)
@@ -611,7 +692,10 @@ def wipe_step_reward_np(
 
 def wipe_cpu_eval_disposition(rows, *, phase=CM5_WIPE_PHASE):
     by = {r["mode"]: r for r in rows}
-    req = ("WIPE_STANCE", "WIPE_NOM_ON", "WIPE_NOM_OFF")
+    if phase == CM5_WIPE_V2_PHASE:
+        req = tuple(m[0] for m in WIPE_CPU_EVAL_MODES)
+    else:
+        req = ("WIPE_STANCE", "WIPE_NOM_ON", "WIPE_NOM_OFF")
     if not all(k in by for k in req):
         return "HOLD_CM5_WIPE"
     if not all(by[k]["survived"] for k in req):
@@ -627,7 +711,12 @@ def wipe_cpu_eval_disposition(rows, *, phase=CM5_WIPE_PHASE):
         and off["air_sweep_dist_m"] >= WIPE_GUARD["wipe_off_air_sweep_min_m"]
         and off["wipe_yz_rmse_m"] <= WIPE_GUARD["wipe_off_yz_rmse_max_m"]
     )
-    pass_lbl = "CM5_WIPE_S2_PASS_REVIEW" if phase == CM5_WIPE_S2_PHASE else "CM5_WIPE_PASS_REVIEW"
+    if phase == CM5_WIPE_V2_PHASE:
+        pass_lbl = "CM5_WIPE_V2_PASS_REVIEW"
+    elif phase == CM5_WIPE_S2_PHASE:
+        pass_lbl = "CM5_WIPE_S2_PASS_REVIEW"
+    else:
+        pass_lbl = "CM5_WIPE_PASS_REVIEW"
     return pass_lbl if ok else "HOLD_CM5_WIPE"
 
 
@@ -635,7 +724,7 @@ def wipe_cpu_eval_disposition(rows, *, phase=CM5_WIPE_PHASE):
 # MuJoCo XML Builder (Vertical Mocap Whiteboard, nq=36, nv=35, nu=29)
 # ---------------------------------------------------------------------------
 
-def build_cm5_wipe_xml_blobs(args, plan, *, presence=True):
+def build_cm5_wipe_xml_blobs(args, plan, *, presence=True, v2=False):
     """Build cm5_wipe_robot.xml & cm5_wipe_scene.xml with mocap vertical whiteboard."""
     _, compiled, meshes, variants = n.cm_inputs(args, plan)
     vkey = "object" if presence else "no_object"
@@ -658,7 +747,8 @@ def build_cm5_wipe_xml_blobs(args, plan, *, presence=True):
                 contact.remove(pr)
 
     if presence:
-        bpos = " ".join(f"{v:.6f}" for v in BOARD_NOM_CENTER)
+        bcenter = WIPE_V2_BOARD_NOM_CENTER if v2 else BOARD_NOM_CENTER
+        bpos = " ".join(f"{v:.6f}" for v in bcenter)
         bsz = " ".join(f"{v:.6f}" for v in BOARD_HALF_SIZE)
         board_body = ET.SubElement(wb, "body", dict(name="cm5_board_body", mocap="true", pos=bpos))
         ET.SubElement(board_body, "geom", dict(
@@ -674,10 +764,13 @@ def build_cm5_wipe_xml_blobs(args, plan, *, presence=True):
         if contact is None:
             contact = ET.SubElement(rob, "contact")
         fric = f"{BOARD_FRICTION_MU:.2f} {BOARD_FRICTION_MU:.2f} .005 .0001 .0001"
-        ET.SubElement(contact, "pair", dict(
+        p0_attr = dict(
             name="cm5_wipe_pair_0", geom1="cm5_board", geom2="right_hand_collision",
             condim="3", friction=fric, margin="0", gap="0",
-        ))
+        )
+        if v2:
+            p0_attr["solref"] = WIPE_V2_SOLREF
+        ET.SubElement(contact, "pair", p0_attr)
         for idx, gname in enumerate(ROBOT_OTHER_GEOMS, start=1):
             ET.SubElement(contact, "pair", dict(
                 name=f"cm5_wipe_pair_{idx}", geom1="cm5_board", geom2=gname,
@@ -690,7 +783,7 @@ def build_cm5_wipe_xml_blobs(args, plan, *, presence=True):
     return ET.tostring(rob, encoding="utf-8"), ET.tostring(scn, encoding="utf-8"), compiled
 
 
-def _dry_compile_wipe_xml(args, plan):
+def _dry_compile_wipe_xml(args, plan, *, v2=False):
     import mujoco
     need(mujoco.__version__ == "3.2.7", "PLAN_MUJOCO_VERSION")
     out = {}
@@ -699,7 +792,7 @@ def _dry_compile_wipe_xml(args, plan):
         for presence in (True, False):
             sub = td_p / ("board" if presence else "no_board")
             sub.mkdir(mode=0o700)
-            rob_b, scn_b, _ = build_cm5_wipe_xml_blobs(args, plan, presence=presence)
+            rob_b, scn_b, _ = build_cm5_wipe_xml_blobs(args, plan, presence=presence, v2=v2)
             (sub / "cm5_wipe_robot.xml").write_bytes(rob_b)
             (sub / "cm5_wipe_scene.xml").write_bytes(scn_b)
             m = mujoco.MjModel.from_xml_path(str(sub / "cm5_wipe_scene.xml"))
@@ -744,10 +837,10 @@ def wipe_cpu_contacts(mj, model, data, board_gid, hand_r_gid, feet, floor_gid):
     return f_board, f_unw, len(foot_seen), f_self, has_board_hand
 
 
-def compile_wipe_cpu_eval(args, plan, ep, *, presence=True):
+def compile_wipe_cpu_eval(args, plan, ep, *, presence=True, v2=False):
     import mujoco
     need(mujoco.__version__ == "3.2.7", "CPU_EVAL_MUJOCO_VERSION")
-    rob_b, scn_b, c = build_cm5_wipe_xml_blobs(args, plan, presence=presence)
+    rob_b, scn_b, c = build_cm5_wipe_xml_blobs(args, plan, presence=presence, v2=v2)
     (ep / "cm5_wipe_robot.xml").write_bytes(rob_b)
     (ep / "cm5_wipe_scene.xml").write_bytes(scn_b)
     model = mujoco.MjModel.from_xml_path(str(ep / "cm5_wipe_scene.xml"))
@@ -765,18 +858,19 @@ def compile_wipe_cpu_eval(args, plan, ep, *, presence=True):
     return mujoco, model, ids, np.asarray(c["jnt_range"])[1:], np.asarray(c["jnt_actfrcrange"])[1:, 1]
 
 
-def run_wipe_cpu_eval_episode(args, plan, ep, lp1_mat, wipe_policy, mode_spec, *, collect_probe=False):
+def run_wipe_cpu_eval_episode(args, plan, ep, lp1_mat, wipe_policy, mode_spec, *, collect_probe=False, v2=False):
+    c = _wipe_cfg(v2)
     mode_name, presence, contact_intent, wave_active, board_dx = mode_spec
-    mj, model, ids, lim, eff = compile_wipe_cpu_eval(args, plan, ep, presence=presence)
+    mj, model, ids, lim, eff = compile_wipe_cpu_eval(args, plan, ep, presence=presence, v2=v2)
     data = mj.MjData(model)
     data.qpos[:] = plan["cm2"]["qpos_reset"]
     data.qvel[:] = 0.0
     if presence:
-        data.mocap_pos[ids["board_mocap"]] = BOARD_NOM_CENTER + np.array([board_dx, 0.0, 0.0])
+        data.mocap_pos[ids["board_mocap"]] = c["board_center"] + np.array([board_dx, 0.0, 0.0])
         data.mocap_quat[ids["board_mocap"]] = np.array([1.0, 0.0, 0.0, 0.0])
     mj.mj_forward(model, data)
 
-    x_surf = BOARD_X_SURF_NOM + float(board_dx)
+    x_surf = c["x_surf_nom"] + float(board_dx)
     lp1_mean = lp1_mat["norm"]["mean"]["state"]
     lp1_std = lp1_mat["norm"]["std"]["state"]
     default = lp1_mat["default"]
@@ -816,11 +910,11 @@ def run_wipe_cpu_eval_episode(args, plan, ep, lp1_mat, wipe_policy, mode_spec, *
         actor_obs = build_wipe_actor_obs_np(
             obs_103, lp1_mean, lp1_std, contact_intent, wave_active, presence, k,
             pelvis_pos, sens["imu_matrix"], hr_pos, x_surf,
-            data.qpos[:2], yaw, ref_xy, ref_yaw,
+            data.qpos[:2], yaw, ref_xy, ref_yaw, v2=v2,
         )
         mu, _, h0, h1 = wipe_actor_with_hidden_np(wipe_policy, actor_obs)
         target, effective, delta_q = cm3.cm3_apply_action_np(
-            base_raw, mu, default, lim, res_cap=WIPE_RES_CAP_RAD, prev_dq=prev_dq, ema_beta=WIPE_RES_EMA_BETA
+            base_raw, mu, default, lim, res_cap=c["res_cap"], prev_dq=prev_dq, ema_beta=c["ema_beta"]
         )
         prev_dq = delta_q.copy()
 
@@ -855,11 +949,11 @@ def run_wipe_cpu_eval_episode(args, plan, ep, lp1_mat, wipe_policy, mode_spec, *
         ctrl_done += 1
         hr_now = data.geom_xpos[ids["hand_r"]].copy()
         gap_x = hand_board_gap_np(data.geom_xpos, data.geom_xmat, ids["hand_r"], x_surf) if presence else 0.5
-        yr, zr, _, _ = wipe_target_yz_np(k)
+        yr, zr, _, _ = wipe_target_yz_np(k, v2=v2)
         yz_err = math.hypot(float(hr_now[1] - yr), float(hr_now[2] - zr))
         fb_mean = float(np.mean(sub_fb)) if sub_fb else 0.0
         n_ge1 = sum(1 for v in sub_fb if v >= 1.0)
-        in_wipe = WIPE_START <= k < WIPE_END
+        in_wipe = c["start"] <= k < c["end"]
 
         if collect_probe:
             obs_l.append(actor_obs); h0_l.append(h0); h1_l.append(h1)
@@ -958,11 +1052,11 @@ def run_wipe_linear_probe(probe_eps):
 # MJX Model Compilation, Live Solver Parity Gate, & JAX PPO Engine
 # ---------------------------------------------------------------------------
 
-def _compile_mjx_wipe_model(args, plan, work_dir):
+def _compile_mjx_wipe_model(args, plan, work_dir, *, v2=False):
     import mujoco
     from mujoco import mjx
     need(mujoco.__version__ == "3.2.7", "MJX_MUJOCO_VERSION")
-    rob_b, scn_b, c = build_cm5_wipe_xml_blobs(args, plan, presence=True)
+    rob_b, scn_b, c = build_cm5_wipe_xml_blobs(args, plan, presence=True, v2=v2)
     (work_dir / "cm5_wipe_robot.xml").write_bytes(rob_b)
     (work_dir / "cm5_wipe_scene.xml").write_bytes(scn_b)
     mj_model = mujoco.MjModel.from_xml_path(str(work_dir / "cm5_wipe_scene.xml"))
@@ -989,7 +1083,15 @@ def _compile_mjx_wipe_model(args, plan, work_dir):
     return mujoco, mjx, mj_model, mjx_model, ids, np.asarray(c["jnt_range"])[1:], np.asarray(c["jnt_actfrcrange"])[1:, 1]
 
 
-def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, *, s2=False):
+def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, *, s2=False, v2=False):
+    cfg = _wipe_cfg(v2)
+    smooth = bool(s2 or v2)
+    w_start = int(cfg["start"])
+    w_end = int(cfg["end"])
+    app_start = int(cfg["app_start"])
+    w_yc = float(cfg["yc"]); w_ay = float(cfg["ay"]); w_zc = float(cfg["zc"]); w_az = float(cfg["az"])
+    x_surf_nom = float(cfg["x_surf_nom"])
+    ema_beta = float(cfg["ema_beta"])
     qpos0 = jp.asarray(plan["cm2"]["qpos_reset"], dtype=jp.float32)
     qvel0 = jp.zeros((35,), dtype=jp.float32)
     default_pose = jp.asarray(lp1_mat["default"], dtype=jp.float32)
@@ -999,10 +1101,10 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
     lim_lo = jp.asarray(lim[:, 0], dtype=jp.float32)
     lim_hi = jp.asarray(lim[:, 1], dtype=jp.float32)
     eff_cap = jp.asarray(eff, dtype=jp.float32)
-    res_cap = jp.asarray(WIPE_RES_CAP_RAD, dtype=jp.float32)
+    res_cap = jp.asarray(cfg["res_cap"], dtype=jp.float32)
     ref_xy = qpos0[:2]
     ref_yaw = jp.float32(n.cm_yaw(plan["cm2"]["qpos_reset"][3:7]))
-    board_nom = jp.asarray(BOARD_NOM_CENTER, dtype=jp.float32)
+    board_nom = jp.asarray(cfg["board_center"], dtype=jp.float32)
     base_data = mjx.make_data(mj_model)
     base_data = mjx.forward(mjx_model, base_data.replace(
         qpos=qpos0, qvel=qvel0, ctrl=default_pose,
@@ -1036,22 +1138,22 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
 
     def _wipe_tgt_jax(step_t):
         t = step_t.astype(jp.float32)
-        in_w = (step_t >= WIPE_START) & (step_t < WIPE_END)
-        ang = 2.0 * math.pi * (t - float(WIPE_START)) / float(WIPE_END - WIPE_START)
-        omega = 2.0 * math.pi / (float(WIPE_END - WIPE_START) * 0.02)
-        y = jp.where(in_w, WIPE_Y_CENTER - WIPE_Y_AMP * jp.cos(ang), WIPE_Y_CENTER - WIPE_Y_AMP)
-        z = jp.where(in_w, WIPE_Z_CENTER + WIPE_Z_AMP * jp.sin(ang), WIPE_Z_CENTER)
-        vy = jp.where(in_w, WIPE_Y_AMP * omega * jp.sin(ang), jp.float32(0.0))
-        vz = jp.where(in_w, WIPE_Z_AMP * omega * jp.cos(ang), jp.float32(0.0))
+        in_w = (step_t >= w_start) & (step_t < w_end)
+        ang = 2.0 * math.pi * (t - float(w_start)) / float(w_end - w_start)
+        omega = 2.0 * math.pi / (float(w_end - w_start) * 0.02)
+        y = jp.where(in_w, w_yc - w_ay * jp.cos(ang), w_yc - w_ay)
+        z = jp.where(in_w, w_zc + w_az * jp.sin(ang), w_zc)
+        vy = jp.where(in_w, w_ay * omega * jp.sin(ang), jp.float32(0.0))
+        vz = jp.where(in_w, w_az * omega * jp.cos(ang), jp.float32(0.0))
         return y, z, vy, vz
 
     def _app_alpha_jax(step_t, wa_b):
         t = step_t.astype(jp.float32)
-        u_up = jp.clip((t - 15.0) / float(WIPE_START - 16), 0.0, 1.0)
+        u_up = jp.clip((t - float(app_start - 1)) / float(w_start - app_start), 0.0, 1.0)
         a_up = u_up * u_up * (3.0 - 2.0 * u_up)
-        u_dn = jp.clip((127.0 - t) / float(HORIZON - WIPE_END), 0.0, 1.0)
+        u_dn = jp.clip((127.0 - t) / float(HORIZON - w_end), 0.0, 1.0)
         a_dn = u_dn * u_dn * (3.0 - 2.0 * u_dn)
-        val = jp.where(t < 16.0, 0.0, jp.where(t < float(WIPE_START), a_up, jp.where(t < float(WIPE_END), 1.0, a_dn)))
+        val = jp.where(t < float(app_start), 0.0, jp.where(t < float(w_start), a_up, jp.where(t < float(w_end), 1.0, a_dn)))
         return jp.where(wa_b, val, jp.float32(0.0))
 
     def _gap_x_jax(d, x_surf):
@@ -1070,18 +1172,18 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
         ])
         norm_103 = (obs_103 - lp1_mean) / lp1_std
         op_b = op > 0; ci_b = (ci > 0) & op_b; wa_b = wa > 0
-        in_w = (step_t >= WIPE_START) & (step_t < WIPE_END)
+        in_w = (step_t >= w_start) & (step_t < w_end)
         c_bar = (ci_b & in_w).astype(jp.float32)
         app_f = _app_alpha_jax(step_t, wa_b)
         yr, zr, vyr, vzr = _wipe_tgt_jax(step_t)
-        x_tgt = jp.where(op_b, x_surf, jp.float32(BOARD_X_SURF_NOM))
+        x_tgt = jp.where(op_b, x_surf, jp.float32(x_surf_nom))
         tgt_w = jp.stack([x_tgt, yr, zr])
         pel = d.site_xpos[ids["imu_site"]]; hr = d.geom_xpos[ids["hand_r"]]
         p_t = jp.where(wa_b, (R.T @ (tgt_w - pel)) / 0.5, jp.zeros(3, dtype=jp.float32))
         h_rt = jp.where(wa_b, (R.T @ (tgt_w - hr)) / 0.3, jp.zeros(3, dtype=jp.float32))
         v_t = jp.where(wa_b, jp.stack([vyr / 0.5, vzr / 0.5]), jp.zeros(2, dtype=jp.float32))
-        bx_obs = jp.where(op_b, jp.clip((x_surf - BOARD_X_SURF_NOM) / 0.05, -2.0, 2.0), jp.float32(0.0))
-        cue = jp.where(wa_b, jp.stack([app_f, in_w.astype(jp.float32), ((step_t >= 16) & (step_t < WIPE_END)).astype(jp.float32)]), jp.zeros(3, dtype=jp.float32))
+        bx_obs = jp.where(op_b, jp.clip((x_surf - x_surf_nom) / 0.05, -2.0, 2.0), jp.float32(0.0))
+        cue = jp.where(wa_b, jp.stack([app_f, in_w.astype(jp.float32), ((step_t >= app_start) & (step_t < w_end)).astype(jp.float32)]), jp.zeros(3, dtype=jp.float32))
         qw, qx, qy, qz = d.qpos[3], d.qpos[4], d.qpos[5], d.qpos[6]
         yaw = jp.arctan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
         dx_w, dy_w = ref_xy[0] - d.qpos[0], ref_xy[1] - d.qpos[1]
@@ -1111,7 +1213,7 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
         is_pert = (mode_id == WMODE_PERT_ON) | (mode_id == WMODE_PERT_OFF)
         dx = jp.where(op == 0, jp.float32(BOARD_NO_OBJECT_X), jp.where(is_pert, pert_x, jp.float32(0.0)))
         bpos = (board_nom + jp.array([dx, 0.0, 0.0], dtype=jp.float32)).reshape(1, 3)
-        x_surf = jp.float32(BOARD_X_SURF_NOM) + jp.where(op == 0, jp.float32(0.0), jp.where(is_pert, pert_x, jp.float32(0.0)))
+        x_surf = jp.float32(x_surf_nom) + jp.where(op == 0, jp.float32(0.0), jp.where(is_pert, pert_x, jp.float32(0.0)))
         d = mjx.forward(mjx_model, base_data.replace(mocap_pos=bpos))
         ph = jp.array([0.0, math.pi], dtype=jp.float32)
         hist = jp.zeros((ACTION_DIM,), dtype=jp.float32)
@@ -1128,7 +1230,7 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
     def step_single(env_st, z_act):
         base_raw = lp1_forward(env_st["obs_103"])
         dq_raw = res_cap * jp.tanh(z_act)
-        delta_q = WIPE_RES_EMA_BETA * dq_raw + (1.0 - WIPE_RES_EMA_BETA) * env_st["prev_dq"]
+        delta_q = ema_beta * dq_raw + (1.0 - ema_beta) * env_st["prev_dq"]
         target = jp.clip(default_pose + jp.float32(0.5) * base_raw + delta_q, lim_lo, lim_hi)
         effective = (target - default_pose) / jp.float32(0.5)
         step_t = env_st["step_t"]
@@ -1166,8 +1268,8 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
         yz_err = jp.sqrt((hr_now[1] - yr) ** 2 + (hr_now[2] - zr) ** 2 + 1e-12)
         hr_yz = hr_now[1:3]
         step_slide = jp.linalg.norm(hr_yz - env_st["prev_hr_yz"] + 1e-12)
-        in_app = (step_t >= 16) & (step_t < WIPE_START)
-        in_wipe = (step_t >= WIPE_START) & (step_t < WIPE_END)
+        in_app = (step_t >= app_start) & (step_t < w_start)
+        in_wipe = (step_t >= w_start) & (step_t < w_end)
 
         dw_cur = jp.where(in_wipe & (n_ge1 >= 10), env_st["dw_cur"] + 1, jp.where(in_wipe, jp.int32(0), env_st["dw_cur"]))
         dw_max = jp.maximum(env_st["dw_max"], dw_cur)
@@ -1183,20 +1285,21 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
         drift_m = jp.sqrt(dx_l * dx_l + dy_l * dy_l)
 
         all_ge1 = (n_ge1 >= 10).astype(jp.float32); any_ge1 = (n_ge1 > 0).astype(jp.float32)
-        if s2:
+        if smooth:
             r_yz = 3.5 * jp.exp(-yz_err / 0.030) + 1.5 * (1.0 - jp.clip(yz_err / 0.15, 0.0, 1.0))
         else:
             r_yz = 2.5 * jp.exp(-yz_err / 0.035) + 1.5 * (1.0 - jp.clip(yz_err / 0.15, 0.0, 1.0))
-        g_ref = 0.045 - 0.040 * jp.clip((step_t.astype(jp.float32) - 16.0) / float(WIPE_START - 16), 0.0, 1.0)
+        g_ref = 0.045 - 0.040 * jp.clip((step_t.astype(jp.float32) - float(app_start)) / float(w_start - app_start), 0.0, 1.0)
         r_on_app = r_yz + 1.8 * jp.exp(-jp.abs(gap_x - g_ref) / 0.025) - 2.0 * jp.maximum(0.0, f_max - 8.0) / 8.0
-        if s2:
+        if smooth:
+            slide_ref = 0.006 if v2 else 0.008
             r_on_wipe = (
                 r_yz + 0.6 * jp.exp(-jp.maximum(0.0, gap_x) / 0.012)
                 + 1.0 * jp.clip(f_mean / 1.5, 0.0, 1.0)
                 + 3.0 * (n_ge1.astype(jp.float32) / 10.0) + 3.5 * all_ge1
                 + 2.5 * jp.exp(-((f_mean - WIPE_S2_TARGET_FORCE_N) / 3.0) ** 2) * any_ge1
                 + 0.22 * jp.minimum(dw_cur.astype(jp.float32), 32.0) * all_ge1
-                + 5.5 * jp.clip(step_slide / 0.008, 0.0, 1.2) * (n_ge1.astype(jp.float32) / 10.0)
+                + 5.5 * jp.clip(step_slide / slide_ref, 0.0, 1.2) * (n_ge1.astype(jp.float32) / 10.0)
                 - 2.0 * jp.maximum(0.0, f_max - WIPE_S2_SOFT_FORCE_N) / 6.0
                 - 2.0 * jp.maximum(0.0, f_max - 20.0) / 5.0
             )
@@ -1211,8 +1314,8 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
                 - 2.5 * jp.maximum(0.0, f_max - WIPE_SOFT_FORCE_N) / 5.0
             )
         r_on_post = 1.5 * jp.clip(gap_x / 0.045, 0.0, 1.0) - 8.0 * (f_max >= 0.5).astype(jp.float32)
-        r_on_pre = 0.8 * jp.clip(gap_x / 0.025, 0.0, 1.0) - 2.0 * ((step_t < 16) & (f_max >= 0.5)).astype(jp.float32)
-        r_on = jp.where(in_app, r_on_app, jp.where(in_wipe, r_on_wipe, jp.where(step_t >= WIPE_END + 4, r_on_post, r_on_pre)))
+        r_on_pre = 0.8 * jp.clip(gap_x / 0.025, 0.0, 1.0) - 2.0 * ((step_t < app_start) & (f_max >= 0.5)).astype(jp.float32)
+        r_on = jp.where(in_app, r_on_app, jp.where(in_wipe, r_on_wipe, jp.where(step_t >= w_end + 4, r_on_post, r_on_pre)))
 
         r_off_act = (
             r_yz + 2.0 * jp.exp(-jp.abs(gap_x - OFF_HOVER_GAP_M) / 0.025)
@@ -1237,7 +1340,7 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
         hard_fail = (~all_fin) | (rz_min < 0.55) | (tilt_max > 35.0)
         r_safe = (
             -8.0 * (unw_max >= 0.5).astype(jp.float32) - 8.0 * (sf_max >= 0.5).astype(jp.float32)
-            - (jp.float32(0.0) if s2 else 6.0 * (f_max > 20.0).astype(jp.float32))
+            - (jp.float32(0.0) if smooth else 6.0 * (f_max > 20.0).astype(jp.float32))
             - 12.0 * hard_fail.astype(jp.float32)
             - 6.0 * (jex_max > 0.001).astype(jp.float32) - 6.0 * (fex_max > 0.05).astype(jp.float32)
         )
@@ -1260,7 +1363,7 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
             wipe_dist=wipe_dist, air_dist=air_dist, dw_max=dw_max.astype(jp.float32),
             off_fp=((~ci_b) & (f_max >= 1.0)).astype(jp.float32),
             over_cap=(f_max > 20.0).astype(jp.float32),
-            post_recontact=((step_t >= WIPE_END + 4) & (f_max >= 0.5)).astype(jp.float32),
+            post_recontact=((step_t >= w_end + 4) & (f_max >= 0.5)).astype(jp.float32),
             unw_hit=(unw_max >= 1.0).astype(jp.float32), self_hit=(sf_max >= 1.0).astype(jp.float32),
             tilt_max=tilt_max, all_fin=all_fin.astype(jp.float32),
         )
@@ -1370,14 +1473,15 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
     )
 
 
-def _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids, engine, lp1_mat, lim):
+def _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids, engine, lp1_mat, lim, *, v2=False):
     """Live capsule-box frictional solver parity gate: CPU (50/20) vs MJX (8/8)."""
+    cfg = _wipe_cfg(v2)
     cpu_dir = slot / "parity_cpu_probe"
     cpu_dir.mkdir(mode=0o700)
-    _, cpu_m, cids, _, _ = compile_wipe_cpu_eval(args, plan, cpu_dir, presence=True)
+    _, cpu_m, cids, _, _ = compile_wipe_cpu_eval(args, plan, cpu_dir, presence=True, v2=v2)
     cpu_d = mj.MjData(cpu_m)
     cpu_d.qpos[:] = plan["cm2"]["qpos_reset"]; cpu_d.qvel[:] = 0.0
-    cpu_d.mocap_pos[cids["board_mocap"]] = BOARD_NOM_CENTER
+    cpu_d.mocap_pos[cids["board_mocap"]] = cfg["board_center"]
     cpu_d.mocap_quat[cids["board_mocap"]] = np.array([1.0, 0.0, 0.0, 0.0])
     mj.mj_forward(cpu_m, cpu_d)
 
@@ -1409,7 +1513,7 @@ def _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids,
         cmd, hold_int = n.cm_r9_cmd(cpu_d.qpos, sens, ref_xy, ref_yaw, hold_int)
         obs = n.cm_r38_observation(cpu_d.qpos, cpu_d.qvel, sens, default, phase_v, hist, command=cmd)
         raw = lp1_mat["act"](obs)
-        gx = hand_board_gap_np(cpu_d.geom_xpos, cpu_d.geom_xmat, cids["hand_r"], BOARD_X_SURF_NOM)
+        gx = hand_board_gap_np(cpu_d.geom_xpos, cpu_d.geom_xmat, cids["hand_r"], cfg["x_surf_nom"])
         min_gx = min(min_gx, gx)
         if 10 <= k < 84:
             if last_fb < 4.0:
@@ -1474,9 +1578,10 @@ def _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids,
 
 def run_worker(args, plan):
     phase = args.phase
-    need(phase in (CM5_WIPE_PHASE, CM5_WIPE_S2_PHASE), "EXPECTED_WIPE_PHASE")
+    need(phase in (CM5_WIPE_PHASE, CM5_WIPE_S2_PHASE, CM5_WIPE_V2_PHASE), "EXPECTED_WIPE_PHASE")
     s2 = phase == CM5_WIPE_S2_PHASE
-    tag = "CM5_WIPE_S2" if s2 else "CM5_WIPE"
+    v2 = phase == CM5_WIPE_V2_PHASE
+    tag = "CM5_WIPE_V2" if v2 else ("CM5_WIPE_S2" if s2 else "CM5_WIPE")
     source_admission(args.expected_head)
     slot = slot_path(args.output_root, phase)
     claim = json.loads((slot / "claim.json").read_bytes())
@@ -1493,11 +1598,11 @@ def run_worker(args, plan):
     work_dir = slot / "mjx_model"
     work_dir.mkdir(mode=0o700)
     args._work_dir = work_dir
-    mj, mjx, mj_model, mjx_model, ids, lim, eff = _compile_mjx_wipe_model(args, plan, work_dir)
-    engine = _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, s2=s2)
+    mj, mjx, mj_model, mjx_model, ids, lim, eff = _compile_mjx_wipe_model(args, plan, work_dir, v2=v2)
+    engine = _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, s2=s2, v2=v2)
 
-    seed_v = 26022102 if s2 else 26022101
-    params_np = init_wipe_params_np(seed=seed_v)
+    seed_v = 26022103 if v2 else (26022102 if s2 else 26022101)
+    params_np = init_wipe_params_np(seed=seed_v, v2=v2)
     init_receipt = None
     if s2:
         init_pol_np, _, init_receipt = load_wipe_init_policy(args)
@@ -1530,18 +1635,18 @@ def run_worker(args, plan):
     else:
         need(float(np.max(np.abs(mu0_jx_np))) == 0.0 and float(np.max(np.abs(mu0_jx_np - mu0_np))) < 1e-6, "ZERO_INIT")
 
-    parity = _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids, engine, lp1_mat, lim)
+    parity = _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids, engine, lp1_mat, lim, v2=v2)
     n.write_new(slot / "solver_parity.json", parity)
     print(f"{tag}_SOLVER_PARITY", json.dumps(parity, sort_keys=True), flush=True)
     need(parity["parity_pass"], "SOLVER_PARITY_FAIL")
 
-    n_rollouts = WIPE_S2_ROLLOUTS if s2 else WIPE_ROLLOUTS
-    n_transitions = WIPE_S2_TRANSITIONS if s2 else WIPE_TRANSITIONS
-    max_adam = WIPE_S2_MAX_ADAM if s2 else WIPE_MAX_ADAM
-    warmup_r = WIPE_S2_CRITIC_WARMUP_ROLLOUTS if s2 else WIPE_CRITIC_WARMUP_ROLLOUTS
-    lr_actor = float(WIPE_S2_LR_ACTOR_INIT if s2 else WIPE_LR_ACTOR_INIT)
-    lr_min = float(WIPE_S2_LR_ACTOR_MIN if s2 else WIPE_LR_ACTOR_MIN)
-    lr_max = float(WIPE_S2_LR_ACTOR_MAX if s2 else WIPE_LR_ACTOR_MAX)
+    n_rollouts = WIPE_V2_ROLLOUTS if v2 else (WIPE_S2_ROLLOUTS if s2 else WIPE_ROLLOUTS)
+    n_transitions = WIPE_V2_TRANSITIONS if v2 else (WIPE_S2_TRANSITIONS if s2 else WIPE_TRANSITIONS)
+    max_adam = WIPE_V2_MAX_ADAM if v2 else (WIPE_S2_MAX_ADAM if s2 else WIPE_MAX_ADAM)
+    warmup_r = WIPE_V2_CRITIC_WARMUP_ROLLOUTS if v2 else (WIPE_S2_CRITIC_WARMUP_ROLLOUTS if s2 else WIPE_CRITIC_WARMUP_ROLLOUTS)
+    lr_actor = float(WIPE_V2_LR_ACTOR_INIT if v2 else (WIPE_S2_LR_ACTOR_INIT if s2 else WIPE_LR_ACTOR_INIT))
+    lr_min = float(WIPE_V2_LR_ACTOR_MIN if v2 else (WIPE_S2_LR_ACTOR_MIN if s2 else WIPE_LR_ACTOR_MIN))
+    lr_max = float(WIPE_V2_LR_ACTOR_MAX if v2 else (WIPE_S2_LR_ACTOR_MAX if s2 else WIPE_LR_ACTOR_MAX))
 
     collector = engine["make_collector"](HORIZON)
     opt_a = engine["tx_actor"].init(pol_p)
@@ -1580,7 +1685,7 @@ def run_worker(args, plan):
         off_adist = float(np.mean(adist_end[m_off]))
         on_yz_cm = 100.0 * float(np.mean(yz_arr[:, m_on][in_w_np[:, m_on]]))
         off_yz_cm = 100.0 * float(np.mean(yz_arr[:, m_off][in_w_np[:, m_off]]))
-        if s2:
+        if s2 or v2:
             score = (
                 4.0 * on_ge20 + 0.12 * on_dw + 10.0 * min(on_wdist, 0.35) + 4.0 * min(off_adist, 0.35)
                 - 0.30 * (on_yz_cm + off_yz_cm)
@@ -1666,7 +1771,7 @@ def run_worker(args, plan):
     unique_ckpts = [("BEST", ckpts_dir / f"policy_{tag}_BEST.npz", best_rec)]
     if final_rec["sha256"] != best_rec["sha256"]:
         unique_ckpts.append(("FINAL", ckpts_dir / f"policy_{tag}_FINAL.npz", final_rec))
-    pass_lbl = "CM5_WIPE_S2_PASS_REVIEW" if s2 else "CM5_WIPE_PASS_REVIEW"
+    pass_lbl = "CM5_WIPE_V2_PASS_REVIEW" if v2 else ("CM5_WIPE_S2_PASS_REVIEW" if s2 else "CM5_WIPE_PASS_REVIEW")
     for role, cpath, crec in unique_ckpts:
         pol, _ = load_wipe_checkpoint_npz(cpath)
         rdir = slot / f"cpu_eval_{role.lower()}"
@@ -1675,7 +1780,7 @@ def run_worker(args, plan):
         for idx_e, spec in enumerate(WIPE_CPU_EVAL_MODES):
             ep_dir = rdir / f"episode_{idx_e:02d}"
             ep_dir.mkdir(mode=0o700)
-            row, pdata = run_wipe_cpu_eval_episode(args, plan, ep_dir, lp1_mat, pol, spec, collect_probe=True)
+            row, pdata = run_wipe_cpu_eval_episode(args, plan, ep_dir, lp1_mat, pol, spec, collect_probe=True, v2=v2)
             ep_rows.append(row); probe_eps.append(pdata)
             print(f"{tag}_CPU_{role}", json.dumps(row, sort_keys=True), flush=True)
         disp = wipe_cpu_eval_disposition(ep_rows, phase=phase)
@@ -1698,8 +1803,9 @@ def run_worker(args, plan):
 def admission(args, plan):
     n.cm_inputs(args, plan)
     lp1_mat = cm3._load_lp1_raw(args)
-    xml_check = _dry_compile_wipe_xml(args, plan)
     s2 = args.phase == CM5_WIPE_S2_PHASE
+    v2 = args.phase == CM5_WIPE_V2_PHASE
+    xml_check = _dry_compile_wipe_xml(args, plan, v2=v2)
     init_rec = None
     if s2:
         _, _, init_rec = load_wipe_init_policy(args)
@@ -1708,7 +1814,7 @@ def admission(args, plan):
         host_sha256=phase_sha(args.phase), source_sha256=n.raw_sha(Path(__file__)),
         lp1_policy_sha256=n.CM_LP1_PIN["sha256"], lp1_receipt=lp1_mat["receipt"],
         init_policy_receipt=init_rec,
-        xml_preflight=xml_check, backend_contract=(wipe_s2_contract() if s2 else wipe_contract()),
+        xml_preflight=xml_check, backend_contract=(wipe_v2_contract() if v2 else (wipe_s2_contract() if s2 else wipe_contract())),
         runtime_authorized=False,
     )
 
@@ -1792,7 +1898,7 @@ def supervise(args, plan):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("command", choices=("plan", "run", "worker"))
-    ap.add_argument("phase", choices=(CM5_WIPE_PHASE, CM5_WIPE_S2_PHASE))
+    ap.add_argument("phase", choices=(CM5_WIPE_PHASE, CM5_WIPE_S2_PHASE, CM5_WIPE_V2_PHASE))
     ap.add_argument("--expected-head", required=True)
     ap.add_argument("--output-root", type=Path, default=Path("/data/nguyenbui/iarl"))
     ap.add_argument("--d1", type=Path, required=True)

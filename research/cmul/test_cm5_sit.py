@@ -1,0 +1,304 @@
+"""Pure-CPU unit tests & mock E2E verification for CM5-B Sit & Squat (Table 1 Row 8)."""
+from __future__ import annotations
+
+import ast
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+import xml.etree.ElementTree as ET
+
+import numpy as np
+
+from research.cmul import cm3
+from research.cmul import cm4
+from research.cmul import cm4_paper_eval as cm4exp
+from research.cmul import cm5_sit as cm5s
+from research.cmul import native_eval as n
+
+
+class CM5SitUnitTests(unittest.TestCase):
+    def test_contract_pins_and_launcher(self):
+        c = cm5s.sit_contract()
+        sha = cm5s.sit_contract_sha()
+        self.assertEqual(c["schema"], "IARL_CM5_SIT_SQUAT_PPO_V1")
+        self.assertFalse(c["runtime_authorized"])
+        self.assertEqual(c["actor_obs_dim"], 123)
+        self.assertEqual(c["critic_obs_dim"], 131)
+        self.assertEqual(c["cmd_skip_dim"], 20)
+        self.assertEqual(c["bench_x_front_nom_m"], -0.065)
+        self.assertEqual(c["bench_z_top_m"], 0.545)
+        self.assertEqual(c["bench_solref"], "0.04 1.0")
+        self.assertEqual(c["training_transitions_cap"], 6_815_744)
+        self.assertEqual(c["optimizer_updates_cap"], 3_328)
+        self.assertEqual(cm5s.phase_sha("cm5-sit"), sha)
+        self.assertEqual(cm5s.permission_token("cm5-sit"), "CM5_SIT_R1_6M_3328SGD")
+        launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
+        self.assertIn(sha, launch_txt)
+        self.assertIn("CM5_SIT_R1_6M_3328SGD", launch_txt)
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ, CMUL_STORAGE=td)
+            r = subprocess.run(
+                ["bash", str(n.ROOT / "research/cmul/launch.sh"), "cm5-sit", "status"],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            self.assertIn(f"iarl_cm5-sit_native_once_{sha}", r.stdout)
+            self.assertIn("UNCLAIMED", r.stdout)
+
+    def test_schedule_obs_decoupling_and_checkpoint_roundtrip(self):
+        self.assertAlmostEqual(cm5s.sit_z_ref_np(0, True), cm5s.SIT_Z_STAND, places=5)
+        self.assertAlmostEqual(cm5s.sit_z_ref_np(60, True), cm5s.SIT_Z_LOW, places=5)
+        self.assertAlmostEqual(cm5s.sit_z_ref_np(124, True), cm5s.SIT_Z_STAND, places=5)
+        self.assertAlmostEqual(cm5s.sit_z_ref_np(60, False), cm5s.SIT_Z_STAND, places=5)
+        # Same-height SIT_ON vs SQUAT_OFF obs differs ONLY in c_bar(103) and intent(104)!
+        obs103 = np.linspace(-0.2, 0.2, 103, dtype=np.float32)
+        mean = np.zeros(103, dtype=np.float32); std = np.ones(103, dtype=np.float32)
+        kw = dict(
+            crouch_active=True, obj_present=True, step_t=70,
+            pelvis_pos=[0.0, 0.0, 0.635], imu_mat_9=np.eye(3), bench_x_front=cm5s.BENCH_X_FRONT_NOM,
+            qpos_root_xy=[0.0, 0.0], yaw=0.0, ref_xy=[0.0, 0.0], ref_yaw=0.0,
+        )
+        o_on = cm5s.build_sit_actor_obs_np(obs103, mean, std, True, **kw)
+        o_off = cm5s.build_sit_actor_obs_np(obs103, mean, std, False, **kw)
+        self.assertEqual(o_on.shape, (123,))
+        np.testing.assert_array_equal(o_on[103:106], [1.0, 1.0, 1.0])
+        np.testing.assert_array_equal(o_off[103:106], [0.0, 0.0, 1.0])
+        np.testing.assert_array_equal(o_on[105:], o_off[105:])
+        # Zero-init & checkpoint roundtrip
+        p = cm5s.init_sit_params_np(seed=11)
+        mu0, _, h0, h1 = cm5s.sit_actor_with_hidden_np(p["policy"], o_on)
+        np.testing.assert_array_equal(mu0, np.zeros(29, dtype=np.float32))
+        self.assertEqual(h0.shape, (192,)); self.assertEqual(h1.shape, (96,))
+        with tempfile.TemporaryDirectory() as td:
+            ck = Path(td) / "policy_CM5_SIT_TEST.npz"
+            cm3.save_checkpoint_npz(ck, p["policy"], dict(arch="cm5_sit_cmd_skip", role="TEST"))
+            pol2, meta2 = cm5s.load_sit_checkpoint_npz(ck)
+            self.assertEqual(meta2["arch"], "cm5_sit_cmd_skip")
+            np.testing.assert_array_equal(pol2["log_std"], p["policy"]["log_std"])
+
+    def test_bench_contact_decoder_reward_xml_and_falsifiers(self):
+        # Geoms: 0=floor, 1=lf, 2=rf, 3=seat, 4=lt, 5=rt, 6=bench, 7=shin
+        geom = np.array([[6, 3], [6, 4], [6, 7], [0, 1], [0, 2]], dtype=np.int32)
+        adr = np.array([0, 4, 8, 12, 16], dtype=np.int32)
+        dim = np.full(5, 3, dtype=np.int32)
+        dist = np.full(5, -0.002, dtype=np.float32)
+        margin = np.zeros(5, dtype=np.float32)
+        efc = np.array([25.0]*4 + [5.0]*4 + [2.0]*4 + [30.0]*4 + [30.0]*4, dtype=np.float32)
+        fb, unw, sf, fl, fr, sup, ok = cm5s.mjx_bench_contacts(np, geom, adr, dim, dist, margin, efc, 6, 3, 4, 5, 0, 1, 2)
+        self.assertTrue(bool(ok))
+        self.assertAlmostEqual(float(fb), 120.0, places=4)
+        self.assertAlmostEqual(float(unw), 8.0, places=4)
+        self.assertEqual(int(sup), 2)
+
+        # Reward ordering
+        dq0 = np.zeros(29, dtype=np.float32)
+        base = dict(
+            crouch_active=True, obj_present=True, step_t=70, bench_x_front=-0.065,
+            unwanted_max=0.0, self_max=0.0, foot_sup_min=2, foot_slip_rmse=0.004,
+            root_z_min=0.625, tilt_max_deg=4.0, jnt_ex_max=0.0, fex_max=0.0,
+            dy_l=0.0, dyaw=0.0, delta_q=dq0, prev_delta_q=dq0,
+        )
+        r_sit = cm5s.sit_step_reward_np(contact_intent=True, pelvis_x=-0.045, pelvis_z=0.630, f_mean=125.0, f_max=135.0, n_ge50=10, dwell_cur=20, leg_tau_rms=15.0, **base)
+        r_air = cm5s.sit_step_reward_np(contact_intent=True, pelvis_x=0.040, pelvis_z=0.630, f_mean=0.0, f_max=0.0, n_ge50=0, dwell_cur=0, leg_tau_rms=35.0, **base)
+        self.assertGreater(r_sit, r_air + 10.0)
+        r_sq = cm5s.sit_step_reward_np(contact_intent=False, pelvis_x=0.045, pelvis_z=0.630, f_mean=0.0, f_max=0.0, n_ge50=0, dwell_cur=0, leg_tau_rms=35.0, **base)
+        r_st = cm5s.sit_step_reward_np(contact_intent=False, pelvis_x=0.045, pelvis_z=0.755, f_mean=0.0, f_max=0.0, n_ge50=0, dwell_cur=0, leg_tau_rms=10.0, **base)
+        r_fp = cm5s.sit_step_reward_np(contact_intent=False, pelvis_x=-0.045, pelvis_z=0.630, f_mean=80.0, f_max=90.0, n_ge50=10, dwell_cur=0, leg_tau_rms=20.0, **base)
+        self.assertGreater(r_sq, r_st + 3.0)
+        self.assertGreater(r_sq, r_fp + 14.0)
+
+        # XML builder: zero-mass pelvis_seat_collision + mocap bench + solref="0.04 1.0"
+        fake_robot = (
+            "<mujoco><asset><mesh file='../../a/pelvis.STL'/></asset>"
+            "<worldbody><body name='pelvis' pos='0 0 0.793'/></worldbody><contact/></mujoco>"
+        ).encode("utf-8")
+        fake_scene = b"<mujoco><include file='cm2_robot.xml'/></mujoco>"
+        fake_vars = dict(object={"cm2_robot.xml": fake_robot, "cm2_scene.xml": fake_scene}, no_object={"cm2_robot.xml": fake_robot, "cm2_scene.xml": fake_scene})
+        fake_compiled = dict(jnt_range=[[0.0, 0.0]] + [[-3.0, 3.0]] * 29, jnt_actfrcrange=[[0.0, 0.0]] + [[-80.0, 80.0]] * 29)
+        with mock.patch.object(n, "cm_inputs", return_value=(None, fake_compiled, {"pelvis.STL": Path("/abs/pelvis.STL")}, fake_vars)):
+            rob_b, scn_b, _ = cm5s.build_cm5_sit_xml_blobs(None, None, presence=True)
+        rt = ET.fromstring(rob_b)
+        seat_g = rt.find("worldbody/body[@name='pelvis']/geom[@name='pelvis_seat_collision']")
+        self.assertIsNotNone(seat_g); self.assertEqual(seat_g.get("mass"), "0")
+        self.assertEqual(rt.find("worldbody/body[@name='cm5_bench_body']").get("mocap"), "true")
+        self.assertEqual(rt.find(".//contact/pair[@name='cm5_sit_pair_0']").get("solref"), "0.04 1.0")
+        self.assertEqual(ET.fromstring(scn_b).find("include").get("file"), "cm5_sit_robot.xml")
+
+        # Disposition anti-cheat falsifier: SQUAT_OFF MUST drop pelvis >= 8 cm!
+        good7 = [dict(mode=m[0], survived=True, hold_dwell=30 if m[2] else 0, bench_force_hold_mean_N=120.0 if m[2] else 0.0, bench_force_peak_N=150.0 if m[2] else 0.0, pelvis_z_rmse_m=0.02 if m[3] else 0.0, pelvis_z_drop_m=0.12 if m[3] else 0.0, fp_controls=0) for m in cm5s.SIT_CPU_EVAL_MODES]
+        self.assertEqual(cm5s.sit_cpu_eval_disposition(good7), "CM5_SIT_PASS_REVIEW")
+        cheat_stand = [dict(r, pelvis_z_drop_m=0.02) if r["mode"] == "SQUAT_NOM_OFF" else r for r in good7]
+        self.assertEqual(cm5s.sit_cpu_eval_disposition(cheat_stand), "HOLD_CM5_SIT")
+
+    def test_ast_attributes_and_sit_mock_e2e(self):
+        src = (n.ROOT / "research/cmul/cm5_sit.py").read_text(encoding="utf-8")
+        mod_map = {"n": n, "cm3": cm3, "cm4": cm4, "cm4exp": cm4exp}
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in mod_map:
+                self.assertTrue(hasattr(mod_map[node.value.id], node.attr), f"Missing {node.value.id}.{node.attr} at L{node.lineno}")
+
+        class _At:
+            def __init__(self, a): self._a = a
+            def __getitem__(self, idx): self._i = idx; return self
+            def set(self, v):
+                o = np.array(self._a, copy=True); o[self._i] = np.asarray(v, dtype=o.dtype); return _Arr(o)
+        class _Arr(np.ndarray):
+            def __new__(cls, a): return np.asarray(a).view(cls)
+            @property
+            def at(self): return _At(self)
+        wrap = lambda x: x if isinstance(x, _Arr) else (_Arr(x) if isinstance(x, (np.ndarray, float, int, bool, np.generic)) else x)
+        class _JP:
+            float32 = np.float32; int32 = np.int32; bool_ = np.bool_; pi = np.pi
+            def __getattr__(self, k): return lambda *a, **kw: wrap(getattr(np, k)(*a, **kw))
+            def asarray(self, x, dtype=None): return _Arr(np.asarray(x, dtype=dtype))
+            def array(self, x, dtype=None): return _Arr(np.array(x, dtype=dtype))
+            def zeros(self, s, dtype=np.float32): return _Arr(np.zeros(s, dtype=dtype))
+            def zeros_like(self, x): return _Arr(np.zeros_like(x))
+            def broadcast_to(self, x, s): return _Arr(np.broadcast_to(x, s).copy())
+            def concatenate(self, xs, axis=0): return _Arr(np.concatenate([np.asarray(x) for x in xs], axis=axis))
+            def stack(self, xs, axis=0): return _Arr(np.stack([np.asarray(x) for x in xs], axis=axis))
+            def where(self, c, a, b): return _Arr(np.where(c, a, b))
+            def clip(self, x, lo, hi): return _Arr(np.clip(x, lo, hi))
+            def fmod(self, a, b): return _Arr(np.fmod(a, b))
+            def expm1(self, x): return _Arr(np.expm1(x))
+            linalg = SimpleNamespace(norm=lambda x, axis=None: _Arr(np.linalg.norm(x, axis=axis)))
+        jp = _JP()
+        def tmap(f, t, *rs):
+            if isinstance(t, dict): return {k: tmap(f, t[k], *(r[k] for r in rs)) for k in t}
+            if isinstance(t, tuple): return tuple(tmap(f, t[i], *(r[i] for r in rs)) for i in range(len(t)))
+            if isinstance(t, list): return [tmap(f, t[i], *(r[i] for r in rs)) for i in range(len(t))]
+            if hasattr(t, "_f"): return type(t)(**{k: tmap(f, getattr(t, k), *(getattr(r, k) for r in rs)) for k in t._f})
+            return f(t, *rs)
+        def tleaves(t):
+            if isinstance(t, dict): return [x for v in t.values() for x in tleaves(v)]
+            if isinstance(t, (tuple, list)): return [x for v in t for x in tleaves(v)]
+            if hasattr(t, "_f"): return [x for k in t._f for x in tleaves(getattr(t, k))]
+            return [t]
+        idxt = lambda t, i: tmap(lambda x: wrap(x[i]), t)
+        stkt = lambda ts: tmap(lambda *xs: _Arr(np.stack([np.asarray(x) for x in xs], axis=0)), *ts)
+        class _Jax:
+            tree_util = SimpleNamespace(tree_map=tmap, tree_leaves=tleaves)
+            jit = staticmethod(lambda f: f)
+            nn = SimpleNamespace(silu=lambda x: _Arr(np.asarray(x, np.float32) / (1.0 + np.exp(-np.asarray(x, np.float32)))))
+            class lax:
+                stop_gradient = staticmethod(lambda x: x)
+                @staticmethod
+                def scan(f, init, xs, length=None, reverse=False):
+                    c, ys = init, []
+                    if xs is None:
+                        for _ in range(length): c, y = f(c, None); ys.append(y)
+                        return c, stkt(ys)
+                    n_s = len(tleaves(xs)[0])
+                    for i in (range(n_s - 1, -1, -1) if reverse else range(n_s)):
+                        c, y = f(c, idxt(xs, i)); ys.append(y)
+                    if reverse: ys.reverse()
+                    return c, stkt(ys)
+            class random:
+                PRNGKey = staticmethod(lambda s: _Arr(np.array([0, s], np.uint32)))
+                split = staticmethod(lambda k, num=2: _Arr(np.stack([np.array([i, int(np.asarray(k).ravel()[-1]) + i + 1], np.uint32) for i in range(num)])))
+                uniform = staticmethod(lambda k, sh, minval=0.0, maxval=1.0: _Arr(np.full(sh, 0.5 * (minval + maxval), np.float32)))
+                normal = staticmethod(lambda k, sh: _Arr(np.zeros(sh, np.float32)))
+            @staticmethod
+            def vmap(f, in_axes=0):
+                def _v(*a):
+                    axs = in_axes if isinstance(in_axes, (tuple, list)) else (in_axes,) * len(a)
+                    B = next(tleaves(x)[0].shape[0] for x, ax in zip(a, axs) if ax is not None)
+                    return stkt([f(*[(idxt(x, i) if ax is not None else x) for x, ax in zip(a, axs)]) for i in range(B)])
+                return _v
+            @staticmethod
+            def value_and_grad(f, has_aux=False):
+                return lambda p, *a: (f(p, *a), tmap(lambda x: _Arr(np.zeros_like(x, np.float32)), p))
+        class _Opt:
+            clip_by_global_norm = staticmethod(lambda v: v)
+            scale_by_adam = staticmethod(lambda: None)
+            apply_updates = staticmethod(lambda p, u: tmap(lambda a, b: _Arr(np.asarray(a, np.float32) + np.asarray(b, np.float32)), p, u))
+            @staticmethod
+            def chain(*_):
+                return SimpleNamespace(init=lambda p: tmap(lambda x: _Arr(np.zeros_like(x, np.float32)), p), update=lambda g, s, p=None: (g, s))
+        class _Con:
+            _f = ("geom", "efc_address", "dim", "dist", "includemargin")
+            def __init__(self, **kw):
+                for k in self._f: setattr(self, k, kw[k])
+        class _Dat:
+            _f = ("qpos", "qvel", "ctrl", "qacc_warmstart", "mocap_pos", "mocap_quat", "geom_xpos", "geom_xmat", "site_xpos", "site_xmat", "sensordata", "qfrc_actuator", "contact", "efc_force")
+            def __init__(self, **kw):
+                for k in self._f: setattr(self, k, kw[k])
+            def replace(self, **kw):
+                d = {k: getattr(self, k) for k in self._f}; d.update(kw); return _Dat(**d)
+        def _mk_d(_):
+            gx = np.zeros((7, 3), np.float32); gx[6] = cm5s.BENCH_NOM_CENTER
+            return _Dat(
+                qpos=_Arr(np.zeros(36, np.float32)), qvel=_Arr(np.zeros(35, np.float32)), ctrl=_Arr(np.zeros(29, np.float32)),
+                qacc_warmstart=_Arr(np.zeros(35, np.float32)), mocap_pos=_Arr(np.zeros((1, 3), np.float32)), mocap_quat=_Arr(np.array([[1.0, 0.0, 0.0, 0.0]], np.float32)),
+                geom_xpos=_Arr(gx), geom_xmat=_Arr(np.tile(np.eye(3, dtype=np.float32).reshape(1, 9), (7, 1))),
+                site_xpos=_Arr(np.array([[0.0, 0.0, 0.755]], np.float32)), site_xmat=_Arr(np.eye(3, dtype=np.float32).reshape(1, 9)),
+                sensordata=_Arr(np.zeros(16, np.float32)), qfrc_actuator=_Arr(np.zeros(35, np.float32)),
+                contact=_Con(geom=_Arr(np.array([[6, 3], [0, 1], [0, 2]], np.int32)), efc_address=_Arr(np.array([0, 4, 8], np.int32)), dim=_Arr(np.full(3, 3, np.int32)), dist=_Arr(np.full(3, -0.002, np.float32)), includemargin=_Arr(np.zeros(3, np.float32))),
+                efc_force=_Arr(np.array([30.0]*4 + [50.0]*8, np.float32)),
+            )
+        mjx_m = SimpleNamespace(make_data=_mk_d, forward=lambda m, d: d, step=lambda m, d: d, put_model=lambda m: m)
+        plan = n.frozen_plan()
+        class _MjM:
+            nq = 36; nv = 35; nu = 29; opt = SimpleNamespace(iterations=0, ls_iterations=0); body_mocapid = [0]; sensor_adr = [0, 3, 6, 9]
+        class _MjD:
+            def __init__(self, _):
+                self.qpos = np.asarray(plan["cm2"]["qpos_reset"], float).copy(); self.qpos[2] = 0.635
+                self.qvel = np.zeros(35); self.ctrl = np.zeros(29); self.qacc_warmstart = np.zeros(35); self.qfrc_actuator = np.zeros(35)
+                self.mocap_pos = np.zeros((1, 3)); self.mocap_quat = np.array([[1.0, 0.0, 0.0, 0.0]])
+                self.geom_xpos = np.zeros((7, 3)); self.geom_xpos[6] = cm5s.BENCH_NOM_CENTER
+                self.geom_xmat = np.tile(np.eye(3).reshape(1, 9), (7, 1)); self.ncon = 3
+                self.contact = [SimpleNamespace(geom1=6, geom2=3), SimpleNamespace(geom1=0, geom2=1), SimpleNamespace(geom1=0, geom2=2)]
+        class _Mj:
+            __version__ = "3.2.7"
+            mjtObj = SimpleNamespace(mjOBJ_GEOM=0, mjOBJ_BODY=1, mjOBJ_SITE=2, mjOBJ_SENSOR=3)
+            MjModel = SimpleNamespace(from_xml_path=staticmethod(lambda p: _MjM()))
+            MjData = _MjD
+            mj_name2id = staticmethod(lambda m, k, nm: {"floor": 0, "left_foot": 1, "right_foot": 2, "pelvis_seat_collision": 3, "left_thigh": 4, "right_thigh": 5, "cm5_bench": 6, "cm5_bench_body": 0, "imu_in_pelvis": 0, "local_linvel_pelvis": 0, "gyro_pelvis": 1, "left_foot_global_linvel": 2, "right_foot_global_linvel": 3}[nm])
+            mj_forward = staticmethod(lambda m, d: None); mj_step = staticmethod(lambda m, d: None)
+            mj_contactForce = staticmethod(lambda m, d, i, out: out.__setitem__(slice(None), [120.0 if i == 0 else 150.0, 0, 0, 0, 0, 0]))
+            mj_objectVelocity = staticmethod(lambda m, d, t, i, out, fl: out.__setitem__(slice(None), 0.0))
+            mjx = mjx_m
+        fake_compiled = dict(jnt_range=[[0.0, 0.0]] + [[-3.0, 3.0]] * 29, jnt_actfrcrange=[[0.0, 0.0]] + [[-80.0, 80.0]] * 29)
+        fake_robot = b"<mujoco><asset><mesh file='../../a/pelvis.STL'/></asset><worldbody><body name='pelvis'/></worldbody><contact/></mujoco>"
+        fake_scene = b"<mujoco><include file='cm2_robot.xml'/></mujoco>"
+        fake_vars = dict(object={"cm2_robot.xml": fake_robot, "cm2_scene.xml": fake_scene}, no_object={"cm2_robot.xml": fake_robot, "cm2_scene.xml": fake_scene})
+        lp1_mat = dict(
+            default=np.asarray(plan["cm2"]["q_target_nominal"], np.float32),
+            norm=dict(mean=dict(state=np.zeros(103, np.float32)), std=dict(state=np.ones(103, np.float32))),
+            layers=[(np.zeros((103, 512), np.float32), np.zeros(512, np.float32)), (np.zeros((512, 256), np.float32), np.zeros(256, np.float32)), (np.zeros((256, 64), np.float32), np.zeros(64, np.float32)), (np.zeros((64, 58), np.float32), np.zeros(58, np.float32))],
+            act=lambda o: np.zeros(29, np.float32),
+        )
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.dict(sys.modules, {"mujoco": _Mj, "mujoco.mjx": mjx_m}), \
+             mock.patch.object(n, "cm_inputs", return_value=(None, fake_compiled, {"pelvis.STL": Path("/abs/pelvis.STL")}, fake_vars)), \
+             mock.patch.object(n, "cm_sensors", return_value=dict(linvel=np.zeros(3), gyro=np.zeros(3), imu_matrix=np.eye(3).reshape(9), gravity=np.array([0.0, 0.0, -1.0]))):
+            td_p = Path(td)
+            _, _, mjm, mjxm, ids, lim, eff = cm5s._compile_mjx_sit_model(None, plan, td_p)
+            eng = cm5s._make_jax_sit_engine(_Jax, jp, _Opt, mjx_m, mjm, mjxm, ids, plan, lp1_mat, lim, eff)
+            par = cm5s._run_sit_solver_parity(None, plan, td_p, _Mj, mjx_m, mjm, mjxm, ids, eng, lp1_mat, lim)
+            self.assertTrue(par["parity_pass"])
+            p = cm5s.init_sit_params_np(seed=7)
+            pol = tmap(lambda x: jp.asarray(x, np.float32), p["policy"]); val = tmap(lambda x: jp.asarray(x, np.float32), p["value"])
+            ms, cs, cas, os_ = cm5s.make_sit_env_specs(12)
+            self.assertTrue(bool(np.any((ms == cm5s.SMODE_STANCE) & (cas == 0) & (os_ == 0))))
+            st = eng["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(1), 12), jp.asarray(ms), jp.asarray(cs), jp.asarray(cas), jp.asarray(os_))
+            _, traj, boot = eng["make_collector"](2)(dict(policy=pol, value=val), st, _Jax.random.PRNGKey(2))
+            ret, adv = eng["compute_gae"](traj["reward"], traj["value"], boot, traj["terminated"], traj["truncated"])
+            fl = lambda x: x.reshape((-1,) + x.shape[2:])
+            ag, vg, _, _, fin = eng["grad_step"](pol, val, dict(actor_obs=fl(traj["actor_obs"]), critic_obs=fl(traj["critic_obs"]), z=fl(traj["z"]), old_lp=fl(traj["old_lp"]), ret=fl(ret), adv=fl(adv)))
+            self.assertTrue(bool(fin))
+            oa = eng["tx_actor"].init(pol); oc = eng["tx_critic"].init(val)
+            val_w, oc_w = eng["apply_critic_only"](val, oc, vg, jp.float32(3e-3))
+            eng["apply_adam"](pol, val_w, oa, oc_w, ag, vg, jp.float32(1.5e-4), jp.float32(3e-3))
+            ep_dir = td_p / "cpu_ep"; ep_dir.mkdir()
+            row, pdata = cm5s.run_sit_cpu_eval_episode(None, plan, ep_dir, lp1_mat, p["policy"], cm5s.SIT_CPU_EVAL_MODES[1], collect_probe=True)
+            self.assertTrue(row["survived"])
+            self.assertEqual(pdata["obs_123"].shape, (cm5s.HORIZON, 123))
+
+
+if __name__ == "__main__":
+    unittest.main()

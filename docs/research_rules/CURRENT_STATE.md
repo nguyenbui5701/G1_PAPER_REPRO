@@ -1827,3 +1827,13 @@ CM2-R1 Lab plan hit JAX CUDA namespace import fault before native; UL2-B-R1 stat
 ## 2026-12-28 ICT — `cm5-wipe` R5 Complete (`HOLD_CM5_WIPE`, 14/14 Survived) & `cm5-wipe-s2` Warm-Start Held Ready
 - **`cm5-wipe` R5 (`a3089de8...`, SHA256 `24fdc492...`):** `COMPLETE_EVALUATION` / `HOLD_CM5_WIPE` (`3,072` Adam, `0` soft-stops, `EV=1.000`, `14/14` CPU `128/128 HORIZON`). `FINAL` (`35020293...`) passes `STANCE` + all 3 `OFF` modes (`fp=0`, `air=24–26 cm`, `gx=+4.3 cm`) and reaches `+5 mm` (`fpk=8.9 N`, `wdist=3.41 cm`, Linear Probe `Layer2 F1=0.857`) on `ON`, limited by rigid-wall exploration jitter (`std=0.15`) vs `-6.0` force cliff.
 - **`cm5-wipe-s2` Held (`2296b5ff88f4ccd32079ca74e5b9d05248b09947cfbdb34e22b771564e7fd703`, `CM5_WIPE_S2_5M_2816SGD`):** warm-started from pinned `policy_CM5_WIPE_FINAL.npz` (`35020293...`) with clamped right-arm `std<=0.095`, `lr_actor=2.0e-4`, `3`-rollout critic warmup, smooth force regulation, and strong continuous sliding/dwell/`yz` rewards (`44` rollouts = `5.77M` trans, `<=2,816` Adam). `runtime_authorized=false`.
+
+
+
+## 2026-12-28 ICT — `cm5-wipe-s2` Receipt Recorded & Full CM5 Suite (`cm5-wipe-v2`, `cm5-sit`, `cm5-pickup`) Held Ready
+- **`cm5-wipe-s2` (`2296b5ff...`, SHA256 `1e10a0a1...`):** `COMPLETE_EVALUATION` / `HOLD_CM5_WIPE` (`2,690` Adam, `EV=0.9998`; `BEST 03647e6e...` 6.2–8.1× impulse `4.83–4.97 N·s`, `wdist=10.2–10.9 cm`, Linear Probe `Obs_proprio_103=0.9867 / Layer2=0.9444`; diagnosed exact `-0.71 cm` `NEAR_OFF` thigh collision + rigid wall `solref=0.02` chatter + EMA lag).
+- **3 Held Contracts Ready (`runtime_authorized=false`, AST + E2E mock + 3D FK verified):**
+  - `cm5-wipe-v2`: `00aa7bfa51e67fb4c883474bc6dbada8c339e26cbef5a5645881c0ce023e2d32` (`CM5_WIPE_V2_7M_3584SGD`)
+  - `cm5-sit`: `e796284c114dd301f32066e4c95b6057d68e89c800e531fffd6ef0c242ac5eb3` (`CM5_SIT_R1_6M_3328SGD`)
+  - `cm5-pickup`: `a03ab247b510b38504c787377c8252fb289776793148a14b5b2b6ec6f308a2c3` (`CM5_PICKUP_R1_7M_3584SGD`)
+- `render_cm_videos.py` extended for `cm4`, `cm5-wipe`, `cm5-wipe-v2`, `cm5-sit`, `cm5-pickup`. All frozen modules & historical SHAs untouched.

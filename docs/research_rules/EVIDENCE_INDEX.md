@@ -2138,3 +2138,11 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 - 2026-12-28 ICT, `cm5-wipe` R5 Lab Receipt (`HEAD 4f9ca5be35c04185ef587912c0ae5a01405051b8`) & `cm5-wipe-s2` Held Contract:
   - `cm5-wipe` R5 (`COMPLETE_EVALUATION` / `HOLD_CM5_WIPE`): `iarl_cm5-wipe_native_2amsyB.tar.gz`, `493,748 B`, SHA256 `24fdc4927793a72e83d9f8a4b8168d4a2b8597bb864a3678b7984204063f3460`, `terminal.json` `90aa83cd...` (`1,820.16 s`, `3,072` Adam, `2,916 MiB`), `solver_parity.json` `bd78c3e5...` (`252/252`, `diff=0.000599 N`), `evaluation.json` `13ba2361...`, `policy_CM5_WIPE_BEST.npz` `0e56acfe...`, `policy_CM5_WIPE_FINAL.npz` (`194,310 B`, SHA256 `35020293f829a6717e2a1a473995e5a2096597d9e0314a892aa33d558753d0c2`; `14/14` CPU `128/128`, `NOM/NEAR/FAR_OFF` `fp=0, air=23.9..26.1 cm, gx=+4.3 cm`, `NOM_ON` `gx=+0.52 cm, fpk=8.94 N, wdist=3.41 cm, dw=2, Layer2 F1=0.857`).
   - `cm5-wipe-s2` Held: `2296b5ff88f4ccd32079ca74e5b9d05248b09947cfbdb34e22b771564e7fd703` (`CM5_WIPE_S2_5M_2816SGD`, `5,767,168` trans, `<=2,816` Adam, pins `policy_CM5_WIPE_FINAL.npz` `35020293...`).
+
+
+
+- 2026-12-28 ICT, `cm5-wipe-s2` Lab Receipt (`HEAD 812554995776ae02074d2fee40cc0f4e0cd1c0af`) & Full CM5 Held Contracts:
+  - `cm5-wipe-s2` (`COMPLETE_EVALUATION` / `HOLD_CM5_WIPE`): `iarl_cm5-wipe-s2_native_p1cmR7.tar.gz`, `491,384 B`, SHA256 `1e10a0a13b8d613ae91de659a10bd195e9ea49efa26e6fcead619494000b1a7c` (`1,655.78 s`, `2,690/2,816` Adam, `2,920 MiB`), `policy_CM5_WIPE_S2_BEST.npz` (`194,378 B`, `03647e6e85f00038e0e6485f2b2de2eef5280bc10c5eecdb7d9e0be5b0974c3f`; `NOM/NEAR/FAR_ON` `wdist=10.19/10.86/10.46 cm`, `imp=4.965/4.923/4.831 N*s`, `dw=7/11/7`, `Obs_proprio_103 F1=0.9867`, `Layer2 F1=0.9444`), `policy_CM5_WIPE_S2_FINAL.npz` (`194,322 B`, `81e3b31422e04de3470cb63f5b4da58513b100ae05fd962fa61c73013eb35b7b`).
+  - `cm5-wipe-v2` Held: `00aa7bfa51e67fb4c883474bc6dbada8c339e26cbef5a5645881c0ce023e2d32` (`CM5_WIPE_V2_7M_3584SGD`, `7,340,032` trans, `<=3,584` Adam).
+  - `cm5-sit` Held: `e796284c114dd301f32066e4c95b6057d68e89c800e531fffd6ef0c242ac5eb3` (`CM5_SIT_R1_6M_3328SGD`, `6,815,744` trans, `<=3,328` Adam).
+  - `cm5-pickup` Held: `a03ab247b510b38504c787377c8252fb289776793148a14b5b2b6ec6f308a2c3` (`CM5_PICKUP_R1_7M_3584SGD`, `7,340,032` trans, `<=3,584` Adam).
