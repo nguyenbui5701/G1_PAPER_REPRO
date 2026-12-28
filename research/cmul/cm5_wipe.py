@@ -40,7 +40,7 @@ from research.cmul import host_audit as h
 from research.cmul import native_eval as n
 
 CM5_WIPE_PHASE = "cm5-wipe"
-CM5_WIPE_PERMISSION = "CM5_WIPE_6M_3072SGD"
+CM5_WIPE_PERMISSION = "CM5_WIPE_R2_6M_3072SGD"
 CM4_S3_ARCHIVE_SHA = "74625fea2618ea9d68ef4fe70b2c01da7219076c10a7c6ac4ff01d446708fa4e"
 
 # Whiteboard geometry (world frame at reset pelvis=[0,0,0.755], facing +X)
@@ -146,7 +146,7 @@ def need(ok, label):
 def wipe_contract():
     return dict(
         schema="IARL_CM5_WIPE_WHITEBOARD_PPO_V1",
-        execution_revision="cm5_wipe_frictional_surface_v1",
+        execution_revision="cm5_wipe_frictional_surface_v2",
         parent_cm4_s3_sha256=cm4.s3_contract_sha(),
         cm4_s3_archive_sha256=CM4_S3_ARCHIVE_SHA,
         lp1_pin=dict(n.CM_LP1_PIN),
@@ -544,9 +544,9 @@ def build_cm5_wipe_xml_blobs(args, plan, *, presence=True):
     scn = ET.fromstring(variants[vkey]["cm2_scene.xml"])
 
     for m_el in rob.findall(".//asset/mesh"):
-        fn = m_el.get("file")
-        if fn and fn in meshes:
-            m_el.set("file", str(meshes[fn]))
+        name = Path(m_el.get("file")).name
+        need(name in meshes, "MESH_MAPPING")
+        m_el.set("file", str(meshes[name]))
 
     wb = rob.find("worldbody")
     for g in list(wb.findall("geom")):
@@ -619,10 +619,13 @@ def _dry_compile_wipe_xml(args, plan):
 def wipe_cpu_contacts(mj, model, data, board_gid, hand_r_gid, feet, floor_gid):
     f_board = f_unw = f_self = 0.0
     foot_seen = set()
+    has_board_hand = False
     w = np.zeros(6)
     for i in range(data.ncon):
         c = data.contact[i]
         g1, g2 = int(c.geom1), int(c.geom2)
+        if board_gid >= 0 and ((g1 == board_gid and g2 == hand_r_gid) or (g2 == board_gid and g1 == hand_r_gid)):
+            has_board_hand = True
         mj.mj_contactForce(model, data, i, w)
         fn = float(max(0.0, w[0]))
         if fn <= 0.0:
@@ -639,7 +642,7 @@ def wipe_cpu_contacts(mj, model, data, board_gid, hand_r_gid, feet, floor_gid):
                 foot_seen.add(other)
         else:
             f_self += fn
-    return f_board, f_unw, len(foot_seen), f_self
+    return f_board, f_unw, len(foot_seen), f_self, has_board_hand
 
 
 def compile_wipe_cpu_eval(args, plan, ep, *, presence=True):
@@ -728,7 +731,7 @@ def run_wipe_cpu_eval_episode(args, plan, ep, lp1_mat, wipe_policy, mode_spec, *
         for _ in range(10):
             data.ctrl[:] = target
             mj.mj_step(model, data)
-            fb, unw, sup, sf = wipe_cpu_contacts(mj, model, data, ids["board"], ids["hand_r"], foot_ids, ids["floor"])
+            fb, unw, sup, sf, _ = wipe_cpu_contacts(mj, model, data, ids["board"], ids["hand_r"], foot_ids, ids["floor"])
             tilt = n.tilt_deg(data.qpos[3:7])
             reason, _, _ = n.violation("cm2", float(data.qpos[2]), tilt, data.qpos[7:36], lim, data.qfrc_actuator[6:35], eff)
             unst = 0 if sup else unst + 1
@@ -1123,7 +1126,7 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
             - 6.0 * (f_max > 20.0).astype(jp.float32) - 12.0 * hard_fail.astype(jp.float32)
             - 6.0 * (jex_max > 0.001).astype(jp.float32)
         )
-        rew = jp.where(all_fin, WIPE_REWARD_SCALE * (r_task + r_stab + r_safe), jp.float32(-1.0))
+        rew = jp.where(all_fin, r_task + r_stab + r_safe, jp.float32(-50.0))
 
         next_t = step_t + 1
         truncated = (next_t >= HORIZON) & (~hard_fail)
@@ -1180,19 +1183,19 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
 
     @jax.jit
     def compute_gae(rewards, values, boot_v, terminated, truncated):
-        def scan_fn(gae, xs):
-            r, v, nv, term, trunc = xs
-            done = (term > 0.5) | (trunc > 0.5)
-            v_next = jp.where(term > 0.5, jp.float32(0.0), nv)
-            delta = r + 0.99 * v_next - v
-            gae = jp.where(done, delta, delta + 0.99 * 0.95 * gae)
-            return gae, gae
+        scaled_r = rewards * jp.float32(WIPE_REWARD_SCALE)
         nv_all = jp.concatenate([values[1:], boot_v[None, :]], axis=0)
-        _, adv = jax.lax.scan(scan_fn, jp.zeros_like(boot_v), (rewards, values, nv_all, terminated, truncated), reverse=True)
+        def scan_fn(gae, xs):
+            r, v, nv, tm, tr = xs
+            non_done = (1.0 - tm) * (1.0 - tr)
+            delta = r + 0.99 * nv * non_done - v
+            gae = delta + 0.99 * 0.95 * non_done * gae
+            return gae, gae
+        _, adv = jax.lax.scan(scan_fn, jp.zeros_like(boot_v), (scaled_r, values, nv_all, terminated, truncated), reverse=True)
         return adv + values, adv
 
-    tx_actor = optax.chain(optax.clip_by_global_norm(0.5), optax.inject_hyperparams(optax.adam)(learning_rate=6e-4))
-    tx_critic = optax.chain(optax.clip_by_global_norm(1.0), optax.inject_hyperparams(optax.adam)(learning_rate=3e-3))
+    tx_actor = optax.chain(optax.clip_by_global_norm(0.5), optax.scale_by_adam())
+    tx_critic = optax.chain(optax.clip_by_global_norm(1.0), optax.scale_by_adam())
 
     @jax.jit
     def grad_step(pol_p, val_p, batch):
@@ -1205,23 +1208,26 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
             rat = jp.exp(lr)
             pl = -jp.mean(jp.minimum(rat * adv_n, jp.clip(rat, 0.8, 1.2) * adv_n))
             ent = jp.mean(jp.sum(ls + 0.5 * (1.0 + math.log(2.0 * math.pi)), axis=-1))
-            kl = jp.mean((rat - 1.0) - lr)
+            kl = jp.mean(jp.expm1(lr) - lr)
             return pl - 5e-4 * ent, dict(policy_loss=pl, approx_kl=kl)
         def c_loss_fn(vp):
             v = jax.vmap(critic_val, in_axes=(None, 0))(vp, batch["critic_obs"])
             return 0.5 * jp.mean((v - batch["ret"]) ** 2)
         (_, am), ag = jax.value_and_grad(a_loss_fn, has_aux=True)(pol_p)
         vl, vg = jax.value_and_grad(c_loss_fn)(val_p)
-        fin = jp.all(jp.array([jp.all(jp.isfinite(x)) for x in jax.tree_util.tree_leaves((ag, vg, am["policy_loss"], vl))]))
+        fin = jp.all(jp.stack([jp.all(jp.isfinite(x)) for x in jax.tree_util.tree_leaves((ag, vg, am["policy_loss"], vl))]))
         return ag, vg, am, vl, fin
 
     @jax.jit
     def apply_adam(pol_p, val_p, opt_a, opt_c, ag, vg, lr_a, lr_c):
-        opt_a[1].hyperparams["learning_rate"] = lr_a
-        opt_c[1].hyperparams["learning_rate"] = lr_c
-        au, opt_a = tx_actor.update(ag, opt_a, pol_p)
-        cu, opt_c = tx_critic.update(vg, opt_c, val_p)
-        return optax.apply_updates(pol_p, au), optax.apply_updates(val_p, cu), opt_a, opt_c
+        au, nxt_oa = tx_actor.update(ag, opt_a)
+        au = jax.tree_util.tree_map(lambda u: -lr_a * u, au)
+        nxt_p = optax.apply_updates(pol_p, au)
+        nxt_p = dict(nxt_p, log_std=jp.clip(nxt_p["log_std"], WIPE_LOG_STD_MIN, WIPE_LOG_STD_MAX))
+        cu, nxt_oc = tx_critic.update(vg, opt_c)
+        cu = jax.tree_util.tree_map(lambda u: -lr_c * u, cu)
+        nxt_v = optax.apply_updates(val_p, cu)
+        return nxt_p, nxt_v, nxt_oa, nxt_oc
 
     @jax.jit
     def mjx_single_substep(d_in, target_ctrl):
@@ -1304,17 +1310,16 @@ def _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids,
 
             cpu_d.ctrl[:] = target
             mj.mj_step(cpu_m, cpu_d)
-            fb_c, _, _, _ = wipe_cpu_contacts(mj, cpu_m, cpu_d, cids["board"], cids["hand_r"], foot_ids, cids["floor"])
+            fb_c, _, _, _, has_bh = wipe_cpu_contacts(mj, cpu_m, cpu_d, cids["board"], cids["hand_r"], foot_ids, cids["floor"])
             cpu_f_max = max(cpu_f_max, fb_c)
             if fb_mv is not None:
                 mjx_f_max = max(mjx_f_max, fb_mv); tang_max = max(tang_max, ft_mv)
-            gx_now = hand_board_gap_np(cpu_d.geom_xpos, cpu_d.geom_xmat, cids["hand_r"], BOARD_X_SURF_NOM)
-            if gx_now <= 0.001 or fb_c > 0.5 or (fb_mv is not None and fb_mv > 0.5):
+            if has_bh:
                 cpu_act += 1
-                if fb_c < 0.05: cpu_zero += 1
+                if fb_c == 0.0: cpu_zero += 1
                 if fb_mv is not None:
                     mjx_act += 1
-                    if fb_mv < 0.05: mjx_zero += 1
+                    if fb_mv == 0.0: mjx_zero += 1
                     diffs.append(abs(fb_c - fb_mv))
         phase_v = np.fmod(phase_v + np.float32(2.0 * np.pi * 0.02 * n.CM_R1_FREQ) + np.float32(np.pi), np.float32(2.0 * np.pi)) - np.float32(np.pi)
 

@@ -32,12 +32,12 @@ class CM5WipeUnitTests(unittest.TestCase):
         self.assertEqual(c["training_transitions_cap"], 6_291_456)
         self.assertEqual(c["optimizer_updates_cap"], 3_072)
         self.assertEqual(cm5w.phase_sha("cm5-wipe"), sha)
-        self.assertEqual(cm5w.permission_token("cm5-wipe"), "CM5_WIPE_6M_3072SGD")
+        self.assertEqual(cm5w.permission_token("cm5-wipe"), "CM5_WIPE_R2_6M_3072SGD")
         # Historical CM4/CM3 contracts untouched
         self.assertEqual(cm4.s3_contract_sha(), "aba28332c6a318b92322e36a5174ae0b3fdfdb6e043f6134f71e2b4cc5c1d389")
         launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
         self.assertIn(sha, launch_txt)
-        self.assertIn("CM5_WIPE_6M_3072SGD", launch_txt)
+        self.assertIn("CM5_WIPE_R2_6M_3072SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
             r = subprocess.run(
@@ -126,7 +126,7 @@ class CM5WipeUnitTests(unittest.TestCase):
 
     def test_xml_builder_and_pass_disposition_falsifiers(self):
         fake_robot = (
-            "<mujoco><asset><mesh file='pelvis.stl'/></asset>"
+            "<mujoco><asset><mesh file='../../mujoco_menagerie/unitree_g1/assets/pelvis.STL'/></asset>"
             "<worldbody><body name='pelvis' pos='0 0 0.793'/>"
             "<geom name='cm2_part_A' type='sphere' size='0.025' pos='0.25 0.21 0.68'/>"
             "<geom name='cm2_part_B' type='sphere' size='0.025' pos='0.25 0.36 0.68'/></worldbody>"
@@ -138,9 +138,11 @@ class CM5WipeUnitTests(unittest.TestCase):
             object={"cm2_robot.xml": fake_robot, "cm2_scene.xml": fake_scene},
             no_object={"cm2_robot.xml": fake_robot, "cm2_scene.xml": fake_scene},
         )
-        with mock.patch.object(n, "cm_inputs", return_value=(None, {}, {"pelvis.stl": Path("/tmp/pelvis.stl")}, fake_variants)):
+        with mock.patch.object(n, "cm_inputs", return_value=(None, {}, {"pelvis.STL": Path("/abs/pelvis.STL")}, fake_variants)):
             rob_b, scn_b, _ = cm5w.build_cm5_wipe_xml_blobs(None, None, presence=True)
         root = ET.fromstring(rob_b)
+        self.assertEqual(Path(root.find(".//asset/mesh").get("file")).name, "pelvis.STL")
+        self.assertNotIn("..", root.find(".//asset/mesh").get("file"))
         bd = root.find("worldbody/body[@name='cm5_board_body']")
         self.assertIsNotNone(bd)
         self.assertEqual(bd.get("mocap"), "true")

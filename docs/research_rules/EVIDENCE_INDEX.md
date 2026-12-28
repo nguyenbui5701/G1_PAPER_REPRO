@@ -2112,3 +2112,10 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
   - `cm4-noaug`: `046f98ff20dc7642d20d6ec4cbbaffad559059673f9c2f58960e4cb267f607b2` (`CM4_NOAUG_5M_2560SGD`, `5,242,880` trans, `<=2,560` Adam, §4.5 No-Aug ablation).
   - `cm5-wipe`: `0c7909800d6919358cc17ee4dfb5781dd47379fdc59381feaf3318640a9f60c3` (`CM5_WIPE_6M_3072SGD`, `6,291,456` trans, `<=3,072` Adam, Table 1 Row 1 Wipe Whiteboard).
   - No native execution yet.
+
+
+- 2026-12-28 ICT, ContactMimic Paper Suite Verified Receipts (`HEAD 6785d6b3057d3a3ead0578c29cfa3ac11b3834cb`) & R2 Fixes:
+  - `cm4-probe` (`CM4_PROBE_PAPER_PASS`): `iarl_cm4-probe_native_FTGWz1.tar.gz`, `167,376 B`, SHA256 `e4047e13a6c4b55c7e89923ae35e9b51c7375b95b82c749367f4bc2739b47a9d`, `terminal.json` `873364c0...` (`13.02 s`, `0` SGD), `evaluation.json` `60122b1a...` (3/3 Fig. 4 pairs `controllable=true`, Table 4 `Any/Left/Right` `Obs_proprio_103=0.9499/0.9659/0.9881`, `Layer2=0.9720/0.9749/0.9853`).
+  - `cm4-noaug` (`CM4_NOAUG_ABLATION_COMPLETE`): `iarl_cm4-noaug_native_ZptMQ7.tar.gz`, `277,438 B`, SHA256 `b893ad02a8e8bc857cc05a3ea09a4f92ceb83b811184f0c5462686a587e1e914`, `terminal.json` `62cc18a1...` (`1,430.9 s`, `2,497` Adam, `1,914 MiB`), `evaluation.json` `a4fba653...`, `policy_CM4_NOAUG_FINAL.npz` `27304edf...` (`T_NOM` CB `0.969` Imp `2.062 N*s` Disp `+2.98 cm`, `T_FAR` CB `0.469` Imp `1.153 N*s` Disp `+1.95 cm`).
+  - `cm4-bm` R1 (`STOP_TECHNICAL`, immutable): `iarl_cm4-bm_native_DMokaS.tar.gz`, `11,142 B`, SHA256 `f05c4fa56e48caece22717e70eb0c39c3cb52b9375e06366b7a81c550376bad1` (`45.97 s`, `0` SGD, `KeyError: 'critic_val'`); superseded by held R2 `4056ed05f39ef1c5f241eab0b387b6d1135916910cef071477bf67dc0c344968` (`CM4_BM_R2_5M_2560SGD`).
+  - `cm5-wipe` R1 (`CAPTURE_STOP`, slot unclaimed in `admission()`): outer log `1,132 B`, SHA256 `7d9c1f91214c2c6cd3abe760501df28f208b2616c713f1c18d77365a6a91d928` (`pelvis.STL` relative path); superseded by held R2 `3e111c29e277610fa5d82f8d0abba88cb660e449943fd9599b1cadf9861fd40f` (`CM5_WIPE_R2_6M_3072SGD`).

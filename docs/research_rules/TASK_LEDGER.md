@@ -1764,3 +1764,6 @@ Verified the received full bundle and both native archives by exact SHA; all CM2
 
 
 - 2026-12-28 ICT — Implemented held ContactMimic paper verification suite (`research/cmul/cm4_paper_eval.py`: `cm4-probe` `cf4f0c20...` `0 SGD`, `cm4-bm` `c03395e4...` `5.24M`, `cm4-noaug` `046f98ff...` `5.24M`) and `CM5-A` Wipe Whiteboard (`research/cmul/cm5_wipe.py`: `cm5-wipe` `0c790980...` `6.29M`, frictional `condim=3 mu=0.45` vertical board + same-trajectory hover wave) + `render_cm_videos.py` + unit tests + `launch.sh` routes; all frozen modules untouched, `runtime_authorized=false`.
+
+
+- 2026-12-28 ICT — Verified `cm4-probe` (`CM4_PROBE_PAPER_PASS`, `e4047e13...`, 3/3 Fig. 4 pairs `controllable=true`, Table 4 `Obs_proprio_103` `0.950/0.966/0.988`, `Layer 2` `0.972/0.975/0.985`) & `cm4-noaug` (`CM4_NOAUG_ABLATION_COMPLETE`, `b893ad02...`, `T_NOM` Imp `-70%`, `T_FAR` Imp `-81%`, `dw_both=0`). Fixed `cm4-bm` (`KeyError: 'critic_val'` + double reward scale → R2 `4056ed05...`, `CM4_BM_R2_5M_2560SGD`) and `cm5-wipe` (`pelvis.STL` basename mapping + Optax `scale_by_adam` + finite-horizon GAE + active contact parity → R2 `3e111c29...`, `CM5_WIPE_R2_6M_3072SGD`).

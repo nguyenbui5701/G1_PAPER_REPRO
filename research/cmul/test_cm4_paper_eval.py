@@ -39,7 +39,7 @@ class CM4PaperEvalUnitTests(unittest.TestCase):
         launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
         for ph, tok in (
             ("cm4-probe", "CM4_PROBE_0SGD"),
-            ("cm4-bm", "CM4_BM_5M_2560SGD"),
+            ("cm4-bm", "CM4_BM_R2_5M_2560SGD"),
             ("cm4-noaug", "CM4_NOAUG_5M_2560SGD"),
         ):
             sha = cm4exp.phase_sha(ph)

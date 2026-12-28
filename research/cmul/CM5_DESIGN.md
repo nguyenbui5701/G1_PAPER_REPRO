@@ -36,3 +36,12 @@ Expands beyond static/push hand contact to cover all distinct physical contact a
 
 ## Part 3 — Offscreen Visualization Suite (`research/cmul/render_cm_videos.py`)
 - Standalone CPU MuJoCo 3.2.7 offscreen MP4 renderer producing side-by-side `contact OFF vs ON` and `2×2` bimanual switching videos for `CM4-S3` and `CM5-WIPE` (and subsequently `CM5-B/C`).
+
+
+## Verified Receipts & Surgical R2 Fixes (2026-12-28)
+- **`cm4-probe` (`cf4f0c20...`, `iarl_cm4-probe_native_FTGWz1.tar.gz`, SHA256 `e4047e13...`): `CM4_PROBE_PAPER_PASS` (`13.0 s`, CPU-only, `0` SGD):**
+  - **Fig. 4 Controllability (`CM4-S3 FINAL`, 3/3 `controllable = true`):** `T_NEAR` CB `2.000→0.000`, Imp `6.973→0.000 N·s`, Disp `+10.85→+0.00 cm`, Waist Tau `-3.17→+3.16 N·m`; `T_NOM` CB `1.969→0.000`, Imp `6.849→0.000`, Disp `+10.11→+0.00 cm`, Waist Tau `-2.92→+2.40 N·m`; `T_FAR` CB `1.812→0.000`, Imp `5.932→0.000`, Disp `+9.09→+0.00 cm`, Waist Tau `-2.23→+1.17 N·m`.
+  - **Table 4 Linear Probe (`n_tr=1792, n_te=1280`):** `Any` (`19.8%` chance): Ref `0.9331`, **`Obs_proprio_103` `0.9499`**, `Obs_131` `0.9780`, **`Layer 2` `0.9720`**; `Left`: Ref `0.9353`, **`Obs_proprio_103` `0.9659`**, **`Layer 2` `0.9749`**; `Right`: Ref `0.9576`, **`Obs_proprio_103` `0.9881`**, **`Layer 2` `0.9853`**.
+- **`cm4-noaug` (`046f98ff...`, `iarl_cm4-noaug_native_ZptMQ7.tar.gz`, SHA256 `b893ad02...`): `CM4_NOAUG_ABLATION_COMPLETE` (`1,430.9 s`, `2,497` Adam, `EV=0.999`):** removing §3.2 augmentations collapsed `T_NOM` CB `1.969→0.969`, Imp `-70%`, Disp `-71%` (`+2.98 cm`, `dw_both=0`), and `T_FAR` CB `1.812→0.469`, Imp `-81%`, Disp `-79%` (`+1.95 cm`, `LA=0 N`).
+- **`cm4-bm` R1 (`c03395e4...`, `STOP_TECHNICAL` `45.97 s`, `0` SGD, `KeyError: 'critic_val'`, immutable) → R2 (`4056ed05...`, `CM4_BM_R2_5M_2560SGD`):** defined `_critic_val` inside `bm` engine and removed double `CM4_REWARD_SCALE` scaling.
+- **`cm5-wipe` R1 (stopped in `admission()` before claiming slot on relative `pelvis.STL` path) → R2 (`3e111c29...`, `CM5_WIPE_R2_6M_3072SGD`):** fixed `Path(m_el.get("file")).name` mesh mapping, switched Optax to proven `cm4.py` `scale_by_adam()` + manual `-lr` scaling + finite-horizon `compute_gae`, and gated parity check strictly on active MuJoCo `board↔right_hand` contact records.

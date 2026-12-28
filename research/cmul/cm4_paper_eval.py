@@ -30,7 +30,7 @@ from research.cmul import native_eval as n
 CM4_PROBE_PHASE = "cm4-probe"
 CM4_PROBE_PERMISSION = "CM4_PROBE_0SGD"
 CM4_BM_PHASE = "cm4-bm"
-CM4_BM_PERMISSION = "CM4_BM_5M_2560SGD"
+CM4_BM_PERMISSION = "CM4_BM_R2_5M_2560SGD"
 CM4_NOAUG_PHASE = "cm4-noaug"
 CM4_NOAUG_PERMISSION = "CM4_NOAUG_5M_2560SGD"
 
@@ -113,7 +113,7 @@ def bm_contract():
     return dict(
         cm4.s1_contract(),
         schema="IARL_CM4_PAPER_BEYONDMIMIC_BASELINE_V1",
-        execution_revision="cm4_beyondmimic_keypoint_only",
+        execution_revision="cm4_beyondmimic_keypoint_only_r2",
         parent_cm4_s3_sha256=cm4.s3_contract_sha(),
         contact_conditioning_enabled=False,
         contact_reward_enabled=False,
@@ -855,7 +855,7 @@ def _make_jax_ablation_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, pla
             - 6.0 * (tot_max > 25.0).astype(jp.float32) - 12.0 * hard_fail.astype(jp.float32)
             - 6.0 * (jex_max > 0.001).astype(jp.float32)
         )
-        rew = jp.where(all_fin, cm4.CM4_REWARD_SCALE * (r_kp + r_stab + r_safe), jp.float32(-1.0))
+        rew = jp.where(all_fin, r_kp + r_stab + r_safe, jp.float32(-50.0))
 
         next_t = step_t + 1
         truncated = (next_t >= cm4.HORIZON) & (~hard_fail)
@@ -884,6 +884,15 @@ def _make_jax_ablation_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, pla
     reset_batch = jax.jit(jax.vmap(_reset_single, in_axes=(0, 0, 0, 0, 0)))
     step_batch = jax.jit(jax.vmap(_step_single, in_axes=(0, 0)))
 
+    def _critic_val(val_params, c_obs):
+        z = c_obs
+        for idx_l in range(3):
+            ly = val_params[str(idx_l)]
+            z = z @ ly["w"] + ly["b"]
+            if idx_l < 2:
+                z = jp.tanh(z)
+        return z[..., 0]
+
     def make_collector(horizon):
         @jax.jit
         def collect(params, init_st, rng):
@@ -894,7 +903,7 @@ def _make_jax_ablation_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, pla
                 std = jp.exp(ls)
                 z = mu + std * jax.random.normal(k_act, mu.shape)
                 lp = jp.sum(-0.5 * (((z - mu) / std) ** 2 + 2.0 * ls + jp.log(2.0 * jp.pi)), axis=-1)
-                val = jax.vmap(base_eng["critic_val"], in_axes=(None, 0))(params["value"], st["critic_obs"])
+                val = _critic_val(params["value"], st["critic_obs"])
                 nxt_raw, info = step_batch(st, z)
                 done = (info["terminated"] > 0.5) | (info["truncated"] > 0.5)
                 nxt = jax.tree_util.tree_map(lambda a, b: jp.where(done.reshape((-1,) + (1,) * (a.ndim - 1)), a, b), init_st, nxt_raw)
@@ -909,7 +918,7 @@ def _make_jax_ablation_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, pla
                     min_sub_lr=info["min_sub_lr"], all_fin=info["all_fin"],
                 )
             (fin_st, _), traj = jax.lax.scan(body, (init_st, rng), None, length=horizon)
-            boot_v = jax.vmap(base_eng["critic_val"], in_axes=(None, 0))(params["value"], fin_st["critic_obs"])
+            boot_v = _critic_val(params["value"], fin_st["critic_obs"])
             return fin_st, traj, boot_v
         return collect
 
