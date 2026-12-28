@@ -1822,3 +1822,8 @@ CM2-R1 Lab plan hit JAX CUDA namespace import fault before native; UL2-B-R1 stat
 ## 2026-12-28 ICT — `cm5-wipe` R5 Held Ready (R4 Frictional Parity PASS `0.6 mN` + PPO Warmup/KL/Stance/Torque Hardening)
 - **`cm5-wipe` R4 (`09c927e3...`, SHA256 `21443f9a...`, immutable):** live frictional box-capsule parity **PASSED** (`252/252` active, `same_state_diff_mean=0.000599 N`, `tangential_friction=20.50 N`), stopped at R1 Adam step 1 (`KL=0.2686 > 0.20`).
 - **`cm5-wipe` R5 Held (`a3089de8ab88b818410343a390e04e9babe97be6400fde9bb349eb9409cfc0ae`, `CM5_WIPE_R5_6M_3072SGD`):** 1-rollout critic warmup + `lr_actor=3e-4` + left-arm `std=0.14` + `HARD_KL=0.35` + `WMODE_STANCE (8%)` + actuator torque-cap guard `fex_max > 0.05`. `runtime_authorized=false`.
+
+
+## 2026-12-28 ICT — `cm5-wipe` R5 Complete (`HOLD_CM5_WIPE`, 14/14 Survived) & `cm5-wipe-s2` Warm-Start Held Ready
+- **`cm5-wipe` R5 (`a3089de8...`, SHA256 `24fdc492...`):** `COMPLETE_EVALUATION` / `HOLD_CM5_WIPE` (`3,072` Adam, `0` soft-stops, `EV=1.000`, `14/14` CPU `128/128 HORIZON`). `FINAL` (`35020293...`) passes `STANCE` + all 3 `OFF` modes (`fp=0`, `air=24–26 cm`, `gx=+4.3 cm`) and reaches `+5 mm` (`fpk=8.9 N`, `wdist=3.41 cm`, Linear Probe `Layer2 F1=0.857`) on `ON`, limited by rigid-wall exploration jitter (`std=0.15`) vs `-6.0` force cliff.
+- **`cm5-wipe-s2` Held (`2296b5ff88f4ccd32079ca74e5b9d05248b09947cfbdb34e22b771564e7fd703`, `CM5_WIPE_S2_5M_2816SGD`):** warm-started from pinned `policy_CM5_WIPE_FINAL.npz` (`35020293...`) with clamped right-arm `std<=0.095`, `lr_actor=2.0e-4`, `3`-rollout critic warmup, smooth force regulation, and strong continuous sliding/dwell/`yz` rewards (`44` rollouts = `5.77M` trans, `<=2,816` Adam). `runtime_authorized=false`.

@@ -41,7 +41,17 @@ from research.cmul import native_eval as n
 
 CM5_WIPE_PHASE = "cm5-wipe"
 CM5_WIPE_PERMISSION = "CM5_WIPE_R5_6M_3072SGD"
+CM5_WIPE_S2_PHASE = "cm5-wipe-s2"
+CM5_WIPE_S2_PERMISSION = "CM5_WIPE_S2_5M_2816SGD"
 CM4_S3_ARCHIVE_SHA = "74625fea2618ea9d68ef4fe70b2c01da7219076c10a7c6ac4ff01d446708fa4e"
+CM5_WIPE_R5_ARCHIVE_SHA = "24fdc4927793a72e83d9f8a4b8168d4a2b8597bb864a3678b7984204063f3460"
+CM5_WIPE_R5_FINAL_PIN = dict(
+    file="policy_CM5_WIPE_FINAL.npz",
+    bytes=194310,
+    sha256="35020293f829a6717e2a1a473995e5a2096597d9e0314a892aa33d558753d0c2",
+    slot="iarl_cm5-wipe_native_once_a3089de8ab88b818410343a390e04e9babe97be6400fde9bb349eb9409cfc0ae",
+    arch="cm5_wipe_cmd_skip",
+)
 
 # Whiteboard geometry (world frame at reset pelvis=[0,0,0.755], facing +X)
 BOARD_HALF_SIZE = np.array([0.015, 0.30, 0.24], dtype=np.float64)
@@ -103,6 +113,16 @@ WIPE_HARD_KL = 0.35
 WIPE_REWARD_SCALE = 0.02
 WIPE_TARGET_FORCE_N = 6.0
 WIPE_SOFT_FORCE_N = 13.0
+WIPE_S2_ROLLOUTS = 44
+WIPE_S2_CRITIC_WARMUP_ROLLOUTS = 3
+WIPE_S2_TRANSITIONS = N_ENVS * HORIZON * WIPE_S2_ROLLOUTS  # 5,767,168
+WIPE_S2_MAX_ADAM = WIPE_S2_ROLLOUTS * WIPE_EPOCHS * WIPE_MINIBATCHES  # 2,816
+WIPE_S2_LR_ACTOR_INIT = 2.0e-4
+WIPE_S2_LR_ACTOR_MIN = 8.0e-5
+WIPE_S2_LR_ACTOR_MAX = 1.0e-3
+WIPE_S2_INIT_STD_CAP = np.array([0.10] * 12 + [0.11] * 3 + [0.14] * 7 + [0.095] * 7, dtype=np.float32)
+WIPE_S2_TARGET_FORCE_N = 6.5
+WIPE_S2_SOFT_FORCE_N = 14.0
 WIPE_DEADLINE = 4800
 GPU_CAP = 11264
 OUTPUT_CAP = 128 * 1024**2
@@ -200,14 +220,45 @@ def wipe_contract_sha():
     return h.sha(h.canonical(wipe_contract()))
 
 
+def wipe_s2_contract():
+    """CM5-WIPE-S2 warm-started frictional-lock PPO contract (S1/R5 contract stays untouched)."""
+    return dict(
+        wipe_contract(),
+        execution_revision="cm5_wipe_s2_warmstart_frictional_lock_v1",
+        parent_wipe_r5_sha256=wipe_contract_sha(),
+        wipe_r5_archive_sha256=CM5_WIPE_R5_ARCHIVE_SHA,
+        init_policy_pin=dict(CM5_WIPE_R5_FINAL_PIN),
+        init_std_cap=[round(float(x), 4) for x in WIPE_S2_INIT_STD_CAP],
+        rollouts=WIPE_S2_ROLLOUTS,
+        critic_warmup_rollouts=WIPE_S2_CRITIC_WARMUP_ROLLOUTS,
+        lr_actor_init=WIPE_S2_LR_ACTOR_INIT,
+        training_transitions_cap=WIPE_S2_TRANSITIONS,
+        optimizer_updates_cap=WIPE_S2_MAX_ADAM,
+        target_force_N=WIPE_S2_TARGET_FORCE_N,
+        soft_force_N=WIPE_S2_SOFT_FORCE_N,
+        smooth_force_regulation=True,
+        runtime_authorized=False,
+    )
+
+
+def wipe_s2_contract_sha():
+    return h.sha(h.canonical(wipe_s2_contract()))
+
+
 def phase_sha(phase):
-    need(phase == CM5_WIPE_PHASE, "UNKNOWN_PHASE_" + str(phase))
-    return wipe_contract_sha()
+    if phase == CM5_WIPE_PHASE:
+        return wipe_contract_sha()
+    if phase == CM5_WIPE_S2_PHASE:
+        return wipe_s2_contract_sha()
+    need(False, "UNKNOWN_PHASE_" + str(phase))
 
 
 def permission_token(phase):
-    need(phase == CM5_WIPE_PHASE, "UNKNOWN_PHASE_" + str(phase))
-    return CM5_WIPE_PERMISSION
+    if phase == CM5_WIPE_PHASE:
+        return CM5_WIPE_PERMISSION
+    if phase == CM5_WIPE_S2_PHASE:
+        return CM5_WIPE_S2_PERMISSION
+    need(False, "UNKNOWN_PHASE_" + str(phase))
 
 
 def slot_path(root, phase):
@@ -367,6 +418,19 @@ def load_wipe_checkpoint_npz(path):
     return dict(layers=layers, log_std=log_std), meta
 
 
+def load_wipe_init_policy(args, pin=CM5_WIPE_R5_FINAL_PIN):
+    p = getattr(args, "wipe_init_policy", None)
+    need(p is not None, "MISSING_WIPE_INIT_POLICY")
+    p = Path(p)
+    need(p.is_file() and not p.is_symlink(), "WIPE_INIT_POLICY_FILE")
+    b_len = int(p.stat().st_size)
+    sha_v = n.raw_sha(p)
+    need(b_len == int(pin["bytes"]) and sha_v == pin["sha256"], "WIPE_INIT_POLICY_PIN")
+    pol, meta = load_wipe_checkpoint_npz(p)
+    need(meta.get("arch") == pin["arch"], "WIPE_INIT_POLICY_ARCH")
+    return pol, meta, dict(file=p.name, bytes=b_len, sha256=sha_v, arch=meta.get("arch"))
+
+
 def hand_board_gap_np(geom_xpos, geom_xmat, hand_gid, x_surf):
     """Signed air gap (m) from right_hand_collision capsule front surface to vertical board plane x=x_surf."""
     hc = np.asarray(geom_xpos[hand_gid], dtype=np.float64)
@@ -445,6 +509,7 @@ def wipe_step_reward_np(
     gap_x, yz_err, step_slide_m, f_mean, f_max, n_ge1, dwell_cur,
     unwanted_max, self_max, foot_sup_min, foot_slip_rmse,
     root_z_min, tilt_max_deg, jnt_ex_max, dx_l, dy_l, dyaw, delta_q, prev_delta_q,
+    *, s2=False, fex_max=0.0,
 ):
     """Pure-NumPy CM5-A Wipe Whiteboard reward (matching JAX step_single bit-for-bit)."""
     ci = bool(contact_intent) and bool(obj_present)
@@ -455,7 +520,11 @@ def wipe_step_reward_np(
     all_ge1 = 1.0 if n_ge1 >= 10 else 0.0
     any_ge1 = 1.0 if n_ge1 > 0 else 0.0
 
-    r_yz = 2.5 * math.exp(-float(yz_err) / 0.035) + 1.5 * (1.0 - float(np.clip(float(yz_err) / 0.15, 0.0, 1.0)))
+    r_yz = (
+        (3.5 * math.exp(-float(yz_err) / 0.030) + 1.5 * (1.0 - float(np.clip(float(yz_err) / 0.15, 0.0, 1.0))))
+        if s2 else
+        (2.5 * math.exp(-float(yz_err) / 0.035) + 1.5 * (1.0 - float(np.clip(float(yz_err) / 0.15, 0.0, 1.0))))
+    )
     r_task = 0.0
     if not wa:
         r_task = 1.5 * math.exp(-(dx_l * dx_l + dy_l * dy_l) / (0.025 * 0.025)) - 0.2 * float(np.mean(np.square(delta_q)))
@@ -470,17 +539,31 @@ def wipe_step_reward_np(
             g_ref = 0.045 - 0.040 * float(np.clip((step_t - 16.0) / float(WIPE_START - 16), 0.0, 1.0))
             r_task = r_yz + 1.8 * math.exp(-abs(gap_x - g_ref) / 0.025) - 2.0 * max(0.0, f_max - 8.0) / 8.0
         elif in_wipe:
-            r_task = (
-                r_yz
-                + 1.5 * math.exp(-max(0.0, gap_x) / 0.015)
-                + 0.8 * float(np.clip(f_mean / 1.5, 0.0, 1.0))
-                + 2.5 * (float(n_ge1) / 10.0)
-                + 2.5 * all_ge1
-                + 1.8 * math.exp(-((f_mean - WIPE_TARGET_FORCE_N) / 2.5) ** 2) * any_ge1
-                + 0.15 * float(min(int(dwell_cur), 24)) * all_ge1
-                + 3.0 * float(np.clip(step_slide_m / 0.008, 0.0, 1.2)) * (float(n_ge1) / 10.0)
-                - 2.5 * max(0.0, f_max - WIPE_SOFT_FORCE_N) / 5.0
-            )
+            if s2:
+                r_task = (
+                    r_yz
+                    + 0.6 * math.exp(-max(0.0, gap_x) / 0.012)
+                    + 1.0 * float(np.clip(f_mean / 1.5, 0.0, 1.0))
+                    + 3.0 * (float(n_ge1) / 10.0)
+                    + 3.5 * all_ge1
+                    + 2.5 * math.exp(-((f_mean - WIPE_S2_TARGET_FORCE_N) / 3.0) ** 2) * any_ge1
+                    + 0.22 * float(min(int(dwell_cur), 32)) * all_ge1
+                    + 5.5 * float(np.clip(step_slide_m / 0.008, 0.0, 1.2)) * (float(n_ge1) / 10.0)
+                    - 2.0 * max(0.0, f_max - WIPE_S2_SOFT_FORCE_N) / 6.0
+                    - 2.0 * max(0.0, f_max - 20.0) / 5.0
+                )
+            else:
+                r_task = (
+                    r_yz
+                    + 1.5 * math.exp(-max(0.0, gap_x) / 0.015)
+                    + 0.8 * float(np.clip(f_mean / 1.5, 0.0, 1.0))
+                    + 2.5 * (float(n_ge1) / 10.0)
+                    + 2.5 * all_ge1
+                    + 1.8 * math.exp(-((f_mean - WIPE_TARGET_FORCE_N) / 2.5) ** 2) * any_ge1
+                    + 0.15 * float(min(int(dwell_cur), 24)) * all_ge1
+                    + 3.0 * float(np.clip(step_slide_m / 0.008, 0.0, 1.2)) * (float(n_ge1) / 10.0)
+                    - 2.5 * max(0.0, f_max - WIPE_SOFT_FORCE_N) / 5.0
+                )
         elif step_t >= WIPE_END + 4:
             r_task = 1.5 * float(np.clip(gap_x / 0.045, 0.0, 1.0)) - 8.0 * (1.0 if f_max >= 0.5 else 0.0)
         else:
@@ -518,14 +601,15 @@ def wipe_step_reward_np(
     r_safe = (
         -8.0 * (1.0 if unwanted_max >= 0.5 else 0.0)
         - 8.0 * (1.0 if self_max >= 0.5 else 0.0)
-        - 6.0 * (1.0 if f_max > 20.0 else 0.0)
+        - (0.0 if s2 else 6.0 * (1.0 if f_max > 20.0 else 0.0))
         - 12.0 * (1.0 if (root_z_min < 0.55 or tilt_max_deg > 35.0) else 0.0)
         - 6.0 * (1.0 if jnt_ex_max > 0.001 else 0.0)
+        - 6.0 * (1.0 if fex_max > 0.05 else 0.0)
     )
     return float(r_task + r_stab + r_safe)
 
 
-def wipe_cpu_eval_disposition(rows):
+def wipe_cpu_eval_disposition(rows, *, phase=CM5_WIPE_PHASE):
     by = {r["mode"]: r for r in rows}
     req = ("WIPE_STANCE", "WIPE_NOM_ON", "WIPE_NOM_OFF")
     if not all(k in by for k in req):
@@ -543,7 +627,8 @@ def wipe_cpu_eval_disposition(rows):
         and off["air_sweep_dist_m"] >= WIPE_GUARD["wipe_off_air_sweep_min_m"]
         and off["wipe_yz_rmse_m"] <= WIPE_GUARD["wipe_off_yz_rmse_max_m"]
     )
-    return "CM5_WIPE_PASS_REVIEW" if ok else "HOLD_CM5_WIPE"
+    pass_lbl = "CM5_WIPE_S2_PASS_REVIEW" if phase == CM5_WIPE_S2_PHASE else "CM5_WIPE_PASS_REVIEW"
+    return pass_lbl if ok else "HOLD_CM5_WIPE"
 
 
 # ---------------------------------------------------------------------------
@@ -904,7 +989,7 @@ def _compile_mjx_wipe_model(args, plan, work_dir):
     return mujoco, mjx, mj_model, mjx_model, ids, np.asarray(c["jnt_range"])[1:], np.asarray(c["jnt_actfrcrange"])[1:, 1]
 
 
-def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff):
+def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, *, s2=False):
     qpos0 = jp.asarray(plan["cm2"]["qpos_reset"], dtype=jp.float32)
     qvel0 = jp.zeros((35,), dtype=jp.float32)
     default_pose = jp.asarray(lp1_mat["default"], dtype=jp.float32)
@@ -1098,18 +1183,33 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
         drift_m = jp.sqrt(dx_l * dx_l + dy_l * dy_l)
 
         all_ge1 = (n_ge1 >= 10).astype(jp.float32); any_ge1 = (n_ge1 > 0).astype(jp.float32)
-        r_yz = 2.5 * jp.exp(-yz_err / 0.035) + 1.5 * (1.0 - jp.clip(yz_err / 0.15, 0.0, 1.0))
+        if s2:
+            r_yz = 3.5 * jp.exp(-yz_err / 0.030) + 1.5 * (1.0 - jp.clip(yz_err / 0.15, 0.0, 1.0))
+        else:
+            r_yz = 2.5 * jp.exp(-yz_err / 0.035) + 1.5 * (1.0 - jp.clip(yz_err / 0.15, 0.0, 1.0))
         g_ref = 0.045 - 0.040 * jp.clip((step_t.astype(jp.float32) - 16.0) / float(WIPE_START - 16), 0.0, 1.0)
         r_on_app = r_yz + 1.8 * jp.exp(-jp.abs(gap_x - g_ref) / 0.025) - 2.0 * jp.maximum(0.0, f_max - 8.0) / 8.0
-        r_on_wipe = (
-            r_yz + 1.5 * jp.exp(-jp.maximum(0.0, gap_x) / 0.015)
-            + 0.8 * jp.clip(f_mean / 1.5, 0.0, 1.0)
-            + 2.5 * (n_ge1.astype(jp.float32) / 10.0) + 2.5 * all_ge1
-            + 1.8 * jp.exp(-((f_mean - WIPE_TARGET_FORCE_N) / 2.5) ** 2) * any_ge1
-            + 0.15 * jp.minimum(dw_cur.astype(jp.float32), 24.0) * all_ge1
-            + 3.0 * jp.clip(step_slide / 0.008, 0.0, 1.2) * (n_ge1.astype(jp.float32) / 10.0)
-            - 2.5 * jp.maximum(0.0, f_max - WIPE_SOFT_FORCE_N) / 5.0
-        )
+        if s2:
+            r_on_wipe = (
+                r_yz + 0.6 * jp.exp(-jp.maximum(0.0, gap_x) / 0.012)
+                + 1.0 * jp.clip(f_mean / 1.5, 0.0, 1.0)
+                + 3.0 * (n_ge1.astype(jp.float32) / 10.0) + 3.5 * all_ge1
+                + 2.5 * jp.exp(-((f_mean - WIPE_S2_TARGET_FORCE_N) / 3.0) ** 2) * any_ge1
+                + 0.22 * jp.minimum(dw_cur.astype(jp.float32), 32.0) * all_ge1
+                + 5.5 * jp.clip(step_slide / 0.008, 0.0, 1.2) * (n_ge1.astype(jp.float32) / 10.0)
+                - 2.0 * jp.maximum(0.0, f_max - WIPE_S2_SOFT_FORCE_N) / 6.0
+                - 2.0 * jp.maximum(0.0, f_max - 20.0) / 5.0
+            )
+        else:
+            r_on_wipe = (
+                r_yz + 1.5 * jp.exp(-jp.maximum(0.0, gap_x) / 0.015)
+                + 0.8 * jp.clip(f_mean / 1.5, 0.0, 1.0)
+                + 2.5 * (n_ge1.astype(jp.float32) / 10.0) + 2.5 * all_ge1
+                + 1.8 * jp.exp(-((f_mean - WIPE_TARGET_FORCE_N) / 2.5) ** 2) * any_ge1
+                + 0.15 * jp.minimum(dw_cur.astype(jp.float32), 24.0) * all_ge1
+                + 3.0 * jp.clip(step_slide / 0.008, 0.0, 1.2) * (n_ge1.astype(jp.float32) / 10.0)
+                - 2.5 * jp.maximum(0.0, f_max - WIPE_SOFT_FORCE_N) / 5.0
+            )
         r_on_post = 1.5 * jp.clip(gap_x / 0.045, 0.0, 1.0) - 8.0 * (f_max >= 0.5).astype(jp.float32)
         r_on_pre = 0.8 * jp.clip(gap_x / 0.025, 0.0, 1.0) - 2.0 * ((step_t < 16) & (f_max >= 0.5)).astype(jp.float32)
         r_on = jp.where(in_app, r_on_app, jp.where(in_wipe, r_on_wipe, jp.where(step_t >= WIPE_END + 4, r_on_post, r_on_pre)))
@@ -1137,7 +1237,8 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
         hard_fail = (~all_fin) | (rz_min < 0.55) | (tilt_max > 35.0)
         r_safe = (
             -8.0 * (unw_max >= 0.5).astype(jp.float32) - 8.0 * (sf_max >= 0.5).astype(jp.float32)
-            - 6.0 * (f_max > 20.0).astype(jp.float32) - 12.0 * hard_fail.astype(jp.float32)
+            - (jp.float32(0.0) if s2 else 6.0 * (f_max > 20.0).astype(jp.float32))
+            - 12.0 * hard_fail.astype(jp.float32)
             - 6.0 * (jex_max > 0.001).astype(jp.float32) - 6.0 * (fex_max > 0.05).astype(jp.float32)
         )
         rew = jp.where(all_fin, r_task + r_stab + r_safe, jp.float32(-50.0))
@@ -1373,7 +1474,9 @@ def _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids,
 
 def run_worker(args, plan):
     phase = args.phase
-    need(phase == CM5_WIPE_PHASE, "EXPECTED_WIPE_PHASE")
+    need(phase in (CM5_WIPE_PHASE, CM5_WIPE_S2_PHASE), "EXPECTED_WIPE_PHASE")
+    s2 = phase == CM5_WIPE_S2_PHASE
+    tag = "CM5_WIPE_S2" if s2 else "CM5_WIPE"
     source_admission(args.expected_head)
     slot = slot_path(args.output_root, phase)
     claim = json.loads((slot / "claim.json").read_bytes())
@@ -1391,9 +1494,18 @@ def run_worker(args, plan):
     work_dir.mkdir(mode=0o700)
     args._work_dir = work_dir
     mj, mjx, mj_model, mjx_model, ids, lim, eff = _compile_mjx_wipe_model(args, plan, work_dir)
-    engine = _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff)
+    engine = _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, s2=s2)
 
-    params_np = init_wipe_params_np(seed=26022101)
+    seed_v = 26022102 if s2 else 26022101
+    params_np = init_wipe_params_np(seed=seed_v)
+    init_receipt = None
+    if s2:
+        init_pol_np, _, init_receipt = load_wipe_init_policy(args)
+        init_pol_np["log_std"] = np.minimum(
+            np.asarray(init_pol_np["log_std"], dtype=np.float32),
+            np.log(WIPE_S2_INIT_STD_CAP).astype(np.float32),
+        )
+        params_np["policy"] = init_pol_np
     pol_p = jax.tree_util.tree_map(lambda x: jp.asarray(x, dtype=jp.float32), params_np["policy"])
     val_p = jax.tree_util.tree_map(lambda x: jp.asarray(x, dtype=jp.float32), params_np["value"])
     modes_np, ci_np, wa_np, op_np = make_wipe_env_specs(N_ENVS)
@@ -1402,7 +1514,7 @@ def run_worker(args, plan):
     wa_j = jp.asarray(wa_np, dtype=jp.int32)
     op_j = jp.asarray(op_np, dtype=jp.int32)
 
-    key = jax.random.PRNGKey(26022101)
+    key = jax.random.PRNGKey(seed_v)
     key, k_rst = jax.random.split(key)
     init_st = engine["reset_batch"](jax.random.split(k_rst, N_ENVS), modes, ci_j, wa_j, op_j)
     jax.block_until_ready(init_st)
@@ -1412,18 +1524,29 @@ def run_worker(args, plan):
     need(lp1_parity < 1e-5, "LP1_PARITY")
     mu0_jx, _ = engine["actor_dist"](pol_p, init_st["actor_obs"][0])
     mu0_np, _, _, _ = wipe_actor_with_hidden_np(params_np["policy"], np.asarray(init_st["actor_obs"][0]))
-    need(float(np.max(np.abs(np.asarray(mu0_jx)))) == 0.0 and float(np.max(np.abs(np.asarray(mu0_jx) - mu0_np))) < 1e-6, "ZERO_INIT")
+    mu0_jx_np = np.asarray(mu0_jx)
+    if s2:
+        need(bool(np.isfinite(mu0_jx_np).all()) and float(np.max(np.abs(mu0_jx_np - mu0_np))) < 1e-5, "WARMSTART_PARITY")
+    else:
+        need(float(np.max(np.abs(mu0_jx_np))) == 0.0 and float(np.max(np.abs(mu0_jx_np - mu0_np))) < 1e-6, "ZERO_INIT")
 
     parity = _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids, engine, lp1_mat, lim)
     n.write_new(slot / "solver_parity.json", parity)
-    print("CM5_WIPE_SOLVER_PARITY", json.dumps(parity, sort_keys=True), flush=True)
+    print(f"{tag}_SOLVER_PARITY", json.dumps(parity, sort_keys=True), flush=True)
     need(parity["parity_pass"], "SOLVER_PARITY_FAIL")
+
+    n_rollouts = WIPE_S2_ROLLOUTS if s2 else WIPE_ROLLOUTS
+    n_transitions = WIPE_S2_TRANSITIONS if s2 else WIPE_TRANSITIONS
+    max_adam = WIPE_S2_MAX_ADAM if s2 else WIPE_MAX_ADAM
+    warmup_r = WIPE_S2_CRITIC_WARMUP_ROLLOUTS if s2 else WIPE_CRITIC_WARMUP_ROLLOUTS
+    lr_actor = float(WIPE_S2_LR_ACTOR_INIT if s2 else WIPE_LR_ACTOR_INIT)
+    lr_min = float(WIPE_S2_LR_ACTOR_MIN if s2 else WIPE_LR_ACTOR_MIN)
+    lr_max = float(WIPE_S2_LR_ACTOR_MAX if s2 else WIPE_LR_ACTOR_MAX)
 
     collector = engine["make_collector"](HORIZON)
     opt_a = engine["tx_actor"].init(pol_p)
     opt_c = engine["tx_critic"].init(val_p)
     adam_updates = 0
-    lr_actor = float(WIPE_LR_ACTOR_INIT)
     lr_critic = float(WIPE_LR_CRITIC)
     rollout_logs = []
     best_score = -1e9
@@ -1433,8 +1556,8 @@ def run_worker(args, plan):
     m_on = (modes_np == WMODE_ON) | (modes_np == WMODE_PERT_ON)
     m_off = (modes_np == WMODE_OFF) | (modes_np == WMODE_PERT_OFF)
 
-    for r_idx in range(1, WIPE_ROLLOUTS + 1):
-        in_warmup = r_idx <= WIPE_CRITIC_WARMUP_ROLLOUTS
+    for r_idx in range(1, n_rollouts + 1):
+        in_warmup = r_idx <= warmup_r
         key, k_r, k_c = jax.random.split(key, 3)
         init_st = engine["reset_batch"](jax.random.split(k_r, N_ENVS), modes, ci_j, wa_j, op_j)
         _, traj, boot_v = collector(dict(policy=pol_p, value=val_p), init_st, k_c)
@@ -1457,11 +1580,18 @@ def run_worker(args, plan):
         off_adist = float(np.mean(adist_end[m_off]))
         on_yz_cm = 100.0 * float(np.mean(yz_arr[:, m_on][in_w_np[:, m_on]]))
         off_yz_cm = 100.0 * float(np.mean(yz_arr[:, m_off][in_w_np[:, m_off]]))
-        score = (
-            3.0 * on_ge20 + 0.08 * on_dw + 6.0 * min(on_wdist, 0.35) + 3.0 * min(off_adist, 0.30)
-            - 0.20 * (on_yz_cm + off_yz_cm)
-            - 4.0 * off_fp - 3.0 * over_cap - 4.0 * post_rec
-        )
+        if s2:
+            score = (
+                4.0 * on_ge20 + 0.12 * on_dw + 10.0 * min(on_wdist, 0.35) + 4.0 * min(off_adist, 0.35)
+                - 0.30 * (on_yz_cm + off_yz_cm)
+                - 5.0 * off_fp - 1.5 * over_cap - 4.0 * post_rec
+            )
+        else:
+            score = (
+                3.0 * on_ge20 + 0.08 * on_dw + 6.0 * min(on_wdist, 0.35) + 3.0 * min(off_adist, 0.30)
+                - 0.20 * (on_yz_cm + off_yz_cm)
+                - 4.0 * off_fp - 3.0 * over_cap - 4.0 * post_rec
+            )
         pol_before = pol_p
 
         flat = lambda x: x.reshape((-1,) + x.shape[2:])
@@ -1502,9 +1632,9 @@ def run_worker(args, plan):
         lr_used = 0.0 if in_warmup else lr_actor
         if not in_warmup:
             if soft_stopped or mean_kl > 0.025:
-                lr_actor = max(WIPE_LR_ACTOR_MIN, lr_actor * 0.75)
+                lr_actor = max(lr_min, lr_actor * 0.75)
             elif mean_kl < 0.008 and not soft_stopped:
-                lr_actor = min(WIPE_LR_ACTOR_MAX, lr_actor * 1.25)
+                lr_actor = min(lr_max, lr_actor * 1.25)
 
         log_row = dict(
             rollout=r_idx, warmup=in_warmup, adam_updates=adam_updates, lr_actor=lr_used, mean_kl=mean_kl,
@@ -1518,7 +1648,7 @@ def run_worker(args, plan):
             score=score,
         )
         rollout_logs.append(log_row)
-        print("CM5_WIPE_ROLLOUT", json.dumps(log_row, sort_keys=True), flush=True)
+        print(f"{tag}_ROLLOUT", json.dumps(log_row, sort_keys=True), flush=True)
         if (not in_warmup) and (score > best_score or best_policy_np is None):
             best_score = score; best_rollout = r_idx
             best_policy_np = jax.tree_util.tree_map(lambda x: np.asarray(x, dtype=np.float32), pol_before)
@@ -1526,16 +1656,17 @@ def run_worker(args, plan):
     final_policy_np = jax.tree_util.tree_map(lambda x: np.asarray(x, dtype=np.float32), pol_p)
     if best_policy_np is None:
         best_policy_np = final_policy_np
-        best_rollout = WIPE_ROLLOUTS
+        best_rollout = n_rollouts
     ckpts_dir = slot / "checkpoints"
     ckpts_dir.mkdir(mode=0o700)
-    best_rec = cm3.save_checkpoint_npz(ckpts_dir / "policy_CM5_WIPE_BEST.npz", best_policy_np, dict(arch="cm5_wipe_cmd_skip", phase=phase, role="BEST", rollout=best_rollout, score=best_score))
-    final_rec = cm3.save_checkpoint_npz(ckpts_dir / "policy_CM5_WIPE_FINAL.npz", final_policy_np, dict(arch="cm5_wipe_cmd_skip", phase=phase, role="FINAL", rollout=WIPE_ROLLOUTS, adam=adam_updates))
+    best_rec = cm3.save_checkpoint_npz(ckpts_dir / f"policy_{tag}_BEST.npz", best_policy_np, dict(arch="cm5_wipe_cmd_skip", phase=phase, role="BEST", rollout=best_rollout, score=best_score))
+    final_rec = cm3.save_checkpoint_npz(ckpts_dir / f"policy_{tag}_FINAL.npz", final_policy_np, dict(arch="cm5_wipe_cmd_skip", phase=phase, role="FINAL", rollout=n_rollouts, adam=adam_updates))
 
     eval_results = {}
-    unique_ckpts = [("BEST", ckpts_dir / "policy_CM5_WIPE_BEST.npz", best_rec)]
+    unique_ckpts = [("BEST", ckpts_dir / f"policy_{tag}_BEST.npz", best_rec)]
     if final_rec["sha256"] != best_rec["sha256"]:
-        unique_ckpts.append(("FINAL", ckpts_dir / "policy_CM5_WIPE_FINAL.npz", final_rec))
+        unique_ckpts.append(("FINAL", ckpts_dir / f"policy_{tag}_FINAL.npz", final_rec))
+    pass_lbl = "CM5_WIPE_S2_PASS_REVIEW" if s2 else "CM5_WIPE_PASS_REVIEW"
     for role, cpath, crec in unique_ckpts:
         pol, _ = load_wipe_checkpoint_npz(cpath)
         rdir = slot / f"cpu_eval_{role.lower()}"
@@ -1546,32 +1677,39 @@ def run_worker(args, plan):
             ep_dir.mkdir(mode=0o700)
             row, pdata = run_wipe_cpu_eval_episode(args, plan, ep_dir, lp1_mat, pol, spec, collect_probe=True)
             ep_rows.append(row); probe_eps.append(pdata)
-            print(f"CM5_WIPE_CPU_{role}", json.dumps(row, sort_keys=True), flush=True)
-        disp = wipe_cpu_eval_disposition(ep_rows)
+            print(f"{tag}_CPU_{role}", json.dumps(row, sort_keys=True), flush=True)
+        disp = wipe_cpu_eval_disposition(ep_rows, phase=phase)
         lp_tab = run_wipe_linear_probe(probe_eps)
         eval_results[role] = dict(checkpoint=crec, disposition=disp, episodes=ep_rows, linear_probe=lp_tab)
 
-    overall = "CM5_WIPE_PASS_REVIEW" if any(v["disposition"] == "CM5_WIPE_PASS_REVIEW" for v in eval_results.values()) else "HOLD_CM5_WIPE"
+    overall = pass_lbl if any(v["disposition"] == pass_lbl for v in eval_results.values()) else "HOLD_CM5_WIPE"
     report = dict(
         phase=phase, contract_sha256=phase_sha(phase), lp1_pin=dict(n.CM_LP1_PIN),
+        init_policy_receipt=init_receipt,
         lp1_jax_numpy_max_diff=lp1_parity, solver_parity=parity,
-        training_transitions=WIPE_TRANSITIONS, optimizer_updates=adam_updates, optimizer_updates_cap=WIPE_MAX_ADAM,
+        training_transitions=n_transitions, optimizer_updates=adam_updates, optimizer_updates_cap=max_adam,
         rollouts=rollout_logs, checkpoints=dict(BEST=best_rec, FINAL=final_rec),
         cpu_eval=eval_results, disposition=overall, scientific_acceptance=False, continuation_authorized=False,
     )
     n.write_new(slot / "evaluation.json", report)
-    print("CM5_WIPE_COMPLETE", json.dumps(dict(disposition=overall, adam=adam_updates), sort_keys=True), flush=True)
+    print(f"{tag}_COMPLETE", json.dumps(dict(disposition=overall, adam=adam_updates), sort_keys=True), flush=True)
 
 
 def admission(args, plan):
     n.cm_inputs(args, plan)
     lp1_mat = cm3._load_lp1_raw(args)
     xml_check = _dry_compile_wipe_xml(args, plan)
+    s2 = args.phase == CM5_WIPE_S2_PHASE
+    init_rec = None
+    if s2:
+        _, _, init_rec = load_wipe_init_policy(args)
     return dict(
         schema="IARL_CM5_WIPE_ADMISSION_1", phase=args.phase, head=args.expected_head,
         host_sha256=phase_sha(args.phase), source_sha256=n.raw_sha(Path(__file__)),
         lp1_policy_sha256=n.CM_LP1_PIN["sha256"], lp1_receipt=lp1_mat["receipt"],
-        xml_preflight=xml_check, backend_contract=wipe_contract(), runtime_authorized=False,
+        init_policy_receipt=init_rec,
+        xml_preflight=xml_check, backend_contract=(wipe_s2_contract() if s2 else wipe_contract()),
+        runtime_authorized=False,
     )
 
 
@@ -1604,6 +1742,8 @@ def supervise(args, plan):
             "--expected-head", args.expected_head, "--output-root", str(args.output_root),
             "--d1", str(args.d1), "--playground", str(args.playground), "--lp1-policy", str(args.lp1_policy),
         ]
+        if phase == CM5_WIPE_S2_PHASE:
+            cmd.extend(["--wipe-init-policy", str(args.wipe_init_policy)])
         with (slot / "worker.log").open("xb") as log:
             proc = subprocess.Popen(cmd, cwd=n.ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             while proc.poll() is None:
@@ -1652,16 +1792,19 @@ def supervise(args, plan):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("command", choices=("plan", "run", "worker"))
-    ap.add_argument("phase", choices=(CM5_WIPE_PHASE,))
+    ap.add_argument("phase", choices=(CM5_WIPE_PHASE, CM5_WIPE_S2_PHASE))
     ap.add_argument("--expected-head", required=True)
     ap.add_argument("--output-root", type=Path, default=Path("/data/nguyenbui/iarl"))
     ap.add_argument("--d1", type=Path, required=True)
     ap.add_argument("--playground", type=Path, required=True)
     ap.add_argument("--lp1-policy", type=Path, required=True)
+    ap.add_argument("--wipe-init-policy", type=Path)
     ap.add_argument("--approve")
     args = ap.parse_args()
     for nm in ("d1", "playground", "lp1_policy", "output_root"):
         setattr(args, nm, getattr(args, nm).absolute())
+    if args.wipe_init_policy is not None:
+        args.wipe_init_policy = args.wipe_init_policy.absolute()
     plan = n.frozen_plan()
     if args.command == "plan":
         source_admission(args.expected_head)

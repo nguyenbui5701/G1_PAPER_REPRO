@@ -2133,3 +2133,8 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 
 - 2026-12-28 ICT, `cm5-wipe` R4 Lab Receipt (`HEAD 4cb248b4bca6eb24946830864cd70814790827dd`) & R5 Held Contract:
   - `cm5-wipe` R4 (`STOP_TECHNICAL`, immutable): `iarl_cm5-wipe_native_N6krMZ.tar.gz`, `17,693 B`, SHA256 `21443f9a3ac8e88f0cf43526b19bfca86b9fdf21c0056490605ce78db800ceb6` (`122.43 s`, `0` SGD, `1,907 MiB`; `solver_parity.json` `parity_pass=true`, `252/252` active, `same_state_diff_mean_N=0.000599`, `mjx_tangential_friction_max_N=20.50`; stopped on `CM5W_HARD_KL_R1_0.2686`); superseded by held R5 `a3089de8ab88b818410343a390e04e9babe97be6400fde9bb349eb9409cfc0ae` (`CM5_WIPE_R5_6M_3072SGD`).
+
+
+- 2026-12-28 ICT, `cm5-wipe` R5 Lab Receipt (`HEAD 4f9ca5be35c04185ef587912c0ae5a01405051b8`) & `cm5-wipe-s2` Held Contract:
+  - `cm5-wipe` R5 (`COMPLETE_EVALUATION` / `HOLD_CM5_WIPE`): `iarl_cm5-wipe_native_2amsyB.tar.gz`, `493,748 B`, SHA256 `24fdc4927793a72e83d9f8a4b8168d4a2b8597bb864a3678b7984204063f3460`, `terminal.json` `90aa83cd...` (`1,820.16 s`, `3,072` Adam, `2,916 MiB`), `solver_parity.json` `bd78c3e5...` (`252/252`, `diff=0.000599 N`), `evaluation.json` `13ba2361...`, `policy_CM5_WIPE_BEST.npz` `0e56acfe...`, `policy_CM5_WIPE_FINAL.npz` (`194,310 B`, SHA256 `35020293f829a6717e2a1a473995e5a2096597d9e0314a892aa33d558753d0c2`; `14/14` CPU `128/128`, `NOM/NEAR/FAR_OFF` `fp=0, air=23.9..26.1 cm, gx=+4.3 cm`, `NOM_ON` `gx=+0.52 cm, fpk=8.94 N, wdist=3.41 cm, dw=2, Layer2 F1=0.857`).
+  - `cm5-wipe-s2` Held: `2296b5ff88f4ccd32079ca74e5b9d05248b09947cfbdb34e22b771564e7fd703` (`CM5_WIPE_S2_5M_2816SGD`, `5,767,168` trans, `<=2,816` Adam, pins `policy_CM5_WIPE_FINAL.npz` `35020293...`).

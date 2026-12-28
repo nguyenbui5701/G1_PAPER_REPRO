@@ -40,19 +40,34 @@ class CM5WipeUnitTests(unittest.TestCase):
         self.assertEqual(c["lr_actor_init"], 3.0e-4)
         self.assertEqual(c["hard_kl"], 0.35)
         self.assertIn("WIPE_STANCE", c["modes"])
-        # Historical CM4/CM3 contracts untouched
+        # Historical CM4/CM3/CM5-WIPE-R5 contracts untouched
+        self.assertEqual(sha, "a3089de8ab88b818410343a390e04e9babe97be6400fde9bb349eb9409cfc0ae")
         self.assertEqual(cm4.s3_contract_sha(), "aba28332c6a318b92322e36a5174ae0b3fdfdb6e043f6134f71e2b4cc5c1d389")
+        # CM5-WIPE-S2 warm-start contract & launcher
+        c2 = cm5w.wipe_s2_contract()
+        sha2 = cm5w.wipe_s2_contract_sha()
+        self.assertFalse(c2["runtime_authorized"])
+        self.assertEqual(c2["parent_wipe_r5_sha256"], sha)
+        self.assertEqual(c2["init_policy_pin"]["sha256"], "35020293f829a6717e2a1a473995e5a2096597d9e0314a892aa33d558753d0c2")
+        self.assertEqual(c2["critic_warmup_rollouts"], 3)
+        self.assertEqual(c2["training_transitions_cap"], 5_767_168)
+        self.assertEqual(c2["optimizer_updates_cap"], 2_816)
+        self.assertEqual(cm5w.phase_sha("cm5-wipe-s2"), sha2)
+        self.assertEqual(cm5w.permission_token("cm5-wipe-s2"), "CM5_WIPE_S2_5M_2816SGD")
         launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
         self.assertIn(sha, launch_txt)
         self.assertIn("CM5_WIPE_R5_6M_3072SGD", launch_txt)
+        self.assertIn(sha2, launch_txt)
+        self.assertIn("CM5_WIPE_S2_5M_2816SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
-            r = subprocess.run(
-                ["bash", str(n.ROOT / "research/cmul/launch.sh"), "cm5-wipe", "status"],
-                capture_output=True, text=True, env=env, check=True,
-            )
-            self.assertIn(f"iarl_cm5-wipe_native_once_{sha}", r.stdout)
-            self.assertIn("UNCLAIMED", r.stdout)
+            for ph, exp_sha in (("cm5-wipe", sha), ("cm5-wipe-s2", sha2)):
+                r = subprocess.run(
+                    ["bash", str(n.ROOT / "research/cmul/launch.sh"), ph, "status"],
+                    capture_output=True, text=True, env=env, check=True,
+                )
+                self.assertIn(f"iarl_{ph}_native_once_{exp_sha}", r.stdout)
+                self.assertIn("UNCLAIMED", r.stdout)
 
     def test_oval_wipe_trajectory_arc_and_obs_decoupling(self):
         pts = [cm5w.wipe_target_yz_np(k)[:2] for k in range(cm5w.WIPE_START, cm5w.WIPE_END + 1)]
@@ -172,6 +187,20 @@ class CM5WipeUnitTests(unittest.TestCase):
         # Falsifier: ON presses statically without sliding (contact_wipe_dist = 0.05 m < 0.20 m) -> MUST HOLD!
         static_on = [dict(r, contact_wipe_dist_m=0.05) if r["mode"] == "WIPE_NOM_ON" else r for r in good]
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(static_on), "HOLD_CM5_WIPE")
+        self.assertEqual(cm5w.wipe_cpu_eval_disposition(good, phase="cm5-wipe-s2"), "CM5_WIPE_S2_PASS_REVIEW")
+        # S2 smooth force regulation & warm-start pin tamper rejection
+        dq0 = np.zeros(29, dtype=np.float32)
+        b2 = dict(wave_active=True, obj_present=True, step_t=80, unwanted_max=0.0, self_max=0.0, foot_sup_min=2, foot_slip_rmse=0.004, root_z_min=0.75, tilt_max_deg=2.5, jnt_ex_max=0.0, dx_l=0.0, dy_l=0.0, dyaw=0.0, delta_q=dq0, prev_delta_q=dq0, s2=True)
+        r_h = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.005, yz_err=0.03, step_slide_m=0.008, f_mean=0.0, f_max=0.0, n_ge1=0, dwell_cur=0, **b2)
+        r_s = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.0, yz_err=0.03, step_slide_m=0.008, f_mean=6.5, f_max=8.5, n_ge1=10, dwell_cur=20, **b2)
+        r_p = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.0, yz_err=0.03, step_slide_m=0.008, f_mean=10.0, f_max=22.0, n_ge1=10, dwell_cur=20, **b2)
+        self.assertGreater(r_s, r_p)
+        self.assertGreater(r_p, r_h + 10.0)
+        with tempfile.TemporaryDirectory() as td:
+            bad_ck = Path(td) / "bad.npz"
+            bad_ck.write_bytes(b"tampered")
+            with self.assertRaises(RuntimeError):
+                cm5w.load_wipe_init_policy(SimpleNamespace(wipe_init_policy=bad_ck))
 
     def test_ast_attributes_and_wipe_compile_engine_parity_mock_e2e(self):
         # Static AST guard: every n.*, cm3.*, cm4.*, cm4exp.* attribute in cm5_wipe.py must exist
