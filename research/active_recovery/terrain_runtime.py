@@ -14409,6 +14409,28 @@ def humanup_m1_s2_arm_apply(xp,*,w,want,eligible,action,command,qdef,scale,step=
     return w,qdef[15:]+scale*h,h
 
 
+def humanup_m1_s2_squat_state(xp,h,table,*,fall_z,h0=.76):
+    """Squat reference at height h (height.pose_table): joint offsets seen by the policy, offsets added to the target,
+    pelvis lean, and the shift that makes the fall threshold follow the commanded height. All zero at h0."""
+    H,dq,tgt,lean=(xp.asarray(x,xp.float32) for x in table);n=H.shape[0]
+    x=xp.clip((h-H[0])/(H[1]-H[0]),0.,n-1-1e-4);i=x.astype(xp.int32);f=(x-i)[:,None]
+    mix=lambda a:(1.-f)*a[i]+f*a[i+1]
+    return mix(dq),mix(tgt),mix(lean[:,None])[:,0],fall_z-xp.minimum(fall_z,h-.12)
+
+
+def humanup_m1_s2_squat_gravity(xp,grav,lean):
+    """Gravity as it would be measured if the commanded forward lean were removed: upright in the squat reads upright."""
+    s,c=xp.sin(lean),xp.cos(lean)
+    return xp.stack([grav[:,0]*c+grav[:,2]*s,grav[:,1],-grav[:,0]*s+grav[:,2]*c],axis=1)
+
+
+def humanup_m1_s2_squat_input(xp,state,h,dq,lean,w,mean,*,h0=.76,extra_cmd=0.):
+    """height.view plus the walking gate of the training environment (no walking below 0.45 m)."""
+    g=xp.stack([xp.sin(lean),0.*lean,1.-xp.cos(lean)],axis=1);gate=xp.clip((h-.45)/.1,0.,1.)[:,None]
+    x=xp.concatenate([state[:,:6],state[:,6:9]-g,(state[:,9:12]+extra_cmd)*gate,state[:,12:41]-dq,state[:,41:]],axis=1)
+    return xp.concatenate([humanup_m1_s2_arm_view(xp,x,w,mean),((h-h0)/.26)[:,None]],axis=1).astype(xp.float32)
+
+
 def homie_hm1_eligible(xp, *, alive, blocked, mode, protect, recenter, height, up, cfg):
     return (alive & ~blocked & (mode==HUMANUP_M1_S2_HANDOFF_MODE_LOCO)
             & ~protect & ~recenter & (height>=float(cfg['fall_root_z_m']))
@@ -14448,6 +14470,11 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
              and np_h.shape(arm_command['want'])==(int(horizon),n_lanes),'M1_S2_V11_ARM_COMMAND_SHAPE')
         ac_pose=jp.asarray(arm_command['pose'],jp.float32);ac_want=jp.asarray(arm_command['want'],bool)
         ac_mean=jp.asarray(arm_command['mean'],jp.float32)
+    hc_on=ac_on and 'height' in arm_command
+    if hc_on:
+        need(np_h.shape(arm_command['height'])==(int(horizon),n_lanes),'M1_S2_V12_HEIGHT_COMMAND_SHAPE')
+        hc_goal=jp.asarray(arm_command['height'],jp.float32);hc_table=arm_command['squat_table']
+        hc_walk=jp.asarray(arm_command['walk'],jp.float32)   # velocity command over time, added to goal_cmd while walking
     mm=mjx.put_model(model)
 
     ids_23=jp.asarray(binding['ids_23'],jp.int32)
@@ -14772,7 +14799,14 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         rec_target_23=jp.asarray(binding['m1_default_23'],jp.float32)[None,:]+.5*rec_clipped_23
 
         # 2) Query frozen Locomotion actor (deterministic Brax tanh policy on 103D state obs)
-        loco_in=(dict(loco_obs_c,state=humanup_m1_s2_arm_view(jp,loco_obs_c['state'],carry[17],ac_mean)) if ac_on else loco_obs_c)
+        if hc_on:
+            hc_h=carry[18]
+            hc_cmd=hc_walk[tick_idx]
+            hc_dq,hc_tgt,hc_lean,hc_dz=humanup_m1_s2_squat_state(jp,hc_h,hc_table,fall_z=float(c_sup['fall_root_z_m']))
+            loco_in=dict(loco_obs_c,state=humanup_m1_s2_squat_input(jp,loco_obs_c['state'],hc_h,hc_dq,hc_lean,carry[17],ac_mean,
+                extra_cmd=jp.where((sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_LOCO)[:,None],hc_cmd,0.)))
+        else:
+            loco_in=(dict(loco_obs_c,state=humanup_m1_s2_arm_view(jp,loco_obs_c['state'],carry[17],ac_mean)) if ac_on else loco_obs_c)
         loco_act_29,_=loco_policy_fn(loco_in,sk_loco)
         loco_act_29=jp.clip(loco_act_29,-1.,1.)
         rec_assist=((sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_BLEND)
@@ -14794,14 +14828,20 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
                 mask=hm_mask,eligible=hm_elig,previous_target=hm_prev,qdef=qdef_29,
                 lo=hm_lo,hi=hm_hi,scale=act_scale)
         if ac_on:
+            ac_z,ac_up=w_prev['root_z'],w_prev['up']
+            if hc_on:ac_z,ac_up=ac_z+hc_dz,-humanup_m1_s2_squat_gravity(jp,w_prev['grav_local'],hc_lean)[:,2]
             ac_elig=(alive_c&(sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_LOCO)
-                &(w_prev['root_z']>=float(c_sup['fall_root_z_m']))&(w_prev['up']>=float(c_sup['fall_up_threshold'])))
+                &(ac_z>=float(c_sup['fall_root_z_m']))&(ac_up>=float(c_sup['fall_up_threshold'])))
             if pt_on:ac_elig=ac_elig&~pts_c['active']
             if rc_on:ac_elig=ac_elig&~rcs_c['active']
             ac_w,ac_tgt,ac_hist=humanup_m1_s2_arm_apply(jp,w=carry[17],want=ac_want[tick_idx],eligible=ac_elig,
                 action=loco_act_29,command=ac_pose[tick_idx],qdef=qdef_29,scale=act_scale)
             loco_target_29=jp.where((ac_w>0.)[:,None],loco_target_29.at[:,15:].set(ac_tgt),loco_target_29)
             loco_act_29=loco_act_29.at[:,15:].set(ac_hist)   # the history holds what was applied
+        if hc_on:   # squat reference: legs and waist only; 0.3 m/s towards the goal, back to standing as soon as the robot falls
+            hc_lo=jp.maximum(jlim_29[:,0],clim_29[:,0]);hc_hi=jp.minimum(jlim_29[:,1],clim_29[:,1])
+            loco_target_29=jp.where((hc_h<.76)[:,None],jp.clip(loco_target_29+hc_tgt,hc_lo,hc_hi),loco_target_29)
+            hc_next=jp.where(ac_elig,hc_h+jp.clip(hc_goal[tick_idx]-hc_h,-.3*dt_ctrl,.3*dt_ctrl),.76).astype(jp.float32)
         alpha_phys=alpha_c
         kp_l_b=jp.broadcast_to(kp_loco_29[None],(n_lanes,29))
         if pt_on:
@@ -14850,16 +14890,19 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
 
         waist_idx=int(binding['joint_names'].index('waist_pitch_joint'))
         # 4) Advance 5-phase proprioceptive supervisor (passing actual waist_pitch_rad for STAND_SETTLE!)
+        fd_z,fd_grav,fd_up=w_next['root_z'],w_next['grav_local'],w_next['up']
+        if hc_on:   # fall detection relative to the commanded squat
+            fd_z=fd_z+hc_dz;fd_grav=humanup_m1_s2_squat_gravity(jp,fd_grav,hc_lean);fd_up=-fd_grav[:,2]
         pts_next=(humanup_m1_s2_protect_step(jp,pts_c,enable=pt_en&alive_next,
             recovering=sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_REC,
-            recenter_active=(rcs_c['active'] if rc_on else jp.zeros((n_lanes,),bool)),grav=w_next['grav_local'],
-            root_z=w_next['root_z'],root_speed=w_next['root_speed']) if pt_on else ())
+            recenter_active=(rcs_c['active'] if rc_on else jp.zeros((n_lanes,),bool)),grav=fd_grav,
+            root_z=fd_z,root_speed=w_next['root_speed']) if pt_on else ())
         # A protective fall is declared to the supervisor as 'not upright', so it enters RECOVERY.
-        up_sup=(jp.where(pts_next['active'],0.,w_next['up']) if pt_on else w_next['up'])
+        up_sup=(jp.where(pts_next['active'],0.,fd_up) if pt_on else fd_up)
         pt_exit=(pts_next['exited'] if pt_on else jp.zeros((n_lanes,),bool))
         pt_hold=(pts_next['active'] if pt_on else jp.zeros((n_lanes,),bool))
         sup_next,sup_ev=humanup_m1_s2_handoff_supervisor_step(
-            jp,sup_c,root_z=w_next['root_z'],up=up_sup,
+            jp,sup_c,root_z=fd_z,up=up_sup,
             left_load_bw=w_next['left_load']/bw,right_load_bw=w_next['right_load']/bw,
             other_load_bw=w_next['other_load']/bw,nonfoot_active=w_next['nonfoot_active'],
             lin_speed=w_next['root_speed'],ang_speed=w_next['ang_speed'],
@@ -14957,6 +15000,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         if ac_on:
             trace_row.update(arm_w=ac_w,arm_error=jp.sqrt(jp.mean((d_next.qpos[:,22:]-ac_pose[tick_idx])**2,axis=1)).astype(jp.float32))
             next_carry=next_carry+(ac_w,)
+        if hc_on:trace_row.update(height_ref=hc_h);next_carry=next_carry+(hc_next,)
         if hm_on:
             # Same actual poststate and supervisor state, original no-task history formula.
             # This shadow calculation has no physics step and cannot affect next_carry.
@@ -14983,6 +15027,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
                 (humanup_m1_s2_getup_init(jp,n_lanes) if gu_on else ()))
     if hm_on:init_carry=init_carry+((d0.qpos[:,7:],~alive0),)
     if ac_on:init_carry=init_carry+(jp.zeros((n_lanes,),jp.float32),)
+    if hc_on:init_carry=init_carry+(jp.full((n_lanes,),.76,jp.float32),)
     final_carry,traces=jax.lax.scan(_ctrl_scan,init_carry,jp.arange(int(horizon),dtype=jp.int32))
     return traces,final_carry[2],w0
 

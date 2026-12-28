@@ -148,6 +148,64 @@ def evaluate(z, meta, params, norm, threads, reps=6, seed=11):
     return out
 
 
+# ---- P2 deployment suites (numpy only, except policy_fn) ---------------------------------------------------------
+def policy_fn(jp, params, norm):
+    """Deterministic policy with the interface of the P2 rollout. A 103-number state means: standing height."""
+    ls = [(jp.asarray(w), jp.asarray(b)) for w, b in params['policy']]; m, s = jp.asarray(norm['mean_state']), jp.asarray(norm['std_state'])
+    def act(obs, key):
+        x = obs['state']
+        if x.shape[-1] == L.OBS: x = jp.concatenate([x, jp.zeros(x.shape[:-1] + (1,), x.dtype)], -1)
+        x = (x - m) / s
+        for w, b in ls[:-1]: x = x @ w + b; x = x / (1 + jp.exp(-x))
+        return jp.tanh((x @ ls[-1][0] + ls[-1][1])[..., :ACT]), {}
+    return act
+
+
+SUITE_HEIGHTS = (.6, .45, .3, .24)
+SUITE_RESETS = ((0., 0.), (.05, 0.), (0., .05), (-.05, 0.))
+
+
+def suite_contract():
+    return dict(s8=dict(heights=SUITE_HEIGHTS, arms=ARMS, resets=SUITE_RESETS, horizon=650, squat=[50, 350], walk_from=500, episodes=80),
+                s9=dict(heights=[.5, .3], arms='carry', directions=8, magnitudes_mps=[.6, 1., 1.5], push_tick=200, stand_from=800, horizon=1000, episodes=48),
+                gate='s8: no fall or false fall alarm, height error <= 0.03 m; s9: every robot standing at the end')
+
+
+def suite_parts(binding):
+    """s8: go down, hold, stand up, walk. s9: pushed while squatting with the arms in the carry pose, squat stays commanded until second 16."""
+    J = [(h, a, r) for h in SUITE_HEIGHTS for a in ARMS for r in SUITE_RESETS]; n = len(J); T = 650; goal = np.full((T, n), H0, np.float32); goal[50:350] = [j[0] for j in J]
+    want = np.zeros((T, n), bool); want[50:] = True; k = len(SUITE_RESETS)
+    p8 = np.concatenate([U._poses(binding, a, T, k, 80 + i) for i, (h, a) in enumerate((h, a) for h in SUITE_HEIGHTS for a in ARMS)], 1); cmd = np.zeros((T, n, 3), np.float32); cmd[500:, :, 0] = .4
+    a = dict(name='s8', seed=800, cmd=np.zeros((n, 3), np.float32), walk=cmd, dv=np.array([j[2] for j in J], np.float32), pose=p8, want=want, height=goal, pushes=[])
+    C = [(h, d, g) for h in (.5, .3) for d in range(8) for g in (.6, 1., 1.5)]; n = len(C); T = 1000; goal = np.full((T, n), H0, np.float32); goal[50:800] = [c[0] for c in C]
+    push = np.array([[g * np.cos(np.pi / 4 * d), g * np.sin(np.pi / 4 * d)] for _, d, g in C], np.float32)
+    b = dict(name='s9', seed=900, cmd=np.zeros((n, 3), np.float32), walk=np.zeros((T, n, 3), np.float32), dv=np.zeros((n, 2), np.float32), pose=U._poses(binding, 'carry', T, n, 90), want=np.ones((T, n), bool), height=goal, pushes=[(200, push)])
+    return [a, b]
+
+
+def suite_summary(traces, fall_metrics):
+    f = lambda v: round(float(v), 4); t = traces['s8']; k = len(SUITE_RESETS); rows = {}
+    alarm = (t['trig_fall'] | t['trig_abort'] | t['fatal'] | ~t['alive_after'].astype(bool)).any(0)
+    for i, (h, a) in enumerate((h, a) for h in SUITE_HEIGHTS for a in ARMS):
+        g = np.arange(i * k, (i + 1) * k); z = t['root_z'][250:350, g].mean(0)
+        rows[f'{h}|{a}'] = dict(failed=int(alarm[g].sum()), trials=k, height=f(z.mean()), height_error=f(np.abs(z - h).max()), speed_after=f(t['vx_local'][550:, g].mean()),
+                                joint_excess=f(t['joint_excess_rad'][:, g].max()), self_gap_mm=f(1e3 * t['min_ms_gap_m'][:, g].min()), arm_error=f(t['arm_error'][150:350, g].mean()))
+    u = traces['s9']; fm = fall_metrics(np, u, first_tick=210, allowed_falls=1); push = {}
+    for i, h in enumerate((.5, .3)):
+        s = slice(24 * i, 24 * (i + 1)); fell = fm['falls'][s] > 0; mag = np.tile([.6, 1., 1.5], 8)
+        push[str(h)] = dict(total=24, fell=int(fell.sum()), standing=int(fm['standing_at_end'][s].sum()), squat_again=int((np.abs(u['root_z'][780:800, s].mean(0) - h) < .05).sum()),
+                            fell_by_magnitude={str(m): int(fell[mag == m].sum()) for m in (.6, 1., 1.5)})
+    v = list(rows.values()); return dict(cells=rows, push=push, technical_fault_episodes=int(t['tech_fault'].any(0).sum() + u['tech_fault'].any(0).sum()),
+        gate=dict(no_fall=all(x['failed'] == 0 for x in v), height=all(x['height_error'] <= .03 for x in v), standing=all(x['standing'] == x['total'] for x in push.values())))
+
+
+def suite_lines(s):
+    for h in SUITE_HEIGHTS:
+        v = [s['cells'][f'{h}|{a}'] for a in ARMS]; yield f'height {h} (' + '/'.join(ARMS) + ') ' + ' '.join(f"{k}={'/'.join(str(x[k]) for x in v)}" for k in ('failed', 'height', 'height_error', 'speed_after', 'joint_excess', 'self_gap_mm', 'arm_error'))
+    for k, v in s['push'].items(): yield f'push at {k} ' + ' '.join(f'{a}={b}' for a, b in v.items())
+    yield 'gate ' + json.dumps(s['gate']) + f" technical={s['technical_fault_episodes']}"
+
+
 class HeightTask(U.ArmTask):
     name = 'HEIGHT'
     def load(self, a, z):

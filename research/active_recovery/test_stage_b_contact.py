@@ -11784,8 +11784,18 @@ class HumanUPM1S2RecenterTest(unittest.TestCase):
         w1,t,h=step(np.array([0.,.99,1.]),[False,True,True],[True,True,False]);np.testing.assert_allclose(w1,[0.,1.,0.],atol=1e-6)
         np.testing.assert_allclose(t[1],cmd[1],atol=1e-6);np.testing.assert_allclose(h[[0,2]],act[[0,2],15:],atol=1e-6);np.testing.assert_allclose(t,.1+.5*h,atol=1e-6)
 
+    def test_v12_squat_matches_training(self):
+        from research.active_recovery import height as ht
+        rt=b.rt;r=np.random.default_rng(1);names=[x+y+'_joint' for x in ('left_','right_') for y in ('hip_pitch','hip_roll','hip_yaw','knee','ankle_pitch','ankle_roll')]+['waist_yaw_joint','waist_roll_joint','waist_pitch_joint']+[f'arm{i}' for i in range(14)]
+        T=ht.pose_table(names);h=np.array([.76,.61,.3,.24],np.float32);dq,tgt,lean=ht.lookup(T,h);d2,t2,l2,dz=rt.humanup_m1_s2_squat_state(np,h,T,fall_z=.42)
+        for x,y in ((dq,d2),(tgt,t2),(lean,l2)):np.testing.assert_allclose(x,y,atol=2e-4)
+        np.testing.assert_allclose(dz,.42-np.minimum(.42,h-.12),atol=1e-6)   # same fall height as in training
+        x=r.normal(size=(4,103)).astype(np.float32);m=r.normal(size=104).astype(np.float32);w=np.array([0.,1.,.3,1.],np.float32);y=x.copy();y[:,9:12]*=np.clip((h-.45)/.1,0,1)[:,None]
+        np.testing.assert_allclose(rt.humanup_m1_s2_squat_input(np,x,h,dq,lean,w,m[:103]),ht.view(y,dq,lean,w,m,h),atol=1e-5)
+        g=np.stack([np.sin(lean),0*lean,-np.cos(lean)],1);np.testing.assert_allclose(rt.humanup_m1_s2_squat_gravity(np,g,lean),np.tile([0.,0.,-1.],(4,1)),atol=1e-6)
+
     def test_v11_import_does_not_shadow_root_modules(self):
-        code=("import sys,importlib.util as u;from research.active_recovery import stage_b_contact,upper_body;"
+        code=("import sys,importlib.util as u;from research.active_recovery import stage_b_contact,upper_body,height;"
               "assert not any(p.rstrip('/').endswith('active_recovery') for p in sys.path);assert 'active_recovery' not in u.find_spec('train').origin")
         subprocess.run([sys.executable,'-c',code],check=True,cwd=b.rt.ROOT)
 
