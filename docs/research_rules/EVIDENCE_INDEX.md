@@ -2104,3 +2104,11 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
   - `checkpoints/policy_CM4_S3_FINAL.npz`: `203,158 B`, SHA256 `d4ad5286b6cdbed4da0e8026e0d9cab870934d31b63fd8c4668e01e9c3e0b78f` (Rollout 28, `1,729` Adam; CPU `iter=50/20` PASS 7/7: `LEFT 31/32 +7.93cm`, `RIGHT 32/32 +7.96cm`, `BOTH 24/32 +10.11cm LA 6.65 / RB 11.87 / tot 13.61N`, `OOD+ 23 +9.09cm`, `OOD- 12 +10.85cm`, `OFF fp 0/0`).
   - `outer/iarl_cm4-s3_outer_aba28332c6a318b92322e36a5174ae0b3fdfdb6e043f6134f71e2b4cc5c1d389_OXKY9R.log`: `332 B`, SHA256 `b1b87a99afa3235bdbf2a3259d4c4fc4514260c7b2e6f0cecc738b096cf4e5f6`; receipt: `154 B`, SHA256 `b3a4f3245bba9a489129ee683b44b3a00cfc9419ae0dadf606994ff9aa807c52`.
   - Multi-part bimanual ContactMimic + dynamic push milestone (`CM4`) formally CLOSED / PASSED (`cm4.py` frozen).
+
+
+- 2026-12-28 ICT, Held ContactMimic Paper Verification Suite & `CM5-A` Wipe Whiteboard (`runtime_authorized=false`, parent closure `51f935f6953d0eedcc4dfdc7ca8f1671352b83e1`):
+  - `cm4-probe`: `cf4f0c209993b4866ad50d1df4c5f9759c36d8e48ceef95ea7b1563295ed7ea1` (`CM4_PROBE_0SGD`, CPU-only, 0 SGD, pinned `policy_CM4_S3_FINAL.npz` `d4ad5286...`, Fig. 4 + §4.6 Table 4 Linear Probe).
+  - `cm4-bm`: `c03395e4908c24ad392b8167c8917b54fdf55964655bf284afc9a7ecfc1d7ddf` (`CM4_BM_5M_2560SGD`, `5,242,880` trans, `<=2,560` Adam, §4.4 BeyondMimic keypoint-only baseline).
+  - `cm4-noaug`: `046f98ff20dc7642d20d6ec4cbbaffad559059673f9c2f58960e4cb267f607b2` (`CM4_NOAUG_5M_2560SGD`, `5,242,880` trans, `<=2,560` Adam, §4.5 No-Aug ablation).
+  - `cm5-wipe`: `0c7909800d6919358cc17ee4dfb5781dd47379fdc59381feaf3318640a9f60c3` (`CM5_WIPE_6M_3072SGD`, `6,291,456` trans, `<=3,072` Adam, Table 1 Row 1 Wipe Whiteboard).
+  - No native execution yet.

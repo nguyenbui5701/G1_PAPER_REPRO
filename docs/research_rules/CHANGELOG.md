@@ -1686,3 +1686,6 @@ Added contract-scoped variants and shared replay, no governance version change a
 
 
 - 2026-12-28 ICT: Docs-only closure of `CM4-S3 PASS_REVIEW` (`aba28332...`, archive `74625fea...`, `3,670,016` trans, `1,729` Adam, `1,232.7 s`, `2,941 MiB` GPU, `EV=1.000`, `post_recontact: 13.4% -> 0.0%`): recorded full verified receipts for BOTH `BEST` (`5043e44d...`) and `FINAL` (`d4ad5286...`) passing independent CPU MuJoCo `iter=50/20` eval across ALL 7/7 modes (`14/14` `128/128 HORIZON`, 0 violations, `LEFT 32/32`, `RIGHT 32/32`, `BOTH 26/32 +10.0 cm`, `OOD+ 23 +9.1 cm`, `OOD- 12 +10.8 cm`). Formally closed `CM4` bimanual dynamic push milestone with zero code changes (`cm4.py` frozen).
+
+
+- 2026-12-28 ICT: Added held ContactMimic Paper Verification Suite (`research/cmul/{cm4_paper_eval.py,test_cm4_paper_eval.py}`: `cm4-probe` CPU Fig. 4 + §4.6 Table 4 Linear Probe, `cm4-bm` §4.4 BeyondMimic keypoint-only baseline, `cm4-noaug` §4.5 No-Aug ablation), `CM5-A` Wipe Whiteboard (`research/cmul/{cm5_wipe.py,test_cm5_wipe.py,CM5_DESIGN.md}`: vertical mocap whiteboard `mu=0.45`, `42.5 cm` oval wipe vs same-trajectory hover wave, live capsule-box parity), offscreen MP4 renderer (`research/cmul/render_cm_videos.py`), and `launch.sh` routes. Preserved `cm4.py`, `cm3.py`, `ul2b.py`, `native_eval.py`, and all 29 historical contracts bit-identically untouched.

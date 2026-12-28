@@ -1761,3 +1761,6 @@ Verified the received full bundle and both native archives by exact SHA; all CM2
 
 
 - 2026-12-28 ICT — CM4-S3 COMPLETE_EVALUATION audited and multi-part bimanual ContactMimic + dynamic push milestone formally CLOSED / PASSED (`CM4_S3_BIMANUAL_PUSH_PASS_REVIEW`: slot `aba28332...`, archive `74625fea...`, `3,670,016` trans, `1,729` Adam, `1,232.7 s`, `2,941 MiB` GPU, `EV=1.000`, `post_recontact: 13.4% -> 0.0%`; BOTH `BEST 5043e44d...` and `FINAL d4ad5286...` PASSED all 7/7 CPU `iter=50/20` modes `14/14` `128/128` 0 violations including `OOD±2 cm`). Docs-only closure freezing `cm4.py`; next owner-directed ContactMimic paper suite (§4.2/§4.4/§4.5/§4.6 + `CM5` diverse Table 1 tasks, no sim2real).
+
+
+- 2026-12-28 ICT — Implemented held ContactMimic paper verification suite (`research/cmul/cm4_paper_eval.py`: `cm4-probe` `cf4f0c20...` `0 SGD`, `cm4-bm` `c03395e4...` `5.24M`, `cm4-noaug` `046f98ff...` `5.24M`) and `CM5-A` Wipe Whiteboard (`research/cmul/cm5_wipe.py`: `cm5-wipe` `0c790980...` `6.29M`, frictional `condim=3 mu=0.45` vertical board + same-trajectory hover wave) + `render_cm_videos.py` + unit tests + `launch.sh` routes; all frozen modules untouched, `runtime_authorized=false`.

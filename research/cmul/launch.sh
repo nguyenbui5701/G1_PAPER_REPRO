@@ -10,6 +10,36 @@ export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 MKL_N
 unset PYTHONPATH PYTHONHOME
 module=research.cmul.native_eval
 case "$phase" in
+  cm5-wipe)
+       py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
+       module=research.cmul.cm5_wipe
+       sha=0c7909800d6919358cc17ee4dfb5781dd47379fdc59381feaf3318640a9f60c3
+       permission=CM5_WIPE_6M_3072SGD
+       args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}" --lp1-policy "${CMUL_LP1_POLICY:-$store/iarl_lateral_push_train_cd9XRY9Q/run/policy_0058097664.npz}")
+       export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
+       unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
+       ;;
+  cm4-probe|cm4-bm|cm4-noaug)
+       py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
+       module=research.cmul.cm4_paper_eval
+       args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}" --lp1-policy "${CMUL_LP1_POLICY:-$store/iarl_lateral_push_train_cd9XRY9Q/run/policy_0058097664.npz}")
+       if [[ "$phase" == cm4-probe ]]; then
+         sha=cf4f0c209993b4866ad50d1df4c5f9759c36d8e48ceef95ea7b1563295ed7ea1
+         permission=CM4_PROBE_0SGD
+         args+=(--cm4-init-policy "${CMUL_CM4_INIT_POLICY:-$store/iarl_cm4-s3_native_once_aba28332c6a318b92322e36a5174ae0b3fdfdb6e043f6134f71e2b4cc5c1d389/checkpoints/policy_CM4_S3_FINAL.npz}")
+         export CUDA_VISIBLE_DEVICES=""
+       elif [[ "$phase" == cm4-bm ]]; then
+         sha=c03395e4908c24ad392b8167c8917b54fdf55964655bf284afc9a7ecfc1d7ddf
+         permission=CM4_BM_5M_2560SGD
+         export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
+         unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
+       else
+         sha=046f98ff20dc7642d20d6ec4cbbaffad559059673f9c2f58960e4cb267f607b2
+         permission=CM4_NOAUG_5M_2560SGD
+         export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
+         unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
+       fi
+       ;;
   cm4-s1|cm4-s2|cm4-s3)
        py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
        module=research.cmul.cm4
@@ -138,7 +168,7 @@ case "$phase" in
        src=${CMUL_UL_SOURCE:-$store/ULTRA_146ddd5}
        args=(--ul-source "$src" --clip "${CMUL_UL_CLIP:-$store/cmul_host_inputs/ul2_motion/sub10_smallbox_011_072_092_078_080_080_080.pt}" --teacher "${CMUL_UL_TEACHER:-$src/ultra/weights/teacher_ultra_inference.pth}")
        ;;
-  *) echo 'Usage: launch.sh {cm2|cm2-r1..cm2-r11|cm3-s1..cm3-s4|cm4-s1..cm4-s3|ul2|ul2b|ul2b-r1..ul2b-r9} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
+  *) echo 'Usage: launch.sh {cm2|cm2-r1..cm2-r11|cm3-s1..cm3-s4|cm4-s1..cm4-s3|cm4-probe|cm4-bm|cm4-noaug|cm5-wipe|ul2|ul2b|ul2b-r1..ul2b-r9} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
 esac
 slot="$store/iarl_${phase}_native_once_$sha"
 case "$action" in
