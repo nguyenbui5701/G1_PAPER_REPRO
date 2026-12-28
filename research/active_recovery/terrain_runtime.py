@@ -14393,6 +14393,22 @@ def homie_hm1_upper_target(xp, *, tick, base_target, raw_action, pose, mask, eli
     return target,history,active,xp.where(active,requested,base_target).astype(xp.float32)
 
 
+def humanup_m1_s2_arm_view(xp,state,w,mean,*,gain=.1):
+    """HM2 walker input: commanded arm position and target enter with a ten times smaller deviation from the
+    normaliser mean (upper_body.arm_view). w=0 returns the input unchanged."""
+    g=1.-(1.-gain)*w[:,None];m=xp.asarray(mean,xp.float32);idx=xp.arange(103)
+    arm=((idx>=27)&(idx<41))|((idx>=85)&(idx<99))
+    return xp.where(arm[None],m+g*(state-m),state).astype(xp.float32)
+
+
+def humanup_m1_s2_arm_apply(xp,*,w,want,eligible,action,command,qdef,scale,step=.02):
+    """Arm authority: 1 s ramps while walking, zero at once when the robot is falling or getting up.
+    Returns (w, target of the 14 arm joints, their action-history entries)."""
+    w=xp.where(eligible,xp.clip(w+xp.where(want,step,-step),0.,1.),0.).astype(xp.float32)
+    h=w[:,None]*(command-qdef[15:])/scale+(1.-w[:,None])*action[:,15:]
+    return w,qdef[15:]+scale*h,h
+
+
 def homie_hm1_eligible(xp, *, alive, blocked, mode, protect, recenter, height, up, cfg):
     return (alive & ~blocked & (mode==HUMANUP_M1_S2_HANDOFF_MODE_LOCO)
             & ~protect & ~recenter & (height>=float(cfg['fall_root_z_m']))
@@ -14412,7 +14428,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         ground_gross_m=.008,enforce_training_speed_abort=False,
         prone_rec_params=None,prone_rec_norm_mean=None,prone_rec_norm_var=None,
         prone_grav_x_threshold=HUMANUP_M1_S2_HANDOFF_PRONE_GRAV_X_THRESHOLD,recenter_enable_b=None,recenter_cfg=None,protect_enable_b=None,
-        actuator_limits=None,soft_stop=None,getup=None,homie_upper=None):
+        actuator_limits=None,soft_stop=None,getup=None,homie_upper=None,arm_command=None):
     """Batched 50 Hz (20 x 1 ms substeps) closed-loop unified 29-DoF MJX scan for a single
     locomotion arm ('V1_TERRAIN' or 'PROGRESSIVE_R10') paired with frozen BEST_U622 History actor.
     Zero SGD, zero AutoReset, exact same-state physics/contact/supervisor telemetry."""
@@ -14426,6 +14442,12 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         need(horizon==500 and n_lanes==4 and actuator_limits is not None and soft_stop is not None
              and protect_enable_b is not None and recenter_enable_b is not None and getup is None
              and push_tick is None and push_schedule is None,'HM1_P2V9_SCOPE')
+    ac_on=arm_command is not None
+    if ac_on:
+        need(not hm_on and np_h.shape(arm_command['pose'])==(int(horizon),n_lanes,14)
+             and np_h.shape(arm_command['want'])==(int(horizon),n_lanes),'M1_S2_V11_ARM_COMMAND_SHAPE')
+        ac_pose=jp.asarray(arm_command['pose'],jp.float32);ac_want=jp.asarray(arm_command['want'],bool)
+        ac_mean=jp.asarray(arm_command['mean'],jp.float32)
     mm=mjx.put_model(model)
 
     ids_23=jp.asarray(binding['ids_23'],jp.int32)
@@ -14750,7 +14772,8 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
         rec_target_23=jp.asarray(binding['m1_default_23'],jp.float32)[None,:]+.5*rec_clipped_23
 
         # 2) Query frozen Locomotion actor (deterministic Brax tanh policy on 103D state obs)
-        loco_act_29,_=loco_policy_fn(loco_obs_c,sk_loco)
+        loco_in=(dict(loco_obs_c,state=humanup_m1_s2_arm_view(jp,loco_obs_c['state'],carry[17],ac_mean)) if ac_on else loco_obs_c)
+        loco_act_29,_=loco_policy_fn(loco_in,sk_loco)
         loco_act_29=jp.clip(loco_act_29,-1.,1.)
         rec_assist=((sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_BLEND)
                     |(sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_SETTLE)
@@ -14770,6 +14793,15 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
                 jp,tick=tick_idx,base_target=hm_base,raw_action=loco_act_29,pose=hm_pose,
                 mask=hm_mask,eligible=hm_elig,previous_target=hm_prev,qdef=qdef_29,
                 lo=hm_lo,hi=hm_hi,scale=act_scale)
+        if ac_on:
+            ac_elig=(alive_c&(sup_c['mode']==HUMANUP_M1_S2_HANDOFF_MODE_LOCO)
+                &(w_prev['root_z']>=float(c_sup['fall_root_z_m']))&(w_prev['up']>=float(c_sup['fall_up_threshold'])))
+            if pt_on:ac_elig=ac_elig&~pts_c['active']
+            if rc_on:ac_elig=ac_elig&~rcs_c['active']
+            ac_w,ac_tgt,ac_hist=humanup_m1_s2_arm_apply(jp,w=carry[17],want=ac_want[tick_idx],eligible=ac_elig,
+                action=loco_act_29,command=ac_pose[tick_idx],qdef=qdef_29,scale=act_scale)
+            loco_target_29=jp.where((ac_w>0.)[:,None],loco_target_29.at[:,15:].set(ac_tgt),loco_target_29)
+            loco_act_29=loco_act_29.at[:,15:].set(ac_hist)   # the history holds what was applied
         alpha_phys=alpha_c
         kp_l_b=jp.broadcast_to(kp_loco_29[None],(n_lanes,29))
         if pt_on:
@@ -14922,6 +14954,9 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
                     impact_hand_bw=impact[:,2],impact_head_bw=impact[:,3]) if pt_on else {}))
         next_carry=(d_next,alive_next,sup_next,use_prone_next,alpha_next,eff_cmd_next,m1_obs_next,m1_hist_next,
                     loco_obs_next,next_last_act_loco,phase_next,feet_air_next,w_next,rng_c,rcs_next,pts_next,gus_next)
+        if ac_on:
+            trace_row.update(arm_w=ac_w,arm_error=jp.sqrt(jp.mean((d_next.qpos[:,22:]-ac_pose[tick_idx])**2,axis=1)).astype(jp.float32))
+            next_carry=next_carry+(ac_w,)
         if hm_on:
             # Same actual poststate and supervisor state, original no-task history formula.
             # This shadow calculation has no physics step and cannot affect next_carry.
@@ -14947,6 +14982,7 @@ def humanup_m1_s2_handoff_closed_loop_rollout(jax,jp,mjx,model,binding,*,
                 loco_obs0,last_act_loco0,phase0,feet_air0,w0,rng_key,rcs0,(humanup_m1_s2_protect_init(jp,n_lanes) if pt_on else ()),
                 (humanup_m1_s2_getup_init(jp,n_lanes) if gu_on else ()))
     if hm_on:init_carry=init_carry+((d0.qpos[:,7:],~alive0),)
+    if ac_on:init_carry=init_carry+(jp.zeros((n_lanes,),jp.float32),)
     final_carry,traces=jax.lax.scan(_ctrl_scan,init_carry,jp.arange(int(horizon),dtype=jp.int32))
     return traces,final_carry[2],w0
 

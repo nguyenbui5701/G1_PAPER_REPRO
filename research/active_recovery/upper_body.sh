@@ -7,7 +7,7 @@ data_sha=d3189f26ca166411a2992fa5d8e6c3ed5393cfc2aeac898e0274b38819cb197a
 policy_sha=878ffc141e800ecf4f7591ba3bcaf752ffd605a94c34e8e0b87274e210a45ad6   # LP1
 [[ $# -ge 1 && ( $1 == check || $1 == train ) ]] || { echo "Usage: $0 check | train [options]" >&2; exit 64; }
 mode=$1; shift
-base="$HOME/nguyenbui/humanoid"; root="${IARL_REPO:-$base/G1_PAPER_REPRO_homie}"; storage="${IARL_STORAGE:-/data/nguyenbui/iarl}"
+base="$HOME/nguyenbui/humanoid"; root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"; storage="${IARL_STORAGE:-/data/nguyenbui/iarl}"
 python="${IARL_PYTHON:-$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/bin/python}"
 data="$storage/lateral_push_data.npz"; policy="${IARL_LATERAL_POLICY:-$storage/iarl_lateral_push_train_cd9XRY9Q/run/policy_0058097664.npz}"
 stop(){ echo "TECHNICAL_STOP: $1" >&2; exit 1; }

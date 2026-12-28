@@ -26,9 +26,11 @@ elif [[ $# == 2 && $1 == --extend-check && $2 =~ ^[0-9a-f]{64}$ ]]; then mode=ex
 elif [[ $# == 2 && $1 == --extend-run && $2 =~ ^[0-9a-f]{64}$ ]]; then mode=extend-run; digest="$2"
 elif [[ $# == 1 && $1 == --hm1-plan ]]; then mode=hm1-plan; digest=""
 elif [[ $# == 2 && $1 == --hm1-eval && $2 =~ ^[0-9a-f]{64}$ ]]; then mode=hm1-eval; digest="$2"
+elif [[ $# == 1 && $1 == --hm2-plan ]]; then mode=handoff-plan; digest=""; hm2=1
+elif [[ $# == 2 && $1 == --hm2-eval && $2 =~ ^[0-9a-f]{64}$ ]]; then mode=handoff-eval; digest="$2"; hm2=1
 elif [[ $# == 1 && $1 == --handoff-plan ]]; then mode=handoff-plan; digest=""
 elif [[ $# == 2 && $1 == --handoff-eval && $2 =~ ^[0-9a-f]{64}$ ]]; then mode=handoff-eval; digest="$2"
-else echo "Usage: $0 --hm1-plan | --hm1-eval SHA256 | --handoff-plan | --handoff-eval SHA256 | --extend-plan | --extend-check SHA256 | --extend-run SHA256 | --resume-plan | --resume-run SHA256 | --run-plan | --run SHA256 | --plan | --check SHA256" >&2; exit 64; fi
+else echo "Usage: $0 --hm2-plan | --hm2-eval SHA256 | --hm1-plan | --hm1-eval SHA256 | --handoff-plan | --handoff-eval SHA256 | --extend-plan | --extend-check SHA256 | --extend-run SHA256 | --resume-plan | --resume-run SHA256 | --run-plan | --run SHA256 | --plan | --check SHA256" >&2; exit 64; fi
 base="$HOME/nguyenbui/humanoid"
 root="${IARL_REPO:-$base/G1_PAPER_REPRO}"
 hm1=0
@@ -36,6 +38,11 @@ if [[ $mode == hm1-plan || $mode == hm1-eval ]]; then
  hm1=1
  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
  export IARL_HUMANUP_M1_S2_RECENTER=5
+fi
+# HM2: the P2 benchmark with the arm-command walker, always run from the worktree that holds this script.
+if [[ ${hm2:-0} == 1 ]]; then
+ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ export IARL_HUMANUP_M1_S2_RECENTER=7
 fi
 storage=/data/nguyenbui/iarl
 parent=31e605bd4407759f130ddd2111a33ebe2164306d
@@ -164,14 +171,14 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 fail(){ echo "TECHNICAL_STOP: $*" | tee -a "$work/preflight.log" >&2; exit 1; }
 cd "$root" || fail WRONG_REPO
-if [[ $hm1 == 1 ]]; then
+if [[ $hm1 == 1 || ${hm2:-0} == 1 ]]; then
  [[ $(git symbolic-ref --short HEAD) == experiment/iarl-v1-homie ]] || fail WRONG_BRANCH
  git merge-base --is-ancestor 083140f147288f980fe506b5c42f2208c79c0eca HEAD || fail WRONG_HOMIE_ANCESTOR
  [[ -z $(git status --porcelain --untracked-files=no) ]] || fail DIRTY_TRACKED_TREE
  # Keep all inherited executable modules outside the reviewed opt-in surface identical.
  while IFS= read -r f; do
    case "$f" in
-     AGENTS.md|docs/research_rules/*.md|research/active_recovery/lateral_push.py|research/active_recovery/lateral_push.sh|research/active_recovery/test_lateral_push.py|research/active_recovery/stage_b_contact.py|research/active_recovery/terrain_runtime.py|research/active_recovery/test_stage_b_contact.py|research/active_recovery/iarl_v1_humanup_m1_admission.sh) ;;
+     AGENTS.md|docs/research_rules/*.md|research/active_recovery/lateral_push.py|research/active_recovery/lateral_push.sh|research/active_recovery/test_lateral_push.py|research/active_recovery/stage_b_contact.py|research/active_recovery/terrain_runtime.py|research/active_recovery/test_stage_b_contact.py|research/active_recovery/iarl_v1_humanup_m1_admission.sh|research/active_recovery/upper_body.py|research/active_recovery/upper_body.sh|research/active_recovery/test_upper_body.py) ;;
      *) fail "HM1_UNREVIEWED_DIFF:$f";;
    esac
  done < <(git diff --name-only 083140f147288f980fe506b5c42f2208c79c0eca HEAD)
@@ -451,7 +458,7 @@ assert exp_status in ("COMPLETE_HANDOFF_EVAL_REVIEW_SCIENCE","HOLD_HANDOFF_EVAL_
 assert comp["optimizer_updates"]==rep["optimizer_updates"]==0 and comp["normalizer_updates"]==rep["normalizer_updates"]==0
 assert comp["zero_sgd"] is True and rep["zero_sgd_verified"] is True and not comp["training_authorized"]
 assert comp["frozen_recovery_param_sha256"]==rep["frozen_recovery_param_sha256"]=="92d65ee01c916140ed8283297809024f1b989e2f6813a8f2e0d70cab34faf601"
-if plan.get("mode") in ("P2_V2_UNIFIED_29DOF_DEPLOYMENT_BENCHMARK","P2_V3_SUPERVISOR_PERFECTION_DEPLOYMENT_BENCHMARK","P2_V4_DUAL_SPECIALIST_IMU_ROUTED_DEPLOYMENT_BENCHMARK","P2_V5_RECENTER_TO_SUPINE_DEPLOYMENT_BENCHMARK","P2_V6_FAST_CATCH_TRANSITION_DEPLOYMENT_BENCHMARK","P2_V7_PROTECTIVE_FALL_DEPLOYMENT_BENCHMARK","P2_V8_REALISTIC_ACTUATORS_DEPLOYMENT_BENCHMARK","P2_V9_LATERAL_PUSH_WALKER_DEPLOYMENT_BENCHMARK","P2_V10_SLOW_GETUP_DEPLOYMENT_BENCHMARK"):
+if plan.get("mode") in ("P2_V2_UNIFIED_29DOF_DEPLOYMENT_BENCHMARK","P2_V3_SUPERVISOR_PERFECTION_DEPLOYMENT_BENCHMARK","P2_V4_DUAL_SPECIALIST_IMU_ROUTED_DEPLOYMENT_BENCHMARK","P2_V5_RECENTER_TO_SUPINE_DEPLOYMENT_BENCHMARK","P2_V6_FAST_CATCH_TRANSITION_DEPLOYMENT_BENCHMARK","P2_V7_PROTECTIVE_FALL_DEPLOYMENT_BENCHMARK","P2_V8_REALISTIC_ACTUATORS_DEPLOYMENT_BENCHMARK","P2_V9_LATERAL_PUSH_WALKER_DEPLOYMENT_BENCHMARK","P2_V10_SLOW_GETUP_DEPLOYMENT_BENCHMARK","P2_V11_ARM_COMMAND_DEPLOYMENT_BENCHMARK"):
     assert set(rep["arms"])=={"V1_TERRAIN"}
     arm_v1=rep["arms"]["V1_TERRAIN"]
     assert arm_v1["suite1_fallen_to_walk"]["episodes_total"]==34
@@ -460,7 +467,7 @@ if plan.get("mode") in ("P2_V2_UNIFIED_29DOF_DEPLOYMENT_BENCHMARK","P2_V3_SUPERV
     assert len(arm_v1["multipose_initial_audit"])==17
     if plan["mode"].startswith("P2_V5_"): assert arm_v1["suite4_fall_pose_recenter"]["episodes_total"]==96
     if plan["mode"].startswith("P2_V6_"): assert arm_v1["suite4_fall_pose_recenter"]["episodes_total"]==192
-    if plan["mode"].startswith(("P2_V9_","P2_V10_")): assert arm_v1["suite4_fall_pose_recenter"]["episodes_total"]==96 and arm_v1["suite5_directional_push"]["episodes_total"]==48 and "fall_metrics" in arm_v1
+    if plan["mode"].startswith(("P2_V9_","P2_V10_","P2_V11_")): assert arm_v1["suite4_fall_pose_recenter"]["episodes_total"]==96 and arm_v1["suite5_directional_push"]["episodes_total"]==48 and "fall_metrics" in arm_v1
     if plan["mode"].startswith(("P2_V7_","P2_V8_")): assert arm_v1["suite4_fall_pose_recenter"]["episodes_total"]==192 and arm_v1["suite5_directional_push"]["episodes_total"]==96 and "fall_metrics" in arm_v1
 else:
     assert set(rep["arms"])=={"V1_TERRAIN","PROGRESSIVE_R10"}

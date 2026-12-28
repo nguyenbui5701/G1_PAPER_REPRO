@@ -11773,6 +11773,23 @@ class HumanUPM1S2RecenterTest(unittest.TestCase):
             q=Path(d)/'p.npz';q.write_bytes(b'x')
             with mock.patch.dict(os.environ,{'IARL_GETUP_POLICY':str(q)}),self.assertRaisesRegex(RuntimeError,'M1_S2_V10_GETUP_PIN'):b.humanup_m1_s2_v10_getup_files(d)
 
+    def test_v11_arm_command_matches_training(self):
+        from research.active_recovery import upper_body as ub
+        rt=b.rt;r=np.random.default_rng(0);x=r.normal(size=(3,103)).astype(np.float32);m=r.normal(size=103).astype(np.float32);w=np.array([0.,.4,1.],np.float32)
+        np.testing.assert_allclose(rt.humanup_m1_s2_arm_view(np,x,w,m),ub.arm_view(x,w,m),atol=1e-6)
+        q=np.full(29,.1,np.float32);act=r.uniform(-1,1,(3,29)).astype(np.float32);cmd=r.uniform(-1,1,(3,14)).astype(np.float32)
+        step=lambda w,want,e:rt.humanup_m1_s2_arm_apply(np,w=w,want=np.array(want),eligible=np.array(e),action=act,command=cmd,qdef=q,scale=.5)
+        w1,t,h=step(np.array([0.,.99,1.]),[False,True,True],[True,True,False]);np.testing.assert_allclose(w1,[0.,1.,0.],atol=1e-6)
+        np.testing.assert_allclose(t[1],cmd[1],atol=1e-6);np.testing.assert_allclose(h[[0,2]],act[[0,2],15:],atol=1e-6);np.testing.assert_allclose(t,.1+.5*h,atol=1e-6)
+
+    def test_v11_suites_cover_hm1_cells_and_policy_is_pinned(self):
+        from research.active_recovery import upper_body as ub
+        c=ub.suite_contract();self.assertEqual((c['episodes'],c['push']['episodes']),(256,96));self.assertEqual([tuple(map(float,x)) for x in ub.HM1_COMMANDS],[tuple(x) for x in b.HOMIE_HM1_COMMANDS])
+        self.assertEqual(ub.SUITE_RESETS[:4],b.HOMIE_HM1_RESET_XY)
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'p.npz';p.write_bytes(b'x')
+            with mock.patch.dict(os.environ,{'IARL_UPPER_POLICY':str(p)}),self.assertRaisesRegex(RuntimeError,'M1_S2_V9_LOCO_POLICY_PIN'):b.humanup_m1_s2_v9_loco_file(d,b.HUMANUP_M1_S2_V11_LOCO,'IARL_UPPER_POLICY')
+
     def test_v9_loco_policy_is_pinned(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaisesRegex(RuntimeError,'M1_S2_V9_LOCO_POLICY_MISSING'):b.humanup_m1_s2_v9_loco_file(d)

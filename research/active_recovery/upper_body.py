@@ -189,6 +189,79 @@ def score(ev, push):
     return (ev['own']['falls'] > 0 or push['total_falls'] > .06 * push['total_trials'], round(float(s), 4))
 
 
+# ---- P2 deployment suites: the same arm commands in the full walking / falling / get-up system (numpy only) -------
+HM1_COMMANDS = [(0, 0, 0), (.25, 0, 0), (.5, 0, 0), (0, 0, .4)]
+SUITE_MODES = ('own', 'hm1_sym', 'hm1_asym', 'carry', 'reach_left', 'reach_right', 'low_reach', 'random_0.6')
+SUITE_RESETS = ((0., 0.), (.02, 0.), (-.02, 0.), (0., .02), (0., -.02), (.04, 0.), (-.04, 0.), (0., .04))   # the first four are HM1's
+# HM1-R1 lab run bCSBOgGx, P2-v9 with LP1, 4 resets per cell: failed episodes, xy RMSE, yaw RMSE. Rows: HM1_COMMANDS.
+HM1_STORED = {'own': [(0, .0483, .1309), (0, .0971, .1918), (0, .1390, .2524), (0, .0822, .2468)],
+              'hm1_sym': [(0, .0528, .1805), (1, .2586, .5675), (0, .1321, .2334), (0, .0728, .3057)],
+              'hm1_asym': [(0, .0610, .2743), (0, .1110, .3788), (0, .1459, .3764), (0, .0825, .3447)]}
+
+
+def suite_contract():
+    return dict(modes=SUITE_MODES, commands=HM1_COMMANDS, resets=SUITE_RESETS, horizon=500, arm_window=[50, 400], episodes=256,
+                push=dict(modes=['carry', 'random_0.6'], directions=8, magnitudes_mps=[.6, 1., 1.5], ticks=[100, 117], horizon=900, episodes=96),
+                gate='no failure in HM1 cells; yaw rmse <= stored own + max(10%, .03); xy rmse <= stored own + max(10%, .02)')
+
+
+def _poses(binding, mode, T, n, seed):
+    from types import SimpleNamespace as NS
+    d = np.asarray(binding['default_pose_29'], np.float32); r, c = (np.asarray(binding[k], np.float32) for k in ('jnt_range_29', 'ctrl_range_29'))
+    W = NS(lo=np.maximum(r[:, 0], c[:, 0]), hi=np.minimum(r[:, 1], c[:, 1]), qdef=d, names=binding['joint_names'])
+    if not mode.startswith('random'): return np.tile(np.clip(d[ARM] + (0 if mode == 'own' else pose(mode, W.names)), W.lo[ARM], W.hi[ARM]), (T, n, 1)).astype(np.float32)
+    A = ArmCommand(W, n, seed); A.ratio = float(mode.split('_')[1]); return np.stack([A.step().copy() for _ in range(T)]).astype(np.float32)
+
+
+def suite_parts(binding):
+    """Suite 6: 8 arm modes x 4 commands x 8 resets, two modes per batch. Suite 7: 48 pushes with the arms commanded, twice."""
+    out = []; k = len(SUITE_RESETS); m = 4 * k
+    for i in range(0, len(SUITE_MODES), 2):
+        pair = SUITE_MODES[i:i + 2]; want = np.zeros((500, 2 * m), bool)
+        for j, x in enumerate(pair): want[50:400, j * m:(j + 1) * m] = x != 'own'
+        out.append(dict(name=f's6{i // 2}', seed=600 + i, cmd=np.tile(np.repeat(np.array(HM1_COMMANDS, np.float32), k, 0), (2, 1)), dv=np.tile(np.array(SUITE_RESETS, np.float32), (8, 1)),
+                        pose=np.concatenate([_poses(binding, x, 500, m, 60 + i) for x in pair], 1), want=want, pushes=[]))
+    cells = [(d, g, t) for d in range(8) for g in (.6, 1., 1.5) for t in (100, 117)] * 2
+    dv = lambda tick: np.array([[g * math.cos(math.pi / 4 * d), g * math.sin(math.pi / 4 * d)] if t == tick else [0., 0.] for d, g, t in cells], np.float32)
+    out.append(dict(name='s7', seed=700, cmd=np.tile(np.array([[.4, 0, 0]], np.float32), (96, 1)), dv=np.zeros((96, 2), np.float32), want=np.ones((900, 96), bool),
+                    pose=np.concatenate([_poses(binding, x, 900, 48, 70) for x in ('carry', 'random_0.6')], 1), pushes=[(t, dv(t)) for t in (100, 117)]))
+    return out
+
+
+def suite_summary(binding, traces, fall_metrics):
+    f = lambda v: round(float(v), 4); cells = {}; tech = 0; m = 4 * len(SUITE_RESETS)
+    for i in range(0, len(SUITE_MODES), 2):
+        t = traces[f's6{i // 2}']; vel = np.stack([t['vx_local'], t['vy_local'], t['yaw_rate']], -1); tech += int(t['tech_fault'].any(0).sum())
+        failed = (t['fatal'] | t['trig_fall'] | t['trig_abort'] | ~t['alive_after'].astype(bool)).any(0)
+        for j, mode in enumerate(SUITE_MODES[i:i + 2]):
+            for c, cmd in enumerate(HM1_COMMANDS):
+                g = np.arange(j * m + c * len(SUITE_RESETS), j * m + (c + 1) * len(SUITE_RESETS)); e = vel[:, g] - np.array(cmd); ok = ~failed[g]; row = dict(failed=int(failed[g].sum()), trials=len(g))
+                if ok.any():
+                    e = e[:, ok]; mean = e[150:400].mean(0); rms = lambda x: float(np.sqrt((x ** 2).mean(0)).mean())   # RMSE per episode, then averaged, as in HM1
+                    row.update(xy_rmse=f(np.sqrt((e[..., :2] ** 2).mean((0, 2))).mean()), yaw_rmse=f(rms(e[..., 2])), xy_drift=f(np.linalg.norm(mean[:, :2], axis=1).mean()), yaw_drift=f(np.abs(mean[:, 2]).mean()),
+                               slip=f(t['slip'][:, g][:, ok].mean()), arm_error=f(t['arm_error'][110:400][:, g][:, ok].mean()) if mode != 'own' else None, joint_excess=f(t['joint_excess_rad'][:, g].max()))
+                cells[f'{mode}|{c}'] = row
+    gate = {}
+    for mode, rows in HM1_STORED.items():
+        for c in range(4):
+            v, (_, xy, yaw) = cells[f'{mode}|{c}'], HM1_STORED['own'][c]
+            gate[f'{mode}|{c}'] = bool(v['failed'] == 0 and v['yaw_rmse'] <= yaw + max(.1 * yaw, .03) and v['xy_rmse'] <= xy + max(.1 * xy, .02))
+    t = traces['s7']; tech += int(t['tech_fault'].any(0).sum()); fm = fall_metrics(np, t, first_tick=110, allowed_falls=1); push = {}
+    for i, mode in enumerate(('carry', 'random_0.6')):
+        g = slice(48 * i, 48 * (i + 1)); push[mode] = dict(total=48, fell=int((fm['falls'][g] > 0).sum()), standing=int(fm['standing_at_end'][g].sum()), arms_back=int((t['arm_w'][-1, g] > .99).sum()),
+                                                         fell_by_magnitude={str(x): int((fm['falls'][g][np.tile(np.repeat([.6, 1., 1.5], 2), 8) == x] > 0).sum()) for x in (.6, 1., 1.5)})
+    return dict(cells=cells, hm1_gate=gate, hm1_cells_passed=sum(gate.values()), push=push, technical_fault_episodes=tech)
+
+
+def suite_lines(s):
+    for mode in SUITE_MODES:
+        v = [s['cells'][f'{mode}|{c}'] for c in range(4)]; g = lambda k: '/'.join('-' if x.get(k) is None else f'{x[k]:.3f}' for x in v); o = HM1_STORED.get(mode)
+        yield f"{mode} failed={'/'.join(str(x['failed']) for x in v)}of{v[0]['trials']} yaw_rmse={g('yaw_rmse')}" + (f" hm1={'/'.join(f'{x[2]:.3f}' for x in o)}" if o else '') + \
+            f" xy_rmse={g('xy_rmse')}" + (f" hm1={'/'.join(f'{x[1]:.3f}' for x in o)}" if o else '') + f" yaw_drift={g('yaw_drift')} xy_drift={g('xy_drift')} arm_error={g('arm_error')}"
+    yield f"hm1_cells_passed={s['hm1_cells_passed']}/12"
+    for k, v in s['push'].items(): yield f"push {k} " + ' '.join(f'{a}={b}' for a, b in v.items())
+
+
 # ---- PPO --------------------------------------------------------------------------------------------------------
 def train(a):
     L.import_jax()
