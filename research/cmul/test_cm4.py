@@ -34,7 +34,8 @@ class CM4UnitTests(unittest.TestCase):
         self.assertTrue(c["fall_only_training_termination"])
         self.assertEqual(c["parent_cm3_s4_sha256"], cm3.s4_contract_sha())
         self.assertEqual(cm4.phase_sha("cm4-s1"), sha)
-        self.assertEqual(cm4.permission_token("cm4-s1"), "CM4S1_8M_4096SGD")
+        self.assertEqual(cm4.permission_token("cm4-s1"), "CM4S1_R2_8M_4096SGD")
+        self.assertEqual(c["execution_revision"], "cm4_keyframe_qpos37_fix")
         # Symmetry of Part A / Part B and symmetric residual caps for left & right arms
         self.assertAlmostEqual(c["part_A_local_m"][0], c["part_B_local_m"][0], places=7)
         self.assertAlmostEqual(c["part_A_local_m"][1], -c["part_B_local_m"][1], places=7)
@@ -43,7 +44,7 @@ class CM4UnitTests(unittest.TestCase):
         # Verify launch.sh pins exact CM4-S1 SHA & permission token
         launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
         self.assertIn(sha, launch_txt)
-        self.assertIn("CM4S1_8M_4096SGD", launch_txt)
+        self.assertIn("CM4S1_R2_8M_4096SGD", launch_txt)
         # Verify historical contracts untouched
         self.assertEqual(cm3.s4_contract_sha(), "6ae03036c3449e676e102d1a8fa7040d5dd4824abd48d5c502c15da30135a05b")
         self.assertEqual(n.phase_sha("cm2-r11"), "8725a729e51d5e5e9b58d0cec5d7c55ee5cda77896e53deedeebcf079764893e")
@@ -234,13 +235,20 @@ class CM4UnitTests(unittest.TestCase):
             "<pair name='cm2_pair_14' geom1='cm2_part_B' geom2='right_hand_collision' condim='3'/></contact>"
             "</mujoco>"
         ).encode("utf-8")
-        fake_scene = b"<mujoco><include file='cm2_robot.xml'/></mujoco>"
+        q36 = " ".join(["0"] * 36)
+        c29 = " ".join(["0"] * 29)
+        fake_scene = (
+            "<mujoco><include file='cm2_robot.xml'/>"
+            f"<keyframe><key name='home' qpos='{q36}' ctrl='{c29}'/>"
+            f"<key name='knees_bent' qpos='{q36}' ctrl='{c29}'/></keyframe></mujoco>"
+        ).encode("utf-8")
         fake_variants = dict(
             object={"cm2_robot.xml": fake_robot, "cm2_scene.xml": fake_scene},
             no_object={"cm2_robot.xml": fake_robot, "cm2_scene.xml": fake_scene},
         )
         with mock.patch.object(n, "cm_inputs", return_value=(None, {}, {"pelvis.stl": Path("/tmp/pelvis.stl")}, fake_variants)):
             rob_b, scn_b, _ = cm4.build_cm4_xml_blobs(None, None, presence=True)
+            _, scn_no_b, _ = cm4.build_cm4_xml_blobs(None, None, presence=False)
         root = ET.fromstring(rob_b)
         wb = root.find("worldbody")
         # Both parts moved out of worldbody directly into cm4_cart body
@@ -252,15 +260,22 @@ class CM4UnitTests(unittest.TestCase):
         self.assertEqual(jnt.get("type"), "slide")
         self.assertEqual(jnt.get("axis"), "1 0 0")
         self.assertEqual(jnt.get("damping"), "60.0")
+        self.assertEqual(jnt.get("frictionloss"), "0")
         pa = cart.find("geom[@name='cm2_part_A']")
         pb = cart.find("geom[@name='cm2_part_B']")
         pa_pos = np.fromstring(pa.get("pos"), sep=" ")
         pb_pos = np.fromstring(pb.get("pos"), sep=" ")
         np.testing.assert_allclose(pa_pos, cm4.PART_A_LOCAL, atol=1e-12)
         np.testing.assert_allclose(pb_pos, cm4.PART_B_LOCAL, atol=1e-12)
-        # Contact pairs preserved verbatim & scene include rewritten
+        # Contact pairs preserved verbatim, scene include rewritten, and keyframes extended 36->37 on presence=True
         self.assertEqual(len(root.findall(".//contact/pair")), 2)
-        self.assertEqual(ET.fromstring(scn_b).find("include").get("file"), "cm4_robot.xml")
+        scn_xml = ET.fromstring(scn_b)
+        self.assertEqual(scn_xml.find("include").get("file"), "cm4_robot.xml")
+        for key_el in scn_xml.findall(".//keyframe/key"):
+            self.assertEqual(len(key_el.get("qpos").split()), 37)
+            self.assertEqual(len(key_el.get("ctrl").split()), 29)
+        for key_el in ET.fromstring(scn_no_b).findall(".//keyframe/key"):
+            self.assertEqual(len(key_el.get("qpos").split()), 36)
 
         # Checkpoint save/load roundtrip
         p = cm4.init_cm4_params_np(seed=7)

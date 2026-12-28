@@ -14,8 +14,8 @@ case "$phase" in
        py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
        module=research.cmul.cm4
        args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}" --lp1-policy "${CMUL_LP1_POLICY:-$store/iarl_lateral_push_train_cd9XRY9Q/run/policy_0058097664.npz}")
-       sha=7ad63b1ef3c14c96c8712b2613e8a4200d56585ff4519289cefb6b56b2c1c3b1
-       permission=CM4S1_8M_4096SGD
+       sha=1d5e2dffa4acd56364821b1d71eebf5e06d214fc507e431116483389b8fc307c
+       permission=CM4S1_R2_8M_4096SGD
        export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
        unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
        ;;

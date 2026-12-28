@@ -1746,3 +1746,6 @@ Verified the received full bundle and both native archives by exact SHA; all CM2
 
 
 - 2026-12-28 ICT — CM4-S1 held implementation complete (`research/cmul/{cm4.py,CM4_DESIGN.md,test_cm4.py,launch.sh}`, contract `7ad63b1ef3c14c96c8712b2613e8a4200d56585ff4519289cefb6b56b2c1c3b1`, `8,388,608` transitions, `<=4,096` Adam, token `CM4S1_8M_4096SGD`, `runtime_authorized=false`): multi-part bimanual ContactMimic (`[0,0]/[1,0]/[0,1]/[1,1]`, cross-hand rejected as unwanted) + passive dynamic sliding push-bar (`2.0 kg, 60 N*s/m`) on frozen LP1 (`131D/141D/28D` `cm4_cmd_skip`, live bimanual dynamic MJX-vs-CPU parity check, 7-mode CPU `iter=50/20` eval). All 26 historical SHAs, `cm3.py`, `native_eval.py`, `ul2b.py`, `LM` and `Recovery` untouched; pending exact-HEAD Lab `cm4-s1 plan` & explicit owner GO `CM4S1_8M_4096SGD`.
+
+
+- 2026-12-28 ICT — CM4-S1 `STOP_TECHNICAL` (`1.05 s`, `0` SGD, `keyframe 0: invalid qpos size, expected length 37`; failed slot `7ad63b1e...` immutable) fixed via surgical `execution_revision=cm4_keyframe_qpos37_fix` (extend `<keyframe><key>` `qpos` 36->37 on `presence=True`, explicit `frictionloss=0/armature=0` on `cm4_slide_x`, CPU-only `_dry_compile_cm4_xml` inside `plan` admission); fresh slot `1d5e2dffa4acd56364821b1d71eebf5e06d214fc507e431116483389b8fc307c` (`CM4S1_R2_8M_4096SGD`).

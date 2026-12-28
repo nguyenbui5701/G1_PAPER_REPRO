@@ -26,6 +26,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 
@@ -39,7 +40,7 @@ NVCC_PATH = cm3.NVCC_PATH
 
 # Stage & contract pins
 CM4_S1_PHASE = "cm4-s1"
-CM4_S1_PERMISSION = "CM4S1_8M_4096SGD"
+CM4_S1_PERMISSION = "CM4S1_R2_8M_4096SGD"
 CM3_S4_ARCHIVE_SHA = "8da71fe62fd3859e863789aaf5985f73dc159c1450a4c0466d57f8e4b45dccf4"
 
 # Symmetric bimanual handle geometry on dynamic sliding cart (m)
@@ -147,6 +148,7 @@ def need(ok, label):
 def s1_contract():
     return dict(
         schema="IARL_CM4_BIMANUAL_DYNAMIC_PUSH_PPO_S1",
+        execution_revision="cm4_keyframe_qpos37_fix",
         parent_cm3_s4_sha256=cm3.s4_contract_sha(),
         cm3_s4_archive_sha256=CM3_S4_ARCHIVE_SHA,
         parent_cm2_r11_sha256=n.phase_sha("cm2-r11"),
@@ -642,6 +644,8 @@ def build_cm4_xml_blobs(args, plan, *, presence=True):
                 axis="1 0 0",
                 limited="false",
                 damping=str(CART_DAMPING_NS_M),
+                frictionloss="0",
+                armature="0",
             ),
         )
         for nm, pos_v in (("cm2_part_A", PART_A_LOCAL), ("cm2_part_B", PART_B_LOCAL)):
@@ -667,6 +671,20 @@ def build_cm4_xml_blobs(args, plan, *, presence=True):
     inc = scene.find("include")
     need(inc is not None, "CM4_SCENE_INCLUDE")
     inc.set("file", "cm4_robot.xml")
+    if presence:
+        # Adding passive 1-DOF cm4_slide_x extends nq 36->37 and nv 35->36; update all keyframes.
+        for xml_root in (robot, scene):
+            for key_el in xml_root.findall(".//keyframe/key"):
+                qpos_s = key_el.get("qpos")
+                if qpos_s is not None:
+                    qpos_toks = qpos_s.split()
+                    need(len(qpos_toks) == 36, "CM4_KEYFRAME_QPOS36")
+                    key_el.set("qpos", " ".join(qpos_toks + ["0"]))
+                qvel_s = key_el.get("qvel")
+                if qvel_s is not None:
+                    qvel_toks = qvel_s.split()
+                    need(len(qvel_toks) == 35, "CM4_KEYFRAME_QVEL35")
+                    key_el.set("qvel", " ".join(qvel_toks + ["0"]))
     return ET.tostring(robot, encoding="utf-8"), ET.tostring(scene, encoding="utf-8"), c
 
 
@@ -1784,9 +1802,33 @@ def run_worker(args, plan):
     print("CM4_S1_COMPLETE", json.dumps(dict(disposition=overall_disp, adam=adam_updates, transitions=CM4_TRANSITIONS), sort_keys=True), flush=True)
 
 
+def _dry_compile_cm4_xml(args, plan):
+    """CPU-only MuJoCo 3.2.7 XML compile verification for plan admission (0 GPU, 0 SGD)."""
+    import mujoco
+    need(mujoco.__version__ == "3.2.7", "PLAN_MUJOCO_VERSION")
+    out = {}
+    with tempfile.TemporaryDirectory(prefix="cm4_xml_check_") as td:
+        td_p = Path(td)
+        for presence in (True, False):
+            sub = td_p / ("object" if presence else "no_object")
+            sub.mkdir(mode=0o700)
+            rob_b, scn_b, _ = build_cm4_xml_blobs(args, plan, presence=presence)
+            (sub / "cm4_robot.xml").write_bytes(rob_b)
+            (sub / "cm4_scene.xml").write_bytes(scn_b)
+            m = mujoco.MjModel.from_xml_path(str(sub / "cm4_scene.xml"))
+            exp_nq, exp_nv = (37, 36) if presence else (36, 35)
+            need(int(m.nq) == exp_nq and int(m.nv) == exp_nv and int(m.nu) == ACTION_DIM, "PLAN_XML_DIMS")
+            if presence:
+                sj = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "cm4_slide_x")
+                need(sj >= 0 and int(m.jnt_qposadr[sj]) == 36 and int(m.jnt_dofadr[sj]) == 35, "PLAN_SLIDE_ADR")
+            out["object" if presence else "no_object"] = dict(nq=int(m.nq), nv=int(m.nv), nu=int(m.nu), nkey=int(m.nkey))
+    return out
+
+
 def admission(args, plan):
     n.cm_inputs(args, plan)
     lp1_mat = cm3._load_lp1_raw(args)
+    xml_check = _dry_compile_cm4_xml(args, plan)
     return dict(
         schema="IARL_CM4_ADMISSION_1",
         phase=args.phase,
@@ -1795,6 +1837,7 @@ def admission(args, plan):
         source_sha256=n.raw_sha(Path(__file__)),
         lp1_policy_sha256=n.CM_LP1_PIN["sha256"],
         lp1_receipt=lp1_mat["receipt"],
+        xml_preflight=xml_check,
         backend_contract=s1_contract(),
         gpu_memory_cap_mib=GPU_CAP,
         wall_seconds=CM4_DEADLINE,

@@ -2072,3 +2072,6 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 
 - 2026-12-28 ICT, CM4-S1 held implementation (parent CM3-S4 closure HEAD `16fde86978bd5a2b7b6799ac796f36e7ad5a9920`):
   - Held contract `cm4-s1`: `7ad63b1ef3c14c96c8712b2613e8a4200d56585ff4519289cefb6b56b2c1c3b1` (`8,388,608` transitions, `<=4,096` Adam, `2.0 kg / 60 N*s/m` dynamic sliding bimanual cart, 7-mode CPU `iter=50/20` eval, token `CM4S1_8M_4096SGD`, `runtime_authorized=false`) in `research/cmul/{cm4.py,CM4_DESIGN.md,test_cm4.py,launch.sh}`; no native CM4-S1 evidence yet.
+
+
+- 2026-12-28 ICT, CM4-S1 `STOP_TECHNICAL` (`HEAD 8f2125b6923aa69832e73c647a2a77999a190582`): failed slot `iarl_cm4-s1_native_once_7ad63b1ef3c14c96c8712b2613e8a4200d56585ff4519289cefb6b56b2c1c3b1` retained immutable (`1.05 s`, `0` transitions, `0` SGD, `690 MiB` GPU, `ValueError: keyframe 0: invalid qpos size, expected length 37`). Superseded by `execution_revision=cm4_keyframe_qpos37_fix`: fresh `cm4-s1` contract `1d5e2dffa4acd56364821b1d71eebf5e06d214fc507e431116483389b8fc307c` (`CM4S1_R2_8M_4096SGD`, `runtime_authorized=false`, CPU-only XML dry-compile in `plan` admission).
