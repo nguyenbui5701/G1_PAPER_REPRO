@@ -34,8 +34,8 @@ class CM4UnitTests(unittest.TestCase):
         self.assertTrue(c["fall_only_training_termination"])
         self.assertEqual(c["parent_cm3_s4_sha256"], cm3.s4_contract_sha())
         self.assertEqual(cm4.phase_sha("cm4-s1"), sha)
-        self.assertEqual(cm4.permission_token("cm4-s1"), "CM4S1_R2_8M_4096SGD")
-        self.assertEqual(c["execution_revision"], "cm4_keyframe_qpos37_fix")
+        self.assertEqual(cm4.permission_token("cm4-s1"), "CM4S1_R3_8M_4096SGD")
+        self.assertEqual(c["execution_revision"], "cm4_parity_disp_gate_fix")
         # Symmetry of Part A / Part B and symmetric residual caps for left & right arms
         self.assertAlmostEqual(c["part_A_local_m"][0], c["part_B_local_m"][0], places=7)
         self.assertAlmostEqual(c["part_A_local_m"][1], -c["part_B_local_m"][1], places=7)
@@ -44,7 +44,7 @@ class CM4UnitTests(unittest.TestCase):
         # Verify launch.sh pins exact CM4-S1 SHA & permission token
         launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
         self.assertIn(sha, launch_txt)
-        self.assertIn("CM4S1_R2_8M_4096SGD", launch_txt)
+        self.assertIn("CM4S1_R3_8M_4096SGD", launch_txt)
         # Verify historical contracts untouched
         self.assertEqual(cm3.s4_contract_sha(), "6ae03036c3449e676e102d1a8fa7040d5dd4824abd48d5c502c15da30135a05b")
         self.assertEqual(n.phase_sha("cm2-r11"), "8725a729e51d5e5e9b58d0cec5d7c55ee5cda77896e53deedeebcf079764893e")
@@ -325,6 +325,82 @@ class CM4UnitTests(unittest.TestCase):
         # Falsifier 5: BOTH_PUSH total force > 25 N
         bad_bp_f = [dict(r, max_fixture_force=26.5) if r["mode"] == "CM4_BOTH_PUSH" else r for r in passing]
         self.assertEqual(cm4.cm4_cpu_eval_disposition(bad_bp_f), "HOLD_CM4_BIMANUAL_PUSH")
+
+    def test_cm4_synthetic_cpu_eval_episode_loop(self):
+        """Exercise run_cm4_cpu_eval_episode + summarize end-to-end for presence=False and presence=True."""
+        plan = n.frozen_plan()
+        p = cm4.init_cm4_params_np(seed=11)
+        lim = np.column_stack([np.full(29, -3.0), np.full(29, 3.0)])
+        eff = np.full(29, 100.0)
+        lp1 = dict(
+            norm=dict(mean=dict(state=np.zeros(103, np.float32)), std=dict(state=np.ones(103, np.float32))),
+            default=np.asarray(plan["cm2"]["q_target_nominal"], np.float32),
+            act=lambda obs: np.zeros(29, np.float32),
+        )
+
+        class FakeData:
+            def __init__(self, nq, nv):
+                self.qpos = np.zeros(nq, float)
+                self.qvel = np.zeros(nv, float)
+                self.ctrl = np.zeros(29, float)
+                self.qfrc_actuator = np.zeros(nv, float)
+                self.time = 0.0
+                self.ncon = 0
+                self.contact = []
+                self.site_xpos = np.array([[0.0, 0.0, 0.755]])
+                self.geom_xpos = np.array([
+                    [0.0, 0.0, 0.0],          # 0 floor
+                    [0.0, 0.1, 0.0],          # 1 left_foot
+                    [0.0, -0.1, 0.0],         # 2 right_foot
+                    [0.14, 0.22, 0.67],       # 3 hand_l
+                    [0.14, -0.22, 0.67],      # 4 hand_r
+                    cm4.PART_A_LOCAL.copy(),  # 5 part_a
+                    cm4.PART_B_LOCAL.copy(),  # 6 part_b
+                ])
+                self.geom_xmat = np.tile(np.eye(3).reshape(1, 9), (7, 1))
+
+        class FakeMJ:
+            class mjtObj:
+                mjOBJ_GEOM = 0
+
+            def MjData(self, m):
+                return FakeData(m["nq"], m["nv"])
+
+            def mj_forward(self, m, d):
+                pass
+
+            def mj_step(self, m, d):
+                d.time += 0.002
+                if m["nq"] == 37 and 64 <= int(round(d.time / 0.02)) < 96:
+                    d.qpos[36] += 0.00025
+                    d.qvel[35] = 0.125
+
+            def mj_objectVelocity(self, m, d, obj, fid, vel6, flg):
+                vel6[:] = 0.0
+
+        def _fake_compile(args, plan_, ep_, *, presence=True):
+            n.write_new(ep_ / "compiled.json", dict(solver_iterations=50, solver_ls_iterations=20, presence=presence))
+            ids = dict(part_a=5 if presence else -1, part_b=6 if presence else -1, hand_l=3, hand_r=4, left_foot=1, right_foot=2, floor=0, imu_site=0)
+            return FakeMJ(), dict(nq=37 if presence else 36, nv=36 if presence else 35), ids, lim, eff
+
+        def _fake_contacts(mj, m, d, pa, pb, hl, hr, feet, fl):
+            in_hold = m["nq"] == 37 and 64 <= int(round(d.time / 0.02)) < 96
+            f = 6.0 if in_hold else 0.0
+            return f, f, 2.0 * f, 0.0, 2, 0.0, []
+
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.object(cm4, "cm4_compile_cpu_eval", side_effect=_fake_compile), \
+             mock.patch.object(cm4, "cm4_cpu_contacts", side_effect=_fake_contacts), \
+             mock.patch.object(n, "cm_sensors", return_value=dict(linvel=[0.0, 0.0, 0.0], gyro=[0.0, 0.0, 0.0], imu_matrix=np.eye(3).reshape(9).tolist())):
+            for idx, spec in enumerate((cm4.CM4_CPU_EVAL_MODES[0], cm4.CM4_CPU_EVAL_MODES[4])):
+                ep = Path(td) / f"ep_{idx}"
+                ep.mkdir()
+                row = cm4.run_cm4_cpu_eval_episode(None, plan, ep, lp1, p["policy"], spec)
+                self.assertTrue(row["survived"])
+                self.assertEqual(row["actual_controls"], 128)
+                if spec[0] == "CM4_BOTH_PUSH":
+                    self.assertGreaterEqual(row["hold_dwell_both"], 10)
+                    self.assertGreaterEqual(row["cart_disp_m"], 0.05)
 
     def test_cm4_launcher_status(self):
         with tempfile.TemporaryDirectory() as td:

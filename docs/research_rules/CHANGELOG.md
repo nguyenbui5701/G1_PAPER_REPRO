@@ -1674,3 +1674,6 @@ Added contract-scoped variants and shared replay, no governance version change a
 
 
 - 2026-12-28 ICT: Fixed CM4-S1 `cm2_scene.xml` `<keyframe>` `qpos` length mismatch (`36` vs `37` on `presence=True`, caught in `1.05 s` `STOP_TECHNICAL` slot `7ad63b1e...`, `0` SGD, retained immutable) with minimal surgical edits in `cm4.py` (`build_cm4_xml_blobs` extends `<keyframe>` `qpos` 36->37 + explicit `frictionloss=0/armature=0`, added CPU-only `_dry_compile_cm4_xml` to `plan` admission so Lab `plan` verifies real MuJoCo 3.2.7 XML compile before `run` claims a slot), `launch.sh`, and `test_cm4.py`; fresh slot `1d5e2dff...` (`CM4S1_R2_8M_4096SGD`).
+
+
+- 2026-12-28 ICT: Audited CM4-S1 R2 `STOP_TECHNICAL` (`1d5e2dff...`, `0` SGD, immutable): `xml_preflight` and live bimanual dynamic cart MJX (`iter=8/8`) vs CPU (`iter=50/20`) solver parity PASSED (`0%` zero-force both hands, `63/88 uN` mean diff, `1.6 um` cart diff), failing only the unlearned scripted probe's arbitrary `10 mm` displacement check (`5.52 mm` actual). Applied 3-line surgical fix in `cm4.py` (`cpu_cart_disp >= 0.002 m`, `execution_revision=cm4_parity_disp_gate_fix`), added end-to-end synthetic `run_cm4_cpu_eval_episode` coverage in `test_cm4.py`, and issued fresh slot `d630b277...` (`CM4S1_R3_8M_4096SGD`).

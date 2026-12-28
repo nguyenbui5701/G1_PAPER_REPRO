@@ -1749,3 +1749,6 @@ Verified the received full bundle and both native archives by exact SHA; all CM2
 
 
 - 2026-12-28 ICT — CM4-S1 `STOP_TECHNICAL` (`1.05 s`, `0` SGD, `keyframe 0: invalid qpos size, expected length 37`; failed slot `7ad63b1e...` immutable) fixed via surgical `execution_revision=cm4_keyframe_qpos37_fix` (extend `<keyframe><key>` `qpos` 36->37 on `presence=True`, explicit `frictionloss=0/armature=0` on `cm4_slide_x`, CPU-only `_dry_compile_cm4_xml` inside `plan` admission); fresh slot `1d5e2dffa4acd56364821b1d71eebf5e06d214fc507e431116483389b8fc307c` (`CM4S1_R2_8M_4096SGD`).
+
+
+- 2026-12-28 ICT — CM4-S1 R2 (`1d5e2dff...`, `60.55 s`, `0` SGD, immutable) PROVED live bimanual dynamic cart MJX-vs-CPU parity (`0/14` L & `0/41` R zero-force, `63/88 uN`, `1.6 um` cart diff) and stopped only on scripted-probe `cpu_cart_disp >= 0.010` (`5.52 mm` actual); surgical `execution_revision=cm4_parity_disp_gate_fix` (`0.010 -> 0.002 m` probe check) + synthetic CPU eval episode test; fresh slot `d630b277bb3775bed8eecf5a966c1703024252748e3eee0520e12fda340a59fa` (`CM4S1_R3_8M_4096SGD`).

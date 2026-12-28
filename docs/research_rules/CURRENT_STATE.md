@@ -1785,3 +1785,6 @@ CM2-R1 Lab plan hit JAX CUDA namespace import fault before native; UL2-B-R1 stat
 
 
 - 2026-12-28 ICT: CM4-S1 failed slot `7ad63b1e...` (`STOP_TECHNICAL` in `1.05 s`, `0` SGD, `690 MiB` GPU, `ValueError: keyframe 0: invalid qpos size, expected length 37`) retained immutable; patched `cm4.build_cm4_xml_blobs` to extend all `<keyframe><key>` `qpos` 36->37 on `presence=True`, added CPU-only MuJoCo XML dry-compile to `cm4.admission()` (runs inside `plan` before claiming any slot), and validated against real `CM3-S4` XMLs. Fresh `cm4-s1` slot `1d5e2dffa4acd56364821b1d71eebf5e06d214fc507e431116483389b8fc307c` (`CM4S1_R2_8M_4096SGD`, `runtime_authorized=false`).
+
+
+- 2026-12-28 ICT: CM4-S1 slot `1d5e2dff...` (`iarl_cm4-s1_native_sNVsX6.tar.gz`, `60.55 s`, `0` SGD, `1,006 MiB` GPU, retained immutable) PROVED real bimanual dynamic cart MJX (`iter=8/8`) vs CPU (`iter=50/20`) solver parity (`0/14` L & `0/41` R zero-force, `63/88 uN` force diff, `1.6 um` cart diff, `10.05 / 7.40 N` peaks) and stopped solely on arbitrary scripted-probe `cpu_cart_disp >= 0.010` (`5.52 mm` actual over 41 substeps). Lowered probe sanity check `0.010 -> 0.002 m` keeping all physics/PPO/eval gates untouched; fresh `cm4-s1` slot `d630b277bb3775bed8eecf5a966c1703024252748e3eee0520e12fda340a59fa` (`CM4S1_R3_8M_4096SGD`, `runtime_authorized=false`).

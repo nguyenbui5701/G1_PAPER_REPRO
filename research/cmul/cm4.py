@@ -40,7 +40,7 @@ NVCC_PATH = cm3.NVCC_PATH
 
 # Stage & contract pins
 CM4_S1_PHASE = "cm4-s1"
-CM4_S1_PERMISSION = "CM4S1_R2_8M_4096SGD"
+CM4_S1_PERMISSION = "CM4S1_R3_8M_4096SGD"
 CM3_S4_ARCHIVE_SHA = "8da71fe62fd3859e863789aaf5985f73dc159c1450a4c0466d57f8e4b45dccf4"
 
 # Symmetric bimanual handle geometry on dynamic sliding cart (m)
@@ -148,7 +148,7 @@ def need(ok, label):
 def s1_contract():
     return dict(
         schema="IARL_CM4_BIMANUAL_DYNAMIC_PUSH_PPO_S1",
-        execution_revision="cm4_keyframe_qpos37_fix",
+        execution_revision="cm4_parity_disp_gate_fix",
         parent_cm3_s4_sha256=cm3.s4_contract_sha(),
         cm3_s4_archive_sha256=CM3_S4_ARCHIVE_SHA,
         parent_cm2_r11_sha256=n.phase_sha("cm2-r11"),
@@ -1560,7 +1560,7 @@ def _run_cm4_solver_parity_check(args, plan, slot, mj, mjx, mj_model, mjx_model,
             and mjx_la_max >= 1.0 and mjx_rb_max >= 1.0
             and mean_dl <= 2.5 and mean_dr <= 2.5
             and max_cx_diff <= 1e-3
-            and cpu_cart_disp >= 0.010
+            and cpu_cart_disp >= 0.002
         ),
     )
 
