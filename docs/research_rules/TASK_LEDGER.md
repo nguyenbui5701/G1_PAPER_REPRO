@@ -1724,3 +1724,8 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 ## 2026-12-28 ICT — V7.0 object teacher reviewed (21 of 23 gates); V7.1 teacher extension and camera student
 - V7.0 object teacher on the Lab: 21 of 23 gates, both push gates missed. `REVIEWED_NOT_PASSED`
 - V7.1 `check` then `train` on the Lab host. `PENDING_OWNER`
+
+## 2026-12-29 ICT — V7.1 passes all gates (teacher and student); V8.0 removes measured linear velocity and adds loop delay
+- V7.1 teacher and student on the Lab: all gates passed. `DONE`
+- V8.0 `check` then `train` on the Lab host. `PENDING_OWNER`
+- Measured camera, delay and friction values of the real robot: missing, assumptions in use. `OPEN`

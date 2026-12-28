@@ -109,11 +109,14 @@ def save_policy(path, s, t, mean, std, meta):
 
 
 def load_policy(path):
-    z = np.load(path, allow_pickle=False); need(json.loads(str(z['meta']))['schema'] == SCHEMA, 'STUDENT_SCHEMA'); n = lambda k: 1 + max(int(x.split('__')[1]) for x in z.files if x.startswith(k + '__'))
+    z = np.load(path, allow_pickle=False); need(json.loads(str(z['meta']))['schema'] in (SCHEMA, 'IARL_LM2_A_V71_OBJECT_STUDENT_1'), 'STUDENT_SCHEMA'); n = lambda k: 1 + max(int(x.split('__')[1]) for x in z.files if x.startswith(k + '__'))
     g = lambda k: [(z[f'{k}__{i}__w'], z[f'{k}__{i}__b']) for i in range(n(k))]; return {k: g(k) for k in ('frame', 'student')}, dict({k: g(k) for k in ('base', 'arm', 'estimator', 'encoder', 'film', 'residual')}, log_std=z['log_std'])
 
 
-def evaluate(files, policy, threads, lanes=32, **k): k.setdefault('make', Carry); return O.evaluate(files, policy, threads, lanes, **k)
+ENV = Carry     # deploy_carry.py replaces this
+
+
+def evaluate(files, policy, threads, lanes=32, **k): k.setdefault('make', ENV); return O.evaluate(files, policy, threads, lanes, **k)
 
 
 # Fixed before the Lab run; shares of stable objects, then of all objects.
@@ -128,9 +131,9 @@ def accept(ev):
 
 
 # ---- DAgger -----------------------------------------------------------------------------------------------------
-def train(a):
+def train(a, setup=None):
     jax = T.import_jax(); import jax.numpy as jp, optax
-    files, mean, std, teacher = configure(a); s = load_policy(a.policy)[0] if a.policy else init_student(a.seed); out = Path(a.out); out.mkdir(parents=True); log = open(out / 'train.jsonl', 'x')
+    files, mean, std, teacher = (setup or configure)(a); s = load_policy(a.policy)[0] if a.policy else init_student(a.seed); out = Path(a.out); out.mkdir(parents=True); log = open(out / 'train.jsonl', 'x')
     def emit(tag, row): log.write(json.dumps({tag: row}) + '\n'); log.flush(); print('STUDENT_' + tag.upper(), json.dumps(row), flush=True)
     to = lambda t: jax.tree_util.tree_map(jp.asarray, t); s, tt = to(s), to(teacher); M, S = jp.asarray(mean), jp.asarray(std); size = a.envs * a.unroll; total = max(1, int(a.steps // size)) * a.minibatches * a.epochs
     act_s = jax.jit(lambda s, t, o: jp.tanh(O.decode(jp, t, o[:, :T.OBS], student_code(jp, s, o, M, S), M, S)))
@@ -141,7 +144,7 @@ def train(a):
     opt = optax.chain(optax.clip_by_global_norm(.5), optax.adam(optax.cosine_decay_schedule(a.lr, total, .05))); state = opt.init(s)
     @jax.jit
     def update(s, state, t, o, c, u): (_, i), g = jax.value_and_grad(loss, has_aux=True)(s, t, o, c, u); d, state = opt.update(g, state); return optax.apply_updates(s, d), state, i, jp.isfinite(optax.global_norm(g))
-    E = Carry(files, a.envs, a.threads, a.seed + 1); E.level = 1.; E.reset(np.ones(a.envs, bool)); o = E.observe()[0]; rng = np.random.default_rng(a.seed); steps = it = 0; t0 = time.time(); best = None; next_eval = a.eval_every
+    E = ENV(files, a.envs, a.threads, a.seed + 1); E.level = 1.; E.reset(np.ones(a.envs, bool)); o = E.observe()[0]; rng = np.random.default_rng(a.seed); steps = it = 0; t0 = time.time(); best = None; next_eval = a.eval_every
     ref = evaluate(files, lambda o: np.asarray(label(tt, o)[1]), a.threads, a.eval_lanes); emit('teacher', dict(score=round(O.score(ref), 2), suites=ref))
     def check(steps):
         nonlocal best
@@ -149,7 +152,7 @@ def train(a):
         if best is None or v > best[0]: best = (v, f.name, ev)
         (out / 'result.json').write_text(json.dumps(dict(schema=SCHEMA, best=best[1], best_sha256=sha(out / best[1]), teacher_sha256=sha(a.teacher), eval=best[2], teacher_eval=ref, steps=steps, wall_s=round(time.time() - t0), args={k: str(v) for k, v in vars(a).items()}), indent=2))
     while steps < a.steps and time.time() - t0 < 3600 * a.max_hours:
-        lead = np.arange(a.envs) < a.envs * max(.1, 1 - steps / (.15 * a.steps)); B = [[], [], []]; lost = falls = 0     # teacher drives all robots at first, 10% later
+        lead = np.arange(a.envs) < a.envs * (.1 if a.policy else max(.1, 1 - steps / (.15 * a.steps))); B = [[], [], []]; lost = falls = 0     # teacher drives all robots at first, 10% later
         for _ in range(a.unroll):
             c, u = (np.asarray(x) for x in label(tt, o)); v = np.asarray(act_s(s, tt, o)); [b.append(x) for b, x in zip(B, (o, c, u))]; _, l, f, late, _ = E.step(np.where(lead[:, None], u, v)); lost += int((l & ~lead).sum()); falls += int((f & ~lead).sum()); d = l | f | late; E.reset(d); o = E.observe()[0]
         X = [np.concatenate(b) for b in B]; steps += size; it += 1; info = []

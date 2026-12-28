@@ -1845,3 +1845,27 @@ Verification: unit tests with the actual V5.1 archive, exact agreement of reward
 **Acceptance, fixed before the Lab run** (student, 256 lanes, 20 s). Stable objects: stand `>=95%`, walk, turn and sideways `>=90%`, object kicked `>=80%`, pushed standing `>=65%`, pushed walking `>=45%`. All objects: stand `>=85%`, walk `>=70%`. Falls and speed errors as before.
 
 **Rehearsal** (student only, V7.0 teacher, 32 lanes, all objects, `3 M` steps; teacher in brackets): stand `28` (`32`), walk `0.2` `27` (`31`), walk `0.4` `23` (`31`), turn `22` (`31`), sideways `20` (`29`), kicked `19` (`29`), pushed `9` (`15`) and `4` (`12`). Still improving; not all gates are met. The teacher extension was only run in `check` mode.
+
+## 2026-12-29 ICT — V7.1 passes all gates (teacher and student); V8.0 removes measured linear velocity and adds loop delay
+
+**Robustness of the V7.1 student** (CPU, 32 lanes, all objects; stand / walk `0.4` m/s / turn / kicked / pushed standing):
+| Change | Upright after 20 s |
+|---|---|
+| none | `30 / 30 / 25 / 24 / 18` |
+| camera 120 to 180 ms old | `30 / 30 / 23 / 19 / 17` |
+| 40% of the frames missing | `30 / 30 / 24 / 23 / 19` |
+| camera off by up to 2 cm | `30 / 30 / 25 / 24 / 19` |
+| robot, gains and ground varied | `32 / 26 / 25 / 26 / 18` |
+| commands 20 ms late | `28 / 22 / 16 / 16 / 9` |
+| commands 40 ms late | `14 / 0 / 0 / 0 / 0` |
+| no linear velocity (zero) | `0 / 0 / 0 / 0 / 0` |
+
+**V8.0.** Sensor frames are 0, 20 or 40 ms old, fixed per episode, and contain no linear velocity. Since the actions already sent are known, late sensors and late commands are the same problem. One linear map per delay (16 frames, 16 actions) gives the present state. The delay is told to the estimator; on the robot it has to be measured and set. Camera frames are `40..140` ms old. Stage 1: PPO of the V7.1 teacher on these estimates (`150 M` steps). Stage 2: DAgger of the V7.1 student from the new teacher (`100 M`). The estimator is fitted again at the start of each stage.
+
+**Tried and dropped.** (a) A network that learns the state together with the camera code: action error stayed near `0.25`, `37/256` held. (b) Estimator fitted only on states of the ideal controller: fails in the loop; refitting while the estimates drive the robot cut failures from `4.1` to `1.6` per 1000 controls. (c) Raw instead of estimated own values in the camera history: `85/256` after `3 M` steps.
+
+**Acceptance of the student, fixed before the Lab run** (256 lanes, delay 0/20/40 ms mixed). Stable objects: stand `>=95%`, walk `>=90%`, turn and sideways `>=85%`, kicked `>=70%`, pushed standing `>=55%`, pushed walking `>=35%`. All objects: stand `>=80%`, walk `>=65%`. Falls and speed errors as before. Also reported per delay.
+
+**Rehearsal** (32 lanes per suite, 256 in total, all objects). Teacher under delay: `188` before, `207` after `2 M` steps (walk `0.4` m/s `22 -> 28`, falls `4 -> 2`). Student from V7.1, with the old teacher: `125` after `1 M` steps. The two stages were not rehearsed one after the other at length, and the gates are not met yet in the rehearsal.
+
+**Still open for a real robot.** Camera values, loop delay, tray and object friction are assumptions; the policy has only been run in MuJoCo; no safety layer exists.

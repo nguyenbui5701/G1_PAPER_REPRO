@@ -2018,3 +2018,6 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 
 ## 2026-12-28 ICT — V7.0 object teacher reviewed (21 of 23 gates); V7.1 teacher extension and camera student
 - V7.0 archive `iarl_object_carry_train_2tgvJ6MS.tar.gz` (`67,355,430` B, SHA256 `e9f435ead4768a8b02eec97fee790802e83a89440fb177ee371c45b844be436f`); best `tray_0200146944.npz` SHA256 `a1105e020d47d822f905ef4583c354e270b41b4bde9165c17985edf09d423ae8`; start of the V7.1 teacher, checked by `student_carry.sh`.
+
+## 2026-12-29 ICT — V7.1 passes all gates (teacher and student); V8.0 removes measured linear velocity and adds loop delay
+- V7.1 archive `iarl_student_carry_train_nwmbkWqw.tar.gz` (`101,471,478` B, SHA256 `9a0e373613652d3b8ef54fa6df633c403d2eec10a4cc34e8b0c2dd6fdf8bda92`); teacher `tray_0100073472.npz` SHA256 `e253742bde0132da4d5f1d4dafd07b324d89f5e614a8bb40e198c2fab1bc50eb`; student `student_0080019456.npz` SHA256 `45111090e884fac776facdc66e991eb4a8d98711abfba204a726743f7ff39e2b`. Both start V8.0 and are checked by `deploy_carry.sh`.

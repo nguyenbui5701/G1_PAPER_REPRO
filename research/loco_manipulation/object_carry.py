@@ -124,7 +124,7 @@ class Carry(T.Carry):
     def reset(self, m):
         super().reset(m); k = int(m.sum())
         if not k or not self.ready: return
-        r, ids, P = self.rng, np.flatnonzero(m), self.pool62; j = r.integers(0, len(P['t']), k)
+        r, ids, P = self.rng, np.flatnonzero(m), self.pool62; j = r.integers(0, len(P['t']), k); self.picked = j
         self.q[ids, :43], self.v[ids, :41], self.w[ids, :41], self.w[ids, 41:] = P['q'][j], P['v'][j], P['w'][j], 0
         for x in ('s', 'seen', 'last', 'err', 'dphase'): getattr(self, x)[ids] = P[x][j]
         self.h.x[ids], self.h.a[ids], self.h.age[ids], self.before[ids] = P['hx'][j], P['ha'][j], FRAMES, self.v[ids, 35:38]
@@ -151,8 +151,10 @@ class Carry(T.Carry):
         f.update(orel=rot(d - ou * height[:, None] / 2), oup=rot(ou), ov=rot(v[:, 41:44] - v[:, 35:38]), ow=v[:, 44:47]); return f
 
     def observe(self, f=None):
-        f = self.features() if f is None else f; o, p = super().observe(f); o = estimate(ESTIMATOR, self.h, o)[0]     # call once per control
+        f = self.features() if f is None else f; o, p = self.estimated(f)     # call once per control
         x = self.object_view(f); return np.concatenate([o, x], 1), np.concatenate([p, x], 1)
+
+    def estimated(self, f): o, p = T.Carry.observe(self, f); return estimate(ESTIMATOR, self.h, o)[0], p
 
     def privileged(self): f = self.features(); return np.concatenate([T.Carry.observe(self, f)[1], self.object_view(f)], 1)
 
