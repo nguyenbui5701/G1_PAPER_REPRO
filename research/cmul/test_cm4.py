@@ -487,6 +487,109 @@ class CM4UnitTests(unittest.TestCase):
         ]
         self.assertEqual(cm4.cm4_cpu_eval_disposition(rows, phase="cm4-s2"), "CM4_S2_BIMANUAL_PUSH_PASS_REVIEW")
 
+    def test_cm4_s3_contract_immutability_and_launcher(self):
+        c3 = cm4.s3_contract()
+        sha3 = cm4.s3_contract_sha()
+        self.assertEqual(c3["schema"], "IARL_CM4_BIMANUAL_DYNAMIC_PUSH_PPO_S3")
+        self.assertFalse(c3["runtime_authorized"])
+        self.assertEqual(c3["critic_warmup_rollouts"], 4)
+        self.assertEqual(c3["rollouts"], 28)
+        self.assertEqual(c3["training_transitions_cap"], 3_670_016)
+        self.assertEqual(c3["optimizer_updates_cap"], 1_792)
+        self.assertEqual(c3["target_force_N"], 6.0)
+        self.assertEqual(c3["both_disp_cap_m"], 0.085)
+        self.assertEqual(c3["both_vx_cap_m_s"], 0.15)
+        self.assertEqual(c3["tilt_soft_deg"], 4.5)
+        self.assertEqual(c3["drift_soft_m"], 0.045)
+        self.assertEqual(c3["post_recontact_penalty"], 8.0)
+        self.assertEqual(c3["init_policy_pin"]["sha256"], "04e970cfdd0da09687f455f61b8af1f19727d5cb8ca25e71a71a989d47ef2b94")
+        self.assertEqual(cm4.phase_sha("cm4-s3"), sha3)
+        self.assertEqual(cm4.permission_token("cm4-s3"), "CM4S3_UPRIGHT_3M_1792SGD")
+        # S1 & S2 contract SHAs strictly unchanged
+        self.assertEqual(cm4.s1_contract_sha(), "d630b277bb3775bed8eecf5a966c1703024252748e3eee0520e12fda340a59fa")
+        self.assertEqual(cm4.s2_contract_sha(), "bd947e9a986ad4580ba9910107f754e026cf61b17b2d08ff700ea7ca247e3641")
+        launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
+        self.assertIn(sha3, launch_txt)
+        self.assertIn("CM4S3_UPRIGHT_3M_1792SGD", launch_txt)
+        self.assertIn("policy_CM4_S2_FINAL.npz", launch_txt)
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ, CMUL_STORAGE=td)
+            r = subprocess.run(
+                ["bash", str(n.ROOT / "research/cmul/launch.sh"), "cm4-s3", "status"],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            self.assertIn(f"iarl_cm4-s3_native_once_{sha3}", r.stdout)
+            self.assertIn("UNCLAIMED", r.stdout)
+
+    def test_cm4_s3_upright_and_post_recontact_reward(self):
+        dq0 = np.zeros(29, dtype=np.float32)
+        base = dict(
+            intent_l=True, intent_r=True, obj_present=True,
+            unwanted_max=0.0, self_max=0.0, foot_sup_min=2, foot_slip_rmse=0.004,
+            root_z_min=0.75, jnt_ex_max=0.0, dy_l=0.0, dyaw=0.0,
+            delta_q=dq0, prev_delta_q=dq0,
+        )
+        # During HOLD (k=80): upright 8.5 cm push (tilt 4.0 deg, dx 3.5 cm) strictly beats leaning 11 cm push (tilt 9.5 deg, dx 8.0 cm)
+        r_upright = cm4.cm4_s3_step_reward_np(
+            step_t=80, gap_la=0.0, f_la_mean=6.0, f_la_max=7.0, n_la_ge1=10, dwell_l_cur=12,
+            gap_rb=0.0, f_rb_mean=6.0, f_rb_max=7.0, n_rb_ge1=10, dwell_r_cur=12, bilat_dwell_cur=12,
+            cart_disp=0.085, cart_vx=0.15, waist_yaw=0.0, total_part_max=14.0,
+            tilt_max_deg=4.0, dx_l=0.035, **base,
+        )
+        r_overlean = cm4.cm4_s3_step_reward_np(
+            step_t=80, gap_la=0.0, f_la_mean=6.0, f_la_max=7.0, n_la_ge1=10, dwell_l_cur=12,
+            gap_rb=0.0, f_rb_mean=6.0, f_rb_max=7.0, n_rb_ge1=10, dwell_r_cur=12, bilat_dwell_cur=12,
+            cart_disp=0.110, cart_vx=0.20, waist_yaw=0.0, total_part_max=14.0,
+            tilt_max_deg=9.5, dx_l=0.080, **base,
+        )
+        self.assertGreater(r_upright, r_overlean + 4.0)
+        # No extra reward for pushing beyond 8.5 cm / 0.15 m/s cap at same posture
+        r_cap85 = cm4.cm4_s3_step_reward_np(
+            step_t=80, gap_la=0.0, f_la_mean=6.0, f_la_max=7.0, n_la_ge1=10, dwell_l_cur=12,
+            gap_rb=0.0, f_rb_mean=6.0, f_rb_max=7.0, n_rb_ge1=10, dwell_r_cur=12, bilat_dwell_cur=12,
+            cart_disp=0.085, cart_vx=0.15, waist_yaw=0.0, total_part_max=14.0,
+            tilt_max_deg=4.0, dx_l=0.035, **base,
+        )
+        r_over11 = cm4.cm4_s3_step_reward_np(
+            step_t=80, gap_la=0.0, f_la_mean=6.0, f_la_max=7.0, n_la_ge1=10, dwell_l_cur=12,
+            gap_rb=0.0, f_rb_mean=6.0, f_rb_max=7.0, n_rb_ge1=10, dwell_r_cur=12, bilat_dwell_cur=12,
+            cart_disp=0.115, cart_vx=0.22, waist_yaw=0.0, total_part_max=14.0,
+            tilt_max_deg=4.0, dx_l=0.035, **base,
+        )
+        self.assertAlmostEqual(r_cap85, r_over11, places=6)
+        # Post-hold (k=120): clean 40 mm retract strictly beats drifting recontact by >12 reward points
+        r_post_clean = cm4.cm4_s3_step_reward_np(
+            step_t=120, gap_la=0.045, f_la_mean=0.0, f_la_max=0.0, n_la_ge1=0, dwell_l_cur=0,
+            gap_rb=0.045, f_rb_mean=0.0, f_rb_max=0.0, n_rb_ge1=0, dwell_r_cur=0, bilat_dwell_cur=0,
+            cart_disp=0.085, cart_vx=0.0, waist_yaw=0.0, total_part_max=0.0,
+            tilt_max_deg=3.5, dx_l=0.035, **base,
+        )
+        r_post_rehit = cm4.cm4_s3_step_reward_np(
+            step_t=120, gap_la=0.0, f_la_mean=8.0, f_la_max=12.0, n_la_ge1=10, dwell_l_cur=0,
+            gap_rb=0.045, f_rb_mean=0.0, f_rb_max=0.0, n_rb_ge1=0, dwell_r_cur=0, bilat_dwell_cur=0,
+            cart_disp=0.085, cart_vx=0.0, waist_yaw=0.0, total_part_max=12.0,
+            tilt_max_deg=14.0, dx_l=0.140, **base,
+        )
+        self.assertGreater(r_post_clean, r_post_rehit + 15.0)
+
+    def test_cm4_s3_warmstart_pin_rejection_and_disposition(self):
+        p = cm4.init_cm4_params_np(seed=13)
+        with tempfile.TemporaryDirectory() as td:
+            ck = Path(td) / "policy_CM4_S2_FINAL.npz"
+            cm3.save_checkpoint_npz(ck, p["policy"], dict(arch="cm4_cmd_skip", role="FINAL"))
+            from types import SimpleNamespace
+            with self.assertRaises(RuntimeError) as ctx:
+                cm4.load_cm4_s2_init_policy(SimpleNamespace(cm4_init_policy=ck))
+            self.assertIn("CM4_INIT_POLICY_PIN", str(ctx.exception))
+        rows = [
+            dict(mode="CM4_STANCE", survived=True, hold_dwell_L=0, hold_dwell_R=0, hold_dwell_both=0, fp_left_controls=0, fp_right_controls=0, pair_LA_peak=0.0, pair_RB_peak=0.0, max_fixture_force=0.0, cart_disp_m=0.0),
+            dict(mode="CM4_CONTACT_OFF", survived=True, hold_dwell_L=0, hold_dwell_R=0, hold_dwell_both=0, fp_left_controls=0, fp_right_controls=0, pair_LA_peak=0.0, pair_RB_peak=0.0, max_fixture_force=0.0, cart_disp_m=0.0),
+            dict(mode="CM4_LEFT_PUSH", survived=True, hold_dwell_L=31, hold_dwell_R=0, hold_dwell_both=0, fp_left_controls=0, fp_right_controls=0, pair_LA_peak=10.5, pair_RB_peak=0.0, max_fixture_force=10.5, cart_disp_m=0.075),
+            dict(mode="CM4_RIGHT_PUSH", survived=True, hold_dwell_L=0, hold_dwell_R=32, hold_dwell_both=0, fp_left_controls=0, fp_right_controls=0, pair_LA_peak=0.0, pair_RB_peak=9.9, max_fixture_force=9.9, cart_disp_m=0.081),
+            dict(mode="CM4_BOTH_PUSH", survived=True, hold_dwell_L=23, hold_dwell_R=31, hold_dwell_both=23, fp_left_controls=0, fp_right_controls=0, pair_LA_peak=8.5, pair_RB_peak=8.5, max_fixture_force=16.0, cart_disp_m=0.085),
+        ]
+        self.assertEqual(cm4.cm4_cpu_eval_disposition(rows, phase="cm4-s3"), "CM4_S3_BIMANUAL_PUSH_PASS_REVIEW")
+
     def test_cm4_launcher_status(self):
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)

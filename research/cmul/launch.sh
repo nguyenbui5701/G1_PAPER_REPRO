@@ -10,17 +10,21 @@ export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 MKL_N
 unset PYTHONPATH PYTHONHOME
 module=research.cmul.native_eval
 case "$phase" in
-  cm4-s1|cm4-s2)
+  cm4-s1|cm4-s2|cm4-s3)
        py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
        module=research.cmul.cm4
        args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}" --lp1-policy "${CMUL_LP1_POLICY:-$store/iarl_lateral_push_train_cd9XRY9Q/run/policy_0058097664.npz}")
        if [[ "$phase" == cm4-s1 ]]; then
          sha=d630b277bb3775bed8eecf5a966c1703024252748e3eee0520e12fda340a59fa
          permission=CM4S1_R3_8M_4096SGD
-       else
+       elif [[ "$phase" == cm4-s2 ]]; then
          sha=bd947e9a986ad4580ba9910107f754e026cf61b17b2d08ff700ea7ca247e3641
          permission=CM4S2_WARM_5M_2560SGD
          args+=(--cm4-init-policy "${CMUL_CM4_INIT_POLICY:-$store/iarl_cm4-s1_native_once_d630b277bb3775bed8eecf5a966c1703024252748e3eee0520e12fda340a59fa/checkpoints/policy_CM4_S1_FINAL.npz}")
+       else
+         sha=aba28332c6a318b92322e36a5174ae0b3fdfdb6e043f6134f71e2b4cc5c1d389
+         permission=CM4S3_UPRIGHT_3M_1792SGD
+         args+=(--cm4-init-policy "${CMUL_CM4_INIT_POLICY:-$store/iarl_cm4-s2_native_once_bd947e9a986ad4580ba9910107f754e026cf61b17b2d08ff700ea7ca247e3641/checkpoints/policy_CM4_S2_FINAL.npz}")
        fi
        export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
        unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
@@ -134,7 +138,7 @@ case "$phase" in
        src=${CMUL_UL_SOURCE:-$store/ULTRA_146ddd5}
        args=(--ul-source "$src" --clip "${CMUL_UL_CLIP:-$store/cmul_host_inputs/ul2_motion/sub10_smallbox_011_072_092_078_080_080_080.pt}" --teacher "${CMUL_UL_TEACHER:-$src/ultra/weights/teacher_ultra_inference.pth}")
        ;;
-  *) echo 'Usage: launch.sh {cm2|cm2-r1..cm2-r11|cm3-s1..cm3-s4|cm4-s1|cm4-s2|ul2|ul2b|ul2b-r1..ul2b-r9} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
+  *) echo 'Usage: launch.sh {cm2|cm2-r1..cm2-r11|cm3-s1..cm3-s4|cm4-s1..cm4-s3|ul2|ul2b|ul2b-r1..ul2b-r9} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
 esac
 slot="$store/iarl_${phase}_native_once_$sha"
 case "$action" in
