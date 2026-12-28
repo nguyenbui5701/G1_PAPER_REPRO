@@ -1767,3 +1767,5 @@ Verified the received full bundle and both native archives by exact SHA; all CM2
 
 
 - 2026-12-28 ICT — Verified `cm4-probe` (`CM4_PROBE_PAPER_PASS`, `e4047e13...`, 3/3 Fig. 4 pairs `controllable=true`, Table 4 `Obs_proprio_103` `0.950/0.966/0.988`, `Layer 2` `0.972/0.975/0.985`) & `cm4-noaug` (`CM4_NOAUG_ABLATION_COMPLETE`, `b893ad02...`, `T_NOM` Imp `-70%`, `T_FAR` Imp `-81%`, `dw_both=0`). Fixed `cm4-bm` (`KeyError: 'critic_val'` + double reward scale → R2 `4056ed05...`, `CM4_BM_R2_5M_2560SGD`) and `cm5-wipe` (`pelvis.STL` basename mapping + Optax `scale_by_adam` + finite-horizon GAE + active contact parity → R2 `3e111c29...`, `CM5_WIPE_R2_6M_3072SGD`).
+
+- **2026-12-28 ICT — `cm4-bm` R2 (`STOP_TECHNICAL`, `5ff3139e...`) & `cm5-wipe` R2 (`STOP_TECHNICAL`, `1649afc4...`) → R3 Held (`312394e7...`, `761d2622...`):** Fixed `n.CM_R1_SCALE` → `0.5` in both `cm4_paper_eval.py` and `cm5_wipe.py`, returned `compiled` (index 1 of `n.cm_inputs`) from `build_cm5_wipe_xml_blobs` so `jnt_range`/`jnt_actfrcrange` match `cm4.py`, standardized `mjx.make_data(mj_model)`, and added permanent AST attribute + full E2E mock JAX/MJX/Optax/MuJoCo unit tests (`88/88` PASS).

@@ -40,7 +40,7 @@ from research.cmul import host_audit as h
 from research.cmul import native_eval as n
 
 CM5_WIPE_PHASE = "cm5-wipe"
-CM5_WIPE_PERMISSION = "CM5_WIPE_R2_6M_3072SGD"
+CM5_WIPE_PERMISSION = "CM5_WIPE_R3_6M_3072SGD"
 CM4_S3_ARCHIVE_SHA = "74625fea2618ea9d68ef4fe70b2c01da7219076c10a7c6ac4ff01d446708fa4e"
 
 # Whiteboard geometry (world frame at reset pelvis=[0,0,0.755], facing +X)
@@ -146,7 +146,7 @@ def need(ok, label):
 def wipe_contract():
     return dict(
         schema="IARL_CM5_WIPE_WHITEBOARD_PPO_V1",
-        execution_revision="cm5_wipe_frictional_surface_v2",
+        execution_revision="cm5_wipe_frictional_surface_v3",
         parent_cm4_s3_sha256=cm4.s3_contract_sha(),
         cm4_s3_archive_sha256=CM4_S3_ARCHIVE_SHA,
         lp1_pin=dict(n.CM_LP1_PIN),
@@ -538,7 +538,7 @@ def wipe_cpu_eval_disposition(rows):
 
 def build_cm5_wipe_xml_blobs(args, plan, *, presence=True):
     """Build cm5_wipe_robot.xml & cm5_wipe_scene.xml with mocap vertical whiteboard."""
-    _, _, meshes, variants = n.cm_inputs(args, plan)
+    _, compiled, meshes, variants = n.cm_inputs(args, plan)
     vkey = "object" if presence else "no_object"
     rob = ET.fromstring(variants[vkey]["cm2_robot.xml"])
     scn = ET.fromstring(variants[vkey]["cm2_scene.xml"])
@@ -588,7 +588,7 @@ def build_cm5_wipe_xml_blobs(args, plan, *, presence=True):
     for inc in scn.findall("include"):
         if inc.get("file") == "cm2_robot.xml":
             inc.set("file", "cm5_wipe_robot.xml")
-    return ET.tostring(rob, encoding="utf-8"), ET.tostring(scn, encoding="utf-8"), meshes
+    return ET.tostring(rob, encoding="utf-8"), ET.tostring(scn, encoding="utf-8"), compiled
 
 
 def _dry_compile_wipe_xml(args, plan):
@@ -648,7 +648,7 @@ def wipe_cpu_contacts(mj, model, data, board_gid, hand_r_gid, feet, floor_gid):
 def compile_wipe_cpu_eval(args, plan, ep, *, presence=True):
     import mujoco
     need(mujoco.__version__ == "3.2.7", "CPU_EVAL_MUJOCO_VERSION")
-    rob_b, scn_b, _ = build_cm5_wipe_xml_blobs(args, plan, presence=presence)
+    rob_b, scn_b, c = build_cm5_wipe_xml_blobs(args, plan, presence=presence)
     (ep / "cm5_wipe_robot.xml").write_bytes(rob_b)
     (ep / "cm5_wipe_scene.xml").write_bytes(scn_b)
     model = mujoco.MjModel.from_xml_path(str(ep / "cm5_wipe_scene.xml"))
@@ -663,7 +663,6 @@ def compile_wipe_cpu_eval(args, plan, ep, *, presence=True):
         floor=mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "floor"),
         imu_site=mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "imu_in_pelvis"),
     )
-    c = plan["cm2"]
     return mujoco, model, ids, np.asarray(c["jnt_range"])[1:], np.asarray(c["jnt_actfrcrange"])[1:, 1]
 
 
@@ -864,7 +863,7 @@ def _compile_mjx_wipe_model(args, plan, work_dir):
     import mujoco
     from mujoco import mjx
     need(mujoco.__version__ == "3.2.7", "MJX_MUJOCO_VERSION")
-    rob_b, scn_b, _ = build_cm5_wipe_xml_blobs(args, plan, presence=True)
+    rob_b, scn_b, c = build_cm5_wipe_xml_blobs(args, plan, presence=True)
     (work_dir / "cm5_wipe_robot.xml").write_bytes(rob_b)
     (work_dir / "cm5_wipe_scene.xml").write_bytes(scn_b)
     mj_model = mujoco.MjModel.from_xml_path(str(work_dir / "cm5_wipe_scene.xml"))
@@ -888,7 +887,6 @@ def _compile_mjx_wipe_model(args, plan, work_dir):
         lf_vel_adr=int(mj_model.sensor_adr[s_lf]),
         rf_vel_adr=int(mj_model.sensor_adr[s_rf]),
     )
-    c = plan["cm2"]
     return mujoco, mjx, mj_model, mjx_model, ids, np.asarray(c["jnt_range"])[1:], np.asarray(c["jnt_actfrcrange"])[1:, 1]
 
 
@@ -905,7 +903,7 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
     ref_xy = qpos0[:2]
     ref_yaw = jp.float32(n.cm_yaw(plan["cm2"]["qpos_reset"][3:7]))
     board_nom = jp.asarray(BOARD_NOM_CENTER, dtype=jp.float32)
-    base_data = mjx.make_data(mjx_model)
+    base_data = mjx.make_data(mj_model)
     base_data = mjx.forward(mjx_model, base_data.replace(
         qpos=qpos0, qvel=qvel0, ctrl=default_pose,
         mocap_pos=board_nom.reshape(1, 3),
@@ -1031,8 +1029,8 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
         base_raw = lp1_forward(env_st["obs_103"])
         dq_raw = res_cap * jp.tanh(z_act)
         delta_q = WIPE_RES_EMA_BETA * dq_raw + (1.0 - WIPE_RES_EMA_BETA) * env_st["prev_dq"]
-        target = jp.clip(default_pose + base_raw * jp.float32(n.CM_R1_SCALE) + delta_q, lim_lo, lim_hi)
-        effective = (target - default_pose) / jp.float32(n.CM_R1_SCALE)
+        target = jp.clip(default_pose + jp.float32(0.5) * base_raw + delta_q, lim_lo, lim_hi)
+        effective = (target - default_pose) / jp.float32(0.5)
         step_t = env_st["step_t"]
         d0 = env_st["data"].replace(ctrl=target)
 
@@ -1287,8 +1285,8 @@ def _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids,
         u = float(np.clip((k - 10.0) / 36.0, 0.0, 1.0)) if k < 68 else float(np.clip((79.0 - k) / 12.0, 0.0, 1.0))
         a = u * u * (3.0 - 2.0 * u)
         dq = np.zeros(ACTION_DIM, dtype=np.float64)
-        dq[r_sp] = -0.52 * a
-        dq[r_el] = -0.24 * a
+        dq[r_sp] = -0.28 * a
+        dq[r_el] = -0.12 * a
         dq[r_sr] = 0.14 * a * math.sin(0.25 * max(0, k - 20))
         target = np.clip((default + 0.5 * raw).astype(np.float64) + dq, lim[:, 0], lim[:, 1])
         hist = ((target - default.astype(np.float64)) / 0.5).astype(np.float32)

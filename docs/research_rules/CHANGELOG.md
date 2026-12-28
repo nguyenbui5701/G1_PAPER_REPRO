@@ -1692,3 +1692,5 @@ Added contract-scoped variants and shared replay, no governance version change a
 
 
 - 2026-12-28 ICT: Recorded verified `CM4_PROBE_PAPER_PASS` (3/3 Fig. 4 pairs `controllable=true`, Table 4 `Obs_proprio_103` `0.950–0.988 > Ref`, `Layer 2` `0.972–0.985`) and `CM4_NOAUG_ABLATION_COMPLETE` (`T_NOM` Imp `-70%`, `T_FAR` Imp `-81%`). Applied surgical R2 fixes: `cm4-bm` (`_critic_val` + single reward scaling → `4056ed05...`, `CM4_BM_R2_5M_2560SGD`) and `cm5-wipe` (`Path(file).name` mesh mapping, `scale_by_adam()`, finite-horizon GAE, active contact parity → `3e111c29...`, `CM5_WIPE_R2_6M_3072SGD`).
+
+- 2026-12-28 ICT: Recorded `cm4-bm` R2 (`5ff3139e...`, `AttributeError: CM_R1_SCALE`) and `cm5-wipe` R2 (`1649afc4...`, `KeyError: jnt_range`) immutable `STOP_TECHNICAL` receipts; applied surgical R3 fixes (`0.5` LP1 scale in both modules, `compiled` unpack from `n.cm_inputs` in `build_cm5_wipe_xml_blobs`, `mjx.make_data(mj_model)`), added permanent AST + full E2E mock JAX/MJX/Optax/MuJoCo unit tests, and issued held R3 contracts `312394e7...` (`CM4_BM_R3_5M_2560SGD`) and `761d2622...` (`CM5_WIPE_R3_6M_3072SGD`).

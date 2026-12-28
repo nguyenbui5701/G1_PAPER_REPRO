@@ -30,7 +30,7 @@ from research.cmul import native_eval as n
 CM4_PROBE_PHASE = "cm4-probe"
 CM4_PROBE_PERMISSION = "CM4_PROBE_0SGD"
 CM4_BM_PHASE = "cm4-bm"
-CM4_BM_PERMISSION = "CM4_BM_R2_5M_2560SGD"
+CM4_BM_PERMISSION = "CM4_BM_R3_5M_2560SGD"
 CM4_NOAUG_PHASE = "cm4-noaug"
 CM4_NOAUG_PERMISSION = "CM4_NOAUG_5M_2560SGD"
 
@@ -113,7 +113,7 @@ def bm_contract():
     return dict(
         cm4.s1_contract(),
         schema="IARL_CM4_PAPER_BEYONDMIMIC_BASELINE_V1",
-        execution_revision="cm4_beyondmimic_keypoint_only_r2",
+        execution_revision="cm4_beyondmimic_keypoint_only_r3",
         parent_cm4_s3_sha256=cm4.s3_contract_sha(),
         contact_conditioning_enabled=False,
         contact_reward_enabled=False,
@@ -673,7 +673,7 @@ def _make_jax_ablation_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, pla
     res_cap = jp.asarray(cm4.CM4_RES_CAP_RAD, dtype=jp.float32)
     ref_xy = qpos0_rob[:2]
     ref_yaw = jp.float32(n.cm_yaw(plan["cm2"]["qpos_reset"][3:7]))
-    base_data = mjx.make_data(mjx_model)
+    base_data = mjx.make_data(mj_model)
     base_data = base_data.replace(qpos=qpos0, qvel=qvel0, ctrl=default_pose)
 
     def _cue_jax(t_i, active_b):
@@ -776,8 +776,8 @@ def _make_jax_ablation_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, pla
         base_raw = base_eng["lp1_forward"](env_st["obs_103"])
         dq_raw = res_cap * jp.tanh(z_act)
         delta_q = cm4.CM4_RES_EMA_BETA * dq_raw + (1.0 - cm4.CM4_RES_EMA_BETA) * env_st["prev_dq"]
-        target = jp.clip(default_pose + base_raw * jp.float32(n.CM_R1_SCALE) + delta_q, lim_lo, lim_hi)
-        effective = (target - default_pose) / jp.float32(n.CM_R1_SCALE)
+        target = jp.clip(default_pose + jp.float32(0.5) * base_raw + delta_q, lim_lo, lim_hi)
+        effective = (target - default_pose) / jp.float32(0.5)
         step_t = env_st["step_t"]
         d0 = env_st["data"].replace(ctrl=target)
 

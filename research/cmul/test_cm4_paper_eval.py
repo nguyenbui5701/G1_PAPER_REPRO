@@ -1,10 +1,12 @@
 """Pure-CPU unit tests for ContactMimic Paper Verification Suite (§4.2/4.4/4.5/4.6)."""
 from __future__ import annotations
 
+import ast
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -39,7 +41,7 @@ class CM4PaperEvalUnitTests(unittest.TestCase):
         launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
         for ph, tok in (
             ("cm4-probe", "CM4_PROBE_0SGD"),
-            ("cm4-bm", "CM4_BM_R2_5M_2560SGD"),
+            ("cm4-bm", "CM4_BM_R3_5M_2560SGD"),
             ("cm4-noaug", "CM4_NOAUG_5M_2560SGD"),
         ):
             sha = cm4exp.phase_sha(ph)
@@ -139,6 +141,136 @@ class CM4PaperEvalUnitTests(unittest.TestCase):
         bad = [dict(r, contact_bodies_mean=1.6, cart_disp_m=0.08) if r["mode"] == "T_NOM_OFF" else r for r in good]
         p_bad = cm4exp.summarize_fig4_pairs(bad)
         self.assertFalse(p_bad["nom_0cm"]["controllable"])
+
+    def test_ast_module_attributes_and_bm_engine_mock_e2e(self):
+        # Static AST guard: every n.*, cm3.*, cm4.* attribute referenced in cm4_paper_eval.py must exist
+        src = (n.ROOT / "research/cmul/cm4_paper_eval.py").read_text(encoding="utf-8")
+        mod_map = {"n": n, "cm3": cm3, "cm4": cm4}
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in mod_map:
+                self.assertTrue(hasattr(mod_map[node.value.id], node.attr), f"Missing {node.value.id}.{node.attr} at L{node.lineno}")
+
+        # Exercise _make_jax_ablation_engine(kind='bm') end-to-end with synthetic NumPy JAX/MJX/Optax
+        class _At:
+            def __init__(self, a): self._a = a
+            def __getitem__(self, idx): self._i = idx; return self
+            def set(self, v):
+                o = np.array(self._a, copy=True); o[self._i] = np.asarray(v, dtype=o.dtype); return _Arr(o)
+        class _Arr(np.ndarray):
+            def __new__(cls, a): return np.asarray(a).view(cls)
+            @property
+            def at(self): return _At(self)
+        wrap = lambda x: x if isinstance(x, _Arr) else (_Arr(x) if isinstance(x, (np.ndarray, float, int, bool, np.generic)) else x)
+        class _JP:
+            float32 = np.float32; int32 = np.int32; bool_ = np.bool_; pi = np.pi
+            def __getattr__(self, k): return lambda *a, **kw: wrap(getattr(np, k)(*a, **kw))
+            def asarray(self, x, dtype=None): return _Arr(np.asarray(x, dtype=dtype))
+            def array(self, x, dtype=None): return _Arr(np.array(x, dtype=dtype))
+            def zeros(self, s, dtype=np.float32): return _Arr(np.zeros(s, dtype=dtype))
+            def zeros_like(self, x): return _Arr(np.zeros_like(x))
+            def broadcast_to(self, x, s): return _Arr(np.broadcast_to(x, s).copy())
+            def concatenate(self, xs, axis=0): return _Arr(np.concatenate([np.asarray(x) for x in xs], axis=axis))
+            def stack(self, xs, axis=0): return _Arr(np.stack([np.asarray(x) for x in xs], axis=axis))
+            def where(self, c, a, b): return _Arr(np.where(c, a, b))
+            def clip(self, x, lo, hi): return _Arr(np.clip(x, lo, hi))
+            def fmod(self, a, b): return _Arr(np.fmod(a, b))
+            def expm1(self, x): return _Arr(np.expm1(x))
+            def dot(self, a, b): return _Arr(np.dot(a, b))
+            linalg = SimpleNamespace(norm=lambda x, axis=None: _Arr(np.linalg.norm(x, axis=axis)))
+        jp = _JP()
+        def tmap(f, t, *rs):
+            if isinstance(t, dict): return {k: tmap(f, t[k], *(r[k] for r in rs)) for k in t}
+            if isinstance(t, tuple): return tuple(tmap(f, t[i], *(r[i] for r in rs)) for i in range(len(t)))
+            if isinstance(t, list): return [tmap(f, t[i], *(r[i] for r in rs)) for i in range(len(t))]
+            if hasattr(t, "_f"): return type(t)(**{k: tmap(f, getattr(t, k), *(getattr(r, k) for r in rs)) for k in t._f})
+            return f(t, *rs)
+        def tleaves(t):
+            if isinstance(t, dict): return [x for v in t.values() for x in tleaves(v)]
+            if isinstance(t, (tuple, list)): return [x for v in t for x in tleaves(v)]
+            if hasattr(t, "_f"): return [x for k in t._f for x in tleaves(getattr(t, k))]
+            return [t]
+        idxt = lambda t, i: tmap(lambda x: wrap(x[i]), t)
+        stkt = lambda ts: tmap(lambda *xs: _Arr(np.stack([np.asarray(x) for x in xs], axis=0)), *ts)
+        class _Jax:
+            tree_util = SimpleNamespace(tree_map=tmap, tree_leaves=tleaves)
+            jit = staticmethod(lambda f: f)
+            nn = SimpleNamespace(silu=lambda x: _Arr(np.asarray(x, np.float32) / (1.0 + np.exp(-np.asarray(x, np.float32)))))
+            class lax:
+                stop_gradient = staticmethod(lambda x: x)
+                @staticmethod
+                def scan(f, init, xs, length=None, reverse=False):
+                    c, ys = init, []
+                    if xs is None:
+                        for _ in range(length): c, y = f(c, None); ys.append(y)
+                        return c, stkt(ys)
+                    n_s = len(tleaves(xs)[0])
+                    for i in (range(n_s - 1, -1, -1) if reverse else range(n_s)):
+                        c, y = f(c, idxt(xs, i)); ys.append(y)
+                    if reverse: ys.reverse()
+                    return c, stkt(ys)
+            class random:
+                PRNGKey = staticmethod(lambda s: _Arr(np.array([0, s], np.uint32)))
+                split = staticmethod(lambda k, num=2: _Arr(np.stack([np.array([i, int(np.asarray(k).ravel()[-1]) + i + 1], np.uint32) for i in range(num)])))
+                uniform = staticmethod(lambda k, sh, minval=0.0, maxval=1.0: _Arr(np.full(sh, 0.5 * (minval + maxval), np.float32)))
+                normal = staticmethod(lambda k, sh: _Arr(np.zeros(sh, np.float32)))
+            @staticmethod
+            def vmap(f, in_axes=0):
+                def _v(*a):
+                    axs = in_axes if isinstance(in_axes, (tuple, list)) else (in_axes,) * len(a)
+                    B = next(tleaves(x)[0].shape[0] for x, ax in zip(a, axs) if ax is not None)
+                    return stkt([f(*[(idxt(x, i) if ax is not None else x) for x, ax in zip(a, axs)]) for i in range(B)])
+                return _v
+            @staticmethod
+            def value_and_grad(f, has_aux=False):
+                return lambda p, *a: (f(p, *a), tmap(lambda x: _Arr(np.zeros_like(x, np.float32)), p))
+        class _Opt:
+            clip_by_global_norm = staticmethod(lambda v: v)
+            scale_by_adam = staticmethod(lambda: None)
+            apply_updates = staticmethod(lambda p, u: tmap(lambda a, b: _Arr(np.asarray(a, np.float32) + np.asarray(b, np.float32)), p, u))
+            global_norm = staticmethod(lambda t: _Arr(np.float32(0.1)))
+            @staticmethod
+            def chain(*_):
+                return SimpleNamespace(init=lambda p: tmap(lambda x: _Arr(np.zeros_like(x, np.float32)), p), update=lambda g, s, p=None: (g, s))
+        class _Con:
+            _f = ("geom", "efc_address", "dim", "dist", "includemargin")
+            def __init__(self, **kw):
+                for k in self._f: setattr(self, k, kw[k])
+        class _Dat:
+            _f = ("qpos", "qvel", "ctrl", "geom_xpos", "geom_xmat", "site_xpos", "site_xmat", "sensordata", "qfrc_actuator", "contact", "efc_force")
+            def __init__(self, **kw):
+                for k in self._f: setattr(self, k, kw[k])
+            def replace(self, **kw):
+                d = {k: getattr(self, k) for k in self._f}; d.update(kw); return _Dat(**d)
+        def _mk_d(_):
+            gx = np.zeros((7, 3), np.float32); gx[3] = [0.2, 0.21, 0.68]; gx[4] = [0.2, -0.21, 0.68]; gx[5] = cm4.PART_A_LOCAL; gx[6] = cm4.PART_B_LOCAL
+            return _Dat(
+                qpos=_Arr(np.zeros(37, np.float32)), qvel=_Arr(np.zeros(36, np.float32)), ctrl=_Arr(np.zeros(29, np.float32)),
+                geom_xpos=_Arr(gx), geom_xmat=_Arr(np.tile(np.eye(3, dtype=np.float32).reshape(1, 9), (7, 1))),
+                site_xpos=_Arr(np.array([[0.0, 0.0, 0.755]], np.float32)), site_xmat=_Arr(np.eye(3, dtype=np.float32).reshape(1, 9)),
+                sensordata=_Arr(np.zeros(16, np.float32)), qfrc_actuator=_Arr(np.zeros(36, np.float32)),
+                contact=_Con(geom=_Arr(np.array([[5, 3], [6, 4], [0, 1], [0, 2]], np.int32)), efc_address=_Arr(np.array([0, 4, 8, 12], np.int32)), dim=_Arr(np.full(4, 3, np.int32)), dist=_Arr(np.full(4, -0.001, np.float32)), includemargin=_Arr(np.zeros(4, np.float32))),
+                efc_force=_Arr(np.array([1.5]*8 + [50.0]*8, np.float32)),
+            )
+        mjx_m = SimpleNamespace(make_data=_mk_d, forward=lambda m, d: d, step=lambda m, d: d)
+        plan = n.frozen_plan()
+        lp1_mat = dict(
+            default=np.asarray(plan["cm2"]["q_target_nominal"], np.float32),
+            norm=dict(mean=dict(state=np.zeros(103, np.float32)), std=dict(state=np.ones(103, np.float32))),
+            layers=[(np.zeros((103, 512), np.float32), np.zeros(512, np.float32)), (np.zeros((512, 256), np.float32), np.zeros(256, np.float32)), (np.zeros((256, 64), np.float32), np.zeros(64, np.float32)), (np.zeros((64, 58), np.float32), np.zeros(58, np.float32))],
+        )
+        ids = dict(floor=0, left_foot=1, right_foot=2, hand_l=3, hand_r=4, part_a=5, part_b=6, imu_site=0, linvel_adr=0, gyro_adr=3, lf_vel_adr=6, rf_vel_adr=9)
+        eng = cm4exp._make_jax_ablation_engine(_Jax, jp, _Opt, mjx_m, object(), object(), ids, plan, lp1_mat, np.stack([np.full(29, -3.0), np.full(29, 3.0)], 1), np.full(29, 80.0), kind="bm")
+        p = cm4.init_cm4_params_np(seed=9)
+        pol = tmap(lambda x: jp.asarray(x, np.float32), p["policy"]); val = tmap(lambda x: jp.asarray(x, np.float32), p["value"])
+        m_b, il_b, ir_b, op_b = cm4exp.make_ablation_env_specs(2, kind="bm")
+        st = eng["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(1), 2), jp.asarray(m_b), jp.asarray(il_b), jp.asarray(ir_b), jp.asarray(op_b))
+        _, traj, boot = eng["make_collector"](2)(dict(policy=pol, value=val), st, _Jax.random.PRNGKey(2))
+        ret, adv = eng["compute_gae"](traj["reward"], traj["value"], boot, traj["terminated"], traj["truncated"])
+        fl = lambda x: x.reshape((-1,) + x.shape[2:])
+        ag, vg, _, _, _, _, fin = eng["grad_step"](pol, val, dict(actor_obs=fl(traj["actor_obs"]), critic_obs=fl(traj["critic_obs"]), z=fl(traj["z"]), old_lp=fl(traj["old_lp"]), ret=fl(ret), adv=fl(adv)))
+        self.assertTrue(bool(fin))
+        oa = eng["tx_actor"].init(pol); oc = eng["tx_critic"].init(val)
+        eng["apply_adam"](pol, val, oa, oc, ag, vg, jp.float32(3e-4), jp.float32(3e-3))
 
 
 if __name__ == "__main__":

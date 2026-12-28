@@ -1803,3 +1803,9 @@ CM2-R1 Lab plan hit JAX CUDA namespace import fault before native; UL2-B-R1 stat
 
 
 - 2026-12-28 ICT: **`cm4-probe` PASS (`CM4_PROBE_PAPER_PASS`, `13.0 s` CPU, 3/3 Fig. 4 Near/Nom/Far `controllable=true`, Table 4 `Obs_proprio_103` `0.950/0.966/0.988 > Ref` & `Layer 2` `0.972/0.975/0.985`)** and **`cm4-noaug` COMPLETE (`CM4_NOAUG_ABLATION_COMPLETE`, `2,497` Adam, `T_NOM` Imp `-70%` / `T_FAR` Imp `-81%`, `dw_both=0`)** verified. Fixed 2 technical bugs: `cm4-bm` R1 (`KeyError: 'critic_val'`, `0` SGD, immutable) → R2 (`4056ed05...`, `CM4_BM_R2_5M_2560SGD`, also fixed double reward scaling); `cm5-wipe` R1 (`pelvis.STL` relative path in `admission()`, slot unclaimed) → R2 (`3e111c29...`, `CM5_WIPE_R2_6M_3072SGD`, also hardened Optax `scale_by_adam` & parity contact check). See ACTIVE_EXPERIMENT.
+
+
+## 2026-12-28 ICT — `cm4-bm` R3 & `cm5-wipe` R3 Held Ready (Full E2E Mock + AST Verified)
+- **`cm4-probe` (`CM4_PROBE_PAPER_PASS`) & `cm4-noaug` (`CM4_NOAUG_ABLATION_COMPLETE`):** COMPLETE & UNCHANGED (no rerun needed).
+- **`cm4-bm` R2 (`4056ed05...`, SHA256 `5ff3139e...`, `STOP_TECHNICAL` `n.CM_R1_SCALE`, immutable) → R3 Held:** `312394e72c9cac8e62fe7646ad623b39e751c40b6b8307c3b42577595109ff85` (`CM4_BM_R3_5M_2560SGD`). Fixed `0.5` LP1 action scale + `mjx.make_data(mj_model)` + AST/E2E mock worker test.
+- **`cm5-wipe` R2 (`3e111c29...`, SHA256 `1649afc4...`, `STOP_TECHNICAL` `KeyError: 'jnt_range'`, immutable) → R3 Held:** `761d2622edae2a36561542868a19210c6f4ebf62e48f2cc5bfb14e6ea9c322b7` (`CM5_WIPE_R3_6M_3072SGD`). Returned `compiled` from `build_cm5_wipe_xml_blobs` (`jnt_range`/`jnt_actfrcrange`), fixed latent `n.CM_R1_SCALE` → `0.5`, `mjx.make_data(mj_model)`, and verified full compile + parity + JAX/MJX/Optax + CPU eval E2E mock. `runtime_authorized=false`.

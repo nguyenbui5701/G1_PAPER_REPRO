@@ -13,8 +13,8 @@ case "$phase" in
   cm5-wipe)
        py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
        module=research.cmul.cm5_wipe
-       sha=3e111c29e277610fa5d82f8d0abba88cb660e449943fd9599b1cadf9861fd40f
-       permission=CM5_WIPE_R2_6M_3072SGD
+       sha=761d2622edae2a36561542868a19210c6f4ebf62e48f2cc5bfb14e6ea9c322b7
+       permission=CM5_WIPE_R3_6M_3072SGD
        args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}" --lp1-policy "${CMUL_LP1_POLICY:-$store/iarl_lateral_push_train_cd9XRY9Q/run/policy_0058097664.npz}")
        export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
        unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
@@ -29,8 +29,8 @@ case "$phase" in
          args+=(--cm4-init-policy "${CMUL_CM4_INIT_POLICY:-$store/iarl_cm4-s3_native_once_aba28332c6a318b92322e36a5174ae0b3fdfdb6e043f6134f71e2b4cc5c1d389/checkpoints/policy_CM4_S3_FINAL.npz}")
          export CUDA_VISIBLE_DEVICES=""
        elif [[ "$phase" == cm4-bm ]]; then
-         sha=4056ed05f39ef1c5f241eab0b387b6d1135916910cef071477bf67dc0c344968
-         permission=CM4_BM_R2_5M_2560SGD
+         sha=312394e72c9cac8e62fe7646ad623b39e751c40b6b8307c3b42577595109ff85
+         permission=CM4_BM_R3_5M_2560SGD
          export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
          unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
        else
