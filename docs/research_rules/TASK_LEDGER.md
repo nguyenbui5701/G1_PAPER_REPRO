@@ -1752,3 +1752,6 @@ Verified the received full bundle and both native archives by exact SHA; all CM2
 
 
 - 2026-12-28 ICT — CM4-S1 R2 (`1d5e2dff...`, `60.55 s`, `0` SGD, immutable) PROVED live bimanual dynamic cart MJX-vs-CPU parity (`0/14` L & `0/41` R zero-force, `63/88 uN`, `1.6 um` cart diff) and stopped only on scripted-probe `cpu_cart_disp >= 0.010` (`5.52 mm` actual); surgical `execution_revision=cm4_parity_disp_gate_fix` (`0.010 -> 0.002 m` probe check) + synthetic CPU eval episode test; fresh slot `d630b277bb3775bed8eecf5a966c1703024252748e3eee0520e12fda340a59fa` (`CM4S1_R3_8M_4096SGD`).
+
+
+- 2026-12-28 ICT — CM4-S1 (`d630b277...`, `iarl_cm4-s1_native_zVKtat.tar.gz`) audited (`14/14` CPU eval `128/128` 0 violations; `FINAL` `577bba1d...` PASSED 4/5 core modes incl. `LEFT dw=14/+6.18cm` & `RIGHT dw=31/+7.47cm`, `BOTH +8.27cm` `24/32` `mean>=1N` missing only `10/10` `dw_both>=10`). Implemented held `CM4-S2` (`bd947e9a986ad4580ba9910107f754e026cf61b17b2d08ff700ea7ca247e3641`, `CM4S2_WARM_5M_2560SGD`, `5,242,880` trans, `<=2,560` Adam) warm-starting from pinned `policy_CM4_S1_FINAL.npz` with 3-rollout critic-only warmup, `min(n_L,n_R)/10` bilateral credit/bridge, `6.5 N` target + `8/13/19 N` soft caps, L/R force balance & `waist_yaw` guard; all 27 historical SHAs and strict `10/10` gates untouched.

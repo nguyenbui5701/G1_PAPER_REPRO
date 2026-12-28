@@ -41,7 +41,32 @@ NVCC_PATH = cm3.NVCC_PATH
 # Stage & contract pins
 CM4_S1_PHASE = "cm4-s1"
 CM4_S1_PERMISSION = "CM4S1_R3_8M_4096SGD"
+CM4_S2_PHASE = "cm4-s2"
+CM4_S2_PERMISSION = "CM4S2_WARM_5M_2560SGD"
 CM3_S4_ARCHIVE_SHA = "8da71fe62fd3859e863789aaf5985f73dc159c1450a4c0466d57f8e4b45dccf4"
+CM4_S1_ARCHIVE_SHA = "2c8dde1862aee2a7bf7386e09ec882f788b51016940e5b9eaa47254f0601225d"
+CM4_S1_FINAL_PIN = dict(
+    file="policy_CM4_S1_FINAL.npz",
+    bytes=203082,
+    sha256="577bba1d7af2102c241ebcb1066d9a703149a528d639a12c7a3fc84f09c25769",
+    slot="iarl_cm4-s1_native_once_d630b277bb3775bed8eecf5a966c1703024252748e3eee0520e12fda340a59fa",
+    arch="cm4_cmd_skip",
+)
+
+# CM4-S2 warm-start bilateral-lock PPO constants (S1 constants above stay untouched)
+CM4_S2_MODE_FRACTIONS = (0.14, 0.18, 0.18, 0.28, 0.14, 0.08)
+CM4_S2_ROLLOUTS = 40
+CM4_S2_TRANSITIONS = 1024 * 128 * CM4_S2_ROLLOUTS  # 5,242,880
+CM4_S2_MAX_ADAM = CM4_S2_ROLLOUTS * 4 * 16  # 2,560
+CM4_S2_CRITIC_WARMUP_ROLLOUTS = 3
+CM4_S2_LR_ACTOR_INIT = 3.0e-4
+CM4_S2_LR_ACTOR_MIN = 1.0e-4
+CM4_S2_LR_ACTOR_MAX = 1.2e-3
+CM4_S2_LOG_STD_MIN = float(math.log(0.03))
+CM4_S2_TARGET_FORCE_N = 6.5
+CM4_S2_SOFT_PART_N = 13.0
+CM4_S2_SOFT_TOT_N = 19.0
+CM4_S2_APP_SOFT_N = 8.0
 
 # Symmetric bimanual handle geometry on dynamic sliding cart (m)
 # Part A matches CM2/CM3 left-hand target verbatim; Part B mirrors Y for G1 right hand.
@@ -206,15 +231,49 @@ def s1_contract_sha():
     return h.sha(h.canonical(s1_contract()))
 
 
+def s2_contract():
+    return dict(
+        s1_contract(),
+        schema="IARL_CM4_BIMANUAL_DYNAMIC_PUSH_PPO_S2",
+        execution_revision="cm4_s2_warmstart_bilateral_lock",
+        parent_cm4_s1_sha256=s1_contract_sha(),
+        cm4_s1_archive_sha256=CM4_S1_ARCHIVE_SHA,
+        init_policy_pin=dict(CM4_S1_FINAL_PIN),
+        critic_warmup_rollouts=CM4_S2_CRITIC_WARMUP_ROLLOUTS,
+        mode_fractions=list(CM4_S2_MODE_FRACTIONS),
+        perturbed_split="1/4_L_1/4_R_2/4_BOTH",
+        rollouts=CM4_S2_ROLLOUTS,
+        training_transitions_cap=CM4_S2_TRANSITIONS,
+        optimizer_updates_cap=CM4_S2_MAX_ADAM,
+        lr_actor_bounds=[CM4_S2_LR_ACTOR_MIN, CM4_S2_LR_ACTOR_INIT, CM4_S2_LR_ACTOR_MAX],
+        log_std_min=round(CM4_S2_LOG_STD_MIN, 6),
+        target_force_N=CM4_S2_TARGET_FORCE_N,
+        soft_part_force_N=CM4_S2_SOFT_PART_N,
+        soft_total_force_N=CM4_S2_SOFT_TOT_N,
+        approach_soft_force_N=CM4_S2_APP_SOFT_N,
+        bilateral_min_substep_credit=True,
+        bilateral_force_balance_and_waist_yaw=True,
+        runtime_authorized=False,
+    )
+
+
+def s2_contract_sha():
+    return h.sha(h.canonical(s2_contract()))
+
+
 def phase_sha(phase):
     if phase == CM4_S1_PHASE:
         return s1_contract_sha()
+    if phase == CM4_S2_PHASE:
+        return s2_contract_sha()
     raise RuntimeError("CM4_UNKNOWN_PHASE_" + str(phase))
 
 
 def permission_token(phase):
     if phase == CM4_S1_PHASE:
         return CM4_S1_PERMISSION
+    if phase == CM4_S2_PHASE:
+        return CM4_S2_PERMISSION
     raise RuntimeError("CM4_UNKNOWN_PHASE_" + str(phase))
 
 
@@ -539,9 +598,107 @@ def cm4_step_reward_np(
     return float(r_contact + r_stab + r_safe)
 
 
-def make_cm4_env_specs(n_envs=N_ENVS):
+def cm4_s2_hand_reward_np(intent, obj_present, step_t, gap, f_mean, f_max, n_ge1, dwell_cur):
+    """CM4-S2 per-hand reward: 6.5 N flicker-free target + tight 8 N approach / 13 N hold soft caps."""
+    if not bool(obj_present):
+        return 0.0
+    in_app = 16 <= step_t < 64
+    in_hold = 64 <= step_t < 96
+    all_ge1 = 1.0 if n_ge1 >= 10 else 0.0
+    any_ge1 = 1.0 if n_ge1 > 0 else 0.0
+    if bool(intent):
+        if in_app:
+            g_ref = 0.035 - 0.032 * float(np.clip((step_t - 16.0) / 38.0, 0.0, 1.0))
+            return (
+                1.5 * (1.0 - float(np.clip(max(0.0, gap) / 0.12, 0.0, 1.0)))
+                + 1.5 * math.exp(-abs(gap - g_ref) / 0.025)
+                - 2.0 * max(0.0, f_max - CM4_S2_APP_SOFT_N) / 8.0
+            )
+        if in_hold:
+            return (
+                2.0 * (1.0 - float(np.clip(max(0.0, gap) / 0.12, 0.0, 1.0)))
+                + 2.0 * math.exp(-max(0.0, gap) / 0.015)
+                + 0.8 * float(np.clip(f_mean / 1.5, 0.0, 1.0))
+                + 2.5 * (float(n_ge1) / 10.0)
+                + 2.5 * all_ge1
+                + 1.8 * math.exp(-((f_mean - CM4_S2_TARGET_FORCE_N) / 2.5) ** 2) * any_ge1
+                + 0.20 * float(min(int(dwell_cur), 16)) * all_ge1
+                - 2.5 * max(0.0, f_max - CM4_S2_SOFT_PART_N) / 5.0
+            )
+        pen_idle = (step_t < 16) or (step_t >= 100)
+        return 0.8 * float(np.clip(gap / 0.020, 0.0, 1.0)) - 2.0 * (1.0 if (pen_idle and f_max >= 0.5) else 0.0)
+    return (
+        1.2 * float(np.clip(gap / 0.025, 0.0, 1.0))
+        - 3.0 * (1.0 if f_max >= 0.2 else 0.0)
+        - 5.0 * (1.0 if f_max >= 1.0 else 0.0)
+    )
+
+
+def cm4_s2_step_reward_np(
+    intent_l, intent_r, obj_present, step_t,
+    gap_la, f_la_mean, f_la_max, n_la_ge1, dwell_l_cur,
+    gap_rb, f_rb_mean, f_rb_max, n_rb_ge1, dwell_r_cur, bilat_dwell_cur,
+    cart_disp, cart_vx, waist_yaw,
+    unwanted_max, self_max, total_part_max,
+    foot_sup_min, foot_slip_rmse, root_z_min, tilt_max_deg, jnt_ex_max,
+    dx_l, dy_l, dyaw, delta_q, prev_delta_q,
+):
+    """Pure-NumPy CM4-S2 reward: min(n_L,n_R) bilateral credit, L/R force balance, waist_yaw alignment."""
+    il = bool(intent_l); ir = bool(intent_r); op = bool(obj_present)
+    in_hold = 64 <= step_t < 96
+    r_l = cm4_s2_hand_reward_np(il, op, step_t, gap_la, f_la_mean, f_la_max, n_la_ge1, dwell_l_cur)
+    r_r = cm4_s2_hand_reward_np(ir, op, step_t, gap_rb, f_rb_mean, f_rb_max, n_rb_ge1, dwell_r_cur)
+    r_contact = r_l + r_r
+
+    if not op:
+        r_contact += 1.5 * math.exp(-(dx_l * dx_l + dy_l * dy_l) / (0.025 * 0.025)) - 0.2 * float(np.mean(np.square(delta_q)))
+    elif il and ir and in_hold:
+        min_sub = float(min(int(n_la_ge1), int(n_rb_ge1))) / 10.0
+        both_all = 1.0 if (n_la_ge1 >= 10 and n_rb_ge1 >= 10) else 0.0
+        both_any = 1.0 if (n_la_ge1 > 0 and n_rb_ge1 > 0) else 0.0
+        r_contact += (
+            2.5 * min_sub + 2.5 * both_all + 0.30 * float(min(int(bilat_dwell_cur), 16)) * both_all
+            + 1.2 * math.exp(-((f_la_mean - f_rb_mean) / 2.5) ** 2) * both_any
+            + 2.0 * float(np.clip(cart_vx / 0.18, 0.0, 1.2)) * min_sub
+            + 2.0 * float(np.clip(cart_disp / 0.10, 0.0, 1.2)) * min_sub
+            - 1.5 * float(waist_yaw) * float(waist_yaw)
+        )
+    elif (il or ir) and in_hold:
+        touch_frac = float(n_la_ge1 if il else n_rb_ge1) / 10.0
+        r_contact += (
+            2.0 * float(np.clip(cart_vx / 0.08, 0.0, 1.2)) * touch_frac
+            + 2.0 * float(np.clip(cart_disp / 0.05, 0.0, 1.2)) * (1.0 if touch_frac > 0.0 else 0.0)
+        )
+    elif (not il) and (not ir):
+        r_contact -= 3.0 * (1.0 if abs(cart_disp) > 0.002 else 0.0)
+
+    r_stab = (
+        1.2 * math.exp(-(dx_l * dx_l + dy_l * dy_l) / (0.035 * 0.035))
+        + 0.8 * math.exp(-((tilt_max_deg / 10.0) ** 2))
+        + 0.3 * math.exp(-((dyaw / 0.10) ** 2))
+        + 0.4 * (1.0 if foot_sup_min >= 2 else 0.0)
+        - 1.5 * float(foot_slip_rmse)
+        - 0.04 * float(np.sum(np.square(delta_q - prev_delta_q)))
+        - 0.005 * float(np.sum(np.square(delta_q)))
+    )
+    r_safe = (
+        -8.0 * (1.0 if unwanted_max >= 0.5 else 0.0)
+        - 8.0 * (1.0 if self_max >= 0.5 else 0.0)
+        - 6.0 * (1.0 if f_la_max > 20.0 else 0.0)
+        - 6.0 * (1.0 if f_rb_max > 20.0 else 0.0)
+        - 2.5 * max(0.0, total_part_max - CM4_S2_SOFT_TOT_N) / 6.0
+        - 6.0 * (1.0 if total_part_max > 25.0 else 0.0)
+        - 4.0 * float(np.clip((total_part_max - 25.0) / 20.0, 0.0, 2.0))
+        - 12.0 * (1.0 if (root_z_min < 0.55 or tilt_max_deg > 35.0) else 0.0)
+        - 6.0 * (1.0 if jnt_ex_max > 0.001 else 0.0)
+    )
+    return float(r_contact + r_stab + r_safe)
+
+
+def make_cm4_env_specs(n_envs=N_ENVS, *, s2=False):
     """Deterministic balanced 6-mode assignment returning (modes, intent_l, intent_r, obj_present)."""
-    counts = [int(round(f * n_envs)) for f in CM4_MODE_FRACTIONS]
+    fracs = CM4_S2_MODE_FRACTIONS if s2 else CM4_MODE_FRACTIONS
+    counts = [int(round(f * n_envs)) for f in fracs]
     counts[-1] = n_envs - sum(counts[:-1])
     need(all(c > 0 for c in counts) and sum(counts) == n_envs, "MODE_COUNTS")
     modes = np.concatenate([np.full(c, i, dtype=np.int32) for i, c in enumerate(counts)])
@@ -553,10 +710,11 @@ def make_cm4_env_specs(n_envs=N_ENVS):
     il[modes == MODE_BOTH_PUSH] = 1
     ir[modes == MODE_BOTH_PUSH] = 1
     op[modes == MODE_NO_OBJECT] = 0
-    # Split PERTURBED_MULTI evenly into 1/3 LEFT, 1/3 RIGHT, 1/3 BOTH
+    # S1: 1/3 L, 1/3 R, 1/3 B; S2: 1/4 L, 1/4 R, 2/4 B (higher bimanual OOD push exposure)
     p_idx = np.where(modes == MODE_PERTURBED_MULTI)[0]
+    mod = 4 if s2 else 3
     for k, idx in enumerate(p_idx):
-        rem = k % 3
+        rem = k % mod
         if rem == 0:
             il[idx] = 1
         elif rem == 1:
@@ -567,7 +725,7 @@ def make_cm4_env_specs(n_envs=N_ENVS):
     return modes, il, ir, op
 
 
-def cm4_cpu_eval_disposition(rows):
+def cm4_cpu_eval_disposition(rows, *, phase=CM4_S1_PHASE):
     """Strict multi-part bimanual + dynamic-push falsifier on CPU MuJoCo iter=50/20."""
     by = {r["mode"]: r for r in rows}
     required = ("CM4_STANCE", "CM4_CONTACT_OFF", "CM4_LEFT_PUSH", "CM4_RIGHT_PUSH", "CM4_BOTH_PUSH")
@@ -601,7 +759,8 @@ def cm4_cpu_eval_disposition(rows):
         and bp["pair_RB_peak"] <= CM4_GUARD["per_part_force_cap_N"]
         and bp["max_fixture_force"] <= CM4_GUARD["total_bimanual_force_cap_N"]
     )
-    return "CM4_S1_BIMANUAL_PUSH_PASS_REVIEW" if ok else "HOLD_CM4_BIMANUAL_PUSH"
+    pass_label = "CM4_S2_BIMANUAL_PUSH_PASS_REVIEW" if phase == CM4_S2_PHASE else "CM4_S1_BIMANUAL_PUSH_PASS_REVIEW"
+    return pass_label if ok else "HOLD_CM4_BIMANUAL_PUSH"
 
 
 # ---------------------------------------------------------------------------
@@ -1001,7 +1160,9 @@ def _compile_mjx_cm4_model(args, plan, work_dir):
     return mujoco, mjx, mj_model, mjx_model, ids, np.asarray(c["jnt_range"])[1:], np.asarray(c["jnt_actfrcrange"])[1:, 1]
 
 
-def _make_jax_cm4_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff):
+def _make_jax_cm4_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, *, s2=False):
+    need(plan["cm2"]["joint_names"][12] == "waist_yaw_joint", "WAIST_YAW_IDX")
+    log_std_min = CM4_S2_LOG_STD_MIN if s2 else CM4_LOG_STD_MIN
     qpos0_rob = jp.asarray(plan["cm2"]["qpos_reset"], dtype=jp.float32)
     qpos0 = jp.concatenate([qpos0_rob, jp.zeros((1,), dtype=jp.float32)])
     qvel0 = jp.zeros((36,), dtype=jp.float32)
@@ -1037,7 +1198,7 @@ def _make_jax_cm4_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp
         h0 = jp.tanh(actor_obs @ ly["0"]["w"] + ly["0"]["b"])
         h1 = jp.tanh(jp.concatenate([h0, cmd], axis=-1) @ ly["1"]["w"] + ly["1"]["b"])
         mu = jp.concatenate([h1, cmd], axis=-1) @ ly["2"]["w"] + ly["2"]["b"]
-        log_std = jp.clip(policy_params["log_std"], CM4_LOG_STD_MIN, CM4_LOG_STD_MAX)
+        log_std = jp.clip(policy_params["log_std"], log_std_min, CM4_LOG_STD_MAX)
         return mu, jp.broadcast_to(log_std, mu.shape)
 
     def critic_val(value_params, critic_obs):
@@ -1172,21 +1333,38 @@ def _make_jax_cm4_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp
         all_ge1 = (n_ge1 >= 10).astype(jp.float32)
         any_ge1 = (n_ge1 > 0).astype(jp.float32)
         g_ref = 0.035 - 0.032 * jp.clip((step_t.astype(jp.float32) - 16.0) / 38.0, 0.0, 1.0)
-        r_app = (
-            1.5 * (1.0 - jp.clip(jp.maximum(0.0, gap) / 0.12, 0.0, 1.0))
-            + 1.5 * jp.exp(-jp.abs(gap - g_ref) / 0.025)
-            - 1.5 * jp.maximum(0.0, f_max - 10.0) / 10.0
-        )
-        r_hold = (
-            2.0 * (1.0 - jp.clip(jp.maximum(0.0, gap) / 0.12, 0.0, 1.0))
-            + 2.0 * jp.exp(-jp.maximum(0.0, gap) / 0.015)
-            + 0.8 * jp.clip(f_mean / 1.5, 0.0, 1.0)
-            + 2.5 * (n_ge1.astype(jp.float32) / 10.0)
-            + 2.5 * all_ge1
-            + 1.5 * jp.exp(-((f_mean - 5.5) / 3.0) ** 2) * any_ge1
-            + 0.20 * jp.minimum(dw_cur.astype(jp.float32), 16.0) * all_ge1
-            - 2.0 * jp.maximum(0.0, f_max - 14.0) / 6.0
-        )
+        if s2:
+            r_app = (
+                1.5 * (1.0 - jp.clip(jp.maximum(0.0, gap) / 0.12, 0.0, 1.0))
+                + 1.5 * jp.exp(-jp.abs(gap - g_ref) / 0.025)
+                - 2.0 * jp.maximum(0.0, f_max - CM4_S2_APP_SOFT_N) / 8.0
+            )
+            r_hold = (
+                2.0 * (1.0 - jp.clip(jp.maximum(0.0, gap) / 0.12, 0.0, 1.0))
+                + 2.0 * jp.exp(-jp.maximum(0.0, gap) / 0.015)
+                + 0.8 * jp.clip(f_mean / 1.5, 0.0, 1.0)
+                + 2.5 * (n_ge1.astype(jp.float32) / 10.0)
+                + 2.5 * all_ge1
+                + 1.8 * jp.exp(-((f_mean - CM4_S2_TARGET_FORCE_N) / 2.5) ** 2) * any_ge1
+                + 0.20 * jp.minimum(dw_cur.astype(jp.float32), 16.0) * all_ge1
+                - 2.5 * jp.maximum(0.0, f_max - CM4_S2_SOFT_PART_N) / 5.0
+            )
+        else:
+            r_app = (
+                1.5 * (1.0 - jp.clip(jp.maximum(0.0, gap) / 0.12, 0.0, 1.0))
+                + 1.5 * jp.exp(-jp.abs(gap - g_ref) / 0.025)
+                - 1.5 * jp.maximum(0.0, f_max - 10.0) / 10.0
+            )
+            r_hold = (
+                2.0 * (1.0 - jp.clip(jp.maximum(0.0, gap) / 0.12, 0.0, 1.0))
+                + 2.0 * jp.exp(-jp.maximum(0.0, gap) / 0.015)
+                + 0.8 * jp.clip(f_mean / 1.5, 0.0, 1.0)
+                + 2.5 * (n_ge1.astype(jp.float32) / 10.0)
+                + 2.5 * all_ge1
+                + 1.5 * jp.exp(-((f_mean - 5.5) / 3.0) ** 2) * any_ge1
+                + 0.20 * jp.minimum(dw_cur.astype(jp.float32), 16.0) * all_ge1
+                - 2.0 * jp.maximum(0.0, f_max - 14.0) / 6.0
+            )
         pen_idle = (step_t < 16) | (step_t >= 100)
         r_idle = 0.8 * jp.clip(gap / 0.020, 0.0, 1.0) - 2.0 * (pen_idle & (f_max >= 0.5)).astype(jp.float32)
         r_on = jp.where(in_app, r_app, jp.where(in_hold, r_hold, r_idle))
@@ -1268,14 +1446,33 @@ def _make_jax_cm4_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp
         both_cmd = il_b & ir_b
         any_cmd = il_b | ir_b
         both_all = (both_cmd & (n_la_ge1 >= 10) & (n_rb_ge1 >= 10)).astype(jp.float32)
-        any_touch = ((il_b & (n_la_ge1 > 0)) | (ir_b & (n_rb_ge1 > 0))).astype(jp.float32)
-        v_ref = jp.where(both_cmd, jp.float32(0.15), jp.float32(0.08))
-        x_ref = jp.where(both_cmd, jp.float32(0.09), jp.float32(0.05))
-        r_push = (
-            2.5 * both_all + 0.25 * jp.minimum(dw_b_cur.astype(jp.float32), 16.0) * both_all
-            + 2.0 * jp.clip(cart_vx / v_ref, 0.0, 1.2) * any_touch
-            + 2.0 * jp.clip(cart_disp / x_ref, 0.0, 1.2)
-        )
+        min_sub_lr = jp.minimum(n_la_ge1, n_rb_ge1).astype(jp.float32)
+        if s2:
+            min_sub = min_sub_lr / 10.0
+            both_any = ((n_la_ge1 > 0) & (n_rb_ge1 > 0)).astype(jp.float32)
+            waist_yaw = d_post.qpos[19]
+            r_both = (
+                2.5 * min_sub + 2.5 * both_all + 0.30 * jp.minimum(dw_b_cur.astype(jp.float32), 16.0) * both_all
+                + 1.2 * jp.exp(-((f_la_mean - f_rb_mean) / 2.5) ** 2) * both_any
+                + 2.0 * jp.clip(cart_vx / 0.18, 0.0, 1.2) * min_sub
+                + 2.0 * jp.clip(cart_disp / 0.10, 0.0, 1.2) * min_sub
+                - 1.5 * waist_yaw * waist_yaw
+            )
+            single_touch = jp.where(il_b, n_la_ge1, n_rb_ge1).astype(jp.float32) / 10.0
+            r_single = (
+                2.0 * jp.clip(cart_vx / 0.08, 0.0, 1.2) * single_touch
+                + 2.0 * jp.clip(cart_disp / 0.05, 0.0, 1.2) * (single_touch > 0.0).astype(jp.float32)
+            )
+            r_push = jp.where(both_cmd, r_both, r_single)
+        else:
+            any_touch = ((il_b & (n_la_ge1 > 0)) | (ir_b & (n_rb_ge1 > 0))).astype(jp.float32)
+            v_ref = jp.where(both_cmd, jp.float32(0.15), jp.float32(0.08))
+            x_ref = jp.where(both_cmd, jp.float32(0.09), jp.float32(0.05))
+            r_push = (
+                2.5 * both_all + 0.25 * jp.minimum(dw_b_cur.astype(jp.float32), 16.0) * both_all
+                + 2.0 * jp.clip(cart_vx / v_ref, 0.0, 1.2) * any_touch
+                + 2.0 * jp.clip(cart_disp / x_ref, 0.0, 1.2)
+            )
         r_off_still = -3.0 * (jp.abs(cart_disp) > 0.002).astype(jp.float32)
         r_extra = jp.where(~op_b, r_no_obj, jp.where(any_cmd & in_hold, r_push, jp.where(~any_cmd, r_off_still, jp.float32(0.0))))
         r_contact = r_contact + r_extra
@@ -1290,11 +1487,13 @@ def _make_jax_cm4_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp
             - 0.005 * jp.sum(delta_q * delta_q)
         )
         hard_fail = (~all_fin) | (rz_min < 0.55) | (tilt_max > 35.0)
+        tot_soft = (-2.5 * jp.maximum(0.0, tot_max - CM4_S2_SOFT_TOT_N) / 6.0) if s2 else jp.float32(0.0)
         r_safe = (
             -8.0 * (unw_max >= 0.5).astype(jp.float32)
             - 8.0 * (self_max >= 0.5).astype(jp.float32)
             - 6.0 * (f_la_max > 20.0).astype(jp.float32)
             - 6.0 * (f_rb_max > 20.0).astype(jp.float32)
+            + tot_soft
             - 6.0 * (tot_max > 25.0).astype(jp.float32)
             - 4.0 * jp.clip((tot_max - 25.0) / 20.0, 0.0, 2.0)
             - 12.0 * ((rz_min < 0.55) | (tilt_max > 35.0)).astype(jp.float32)
@@ -1328,6 +1527,7 @@ def _make_jax_cm4_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp
             fp_unwanted_hand=(((~il_b) & (f_la_max >= 1.0)) | ((~ir_b) & (f_rb_max >= 1.0))).astype(jp.float32),
             root_drift_m=jp.sqrt(dx_l * dx_l + dy_l * dy_l), tilt_max=tilt_max,
             dw_l_max=dw_l_max.astype(jp.float32), dw_r_max=dw_r_max.astype(jp.float32), dw_b_max=dw_b_max.astype(jp.float32),
+            min_sub_lr=min_sub_lr,
             all_fin=all_fin.astype(jp.float32),
         )
         return next_st, info
@@ -1356,6 +1556,7 @@ def _make_jax_cm4_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp
                     fp_unwanted_hand=info["fp_unwanted_hand"],
                     root_drift_m=info["root_drift_m"], tilt_max=info["tilt_max"],
                     dw_l_max=info["dw_l_max"], dw_r_max=info["dw_r_max"], dw_b_max=info["dw_b_max"],
+                    min_sub_lr=info["min_sub_lr"],
                     all_fin=info["all_fin"],
                 )
                 return (nxt, k), row
@@ -1416,11 +1617,17 @@ def _make_jax_cm4_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp
         ua, nxt_oa = tx_actor.update(agrads, opt_a)
         ua = jax.tree_util.tree_map(lambda u: -lr_a * u, ua)
         nxt_p = optax.apply_updates(pol_params, ua)
-        nxt_p = dict(nxt_p, log_std=jp.clip(nxt_p["log_std"], CM4_LOG_STD_MIN, CM4_LOG_STD_MAX))
+        nxt_p = dict(nxt_p, log_std=jp.clip(nxt_p["log_std"], log_std_min, CM4_LOG_STD_MAX))
         uc, nxt_oc = tx_critic.update(vgrads, opt_c)
         uc = jax.tree_util.tree_map(lambda u: -lr_c * u, uc)
         nxt_v = optax.apply_updates(val_params, uc)
         return nxt_p, nxt_v, nxt_oa, nxt_oc
+
+    @jax.jit
+    def apply_critic_only(val_params, opt_c, vgrads, lr_c):
+        uc, nxt_oc = tx_critic.update(vgrads, opt_c)
+        uc = jax.tree_util.tree_map(lambda u: -lr_c * u, uc)
+        return optax.apply_updates(val_params, uc), nxt_oc
 
     @jax.jit
     def mjx_single_substep(d, ctrl):
@@ -1436,6 +1643,7 @@ def _make_jax_cm4_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp
     return dict(
         base_data=base_data, reset_batch=reset_batch, make_collector=make_collector,
         compute_gae=compute_gae_cm4, grad_step=grad_step, apply_adam=apply_adam,
+        apply_critic_only=apply_critic_only,
         tx_actor=tx_actor, tx_critic=tx_critic, lp1_forward=jax.jit(lp1_forward),
         actor_dist=jax.jit(actor_dist), mjx_single_substep=mjx_single_substep,
     )
@@ -1565,10 +1773,25 @@ def _run_cm4_solver_parity_check(args, plan, slot, mj, mjx, mj_model, mjx_model,
     )
 
 
+def load_cm4_s1_init_policy(args):
+    """Load and SHA256-verify pinned CM4-S1 FINAL checkpoint for CM4-S2 warm-start."""
+    need(getattr(args, "cm4_init_policy", None) is not None, "MISSING_CM4_INIT_POLICY")
+    p = Path(args.cm4_init_policy).resolve(strict=True)
+    need(p.is_file(), "CM4_INIT_POLICY_FILE")
+    sz = p.stat().st_size
+    digest = n.raw_sha(p)
+    need(sz == CM4_S1_FINAL_PIN["bytes"] and digest == CM4_S1_FINAL_PIN["sha256"], "CM4_INIT_POLICY_PIN")
+    pol_np, meta = load_cm4_checkpoint_npz(p)
+    receipt = dict(file=p.name, path=str(p), bytes=sz, sha256=digest, meta=meta)
+    return pol_np, meta, receipt
+
+
 def run_worker(args, plan):
-    """Execute authenticated CM4-S1 preflight + 64-rollout bimanual dynamic-push PPO + CPU eval."""
+    """Execute authenticated CM4-S1/S2 preflight + bounded bimanual dynamic-push PPO + CPU eval."""
     phase = args.phase
-    need(phase == CM4_S1_PHASE, "EXPECTED_CM4_S1")
+    need(phase in (CM4_S1_PHASE, CM4_S2_PHASE), "EXPECTED_CM4_PHASE")
+    s2 = phase == CM4_S2_PHASE
+    tag = "CM4_S2" if s2 else "CM4_S1"
     source_admission(args.expected_head)
     slot = slot_path(args.output_root, phase)
     claim = json.loads((slot / "claim.json").read_bytes())
@@ -1589,21 +1812,25 @@ def run_worker(args, plan):
     import optax
 
     lp1_mat = cm3._load_lp1_raw(args)
+    init_receipt = None
     work_dir = slot / "mjx_model"
     work_dir.mkdir(mode=0o700)
     mj, mjx, mj_model, mjx_model, ids, lim, eff = _compile_mjx_cm4_model(args, plan, work_dir)
-    engine = _make_jax_cm4_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff)
+    engine = _make_jax_cm4_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, s2=s2)
 
-    params_np = init_cm4_params_np(seed=26021901)
+    params_np = init_cm4_params_np(seed=26021902 if s2 else 26021901)
+    if s2:
+        init_pol_np, _, init_receipt = load_cm4_s1_init_policy(args)
+        params_np["policy"] = init_pol_np
     pol_p = jax.tree_util.tree_map(lambda x: jp.asarray(x, dtype=jp.float32), params_np["policy"])
     val_p = jax.tree_util.tree_map(lambda x: jp.asarray(x, dtype=jp.float32), params_np["value"])
-    modes_np, il_np, ir_np, op_np = make_cm4_env_specs(N_ENVS)
+    modes_np, il_np, ir_np, op_np = make_cm4_env_specs(N_ENVS, s2=s2)
     modes = jp.asarray(modes_np, dtype=jp.int32)
     il_j = jp.asarray(il_np, dtype=jp.int32)
     ir_j = jp.asarray(ir_np, dtype=jp.int32)
     op_j = jp.asarray(op_np, dtype=jp.int32)
 
-    key = jax.random.PRNGKey(26021901)
+    key = jax.random.PRNGKey(26021902 if s2 else 26021901)
     key, k_rst = jax.random.split(key)
     init_st = engine["reset_batch"](jax.random.split(k_rst, N_ENVS), modes, il_j, ir_j, op_j)
     jax.block_until_ready(init_st)
@@ -1614,21 +1841,32 @@ def run_worker(args, plan):
     need(lp1_parity < 1e-5, "LP1_PARITY")
     mu0_jx, _ = engine["actor_dist"](pol_p, init_st["actor_obs"][0])
     mu0_np, _ = cm4_actor_np(params_np["policy"], np.asarray(init_st["actor_obs"][0]))
-    zero_init_max = float(np.max(np.abs(np.asarray(mu0_jx))))
-    actor_np_jx_diff = float(np.max(np.abs(np.asarray(mu0_jx) - mu0_np)))
-    need(zero_init_max == 0.0 and actor_np_jx_diff < 1e-6, "ZERO_INIT_AND_PARITY")
+    mu0_jx_np = np.asarray(mu0_jx)
+    zero_init_max = float(np.max(np.abs(mu0_jx_np)))
+    actor_np_jx_diff = float(np.max(np.abs(mu0_jx_np - mu0_np)))
+    if s2:
+        need(bool(np.isfinite(mu0_jx_np).all()) and actor_np_jx_diff < 1e-5, "WARMSTART_ACTOR_PARITY")
+    else:
+        need(zero_init_max == 0.0 and actor_np_jx_diff < 1e-6, "ZERO_INIT_AND_PARITY")
 
     parity = _run_cm4_solver_parity_check(args, plan, slot, mj, mjx, mj_model, mjx_model, ids, engine, lp1_mat, lim)
     n.write_new(slot / "solver_parity.json", parity)
-    print("CM4_S1_SOLVER_PARITY", json.dumps(parity, sort_keys=True), flush=True)
+    print(f"{tag}_SOLVER_PARITY", json.dumps(parity, sort_keys=True), flush=True)
     need(parity["parity_pass"], "SOLVER_PARITY_FAIL")
 
-    # 2. Bounded 64-rollout bimanual dynamic-push PPO
+    # 2. Bounded bimanual dynamic-push PPO (S1: 64 rollouts; S2: 3 critic-warmup + 37 warm-start rollouts)
+    n_rollouts = CM4_S2_ROLLOUTS if s2 else CM4_ROLLOUTS
+    n_transitions = CM4_S2_TRANSITIONS if s2 else CM4_TRANSITIONS
+    max_adam = CM4_S2_MAX_ADAM if s2 else CM4_MAX_ADAM
+    lr_min = CM4_S2_LR_ACTOR_MIN if s2 else CM4_LR_ACTOR_MIN
+    lr_max = CM4_S2_LR_ACTOR_MAX if s2 else CM4_LR_ACTOR_MAX
+    warmup_r = CM4_S2_CRITIC_WARMUP_ROLLOUTS if s2 else 0
+
     collector = engine["make_collector"](HORIZON)
     opt_a = engine["tx_actor"].init(pol_p)
     opt_c = engine["tx_critic"].init(val_p)
     adam_updates = 0
-    lr_actor = float(CM4_LR_ACTOR_INIT)
+    lr_actor = float(CM4_S2_LR_ACTOR_INIT if s2 else CM4_LR_ACTOR_INIT)
     lr_critic = float(CM4_LR_CRITIC)
     rollout_logs = []
     best_score = -1e9
@@ -1641,7 +1879,8 @@ def run_worker(args, plan):
     m_both = modes_np == MODE_BOTH_PUSH
     m_active = (il_np > 0) | (ir_np > 0)
 
-    for r_idx in range(1, CM4_ROLLOUTS + 1):
+    for r_idx in range(1, n_rollouts + 1):
+        in_warmup = s2 and (r_idx <= warmup_r)
         key, k_r, k_c = jax.random.split(key, 3)
         init_st = engine["reset_batch"](jax.random.split(k_r, N_ENVS), modes, il_j, ir_j, op_j)
         _, traj, boot_v = collector(dict(policy=pol_p, value=val_p), init_st, k_c)
@@ -1663,10 +1902,12 @@ def run_worker(args, plan):
         self_rate = float(np.mean(np.sum(np.asarray(traj["self_hit"]), axis=0) > 0.5))
         in_hold_np = np.asarray(traj["in_hold"]) > 0.5
         gap_la = np.asarray(traj["gap_la"]); gap_rb = np.asarray(traj["gap_rb"])
+        min_sub_arr = np.asarray(traj["min_sub_lr"])
 
         left_dw = float(np.mean(dw_l[m_left])); left_ge10 = float(np.mean(dw_l[m_left] >= 10.0))
         right_dw = float(np.mean(dw_r[m_right])); right_ge10 = float(np.mean(dw_r[m_right] >= 10.0))
         both_dw = float(np.mean(dw_b[m_both])); both_ge10 = float(np.mean(dw_b[m_both] >= 10.0))
+        both_min_sub = float(np.mean(min_sub_arr[:, m_both][in_hold_np[:, m_both]]))
         left_disp = float(np.mean(disp_end[m_left]))
         right_disp = float(np.mean(disp_end[m_right]))
         both_disp = float(np.mean(disp_end[m_both]))
@@ -1675,13 +1916,22 @@ def run_worker(args, plan):
         active_over_cap = float(np.mean(over_cap[m_active]))
         both_gap_mm = 500.0 * (float(np.mean(gap_la[:, m_both][in_hold_np[:, m_both]])) + float(np.mean(gap_rb[:, m_both][in_hold_np[:, m_both]])))
         mean_ret = float(np.mean(np.sum(rew_np, axis=0)))
-        score = (
-            1.5 * left_ge10 + 1.5 * right_ge10 + 2.5 * both_ge10
-            + 0.05 * (left_dw + right_dw + both_dw)
-            + 4.0 * min(both_disp, 0.12) + 2.0 * min(left_disp, 0.07) + 2.0 * min(right_disp, 0.07)
-            - 3.0 * off_fp - 3.0 * lr_cross_fp - 2.5 * active_over_cap
-            - 2.0 * min(max(0.0, both_gap_mm / 1000.0), 0.10)
-        )
+        if s2:
+            score = (
+                1.5 * left_ge10 + 1.5 * right_ge10 + 3.5 * both_ge10
+                + 0.05 * (left_dw + right_dw) + 0.12 * both_dw + 0.25 * both_min_sub
+                + 4.0 * min(both_disp, 0.12) + 2.0 * min(left_disp, 0.07) + 2.0 * min(right_disp, 0.07)
+                - 3.0 * off_fp - 3.0 * lr_cross_fp - 2.5 * active_over_cap
+                - 2.0 * min(max(0.0, both_gap_mm / 1000.0), 0.10)
+            )
+        else:
+            score = (
+                1.5 * left_ge10 + 1.5 * right_ge10 + 2.5 * both_ge10
+                + 0.05 * (left_dw + right_dw + both_dw)
+                + 4.0 * min(both_disp, 0.12) + 2.0 * min(left_disp, 0.07) + 2.0 * min(right_disp, 0.07)
+                - 3.0 * off_fp - 3.0 * lr_cross_fp - 2.5 * active_over_cap
+                - 2.0 * min(max(0.0, both_gap_mm / 1000.0), 0.10)
+            )
 
         pol_before_sgd = pol_p
         flat = lambda x: x.reshape((-1,) + x.shape[2:])
@@ -1701,32 +1951,39 @@ def run_worker(args, plan):
                 idx_mb = perm[mb_i * mb_size : (mb_i + 1) * mb_size]
                 mb = jax.tree_util.tree_map(lambda x: x[idx_mb], full_batch)
                 agrads, vgrads, am, vloss, agn, vgn, fin = engine["grad_step"](pol_p, val_p, mb)
-                kl = float(am["approx_kl"])
                 need(bool(fin), f"GRAD_NONFINITE_R{r_idx}_E{ep_i}_M{mb_i}")
-                need(kl <= CM4_HARD_KL, f"HARD_KL_R{r_idx}_E{ep_i}_M{mb_i}_{kl:.4f}")
-                if kl >= CM4_SOFT_KL:
-                    soft_stopped = True
-                    break
-                pol_p, val_p, opt_a, opt_c = engine["apply_adam"](
-                    pol_p, val_p, opt_a, opt_c, agrads, vgrads, jp.float32(lr_actor), jp.float32(lr_critic)
-                )
-                adam_updates += 1
-                kl_vals.append(kl); pl_vals.append(float(am["policy_loss"])); vl_vals.append(float(vloss))
-                agn_vals.append(float(agn)); vgn_vals.append(float(vgn))
+                if in_warmup:
+                    val_p, opt_c = engine["apply_critic_only"](val_p, opt_c, vgrads, jp.float32(lr_critic))
+                    adam_updates += 1
+                    kl_vals.append(0.0); pl_vals.append(float(am["policy_loss"])); vl_vals.append(float(vloss))
+                    agn_vals.append(0.0); vgn_vals.append(float(vgn))
+                else:
+                    kl = float(am["approx_kl"])
+                    need(kl <= CM4_HARD_KL, f"HARD_KL_R{r_idx}_E{ep_i}_M{mb_i}_{kl:.4f}")
+                    if kl >= CM4_SOFT_KL:
+                        soft_stopped = True
+                        break
+                    pol_p, val_p, opt_a, opt_c = engine["apply_adam"](
+                        pol_p, val_p, opt_a, opt_c, agrads, vgrads, jp.float32(lr_actor), jp.float32(lr_critic)
+                    )
+                    adam_updates += 1
+                    kl_vals.append(kl); pl_vals.append(float(am["policy_loss"])); vl_vals.append(float(vloss))
+                    agn_vals.append(float(agn)); vgn_vals.append(float(vgn))
             if soft_stopped:
                 break
 
         mean_kl = float(np.mean(kl_vals)) if kl_vals else 0.0
-        lr_used = lr_actor
-        if soft_stopped or mean_kl > CM4_TARGET_KL_HI:
-            lr_actor = max(CM4_LR_ACTOR_MIN, lr_actor * 0.75)
-        elif mean_kl < CM4_TARGET_KL_LO and not soft_stopped:
-            lr_actor = min(CM4_LR_ACTOR_MAX, lr_actor * 1.25)
+        lr_used = 0.0 if in_warmup else lr_actor
+        if not in_warmup:
+            if soft_stopped or mean_kl > CM4_TARGET_KL_HI:
+                lr_actor = max(lr_min, lr_actor * 0.75)
+            elif mean_kl < CM4_TARGET_KL_LO and not soft_stopped:
+                lr_actor = min(lr_max, lr_actor * 1.25)
 
         log_row = dict(
-            rollout=r_idx, adam_updates=adam_updates, lr_actor=lr_used, lr_critic=lr_critic,
+            rollout=r_idx, warmup=in_warmup, adam_updates=adam_updates, lr_actor=lr_used, lr_critic=lr_critic,
             mean_return=mean_ret, explained_var=ev_score,
-            both_gap_mm=both_gap_mm,
+            both_gap_mm=both_gap_mm, both_min_sub=both_min_sub,
             left_dw=left_dw, left_ge10=left_ge10, left_disp_cm=left_disp * 100.0,
             right_dw=right_dw, right_ge10=right_ge10, right_disp_cm=right_disp * 100.0,
             both_dw=both_dw, both_ge10=both_ge10, both_disp_cm=both_disp * 100.0,
@@ -1742,25 +1999,31 @@ def run_worker(args, plan):
             mean_kl=mean_kl, soft_stopped=soft_stopped, score=score,
         )
         rollout_logs.append(log_row)
-        print("CM4_S1_ROLLOUT", json.dumps(log_row, sort_keys=True), flush=True)
+        print(f"{tag}_ROLLOUT", json.dumps(log_row, sort_keys=True), flush=True)
 
-        if score > best_score or best_policy_np is None:
+        if (not in_warmup) and (score > best_score or best_policy_np is None):
             best_score = score
             best_rollout = r_idx
             best_policy_np = jax.tree_util.tree_map(lambda x: np.asarray(x, dtype=np.float32), pol_before_sgd)
 
     final_policy_np = jax.tree_util.tree_map(lambda x: np.asarray(x, dtype=np.float32), pol_p)
+    if best_policy_np is None:
+        best_policy_np = final_policy_np
+        best_rollout = n_rollouts
     ckpts_dir = slot / "checkpoints"
     ckpts_dir.mkdir(mode=0o700)
-    best_rec = cm3.save_checkpoint_npz(ckpts_dir / "policy_CM4_S1_BEST.npz", best_policy_np, dict(arch="cm4_cmd_skip", role="BEST", rollout=best_rollout, score=best_score))
-    final_rec = cm3.save_checkpoint_npz(ckpts_dir / "policy_CM4_S1_FINAL.npz", final_policy_np, dict(arch="cm4_cmd_skip", role="FINAL", rollout=CM4_ROLLOUTS, adam=adam_updates))
+    best_name = f"policy_{tag}_BEST.npz"
+    final_name = f"policy_{tag}_FINAL.npz"
+    best_rec = cm3.save_checkpoint_npz(ckpts_dir / best_name, best_policy_np, dict(arch="cm4_cmd_skip", phase=phase, role="BEST", rollout=best_rollout, score=best_score))
+    final_rec = cm3.save_checkpoint_npz(ckpts_dir / final_name, final_policy_np, dict(arch="cm4_cmd_skip", phase=phase, role="FINAL", rollout=n_rollouts, adam=adam_updates))
 
     # 3. Independent Native CPU MuJoCo 3.2.7 (iter=50/20) Evaluation
     eval_results = {}
-    unique_ckpts = [("BEST", ckpts_dir / "policy_CM4_S1_BEST.npz", best_rec)]
+    unique_ckpts = [("BEST", ckpts_dir / best_name, best_rec)]
     if final_rec["sha256"] != best_rec["sha256"]:
-        unique_ckpts.append(("FINAL", ckpts_dir / "policy_CM4_S1_FINAL.npz", final_rec))
+        unique_ckpts.append(("FINAL", ckpts_dir / final_name, final_rec))
 
+    pass_label = "CM4_S2_BIMANUAL_PUSH_PASS_REVIEW" if s2 else "CM4_S1_BIMANUAL_PUSH_PASS_REVIEW"
     for role, ckpt_path, ckpt_rec in unique_ckpts:
         pol, _ = load_cm4_checkpoint_npz(ckpt_path)
         role_dir = slot / f"cpu_eval_{role.lower()}"
@@ -1771,26 +2034,27 @@ def run_worker(args, plan):
             ep_dir.mkdir(mode=0o700)
             row = run_cm4_cpu_eval_episode(args, plan, ep_dir, lp1_mat, pol, spec)
             ep_rows.append(row)
-            print(f"CM4_S1_CPU_EVAL_{role}", json.dumps(row, sort_keys=True), flush=True)
-        disp = cm4_cpu_eval_disposition(ep_rows)
+            print(f"{tag}_CPU_EVAL_{role}", json.dumps(row, sort_keys=True), flush=True)
+        disp = cm4_cpu_eval_disposition(ep_rows, phase=phase)
         eval_results[role] = dict(checkpoint=ckpt_rec, disposition=disp, episodes=ep_rows)
 
     overall_disp = (
-        "CM4_S1_BIMANUAL_PUSH_PASS_REVIEW"
-        if any(v["disposition"] == "CM4_S1_BIMANUAL_PUSH_PASS_REVIEW" for v in eval_results.values())
+        pass_label
+        if any(v["disposition"] == pass_label for v in eval_results.values())
         else "HOLD_CM4_BIMANUAL_PUSH"
     )
     report = dict(
-        phase=CM4_S1_PHASE,
-        contract_sha256=s1_contract_sha(),
+        phase=phase,
+        contract_sha256=phase_sha(phase),
         lp1_pin=dict(n.CM_LP1_PIN),
+        init_policy_receipt=init_receipt,
         lp1_jax_numpy_max_diff=lp1_parity,
         zero_init_max_abs=zero_init_max,
         actor_np_jx_diff=actor_np_jx_diff,
         solver_parity=parity,
-        training_transitions=CM4_TRANSITIONS,
+        training_transitions=n_transitions,
         optimizer_updates=adam_updates,
-        optimizer_updates_cap=CM4_MAX_ADAM,
+        optimizer_updates_cap=max_adam,
         rollouts=rollout_logs,
         checkpoints=dict(BEST=best_rec, FINAL=final_rec),
         cpu_eval=eval_results,
@@ -1799,7 +2063,7 @@ def run_worker(args, plan):
         continuation_authorized=False,
     )
     n.write_new(slot / "evaluation.json", report)
-    print("CM4_S1_COMPLETE", json.dumps(dict(disposition=overall_disp, adam=adam_updates, transitions=CM4_TRANSITIONS), sort_keys=True), flush=True)
+    print(f"{tag}_COMPLETE", json.dumps(dict(disposition=overall_disp, adam=adam_updates, transitions=n_transitions), sort_keys=True), flush=True)
 
 
 def _dry_compile_cm4_xml(args, plan):
@@ -1829,6 +2093,9 @@ def admission(args, plan):
     n.cm_inputs(args, plan)
     lp1_mat = cm3._load_lp1_raw(args)
     xml_check = _dry_compile_cm4_xml(args, plan)
+    init_receipt = None
+    if args.phase == CM4_S2_PHASE:
+        _, _, init_receipt = load_cm4_s1_init_policy(args)
     return dict(
         schema="IARL_CM4_ADMISSION_1",
         phase=args.phase,
@@ -1837,8 +2104,9 @@ def admission(args, plan):
         source_sha256=n.raw_sha(Path(__file__)),
         lp1_policy_sha256=n.CM_LP1_PIN["sha256"],
         lp1_receipt=lp1_mat["receipt"],
+        init_policy_receipt=init_receipt,
         xml_preflight=xml_check,
-        backend_contract=s1_contract(),
+        backend_contract=s2_contract() if args.phase == CM4_S2_PHASE else s1_contract(),
         gpu_memory_cap_mib=GPU_CAP,
         wall_seconds=CM4_DEADLINE,
         output_cap=OUTPUT_CAP,
@@ -1894,6 +2162,8 @@ def supervise(args, plan):
             "--playground", str(args.playground),
             "--lp1-policy", str(args.lp1_policy),
         ]
+        if phase == CM4_S2_PHASE:
+            cmd.extend(["--cm4-init-policy", str(args.cm4_init_policy)])
         with (slot / "worker.log").open("xb") as log:
             proc = subprocess.Popen(cmd, cwd=n.ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             while proc.poll() is None:
@@ -1946,16 +2216,19 @@ def supervise(args, plan):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("command", choices=("plan", "run", "worker"))
-    ap.add_argument("phase", choices=(CM4_S1_PHASE,))
+    ap.add_argument("phase", choices=(CM4_S1_PHASE, CM4_S2_PHASE))
     ap.add_argument("--expected-head", required=True)
     ap.add_argument("--output-root", type=Path, default=Path("/data/nguyenbui/iarl"))
     ap.add_argument("--d1", type=Path, required=True)
     ap.add_argument("--playground", type=Path, required=True)
     ap.add_argument("--lp1-policy", type=Path, required=True)
+    ap.add_argument("--cm4-init-policy", type=Path)
     ap.add_argument("--approve")
     args = ap.parse_args()
     for nm in ("d1", "playground", "lp1_policy", "output_root"):
         setattr(args, nm, getattr(args, nm).absolute())
+    if args.cm4_init_policy is not None:
+        args.cm4_init_policy = args.cm4_init_policy.absolute()
     plan = n.frozen_plan()
     if args.command == "plan":
         source_admission(args.expected_head)
