@@ -1,5 +1,7 @@
 """Host-only tests and exact retained receipt replay; no synthetic physics PASS."""
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -11781,6 +11783,11 @@ class HumanUPM1S2RecenterTest(unittest.TestCase):
         step=lambda w,want,e:rt.humanup_m1_s2_arm_apply(np,w=w,want=np.array(want),eligible=np.array(e),action=act,command=cmd,qdef=q,scale=.5)
         w1,t,h=step(np.array([0.,.99,1.]),[False,True,True],[True,True,False]);np.testing.assert_allclose(w1,[0.,1.,0.],atol=1e-6)
         np.testing.assert_allclose(t[1],cmd[1],atol=1e-6);np.testing.assert_allclose(h[[0,2]],act[[0,2],15:],atol=1e-6);np.testing.assert_allclose(t,.1+.5*h,atol=1e-6)
+
+    def test_v11_import_does_not_shadow_root_modules(self):
+        code=("import sys,importlib.util as u;from research.active_recovery import stage_b_contact,upper_body;"
+              "assert not any(p.rstrip('/').endswith('active_recovery') for p in sys.path);assert 'active_recovery' not in u.find_spec('train').origin")
+        subprocess.run([sys.executable,'-c',code],check=True,cwd=b.rt.ROOT)
 
     def test_v11_suites_cover_hm1_cells_and_policy_is_pinned(self):
         from research.active_recovery import upper_body as ub

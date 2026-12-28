@@ -17,8 +17,10 @@ from __future__ import annotations
 import argparse, json, math, os, sys, time
 from pathlib import Path
 import numpy as np
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import lateral_push as L
+if __package__:   # inside the P2 evaluation: never touch sys.path, this folder has its own train.py and config.py
+    from . import lateral_push as L
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent)); import lateral_push as L
 
 DT, ACT, TWO_PI = L.DT, L.ACT, L.TWO_PI
 LOW = 15                       # 12 leg + 3 waist joints stay with the policy
