@@ -1720,3 +1720,7 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 - V6.2 on the Lab: all gates passed, frozen. `DONE`
 - V7.0 object teacher `check` then `train` on the Lab host. `PENDING_OWNER`
 - V7.1 student with delayed, noisy object pose: waits for V7.0. `BLOCKED`
+
+## 2026-12-28 ICT — V7.0 object teacher reviewed (21 of 23 gates); V7.1 teacher extension and camera student
+- V7.0 object teacher on the Lab: 21 of 23 gates, both push gates missed. `REVIEWED_NOT_PASSED`
+- V7.1 `check` then `train` on the Lab host. `PENDING_OWNER`

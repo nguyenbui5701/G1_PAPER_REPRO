@@ -2015,3 +2015,6 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 
 ## 2026-12-28 ICT — V6.2 passes every gate and is frozen; V7.0 object residual teacher
 - V6.2 archive `iarl_tray_carry_train_LekMCg8F.tar.gz` (`32,149,979` B, SHA256 `c551038500f558744e87243e616040b1c20896d8cb06f8a3b75493159708e3af`); best `tray_0160038912.npz` SHA256 `8478cf6cf730e08e93cb974e784e037cec23baeaea94fe1d73fa3d135c84c371`; frozen base of V7.0, checked by `object_carry.sh` and the program.
+
+## 2026-12-28 ICT — V7.0 object teacher reviewed (21 of 23 gates); V7.1 teacher extension and camera student
+- V7.0 archive `iarl_object_carry_train_2tgvJ6MS.tar.gz` (`67,355,430` B, SHA256 `e9f435ead4768a8b02eec97fee790802e83a89440fb177ee371c45b844be436f`); best `tray_0200146944.npz` SHA256 `a1105e020d47d822f905ef4583c354e270b41b4bde9165c17985edf09d423ae8`; start of the V7.1 teacher, checked by `student_carry.sh`.

@@ -1829,3 +1829,19 @@ Verification: unit tests with the actual V5.1 archive, exact agreement of reward
 **Rehearsal** (`8 M` steps, 192 lanes, all / stable objects): stand `106 -> 174` / `87 -> 125 of 130`; walk `0.2` `49 -> 119` / `49 -> 111`; walk `0.4` `37 -> 99` / `37 -> 94`. Pushes stay weak (`8/32` standing, `3/32` walking, all objects). The gates are not met in the rehearsal; gains slow down after `4 M` steps.
 
 **Next.** Pass: distil the student. Only push gates fail: extend with more pushes. Walking gates fail: reduce tray acceleration in the base.
+
+## 2026-12-28 ICT — V7.0 object teacher reviewed (21 of 23 gates); V7.1 teacher extension and camera student
+
+**Why the student starts although two push gates failed.** A push here is an instant `0.5` m/s change of the robot's speed. On a rigid tray one such jump tips `31%` of the stable objects (`98%` of the slender ones); at `0.3` m/s none of the stable ones. The robot takes five of them in 20 s and keeps `75%`. The gates were set without this check. The teacher was still improving at the end, so it is trained further first. This deviates from the plan written for V7.0, which asked for the extension alone.
+
+**How much the teacher uses the object state** (32 lanes, object hidden from the V7.0 teacher): stand `30/32` instead of `31`, walk `0.4` m/s `23` instead of `31`, pushes `9` instead of `20`. Seeing the object matters for walking and mostly for pushes.
+
+**V7.1 teacher.** V7.0 settings, `100 M` more steps, robot pushes every 2 to 4 s and up to `0.7` m/s. The better of start and extension becomes the teacher.
+
+**V7.1 student.** Input: 103 estimated own values and 32 frames of (object centre and axis in the torso frame, new-frame flag, own velocities, gravity, waist and arm angles). Output: the teacher's 64-value code; heads and base stay frozen. DAgger: loss on code and joint action, the teacher drives `100%` of the robots at first and `10%` after `15%` of the run. Tray pose, object velocity, size, mass and friction are not given (tested). Differences from SteadyTray: an MLP over the frame history instead of a transformer; pose given as centre and axis instead of a quaternion.
+
+**Camera model: assumptions, not measured.** One frame per `40` ms, `40..100` ms old, `5%` missing, noise `+-4` mm and `+-0.03`, constant error `+-5` mm and `+-0.02`. To be replaced by values measured on the real camera. As in all earlier stages, the policy also receives the robot's linear velocity, which a real robot must estimate.
+
+**Acceptance, fixed before the Lab run** (student, 256 lanes, 20 s). Stable objects: stand `>=95%`, walk, turn and sideways `>=90%`, object kicked `>=80%`, pushed standing `>=65%`, pushed walking `>=45%`. All objects: stand `>=85%`, walk `>=70%`. Falls and speed errors as before.
+
+**Rehearsal** (student only, V7.0 teacher, 32 lanes, all objects, `3 M` steps; teacher in brackets): stand `28` (`32`), walk `0.2` `27` (`31`), walk `0.4` `23` (`31`), turn `22` (`31`), sideways `20` (`29`), kicked `19` (`29`), pushed `9` (`15`) and `4` (`12`). Still improving; not all gates are met. The teacher extension was only run in `check` mode.

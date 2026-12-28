@@ -31,7 +31,7 @@ RADIUS, HEIGHT, MASS, FRICTION = (.021, .045), (.075, .20), (.05, 1.), (.5, 1.) 
 CONTACTS, BEAD = 8, .002
 FROZEN = ('base', 'arm', 'estimator')
 GONE = dict(tilt=40., x=.127, y=.176)
-FULL = dict(push=.6, kick=.3, spin=.3)
+FULL = dict(push=.7, kick=.3, spin=.3)
 SUITES = dict(stand=dict(cmd=(0, 0, 0), push=0.), stand_push=dict(cmd=(0, 0, 0), push=.5), walk02=dict(cmd=(.2, 0, 0), push=0.), walk04=dict(cmd=(.4, 0, 0), push=0.),
               walk04_push=dict(cmd=(.4, 0, 0), push=.5), turn=dict(cmd=(.2, 0, .4), push=0.), side=dict(cmd=(0, .2, 0), push=0.), kick=dict(cmd=(.2, 0, 0), push=0., kick=.3))
 
@@ -105,6 +105,7 @@ def fit_estimator(files, policy, threads, seed=0, n=160, steps=500, rounds=3):
 
 class Carry(T.Carry):
     """tray_carry.Carry with one cylinder per robot. The observation gets 20 object/tray values at its end."""
+    push_every = 100, 200
 
     def __init__(self, files, n, threads, seed=0, objects_=64, **kw):
         spec = objects(objects_, seed + 77); it = iter(spec); kw.setdefault('reset_vel', .1); kw['reset_vel'] = min(kw['reset_vel'], .1); self.ready, self.age, self.h, self.before = False, np.zeros(n, int), History(n), np.zeros((n, 3))
@@ -183,10 +184,16 @@ def init_params(base, seed=0):
                 log_std=np.log(np.r_[np.full(15, .06), np.full(14, .06)]).astype(np.float32))
 
 
-def latent(xp, p, o, mean, std):
-    """tray_carry.latent with FiLM on every hidden layer and an additive correction."""
-    swish = lambda x: x / (1 + xp.exp(-xp.clip(x, -60, 60))); own = (o[:, :T.OBS] - mean) / std
-    code = xp.tanh(T.mlp(swish, p['encoder'], xp.concatenate([xp.clip(own, -5, 5), o[:, T.OBS:]], 1))); film = 3 * xp.tanh(T.mlp(swish, p['film'], code) / 3); at = 0
+def swish(xp, x): return x / (1 + xp.exp(-xp.clip(x, -60, 60)))
+
+
+def encode(xp, p, o, mean, std):
+    return xp.tanh(T.mlp(lambda x: swish(xp, x), p['encoder'], xp.concatenate([xp.clip((o[:, :T.OBS] - mean) / std, -5, 5), o[:, T.OBS:]], 1)))
+
+
+def decode(xp, p, own, code, mean, std):
+    """Frozen base with FiLM on every hidden layer and an additive correction, both driven by the code. `own`: 103 values."""
+    act = lambda x: swish(xp, x); film = 3 * xp.tanh(T.mlp(act, p['film'], code) / 3); at = 0
     def run(act, layers, x):
         nonlocal at
         for i, (w, b) in enumerate(layers):
@@ -194,8 +201,11 @@ def latent(xp, p, o, mean, std):
             if i < len(layers) - 1:
                 n = w.shape[1]; x = act(x * (1 + film[:, at:at + n]) + film[:, at + n:at + 2 * n]); at += 2 * n
         return x
-    seen = T.leg_view(xp, o[:, :T.OBS]); legs = run(swish, p['base'], (seen - mean) / std)[:, :15]; arms = run(xp.tanh, p['arm'], own)
-    return xp.concatenate([legs, arms], 1) + T.mlp(swish, p['residual'], code)
+    legs = run(act, p['base'], (T.leg_view(xp, own) - mean) / std)[:, :15]; arms = run(xp.tanh, p['arm'], (own - mean) / std)
+    return xp.concatenate([legs, arms], 1) + T.mlp(act, p['residual'], code)
+
+
+def latent(xp, p, o, mean, std): return decode(xp, p, o[:, :T.OBS], encode(xp, p, o, mean, std), mean, std)
 
 
 def keep_loss(jp, stop, p, mu, parent, o, mean, std):
@@ -230,7 +240,7 @@ def start_params(a, lp1):
 
 def evaluate(files, policy, threads, lanes=32, **k):
     """Adds the result for stable objects (tip angle of at least 15 degrees) and for slender ones."""
-    k.setdefault('suites', SUITES); d = {}; ev = T.evaluate(files, policy, threads, lanes, make=Carry, detail=d, **k); easy = tip_angle(d['robots'].spec)[d['robots'].which] >= STABLE
+    k.setdefault('suites', SUITES); k.setdefault('make', Carry); d = {}; ev = T.evaluate(files, policy, threads, lanes, detail=d, **k); easy = tip_angle(d['robots'].spec)[d['robots'].which] >= STABLE
     for i, r in enumerate(ev.values()):
         s = slice(i * lanes, (i + 1) * lanes); ok, e = d['why'][s] == 0, easy[s]; r.update(stable=[int((ok & e).sum()), int(e.sum())], slender=[int((ok & ~e).sum()), int((~e).sum())])
     return ev

@@ -159,6 +159,7 @@ def load_scene(folder):
 
 class Carry:
     """N robots, each with its own free tray, stepped by mujoco.rollout threads."""
+    push_every = 150, 300     # controls
 
     def __init__(self, files, n, threads, seed=0, tray=(.15, .5), grip=(.6, 1.), vary=True, variants=16, reset_vel=.3, noise=1., build=build_model):
         import mujoco as mj
@@ -228,7 +229,7 @@ class Carry:
         """One 20 ms control. Pushes come first; returns reward, tray lost, robot fallen, time-out, measures."""
         due = np.flatnonzero(self.t == self.next_push)
         if self.fixed is None and len(due):
-            self.push(FULL['push'] * self.level * self.rng.uniform(.3, 1., len(due)), due); self.next_push[due] += self.rng.integers(150, 300, len(due))
+            self.push(FULL['push'] * self.level * self.rng.uniform(.3, 1., len(due)), due); self.next_push[due] += self.rng.integers(*self.push_every, len(due))
         go = np.minimum(np.maximum(self.t - self.start, 0) / 50, 1)[:, None]; self.cmd = self.want * go
         prev = np.where((np.abs(self.last).sum(1) == 0)[:, None], action, self.last); self.seen = self.last.copy(); self.last = action.copy()
         u = np.clip(joint_target(action), self.lo, self.hi); st = np.concatenate([np.zeros((self.n, 1)), self.q, self.v], 1)
