@@ -40,7 +40,7 @@ from research.cmul import host_audit as h
 from research.cmul import native_eval as n
 
 CM5_WIPE_PHASE = "cm5-wipe"
-CM5_WIPE_PERMISSION = "CM5_WIPE_R4_6M_3072SGD"
+CM5_WIPE_PERMISSION = "CM5_WIPE_R5_6M_3072SGD"
 CM4_S3_ARCHIVE_SHA = "74625fea2618ea9d68ef4fe70b2c01da7219076c10a7c6ac4ff01d446708fa4e"
 
 # Whiteboard geometry (world frame at reset pelvis=[0,0,0.755], facing +X)
@@ -70,28 +70,36 @@ WIPE_HIDDEN_DIMS = (192, 96)
 # Right-arm focused residual authority (0.60 rad right arm, 0.22 waist, 0.15 legs, 0.20 left arm)
 WIPE_RES_CAP_RAD = np.array([0.15] * 12 + [0.22] * 3 + [0.20] * 7 + [0.60] * 7, dtype=np.float32)
 WIPE_RES_EMA_BETA = 0.40
-WIPE_INIT_LOG_STD = np.log(np.array([0.10] * 12 + [0.12] * 3 + [0.10] * 7 + [0.18] * 7, dtype=np.float32))
+WIPE_INIT_LOG_STD = np.log(np.array([0.10] * 12 + [0.12] * 3 + [0.14] * 7 + [0.18] * 7, dtype=np.float32))
 WIPE_LOG_STD_MIN = float(math.log(0.025))
 WIPE_LOG_STD_MAX = float(math.log(0.35))
 
-# 5 balanced §3.2 decoupled training modes
+# 6 balanced §3.2 decoupled training modes (including WIPE_STANCE matching CPU eval)
 WMODE_OFF = 0
 WMODE_ON = 1
 WMODE_PERT_ON = 2
 WMODE_PERT_OFF = 3
 WMODE_NO_OBJECT = 4
-WIPE_MODE_NAMES = ("WIPE_OFF", "WIPE_ON", "PERTURBED_ON", "PERTURBED_OFF", "NO_OBJECT")
-WIPE_MODE_FRACTIONS = (0.20, 0.30, 0.20, 0.15, 0.15)
+WMODE_STANCE = 5
+WIPE_MODE_NAMES = ("WIPE_OFF", "WIPE_ON", "PERTURBED_ON", "PERTURBED_OFF", "NO_OBJECT", "WIPE_STANCE")
+WIPE_MODE_FRACTIONS = (0.18, 0.28, 0.20, 0.14, 0.12, 0.08)
 WIPE_PERTURB_X_RANGE = (-0.025, 0.025)
 
-# PPO budget & optimization (proven CM3-S4 / CM4-S3 stack)
+# PPO budget & optimization (proven CM3-S4 / CM4-S3 stack + 1-rollout critic warmup)
 N_ENVS = 1024
 HORIZON = 128
 WIPE_ROLLOUTS = 48
+WIPE_CRITIC_WARMUP_ROLLOUTS = 1
 WIPE_TRANSITIONS = N_ENVS * HORIZON * WIPE_ROLLOUTS  # 6,291,456
 WIPE_EPOCHS = 4
 WIPE_MINIBATCHES = 16
 WIPE_MAX_ADAM = WIPE_ROLLOUTS * WIPE_EPOCHS * WIPE_MINIBATCHES  # 3,072
+WIPE_LR_ACTOR_INIT = 3.0e-4
+WIPE_LR_ACTOR_MIN = 1.0e-4
+WIPE_LR_ACTOR_MAX = 1.5e-3
+WIPE_LR_CRITIC = 3.0e-3
+WIPE_SOFT_KL = 0.06
+WIPE_HARD_KL = 0.35
 WIPE_REWARD_SCALE = 0.02
 WIPE_TARGET_FORCE_N = 6.0
 WIPE_SOFT_FORCE_N = 13.0
@@ -146,7 +154,7 @@ def need(ok, label):
 def wipe_contract():
     return dict(
         schema="IARL_CM5_WIPE_WHITEBOARD_PPO_V1",
-        execution_revision="cm5_wipe_frictional_surface_v4",
+        execution_revision="cm5_wipe_frictional_surface_v5",
         parent_cm4_s3_sha256=cm4.s3_contract_sha(),
         cm4_s3_archive_sha256=CM4_S3_ARCHIVE_SHA,
         lp1_pin=dict(n.CM_LP1_PIN),
@@ -175,6 +183,9 @@ def wipe_contract():
         n_envs=N_ENVS,
         horizon=HORIZON,
         rollouts=WIPE_ROLLOUTS,
+        critic_warmup_rollouts=WIPE_CRITIC_WARMUP_ROLLOUTS,
+        lr_actor_init=WIPE_LR_ACTOR_INIT,
+        hard_kl=WIPE_HARD_KL,
         training_transitions_cap=WIPE_TRANSITIONS,
         optimizer_updates_cap=WIPE_MAX_ADAM,
         target_force_N=WIPE_TARGET_FORCE_N,
@@ -407,7 +418,7 @@ def mjx_board_contacts(xp, geom, address, dim, dist, margin, efc_force, board_gi
 
 
 def make_wipe_env_specs(n_envs=N_ENVS):
-    """Balanced 5-mode §3.2 assignment returning (modes, contact_intent, wave_active, obj_present)."""
+    """Balanced 6-mode §3.2 assignment returning (modes, contact_intent, wave_active, obj_present)."""
     counts = [int(round(f * n_envs)) for f in WIPE_MODE_FRACTIONS]
     counts[-1] = n_envs - sum(counts[:-1])
     modes = np.empty(n_envs, dtype=np.int32)
@@ -421,6 +432,9 @@ def make_wipe_env_specs(n_envs=N_ENVS):
         if m_id in (WMODE_ON, WMODE_PERT_ON):
             ci[sl] = 1
         elif m_id == WMODE_NO_OBJECT:
+            op[sl] = 0
+        elif m_id == WMODE_STANCE:
+            wa[sl] = 0
             op[sl] = 0
         pos += cnt
     return modes, ci, wa, op
@@ -899,6 +913,7 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
     lp1_layers = tuple((jp.asarray(w, dtype=jp.float32), jp.asarray(b, dtype=jp.float32)) for w, b in lp1_mat["layers"])
     lim_lo = jp.asarray(lim[:, 0], dtype=jp.float32)
     lim_hi = jp.asarray(lim[:, 1], dtype=jp.float32)
+    eff_cap = jp.asarray(eff, dtype=jp.float32)
     res_cap = jp.asarray(WIPE_RES_CAP_RAD, dtype=jp.float32)
     ref_xy = qpos0[:2]
     ref_yaw = jp.float32(n.cm_yaw(plan["cm2"]["qpos_reset"][3:7]))
@@ -1047,15 +1062,16 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
             rf_xy = jp.linalg.norm(d_nxt.sensordata[ids["rf_vel_adr"] : ids["rf_vel_adr"] + 2])
             slip_sq = 0.5 * (lf_xy * lf_xy + rf_xy * rf_xy) * (sup > 0).astype(jp.float32)
             jex = jp.maximum(0.0, jp.maximum(jp.max(lim_lo - d_nxt.qpos[7:36]), jp.max(d_nxt.qpos[7:36] - lim_hi)))
+            fex = jp.maximum(0.0, jp.max(jp.abs(d_nxt.qfrc_actuator[6:35]) - eff_cap))
             fin = ok & jp.all(jp.isfinite(d_nxt.qpos)) & jp.all(jp.isfinite(d_nxt.qvel))
-            return d_nxt, (fb, ft, unw, sf, fl, fr, sup, slip_sq, d_nxt.qpos[2], tilt, jex, fin)
+            return d_nxt, (fb, ft, unw, sf, fl, fr, sup, slip_sq, d_nxt.qpos[2], tilt, jex, fex, fin)
 
         d_post, sub = jax.lax.scan(substep, d0, None, length=10)
-        fb_s, ft_s, unw_s, sf_s, fl_s, fr_s, sup_s, slip_s, rz_s, tilt_s, jex_s, fin_s = sub
+        fb_s, ft_s, unw_s, sf_s, fl_s, fr_s, sup_s, slip_s, rz_s, tilt_s, jex_s, fex_s, fin_s = sub
         f_mean = jp.mean(fb_s); f_max = jp.max(fb_s); n_ge1 = jp.sum((fb_s >= 1.0).astype(jp.int32))
         unw_max = jp.max(unw_s); sf_max = jp.max(sf_s); sup_min = jp.min(sup_s)
         slip_rmse = jp.sqrt(jp.mean(slip_s) + 1e-12)
-        rz_min = jp.min(rz_s); tilt_max = jp.max(tilt_s); jex_max = jp.max(jex_s); all_fin = jp.all(fin_s)
+        rz_min = jp.min(rz_s); tilt_max = jp.max(tilt_s); jex_max = jp.max(jex_s); fex_max = jp.max(fex_s); all_fin = jp.all(fin_s)
 
         op_b = env_st["op"] > 0; ci_b = (env_st["ci"] > 0) & op_b; wa_b = env_st["wa"] > 0
         x_surf = env_st["x_surf"]
@@ -1122,7 +1138,7 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
         r_safe = (
             -8.0 * (unw_max >= 0.5).astype(jp.float32) - 8.0 * (sf_max >= 0.5).astype(jp.float32)
             - 6.0 * (f_max > 20.0).astype(jp.float32) - 12.0 * hard_fail.astype(jp.float32)
-            - 6.0 * (jex_max > 0.001).astype(jp.float32)
+            - 6.0 * (jex_max > 0.001).astype(jp.float32) - 6.0 * (fex_max > 0.05).astype(jp.float32)
         )
         rew = jp.where(all_fin, r_task + r_stab + r_safe, jp.float32(-50.0))
 
@@ -1228,6 +1244,12 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
         return nxt_p, nxt_v, nxt_oa, nxt_oc
 
     @jax.jit
+    def apply_critic_only(val_p, opt_c, vg, lr_c):
+        cu, nxt_oc = tx_critic.update(vg, opt_c)
+        cu = jax.tree_util.tree_map(lambda u: -lr_c * u, cu)
+        return optax.apply_updates(val_p, cu), nxt_oc
+
+    @jax.jit
     def mjx_single_substep(d_in, target_ctrl):
         d1 = mjx.step(mjx_model, d_in.replace(ctrl=target_ctrl))
         fb, ft, unw, sf, fl, fr, sup, ok = mjx_board_contacts(
@@ -1242,6 +1264,7 @@ def _make_jax_wipe_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, l
         lp1_forward=lp1_forward, actor_dist=actor_dist, critic_val=critic_val,
         reset_batch=reset_batch, step_batch=step_batch, make_collector=make_collector,
         compute_gae=compute_gae, grad_step=grad_step, apply_adam=apply_adam,
+        apply_critic_only=apply_critic_only,
         tx_actor=tx_actor, tx_critic=tx_critic,
     )
 
@@ -1400,8 +1423,8 @@ def run_worker(args, plan):
     opt_a = engine["tx_actor"].init(pol_p)
     opt_c = engine["tx_critic"].init(val_p)
     adam_updates = 0
-    lr_actor = 6e-4
-    lr_critic = 3e-3
+    lr_actor = float(WIPE_LR_ACTOR_INIT)
+    lr_critic = float(WIPE_LR_CRITIC)
     rollout_logs = []
     best_score = -1e9
     best_policy_np = None
@@ -1411,6 +1434,7 @@ def run_worker(args, plan):
     m_off = (modes_np == WMODE_OFF) | (modes_np == WMODE_PERT_OFF)
 
     for r_idx in range(1, WIPE_ROLLOUTS + 1):
+        in_warmup = r_idx <= WIPE_CRITIC_WARMUP_ROLLOUTS
         key, k_r, k_c = jax.random.split(key, 3)
         init_st = engine["reset_batch"](jax.random.split(k_r, N_ENVS), modes, ci_j, wa_j, op_j)
         _, traj, boot_v = collector(dict(policy=pol_p, value=val_p), init_st, k_c)
@@ -1457,26 +1481,33 @@ def run_worker(args, plan):
                 mb = jax.tree_util.tree_map(lambda x: x[idx_mb], full_batch)
                 ag, vg, am, vl, fin = engine["grad_step"](pol_p, val_p, mb)
                 need(bool(fin), f"GRAD_NONFINITE_R{r_idx}_E{ep_i}_M{mb_i}")
-                kl = float(am["approx_kl"])
-                need(kl <= 0.20, f"HARD_KL_R{r_idx}_{kl:.4f}")
-                if kl >= 0.06:
-                    soft_stopped = True
-                    break
-                pol_p, val_p, opt_a, opt_c = engine["apply_adam"](
-                    pol_p, val_p, opt_a, opt_c, ag, vg, jp.float32(lr_actor), jp.float32(lr_critic)
-                )
-                adam_updates += 1
-                kl_vals.append(kl); vl_vals.append(float(vl))
+                if in_warmup:
+                    val_p, opt_c = engine["apply_critic_only"](val_p, opt_c, vg, jp.float32(lr_critic))
+                    adam_updates += 1
+                    kl_vals.append(0.0); vl_vals.append(float(vl))
+                else:
+                    kl = float(am["approx_kl"])
+                    need(kl <= WIPE_HARD_KL, f"HARD_KL_R{r_idx}_E{ep_i}_M{mb_i}_{kl:.4f}")
+                    if kl >= WIPE_SOFT_KL:
+                        soft_stopped = True
+                        break
+                    pol_p, val_p, opt_a, opt_c = engine["apply_adam"](
+                        pol_p, val_p, opt_a, opt_c, ag, vg, jp.float32(lr_actor), jp.float32(lr_critic)
+                    )
+                    adam_updates += 1
+                    kl_vals.append(kl); vl_vals.append(float(vl))
             if soft_stopped:
                 break
         mean_kl = float(np.mean(kl_vals)) if kl_vals else 0.0
-        if soft_stopped or mean_kl > 0.025:
-            lr_actor = max(1.5e-4, lr_actor * 0.75)
-        elif mean_kl < 0.008 and not soft_stopped:
-            lr_actor = min(2.0e-3, lr_actor * 1.25)
+        lr_used = 0.0 if in_warmup else lr_actor
+        if not in_warmup:
+            if soft_stopped or mean_kl > 0.025:
+                lr_actor = max(WIPE_LR_ACTOR_MIN, lr_actor * 0.75)
+            elif mean_kl < 0.008 and not soft_stopped:
+                lr_actor = min(WIPE_LR_ACTOR_MAX, lr_actor * 1.25)
 
         log_row = dict(
-            rollout=r_idx, adam_updates=adam_updates, lr_actor=lr_actor, mean_kl=mean_kl,
+            rollout=r_idx, warmup=in_warmup, adam_updates=adam_updates, lr_actor=lr_used, mean_kl=mean_kl,
             soft_stopped=soft_stopped, explained_var=ev_score,
             value_loss=float(np.mean(vl_vals)) if vl_vals else 0.0,
             mean_return=float(np.mean(np.sum(np.asarray(traj["reward"]), axis=0))),
@@ -1488,11 +1519,14 @@ def run_worker(args, plan):
         )
         rollout_logs.append(log_row)
         print("CM5_WIPE_ROLLOUT", json.dumps(log_row, sort_keys=True), flush=True)
-        if score > best_score or best_policy_np is None:
+        if (not in_warmup) and (score > best_score or best_policy_np is None):
             best_score = score; best_rollout = r_idx
             best_policy_np = jax.tree_util.tree_map(lambda x: np.asarray(x, dtype=np.float32), pol_before)
 
     final_policy_np = jax.tree_util.tree_map(lambda x: np.asarray(x, dtype=np.float32), pol_p)
+    if best_policy_np is None:
+        best_policy_np = final_policy_np
+        best_rollout = WIPE_ROLLOUTS
     ckpts_dir = slot / "checkpoints"
     ckpts_dir.mkdir(mode=0o700)
     best_rec = cm3.save_checkpoint_npz(ckpts_dir / "policy_CM5_WIPE_BEST.npz", best_policy_np, dict(arch="cm5_wipe_cmd_skip", phase=phase, role="BEST", rollout=best_rollout, score=best_score))

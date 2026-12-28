@@ -35,12 +35,16 @@ class CM5WipeUnitTests(unittest.TestCase):
         self.assertEqual(c["training_transitions_cap"], 6_291_456)
         self.assertEqual(c["optimizer_updates_cap"], 3_072)
         self.assertEqual(cm5w.phase_sha("cm5-wipe"), sha)
-        self.assertEqual(cm5w.permission_token("cm5-wipe"), "CM5_WIPE_R4_6M_3072SGD")
+        self.assertEqual(cm5w.permission_token("cm5-wipe"), "CM5_WIPE_R5_6M_3072SGD")
+        self.assertEqual(c["critic_warmup_rollouts"], 1)
+        self.assertEqual(c["lr_actor_init"], 3.0e-4)
+        self.assertEqual(c["hard_kl"], 0.35)
+        self.assertIn("WIPE_STANCE", c["modes"])
         # Historical CM4/CM3 contracts untouched
         self.assertEqual(cm4.s3_contract_sha(), "aba28332c6a318b92322e36a5174ae0b3fdfdb6e043f6134f71e2b4cc5c1d389")
         launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
         self.assertIn(sha, launch_txt)
-        self.assertIn("CM5_WIPE_R4_6M_3072SGD", launch_txt)
+        self.assertIn("CM5_WIPE_R5_6M_3072SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
             r = subprocess.run(
@@ -262,7 +266,7 @@ class CM5WipeUnitTests(unittest.TestCase):
             def __init__(self, **kw):
                 for k in self._f: setattr(self, k, kw[k])
         class _Dat:
-            _f = ("qpos", "qvel", "ctrl", "qacc_warmstart", "mocap_pos", "mocap_quat", "geom_xpos", "geom_xmat", "site_xpos", "site_xmat", "sensordata", "contact", "efc_force")
+            _f = ("qpos", "qvel", "ctrl", "qacc_warmstart", "mocap_pos", "mocap_quat", "geom_xpos", "geom_xmat", "site_xpos", "site_xmat", "sensordata", "qfrc_actuator", "contact", "efc_force")
             def __init__(self, **kw):
                 for k in self._f: setattr(self, k, kw[k])
             def replace(self, **kw):
@@ -274,7 +278,7 @@ class CM5WipeUnitTests(unittest.TestCase):
                 qacc_warmstart=_Arr(np.zeros(35, np.float32)), mocap_pos=_Arr(np.zeros((1, 3), np.float32)), mocap_quat=_Arr(np.array([[1.0, 0.0, 0.0, 0.0]], np.float32)),
                 geom_xpos=_Arr(gx), geom_xmat=_Arr(np.tile(np.eye(3, dtype=np.float32).reshape(1, 9), (5, 1))),
                 site_xpos=_Arr(np.array([[0.0, 0.0, 0.755]], np.float32)), site_xmat=_Arr(np.eye(3, dtype=np.float32).reshape(1, 9)),
-                sensordata=_Arr(np.zeros(16, np.float32)),
+                sensordata=_Arr(np.zeros(16, np.float32)), qfrc_actuator=_Arr(np.zeros(35, np.float32)),
                 contact=_Con(geom=_Arr(np.array([[4, 3], [0, 1], [0, 2]], np.int32)), efc_address=_Arr(np.array([0, 4, 8], np.int32)), dim=_Arr(np.full(3, 3, np.int32)), dist=_Arr(np.full(3, -0.001, np.float32)), includemargin=_Arr(np.zeros(3, np.float32))),
                 efc_force=_Arr(np.array([1.5]*4 + [50.0]*8, np.float32)),
             )
@@ -321,15 +325,17 @@ class CM5WipeUnitTests(unittest.TestCase):
             self.assertIn("min_gap_x_m", par)
             p = cm5w.init_wipe_params_np(seed=7)
             pol = tmap(lambda x: jp.asarray(x, np.float32), p["policy"]); val = tmap(lambda x: jp.asarray(x, np.float32), p["value"])
-            mw, cw, ww, ow = cm5w.make_wipe_env_specs(5)
-            st = eng["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(1), 5), jp.asarray(mw), jp.asarray(cw), jp.asarray(ww), jp.asarray(ow))
+            mw, cw, ww, ow = cm5w.make_wipe_env_specs(12)
+            self.assertTrue(bool(np.any((mw == cm5w.WMODE_STANCE) & (ww == 0) & (ow == 0))))
+            st = eng["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(1), 12), jp.asarray(mw), jp.asarray(cw), jp.asarray(ww), jp.asarray(ow))
             _, traj, boot = eng["make_collector"](2)(dict(policy=pol, value=val), st, _Jax.random.PRNGKey(2))
             ret, adv = eng["compute_gae"](traj["reward"], traj["value"], boot, traj["terminated"], traj["truncated"])
             fl = lambda x: x.reshape((-1,) + x.shape[2:])
             ag, vg, _, _, fin = eng["grad_step"](pol, val, dict(actor_obs=fl(traj["actor_obs"]), critic_obs=fl(traj["critic_obs"]), z=fl(traj["z"]), old_lp=fl(traj["old_lp"]), ret=fl(ret), adv=fl(adv)))
             self.assertTrue(bool(fin))
             oa = eng["tx_actor"].init(pol); oc = eng["tx_critic"].init(val)
-            eng["apply_adam"](pol, val, oa, oc, ag, vg, jp.float32(6e-4), jp.float32(3e-3))
+            val_w, oc_w = eng["apply_critic_only"](val, oc, vg, jp.float32(3e-3))
+            eng["apply_adam"](pol, val_w, oa, oc_w, ag, vg, jp.float32(3e-4), jp.float32(3e-3))
 
 
 if __name__ == "__main__":

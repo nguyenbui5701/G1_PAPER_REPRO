@@ -1817,3 +1817,8 @@ CM2-R1 Lab plan hit JAX CUDA namespace import fault before native; UL2-B-R1 stat
   - `cm4-bm` R3 (`312394e7...`, SHA256 `88580d8d...`): `CM4_BM_ABLATION_COMPLETE` (`2,497` Adam, `EV=0.99985` — §4.4 Table 3: tight MPJPE `0.00–0.07 cm`, Impulse `-76%`, Disp `-75%`, cross-hand leakage `RB=2.67 N / LA=5.36 N`).
   - `cm4-noaug` (`046f98ff...`, SHA256 `b893ad02...`): `CM4_NOAUG_ABLATION_COMPLETE` (`2,497` Adam, `EV=0.999` — §4.5 Fig. 5: `T_NOM` Imp `-70%`, `T_FAR` Imp `-81%`, `dw_both=0`).
 - **`cm5-wipe` R3 (`761d2622...`, SHA256 `667f471a...`, `STOP_TECHNICAL` `cpu_active=0` in parity probe, immutable) → R4 Held:** `09c927e35d9a988fbdeff74f24068c514e995cfe40e4eb81b671a90128339940` (`CM5_WIPE_R4_6M_3072SGD`) with closed-loop gap/force-regulated parity reach (`reach in [0, 0.65]` targeting `4–11 N`). `runtime_authorized=false`.
+
+
+## 2026-12-28 ICT — `cm5-wipe` R5 Held Ready (R4 Frictional Parity PASS `0.6 mN` + PPO Warmup/KL/Stance/Torque Hardening)
+- **`cm5-wipe` R4 (`09c927e3...`, SHA256 `21443f9a...`, immutable):** live frictional box-capsule parity **PASSED** (`252/252` active, `same_state_diff_mean=0.000599 N`, `tangential_friction=20.50 N`), stopped at R1 Adam step 1 (`KL=0.2686 > 0.20`).
+- **`cm5-wipe` R5 Held (`a3089de8ab88b818410343a390e04e9babe97be6400fde9bb349eb9409cfc0ae`, `CM5_WIPE_R5_6M_3072SGD`):** 1-rollout critic warmup + `lr_actor=3e-4` + left-arm `std=0.14` + `HARD_KL=0.35` + `WMODE_STANCE (8%)` + actuator torque-cap guard `fex_max > 0.05`. `runtime_authorized=false`.
