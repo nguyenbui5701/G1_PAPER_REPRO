@@ -43,7 +43,7 @@ from research.cmul import host_audit as h
 from research.cmul import native_eval as n
 
 CM5_PICK_PHASE = "cm5-pickup"
-CM5_PICK_PERMISSION = "CM5_PICKUP_R4_7M_3584SGD"
+CM5_PICK_PERMISSION = "CM5_PICKUP_R5_7M_3584SGD"
 CM4_S3_ARCHIVE_SHA = "74625fea2618ea9d68ef4fe70b2c01da7219076c10a7c6ac4ff01d446708fa4e"
 
 # Pedestal & Free 6-DOF Box Geometry (FK-verified zero thigh/foot/table collision across ±1.5 cm depth)
@@ -63,7 +63,7 @@ PICK_APP_START = 12
 PICK_CLAMP_START = 38
 PICK_LIFT_START = 54
 PICK_HOLD_START = 82
-PICK_HOLD_END = 118
+PICK_HOLD_END = 128
 PICK_Z_START = float(BOX_NOM_POS[2])  # 0.710 m
 PICK_Z_LIFT = 0.860                   # +15.0 cm vertical lift
 HAND_RADIUS_M = 0.050
@@ -78,10 +78,10 @@ PICK_PRIV_DIM = 10  # box_dz, box_dxy, f_L, f_R, f_unw, f_self, gap_yL, gap_yR, 
 PICK_CRITIC_OBS_DIM = PICK_ACTOR_OBS_DIM + PICK_PRIV_DIM  # 140
 PICK_HIDDEN_DIMS = (192, 96)
 
-# Symmetric bimanual reach authority (verified max FK error <= 1.02 cm across z=0.68..0.86 m)
-PICK_RES_CAP_RAD = np.array([0.15] * 12 + [0.22] * 3 + [0.80] * 7 + [0.80] * 7, dtype=np.float32)
+# Symmetric bimanual reach authority (FK-verified unsaturated across x=0.265..0.295 m, z=0.710..0.860 m)
+PICK_RES_CAP_RAD = np.array([0.15] * 12 + [0.22] * 3 + [0.95] * 7 + [0.95] * 7, dtype=np.float32)
 PICK_RES_EMA_BETA = 0.55
-PICK_INIT_LOG_STD = np.log(np.array([0.10] * 12 + [0.12] * 3 + [0.16] * 7 + [0.16] * 7, dtype=np.float32))
+PICK_INIT_LOG_STD = np.log(np.array([0.10] * 12 + [0.12] * 3 + [0.15] * 7 + [0.15] * 7, dtype=np.float32))
 PICK_LOG_STD_MIN = float(math.log(0.025))
 PICK_LOG_STD_MAX = float(math.log(0.35))
 
@@ -105,9 +105,9 @@ PICK_TRANSITIONS = N_ENVS * HORIZON * PICK_ROLLOUTS  # 7,340,032
 PICK_EPOCHS = 4
 PICK_MINIBATCHES = 16
 PICK_MAX_ADAM = PICK_ROLLOUTS * PICK_EPOCHS * PICK_MINIBATCHES  # 3,584
-PICK_LR_ACTOR_INIT = 3.0e-4
+PICK_LR_ACTOR_INIT = 2.0e-4
 PICK_LR_ACTOR_MIN = 8.0e-5
-PICK_LR_ACTOR_MAX = 1.2e-3
+PICK_LR_ACTOR_MAX = 1.0e-3
 PICK_LR_CRITIC = 3.0e-3
 PICK_SOFT_KL = 0.06
 PICK_HARD_KL = 0.35
@@ -163,7 +163,7 @@ def need(ok, label):
 def pickup_contract():
     return dict(
         schema="IARL_CM5_PICKUP_BOX_PPO_V1",
-        execution_revision="cm5_pickup_6dof_box_bimanual_v4",
+        execution_revision="cm5_pickup_6dof_box_bimanual_v5",
         parent_cm4_s3_sha256=cm4.s3_contract_sha(),
         cm4_s3_archive_sha256=CM4_S3_ARCHIVE_SHA,
         lp1_pin=dict(n.CM_LP1_PIN),
@@ -201,6 +201,8 @@ def pickup_contract():
         training_transitions_cap=PICK_TRANSITIONS,
         optimizer_updates_cap=PICK_MAX_ADAM,
         target_clamp_N=PICK_TARGET_CLAMP_N,
+        substep_min_force_floor_reward=True,
+        global_smooth_force_guard=True,
         cpu_eval_modes=[m[0] for m in PICK_CPU_EVAL_MODES],
         guard=dict(PICK_GUARD),
         runtime_authorized=False,
@@ -439,6 +441,7 @@ def pickup_step_reward_np(
     fl_mean, fr_mean, fl_max, fr_max, n_both_ge2, dwell_cur,
     unwanted_max, self_max, foot_sup_min, foot_slip_rmse,
     root_z_min, tilt_max_deg, jnt_ex_max, fex_max, dx_l, dy_l, dyaw, delta_q, prev_delta_q,
+    *, fl_min=0.0, fr_min=0.0,
 ):
     """Pure-NumPy CM5-C Pick Up 6-DOF Box reward (matching JAX step_single bit-for-bit)."""
     ci = bool(contact_intent) and bool(obj_present)
@@ -455,6 +458,9 @@ def pickup_step_reward_np(
     # Distance of each hand in XZ to target lift path
     xz_err = 0.5 * (math.hypot(hl[0] - x_tgt, hl[2] - z_ref) + math.hypot(hr[0] - x_tgt, hr[2] - z_ref))
     r_xz = 3.0 * math.exp(-xz_err / 0.040) + 1.2 * (1.0 - float(np.clip(xz_err / 0.18, 0.0, 1.0)))
+    r_sym_z = 1.5 * math.exp(-abs(float(hl[2] - hr[2])) / 0.025)
+    f_max_both = max(float(fl_max), float(fr_max))
+    f_min_both = min(float(fl_min), float(fr_min))
 
     r_task = 0.0
     if not la:
@@ -467,37 +473,39 @@ def pickup_step_reward_np(
         # Live box-flank alignment in XZ + lateral gap to ±Y box faces
         gap_yL = float(hl[1] - (bp[1] + PICK_CLAMP_Y_MAG))
         gap_yR = float((-hr[1]) - ((-bp[1]) + PICK_CLAMP_Y_MAG))
-        f_max_both = max(float(fl_max), float(fr_max))
         all_b = 1.0 if n_both_ge2 >= 10 else 0.0
         any_b = 1.0 if n_both_ge2 > 0 else 0.0
         if in_app:
             a_app = float(np.clip((step_t - PICK_APP_START) / float(PICK_CLAMP_START - PICK_APP_START), 0.0, 1.0))
             g_ref = 0.055 * (1.0 - a_app) + 0.008 * a_app
-            r_task = r_xz + 1.5 * math.exp(-abs(gap_yL - g_ref) / 0.030) + 1.5 * math.exp(-abs(gap_yR - g_ref) / 0.030) - 2.0 * max(0.0, f_max_both - 14.0) / 10.0
+            r_task = (
+                r_xz + 1.5 * math.exp(-abs(gap_yL - g_ref) / 0.030) + 1.5 * math.exp(-abs(gap_yR - g_ref) / 0.030)
+                - 2.0 * max(0.0, f_max_both - 14.0) / 10.0
+                - 4.0 * float(np.clip(box_disp / 0.04, 0.0, 1.0))
+            )
         elif in_clamp:
             r_task = (
-                r_xz
+                r_xz + r_sym_z
                 + 1.2 * math.exp(-max(0.0, gap_yL) / 0.020) + 1.2 * math.exp(-max(0.0, gap_yR) / 0.020)
                 + 1.5 * float(np.clip(fl_mean / 4.0, 0.0, 1.0)) + 1.5 * float(np.clip(fr_mean / 4.0, 0.0, 1.0))
+                + 3.0 * float(np.clip(f_min_both / 3.5, 0.0, 1.0))
                 + 3.0 * (float(n_both_ge2) / 10.0) + 2.5 * all_b
                 + 1.5 * math.exp(-((0.5 * (fl_mean + fr_mean) - PICK_TARGET_CLAMP_N) / 4.5) ** 2) * any_b
-                - 2.0 * max(0.0, f_max_both - 20.0) / 8.0
             )
         elif in_lift:
             z_box_err = abs(float(bp[2]) - z_ref)
             lifted = 1.0 if box_dz >= 0.08 else 0.0
             r_task = (
-                r_xz
+                r_xz + r_sym_z
                 + 1.0 * math.exp(-max(0.0, gap_yL) / 0.025) + 1.0 * math.exp(-max(0.0, gap_yR) / 0.025)
                 + 1.0 * float(np.clip(fl_mean / 4.0, 0.0, 1.0)) + 1.0 * float(np.clip(fr_mean / 4.0, 0.0, 1.0))
+                + 3.0 * float(np.clip(f_min_both / 3.5, 0.0, 1.0))
                 + 4.5 * math.exp(-z_box_err / 0.060)
                 + 6.0 * float(np.clip(box_dz / 0.14, 0.0, 1.2)) * any_b
                 + 2.5 * (float(n_both_ge2) / 10.0) + 3.0 * all_b
                 + 2.0 * math.exp(-((0.5 * (fl_mean + fr_mean) - PICK_TARGET_CLAMP_N) / 5.0) ** 2) * any_b
-                + 0.25 * float(min(int(dwell_cur), 32)) * all_b * lifted
+                + 0.28 * float(min(int(dwell_cur), 44)) * all_b * lifted
                 - 3.0 * float(math.hypot(bp[0] - x_tgt, bp[1]))
-                - 2.0 * max(0.0, f_max_both - 20.0) / 8.0
-                - 2.0 * max(0.0, f_max_both - 28.0) / 6.0
             )
         else:
             r_task = 0.8 * math.exp(-(dx_l * dx_l + dy_l * dy_l) / (0.03 * 0.03))
@@ -534,6 +542,8 @@ def pickup_step_reward_np(
     r_safe = (
         -8.0 * (1.0 if unwanted_max >= 0.5 else 0.0)
         - 8.0 * (1.0 if self_max >= 0.5 else 0.0)
+        - 2.5 * max(0.0, f_max_both - 20.0) / 8.0
+        - 5.0 * max(0.0, f_max_both - 26.0) / 6.0
         - 12.0 * (1.0 if (root_z_min < 0.55 or tilt_max_deg > 35.0) else 0.0)
         - 6.0 * (1.0 if jnt_ex_max > 0.001 else 0.0)
         - 6.0 * (1.0 if fex_max > 0.05 else 0.0)
@@ -1119,6 +1129,7 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         d_post, sub = jax.lax.scan(substep, d0, None, length=10)
         fl_s, fr_s, unw_s, sf_s, ffl_s, ffr_s, sup_s, slip_s, rz_s, tilt_s, jex_s, fex_s, fin_s = sub
         fl_mean = jp.mean(fl_s); fr_mean = jp.mean(fr_s); fl_max = jp.max(fl_s); fr_max = jp.max(fr_s)
+        fl_min = jp.min(fl_s); fr_min = jp.min(fr_s)
         n_both = jp.sum(((fl_s >= 2.0) & (fr_s >= 2.0)).astype(jp.int32))
         unw_max = jp.max(unw_s); sf_max = jp.max(sf_s); sup_min = jp.min(sup_s)
         slip_rmse = jp.sqrt(jp.mean(slip_s) + 1e-12)
@@ -1154,34 +1165,40 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
 
         xz_err = 0.5 * (jp.sqrt((hl[0] - x_tgt) ** 2 + (hl[2] - z_ref) ** 2 + 1e-12) + jp.sqrt((hr[0] - x_tgt) ** 2 + (hr[2] - z_ref) ** 2 + 1e-12))
         r_xz = 3.0 * jp.exp(-xz_err / 0.040) + 1.2 * (1.0 - jp.clip(xz_err / 0.18, 0.0, 1.0))
+        r_sym_z = 1.5 * jp.exp(-jp.abs(hl[2] - hr[2]) / 0.025)
         gap_yL = hl[1] - (bp[1] + PICK_CLAMP_Y_MAG)
         gap_yR = (-hr[1]) - ((-bp[1]) + PICK_CLAMP_Y_MAG)
         f_max_both = jp.maximum(fl_max, fr_max)
+        f_min_both = jp.minimum(fl_min, fr_min)
         all_b = (n_both >= 10).astype(jp.float32); any_b = (n_both > 0).astype(jp.float32)
 
         a_app = jp.clip((step_t.astype(jp.float32) - float(PICK_APP_START)) / float(PICK_CLAMP_START - PICK_APP_START), 0.0, 1.0)
         g_ref = 0.055 * (1.0 - a_app) + 0.008 * a_app
-        r_on_app = r_xz + 1.5 * jp.exp(-jp.abs(gap_yL - g_ref) / 0.030) + 1.5 * jp.exp(-jp.abs(gap_yR - g_ref) / 0.030) - 2.0 * jp.maximum(0.0, f_max_both - 14.0) / 10.0
+        r_on_app = (
+            r_xz + 1.5 * jp.exp(-jp.abs(gap_yL - g_ref) / 0.030) + 1.5 * jp.exp(-jp.abs(gap_yR - g_ref) / 0.030)
+            - 2.0 * jp.maximum(0.0, f_max_both - 14.0) / 10.0
+            - 4.0 * jp.clip(box_disp / 0.04, 0.0, 1.0)
+        )
         r_on_clamp = (
-            r_xz + 1.2 * jp.exp(-jp.maximum(0.0, gap_yL) / 0.020) + 1.2 * jp.exp(-jp.maximum(0.0, gap_yR) / 0.020)
+            r_xz + r_sym_z + 1.2 * jp.exp(-jp.maximum(0.0, gap_yL) / 0.020) + 1.2 * jp.exp(-jp.maximum(0.0, gap_yR) / 0.020)
             + 1.5 * jp.clip(fl_mean / 4.0, 0.0, 1.0) + 1.5 * jp.clip(fr_mean / 4.0, 0.0, 1.0)
+            + 3.0 * jp.clip(f_min_both / 3.5, 0.0, 1.0)
             + 3.0 * (n_both.astype(jp.float32) / 10.0) + 2.5 * all_b
             + 1.5 * jp.exp(-((0.5 * (fl_mean + fr_mean) - PICK_TARGET_CLAMP_N) / 4.5) ** 2) * any_b
-            - 2.0 * jp.maximum(0.0, f_max_both - 20.0) / 8.0
         )
         z_box_err = jp.abs(bp[2] - z_ref)
         lifted = (box_dz >= 0.08).astype(jp.float32)
         r_on_lift = (
-            r_xz
+            r_xz + r_sym_z
             + 1.0 * jp.exp(-jp.maximum(0.0, gap_yL) / 0.025) + 1.0 * jp.exp(-jp.maximum(0.0, gap_yR) / 0.025)
             + 1.0 * jp.clip(fl_mean / 4.0, 0.0, 1.0) + 1.0 * jp.clip(fr_mean / 4.0, 0.0, 1.0)
+            + 3.0 * jp.clip(f_min_both / 3.5, 0.0, 1.0)
             + 4.5 * jp.exp(-z_box_err / 0.060)
             + 6.0 * jp.clip(box_dz / 0.14, 0.0, 1.2) * any_b
             + 2.5 * (n_both.astype(jp.float32) / 10.0) + 3.0 * all_b
             + 2.0 * jp.exp(-((0.5 * (fl_mean + fr_mean) - PICK_TARGET_CLAMP_N) / 5.0) ** 2) * any_b
-            + 0.25 * jp.minimum(dw_cur.astype(jp.float32), 32.0) * all_b * lifted
+            + 0.28 * jp.minimum(dw_cur.astype(jp.float32), 44.0) * all_b * lifted
             - 3.0 * jp.sqrt((bp[0] - x_tgt) ** 2 + bp[1] ** 2 + 1e-12)
-            - 2.0 * jp.maximum(0.0, f_max_both - 20.0) / 8.0 - 2.0 * jp.maximum(0.0, f_max_both - 28.0) / 6.0
         )
         r_on_idle = 0.8 * jp.exp(-(dx_l * dx_l + dy_l * dy_l) / (0.03 * 0.03))
         r_on = jp.where(in_app, r_on_app, jp.where(in_clamp, r_on_clamp, jp.where(in_lift, r_on_lift, r_on_idle)))
@@ -1213,6 +1230,8 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         hard_fail = (~all_fin) | (rz_min < 0.55) | (tilt_max > 35.0)
         r_safe = (
             -8.0 * (unw_max >= 0.5).astype(jp.float32) - 8.0 * (sf_max >= 0.5).astype(jp.float32)
+            - 2.5 * jp.maximum(0.0, f_max_both - 20.0) / 8.0
+            - 5.0 * jp.maximum(0.0, f_max_both - 26.0) / 6.0
             - 12.0 * hard_fail.astype(jp.float32)
             - 6.0 * (jex_max > 0.001).astype(jp.float32) - 6.0 * (fex_max > 0.05).astype(jp.float32)
         )
@@ -1362,23 +1381,26 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
     jnames = plan["cm2"]["joint_names"]
     l_sp = jnames.index("left_shoulder_pitch_joint"); r_sp = jnames.index("right_shoulder_pitch_joint")
     l_sr = jnames.index("left_shoulder_roll_joint"); r_sr = jnames.index("right_shoulder_roll_joint")
+    l_sy = jnames.index("left_shoulder_yaw_joint"); r_sy = jnames.index("right_shoulder_yaw_joint")
     l_el = jnames.index("left_elbow_joint"); r_el = jnames.index("right_elbow_joint")
     default = lp1_mat["default"]
     foot_ids = (cids["left_foot"], cids["right_foot"])
     ref_xy = np.asarray(plan["cm2"]["qpos_reset"][:2], float)
     ref_yaw = n.cm_yaw(plan["cm2"]["qpos_reset"][3:7])
-    phase_v = np.array([0.0, np.pi], dtype=np.float32)
-    hist = np.zeros(ACTION_DIM, dtype=np.float32)
-    hold_int = np.zeros(3, float)
 
     cpu_act_l = cpu_act_r = mjx_act_l = mjx_act_r = cpu_zero = mjx_zero = 0
     mjx_zero_l = mjx_zero_r = 0
     diffs = []; cpu_f_max = mjx_f_max = 0.0; cpu_f_l_max = cpu_f_r_max = 0.0; box_dz_max = 0.0
+    diag = {}
 
-    # Two isolated fresh-box probes (Left -> box, reset -> Right -> box) with LP1-asymmetry-compensated
-    # reach/clamp (FK-verified: L_sr=+0.15 vs R_sr=-0.23) and clean stop at >=30 active substeps per side
-    # before the unbraced 0.75 kg box tips over the narrow pedestal edge into grazing corner contacts.
+    # Two isolated fresh-box probes (Left -> +Y face, clean mj_resetData -> Right -> -Y face)
+    # using a live closed-loop 3D (X, Y, Z) inverse-Jacobian servo targeting box_z + 0.025 m
+    # (0.735 m: +4.0 cm above table, -9.0 cm below fly-over ceiling) so neither arm overshoots Z
+    # despite LP1's asymmetric standing pose (L_y=+0.20 vs R_y=-0.246, R_z +1.6 cm higher).
     for side in ("L", "R"):
+        sgn = 1.0 if side == "L" else -1.0
+        hgid = cids["hand_l"] if side == "L" else cids["hand_r"]
+        mj.mj_resetData(cpu_m, cpu_d)
         cpu_d.qpos[:36] = plan["cm2"]["qpos_reset"]
         cpu_d.qpos[36:39] = BOX_NOM_POS
         cpu_d.qpos[39:43] = np.array([1.0, 0.0, 0.0, 0.0])
@@ -1390,36 +1412,56 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
         phase_v = np.array([0.0, np.pi], dtype=np.float32)
         hist = np.zeros(ACTION_DIM, dtype=np.float32)
         hold_int = np.zeros(3, float)
-        reach = clamp = 0.0; last_f = 0.0; side_act = 0
-        reach_max = 0.50 if side == "L" else 0.52
-        el_scale = 0.22 if side == "L" else 0.25
-        clamp_max = 0.60 if side == "L" else 0.62
+        dq_sp = dq_el = dq_sr = dq_sy = 0.0
+        last_f = 0.0; side_act = 0
+        min_gap = 999.0; hand_at_min = [0.0, 0.0, 0.0]; box_at_min = [0.0, 0.0, 0.0]; unw_max_s = 0.0
 
-        for k in range(55):
+        for k in range(65):
             if side_act >= 30:
                 break
             sens = n.cm_sensors(mj, cpu_m, cpu_d)
             cmd, hold_int = n.cm_r9_cmd(cpu_d.qpos[:36], sens, ref_xy, ref_yaw, hold_int)
             obs = n.cm_r38_observation(cpu_d.qpos[:36], cpu_d.qvel[:35], sens, default, phase_v, hist, command=cmd)
             raw = lp1_mat["act"](obs)
-            if 5 <= k < 24:
-                reach = min(reach_max, reach + 0.032)
-            if 14 <= k < 50:
-                if last_f < 6.0:
-                    clamp = min(clamp_max, clamp + 0.030)
-                elif last_f > 14.0:
-                    clamp = max(0.0, clamp - 0.020)
+
+            hm = cpu_d.geom_xpos[hgid].copy()
+            bp = cpu_d.qpos[36:39].copy()
+            d_box = np.abs(hm - bp) - BOX_HALF_SIZE
+            approx_gap = float(np.linalg.norm(np.maximum(d_box, 0.0))) + min(0.0, float(np.max(d_box))) - HAND_RADIUS_M
+            if approx_gap < min_gap:
+                min_gap = approx_gap
+                hand_at_min = [round(float(v), 4) for v in hm]
+                box_at_min = [round(float(v), 4) for v in bp]
+
+            if k >= 4:
+                ex = float(bp[0] - hm[0])
+                ez = float((bp[2] + 0.025) - hm[2])
+                aligned = (abs(ex) < 0.035) and (abs(ez) < 0.035)
+                if k >= 14 and aligned:
+                    y_off = 0.140 if last_f > 11.0 else 0.120
+                else:
+                    y_off = 0.205
+                ey = float((bp[1] + sgn * y_off) - hm[1])
+                d_sp = float(np.clip(-0.75 * ex + 0.35 * ez, -0.05, 0.05))
+                d_el = float(np.clip(+0.65 * ex - 1.15 * ez, -0.05, 0.05))
+                d_sr = float(np.clip(0.85 * ey, -0.045, 0.045))
+                d_sy = float(np.clip(0.50 * ey, -0.035, 0.035))
+                dq_sp = float(np.clip(dq_sp + d_sp, -0.95, 0.40))
+                dq_el = float(np.clip(dq_el + d_el, -0.60, 0.85))
+                dq_sr = float(np.clip(dq_sr + d_sr, -0.85, 0.85))
+                dq_sy = float(np.clip(dq_sy + d_sy, -0.65, 0.65))
+
             dq = np.zeros(ACTION_DIM, dtype=np.float64)
             if side == "L":
-                dq[l_sp] = -reach; dq[l_el] = -el_scale * reach; dq[l_sr] = -clamp
-                dq[r_sr] = -0.15  # keep right arm clear during L probe
+                dq[l_sp] = dq_sp; dq[l_el] = dq_el; dq[l_sr] = dq_sr; dq[l_sy] = dq_sy
+                dq[r_sr] = -0.18  # keep right arm clear during L probe
             else:
-                dq[r_sp] = -reach; dq[r_el] = -el_scale * reach; dq[r_sr] = +clamp
-                dq[l_sr] = +0.15  # keep left arm clear during R probe
+                dq[r_sp] = dq_sp; dq[r_el] = dq_el; dq[r_sr] = dq_sr; dq[r_sy] = dq_sy
+                dq[l_sr] = +0.18  # keep left arm clear during R probe
             target = np.clip((default + 0.5 * raw).astype(np.float64) + dq, lim[:, 0], lim[:, 1])
             hist = ((target - default.astype(np.float64)) / 0.5).astype(np.float32)
 
-            near = (k >= 12) or (last_f > 0.0)
+            near = (k >= 12) or (approx_gap < 0.04) or (last_f > 0.0)
             c_f_max = 0.0
             for _ in range(10):
                 if near:
@@ -1435,9 +1477,10 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
                     fl_mv = fr_mv = None
                 cpu_d.ctrl[:] = target
                 mj.mj_step(cpu_m, cpu_d)
-                fl_c, fr_c, _, _, _, has_l, has_r = pickup_cpu_contacts(
+                fl_c, fr_c, unw_c, _, _, has_l, has_r = pickup_cpu_contacts(
                     mj, cpu_m, cpu_d, cids["box"], cids["table"], cids["hand_l"], cids["hand_r"], foot_ids, cids["floor"]
                 )
+                unw_max_s = max(unw_max_s, unw_c)
                 box_dz_max = max(box_dz_max, float(cpu_d.qpos[38] - PICK_Z_START))
                 cpu_f_l_max = max(cpu_f_l_max, fl_c); cpu_f_r_max = max(cpu_f_r_max, fr_c)
                 cpu_f_max = max(cpu_f_max, fl_c, fr_c)
@@ -1462,6 +1505,7 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
                         diffs.append(abs(fr_c - fr_mv))
             last_f = c_f_max
             phase_v = np.fmod(phase_v + np.float32(2.0 * np.pi * 0.02 * n.CM_R1_FREQ) + np.float32(np.pi), np.float32(2.0 * np.pi)) - np.float32(np.pi)
+        diag[side.lower()] = dict(min_gap_m=round(min_gap, 4), hand_at_min=hand_at_min, box_at_min=box_at_min, unw_max_N=round(unw_max_s, 3))
 
     mean_diff = float(np.mean(diffs)) if diffs else 999.0
     cpu_tot = cpu_act_l + cpu_act_r
@@ -1482,6 +1526,7 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
         mjx_zero_r=mjx_zero_r, mjx_zero_rate=mjx_zero_rate,
         same_state_diff_mean_N=mean_diff, cpu_force_max_N=cpu_f_max,
         cpu_f_l_max_N=cpu_f_l_max, cpu_f_r_max_N=cpu_f_r_max, mjx_force_max_N=mjx_f_max,
+        probe_diag=diag,
         parity_pass=bool(passed),
     )
 
@@ -1563,9 +1608,9 @@ def run_worker(args, plan):
         off_disp_mm = 1000.0 * float(np.mean(disp_end[m_off]))
         off_hlift_cm = 100.0 * float(np.mean(hlift_end[m_off]))
         score = (
-            4.0 * on_ge20 + 0.12 * on_dw + 0.35 * min(on_lift_cm, 18.0)
+            4.0 * on_ge20 + 0.14 * on_dw + 0.35 * min(on_lift_cm, 18.0)
             + 0.15 * min(off_hlift_cm, 16.0) - 0.20 * min(off_disp_mm, 30.0)
-            - 5.0 * off_fp - 0.5 * over_cap
+            - 5.0 * off_fp - 2.5 * over_cap
         )
         pol_before = pol_p
 

@@ -10,7 +10,7 @@ export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 MKL_N
 unset PYTHONPATH PYTHONHOME
 module=research.cmul.native_eval
 case "$phase" in
-  cm5-wipe|cm5-wipe-s2|cm5-wipe-v2|cm5-wipe-v2-s2|cm5-wipe-v2-s3|cm5-wipe-v2-s4)
+  cm5-wipe|cm5-wipe-s2|cm5-wipe-v2|cm5-wipe-v2-s2|cm5-wipe-v2-s3|cm5-wipe-v2-s4|cm5-wipe-v2-s5)
        py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
        module=research.cmul.cm5_wipe
        args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}" --lp1-policy "${CMUL_LP1_POLICY:-$store/iarl_lateral_push_train_cd9XRY9Q/run/policy_0058097664.npz}")
@@ -32,10 +32,14 @@ case "$phase" in
          sha=45c320ec070932211fd2b92e91fbb7cd3506a616f0df9544c222a19e2eeb0aa8
          permission=CM5_WIPE_V2_S3_7M_3584SGD
          args+=(--wipe-init-policy "${CMUL_WIPE_INIT_POLICY:-$store/iarl_cm5-wipe-v2-s2_native_once_05dfeefbfd72cc898f3a8d698878ff62daa21159f456e7335137b230e83da6dd/checkpoints/policy_CM5_WIPE_V2_S2_FINAL.npz}")
-       else
+       elif [[ "$phase" == cm5-wipe-v2-s4 ]]; then
          sha=c684f043c68532ad50da71743b94bdb45422ec7a6b562ebb8361a9643647b3dd
          permission=CM5_WIPE_V2_S4_5M_2816SGD
          args+=(--wipe-init-policy "${CMUL_WIPE_INIT_POLICY:-$store/iarl_cm5-wipe-v2-s3_native_once_45c320ec070932211fd2b92e91fbb7cd3506a616f0df9544c222a19e2eeb0aa8/checkpoints/policy_CM5_WIPE_V2_S3_FINAL.npz}")
+       else
+         sha=5e0bce12ee31c8cd77304704621f67b1d2e15265c8db6f6a629af57c1e95c360
+         permission=CM5_WIPE_V2_S5_5M_2560SGD
+         args+=(--wipe-init-policy "${CMUL_WIPE_INIT_POLICY:-$store/iarl_cm5-wipe-v2-s4_native_once_c684f043c68532ad50da71743b94bdb45422ec7a6b562ebb8361a9643647b3dd/checkpoints/policy_CM5_WIPE_V2_S4_FINAL.npz}")
        fi
        export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
        unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
@@ -62,8 +66,8 @@ case "$phase" in
        py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
        module=research.cmul.cm5_pickup
        args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}" --lp1-policy "${CMUL_LP1_POLICY:-$store/iarl_lateral_push_train_cd9XRY9Q/run/policy_0058097664.npz}")
-       sha=e70a57b66d1f41953f1130ebd83be6abf1707f4e50951db67993a469854876e6
-       permission=CM5_PICKUP_R4_7M_3584SGD
+       sha=4f86b47dcc0fe92342a64ae282092a91262f34b67c6f72fd2fa2a7814422c370
+       permission=CM5_PICKUP_R5_7M_3584SGD
        export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
        unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
        ;;
@@ -216,7 +220,7 @@ case "$phase" in
        src=${CMUL_UL_SOURCE:-$store/ULTRA_146ddd5}
        args=(--ul-source "$src" --clip "${CMUL_UL_CLIP:-$store/cmul_host_inputs/ul2_motion/sub10_smallbox_011_072_092_078_080_080_080.pt}" --teacher "${CMUL_UL_TEACHER:-$src/ultra/weights/teacher_ultra_inference.pth}")
        ;;
-  *) echo 'Usage: launch.sh {cm2|cm2-r1..cm2-r11|cm3-s1..cm3-s4|cm4-s1..cm4-s3|cm4-probe|cm4-bm|cm4-noaug|cm5-wipe|cm5-wipe-s2|cm5-wipe-v2|cm5-wipe-v2-s2|cm5-wipe-v2-s3|cm5-wipe-v2-s4|cm5-sit|cm5-sit-v2|cm5-sit-v2-s2|cm5-pickup|ul2|ul2b|ul2b-r1..ul2b-r9} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
+  *) echo 'Usage: launch.sh {cm2|cm2-r1..cm2-r11|cm3-s1..cm3-s4|cm4-s1..cm4-s3|cm4-probe|cm4-bm|cm4-noaug|cm5-wipe|cm5-wipe-s2|cm5-wipe-v2|cm5-wipe-v2-s2|cm5-wipe-v2-s3|cm5-wipe-v2-s4|cm5-wipe-v2-s5|cm5-sit|cm5-sit-v2|cm5-sit-v2-s2|cm5-pickup|ul2|ul2b|ul2b-r1..ul2b-r9} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
 esac
 slot="$store/iarl_${phase}_native_once_$sha"
 case "$action" in
