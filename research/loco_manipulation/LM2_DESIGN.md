@@ -1869,3 +1869,26 @@ Verification: unit tests with the actual V5.1 archive, exact agreement of reward
 **Rehearsal** (32 lanes per suite, 256 in total, all objects). Teacher under delay: `188` before, `207` after `2 M` steps (walk `0.4` m/s `22 -> 28`, falls `4 -> 2`). Student from V7.1, with the old teacher: `125` after `1 M` steps. The two stages were not rehearsed one after the other at length, and the gates are not met yet in the rehearsal.
 
 **Still open for a real robot.** Camera values, loop delay, tray and object friction are assumptions; the policy has only been run in MuJoCo; no safety layer exists.
+
+## 2026-12-29 ICT — V8.0 reviewed (teacher 22 of 23 gates, student 19 of 23, not passed); V8.1 trains the student on the task and adds the paper's evaluation
+
+**Why the V8.0 student stopped** (CPU, 64 lanes, all objects; walk `0.4` m/s / pushed standing / kicked):
+| Case | Upright after 20 s |
+|---|---|
+| teacher | `58 / 43 / 61` |
+| student | `47 / 18 / 46` |
+| student, camera 40 to 100 ms old | `51 / 20 / 43` |
+| student, camera without noise, bias or missing frames | `47 / 19 / 44` |
+| student, camera 40 ms old, 50 Hz, no noise | `46 / 20 / 39` |
+
+Better camera data at test time does not help this student, so the limit is what it learned. That does not show what a student trained with better camera data would do.
+
+**V8.1.** PPO on the student itself, same environment and reward as V8.0. The critic sees the true state and starts from the teacher's critic; the policy input is unchanged. Trained: student network, FiLM and residual heads. Frozen: legs, arms, state estimator. `150 M` steps. This stage is an addition of this project.
+
+**Sideways speed.** PPO makes sideways walking slower (error `0.085 -> 0.157` m/s after `3 M` steps). Extra sideways practice with a price for the error did not stop it (`0.157` with factor 6, `0.125` with factor 20); both were dropped. Cause: with the exploration noise the same policy walks sideways about twice as fast (error `0.062` with noise, `0.129` without), so training does not see the error. Therefore the sideways command shown to the policy is calibrated after training, on its own seed: the smallest offset with an error of at most `0.065` m/s. Its cost: walking sideways at the asked speed drops more objects (`56` to `43` of `64` with a limit of `0.05`). The uncalibrated result is stored as well.
+
+**Acceptance.** The V8.0 student gates, unchanged, applied to the calibrated file `student.npz`.
+
+**Rehearsal** (CPU, `1.5 M` steps, 64 lanes, final seed, seven suites without sideways walking): `292 -> 317` of `448` upright. By suite: stand `55 -> 59`, walk `0.2` `56 -> 60`, walk `0.4` `52 -> 60`, turn `50 -> 52`, kicked `42 -> 45`, pushed standing `24 -> 22`, pushed walking `13 -> 19`. No gain for the push while standing yet; whether `150 M` steps reach those gates is open.
+
+**compare_carry.py.** 20 s episodes, zero command in the first second, command drawn again every 10 s, a push every 5 s in the push tasks; success is an upright object and a standing robot at the end. Policies: V6.2 base without correction, V8.0 teacher, V8.0 and V8.1 students. Also success by radius/height of the object, by delay, and by direction and size of one push. The push sizes are ours (speed jumps, robot up to `0.5` m/s per axis, object up to `0.3`), so numbers are not directly comparable with the paper. First number (CPU, 256 lanes): base without correction, no pushes, `17.2%`.

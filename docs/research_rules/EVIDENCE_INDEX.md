@@ -2021,3 +2021,6 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 
 ## 2026-12-29 ICT — V7.1 passes all gates (teacher and student); V8.0 removes measured linear velocity and adds loop delay
 - V7.1 archive `iarl_student_carry_train_nwmbkWqw.tar.gz` (`101,471,478` B, SHA256 `9a0e373613652d3b8ef54fa6df633c403d2eec10a4cc34e8b0c2dd6fdf8bda92`); teacher `tray_0100073472.npz` SHA256 `e253742bde0132da4d5f1d4dafd07b324d89f5e614a8bb40e198c2fab1bc50eb`; student `student_0080019456.npz` SHA256 `45111090e884fac776facdc66e991eb4a8d98711abfba204a726743f7ff39e2b`. Both start V8.0 and are checked by `deploy_carry.sh`.
+
+## 2026-12-29 ICT — V8.0 reviewed (teacher 22 of 23 gates, student 19 of 23, not passed); V8.1 trains the student on the task and adds the paper's evaluation
+- V8.0 archive `iarl_deploy_carry_train_Fnclc2oo.tar.gz` (`143,834,262` B, SHA256 `b295b881cbbadf9ace31bb6f366cfd37f901dc29a7be6aee0e4784fc4e4491c1`); teacher `tray_0150011904.npz` SHA256 `e3fe7c95cd7b6750074ff9caa5b1a58cbfb8e60dc9a96e8ae37f9381ecb73fcf`; student `student_0100073472.npz` SHA256 `5f1c118deedd2c882d2e7ee36f60b0f787f09f55ff673781260d6fa1a9a17ac3`. Both are needed by V8.1 and checked by `finetune_carry.sh`.
