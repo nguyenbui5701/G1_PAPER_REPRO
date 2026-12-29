@@ -99,11 +99,25 @@ class CM5WipeUnitTests(unittest.TestCase):
         self.assertEqual(cv2s3["optimizer_updates_cap"], 3_584)
         self.assertEqual(cm5w.phase_sha("cm5-wipe-v2-s3"), shav2s3)
         self.assertEqual(cm5w.permission_token("cm5-wipe-v2-s3"), "CM5_WIPE_V2_S3_7M_3584SGD")
+        self.assertEqual(shav2s3, "45c320ec070932211fd2b92e91fbb7cd3506a616f0df9544c222a19e2eeb0aa8")
         self.assertIn(shav2s3, launch_txt)
         self.assertIn("CM5_WIPE_V2_S3_7M_3584SGD", launch_txt)
+        # CM5-WIPE-V2-S4 final-closure global smooth force-cap guard contract & launcher
+        cv2s4 = cm5w.wipe_v2_s4_contract()
+        shav2s4 = cm5w.wipe_v2_s4_contract_sha()
+        self.assertFalse(cv2s4["runtime_authorized"])
+        self.assertEqual(cv2s4["parent_wipe_v2_s3_sha256"], shav2s3)
+        self.assertEqual(cv2s4["init_policy_pin"]["sha256"], "f8598826471b332c34f6c347ecbae12af34538a45a76e259d40e1e55e296efd0")
+        self.assertTrue(cv2s4["global_smooth_force_guard"])
+        self.assertEqual(cv2s4["training_transitions_cap"], 5_767_168)
+        self.assertEqual(cv2s4["optimizer_updates_cap"], 2_816)
+        self.assertEqual(cm5w.phase_sha("cm5-wipe-v2-s4"), shav2s4)
+        self.assertEqual(cm5w.permission_token("cm5-wipe-v2-s4"), "CM5_WIPE_V2_S4_5M_2816SGD")
+        self.assertIn(shav2s4, launch_txt)
+        self.assertIn("CM5_WIPE_V2_S4_5M_2816SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
-            for ph, exp_sha in (("cm5-wipe", sha), ("cm5-wipe-s2", sha2), ("cm5-wipe-v2", shav2), ("cm5-wipe-v2-s2", shav2s2), ("cm5-wipe-v2-s3", shav2s3)):
+            for ph, exp_sha in (("cm5-wipe", sha), ("cm5-wipe-s2", sha2), ("cm5-wipe-v2", shav2), ("cm5-wipe-v2-s2", shav2s2), ("cm5-wipe-v2-s3", shav2s3), ("cm5-wipe-v2-s4", shav2s4)):
                 r = subprocess.run(
                     ["bash", str(n.ROOT / "research/cmul/launch.sh"), ph, "status"],
                     capture_output=True, text=True, env=env, check=True,
@@ -253,15 +267,22 @@ class CM5WipeUnitTests(unittest.TestCase):
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(good7, phase="cm5-wipe-v2"), "CM5_WIPE_V2_PASS_REVIEW")
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(good7, phase="cm5-wipe-v2-s2"), "CM5_WIPE_V2_S2_PASS_REVIEW")
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(good7, phase="cm5-wipe-v2-s3"), "CM5_WIPE_V2_S3_PASS_REVIEW")
+        self.assertEqual(cm5w.wipe_cpu_eval_disposition(good7, phase="cm5-wipe-v2-s4"), "CM5_WIPE_V2_S4_PASS_REVIEW")
         bad_near_off = [dict(r, survived=False) if r["mode"] == "WIPE_NEAR_OFF" else r for r in good7]
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(bad_near_off, phase="cm5-wipe-v2"), "HOLD_CM5_WIPE")
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(bad_near_off, phase="cm5-wipe-v2-s2"), "HOLD_CM5_WIPE")
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(bad_near_off, phase="cm5-wipe-v2-s3"), "HOLD_CM5_WIPE")
+        self.assertEqual(cm5w.wipe_cpu_eval_disposition(bad_near_off, phase="cm5-wipe-v2-s4"), "HOLD_CM5_WIPE")
         # V2-S3 wide r_yz + oval-gated slide strongly beats off-oval sliding
         b3 = dict(b2, s2=False, v2=True, v2_s3=True)
         r_on_oval = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.0, yz_err=0.025, step_slide_m=0.006, f_mean=6.5, f_max=8.5, n_ge1=10, dwell_cur=20, **b3)
         r_off_oval = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.0, yz_err=0.080, step_slide_m=0.006, f_mean=6.5, f_max=8.5, n_ge1=10, dwell_cur=20, **b3)
         self.assertGreater(r_on_oval, r_off_oval + 8.0)
+        # V2-S4 global smooth force-cap guard penalizes k=116 retract 23 N spike strongly
+        b4_ret = dict(b2, s2=False, v2=True, v2_s4=True, step_t=116)
+        r_ret_clean = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.01, yz_err=0.03, step_slide_m=0.0, f_mean=0.0, f_max=0.0, n_ge1=0, dwell_cur=0, **b4_ret)
+        r_ret_spike = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=-0.002, yz_err=0.03, step_slide_m=0.0, f_mean=15.0, f_max=23.0, n_ge1=10, dwell_cur=0, **b4_ret)
+        self.assertGreater(r_ret_clean, r_ret_spike + 14.0)
         with tempfile.TemporaryDirectory() as td:
             bad_ck2 = Path(td) / "bad_v2.npz"
             bad_ck2.write_bytes(b"tampered_v2")
@@ -269,6 +290,8 @@ class CM5WipeUnitTests(unittest.TestCase):
                 cm5w.load_wipe_init_policy(SimpleNamespace(wipe_init_policy=bad_ck2), pin=cm5w.CM5_WIPE_V2_FINAL_PIN)
             with self.assertRaises(RuntimeError):
                 cm5w.load_wipe_init_policy(SimpleNamespace(wipe_init_policy=bad_ck2), pin=cm5w.CM5_WIPE_V2_S2_FINAL_PIN)
+            with self.assertRaises(RuntimeError):
+                cm5w.load_wipe_init_policy(SimpleNamespace(wipe_init_policy=bad_ck2), pin=cm5w.CM5_WIPE_V2_S3_FINAL_PIN)
         # V2 oval arc length ~40.0 cm
         pts_v2 = [cm5w.wipe_target_yz_np(k, v2=True)[:2] for k in range(cm5w.WIPE_V2_START, cm5w.WIPE_V2_END + 1)]
         arc_v2 = sum(math.hypot(pts_v2[i + 1][0] - pts_v2[i][0], pts_v2[i + 1][1] - pts_v2[i][1]) for i in range(len(pts_v2) - 1))

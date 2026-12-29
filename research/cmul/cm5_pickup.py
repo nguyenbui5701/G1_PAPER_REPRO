@@ -43,7 +43,7 @@ from research.cmul import host_audit as h
 from research.cmul import native_eval as n
 
 CM5_PICK_PHASE = "cm5-pickup"
-CM5_PICK_PERMISSION = "CM5_PICKUP_R3_7M_3584SGD"
+CM5_PICK_PERMISSION = "CM5_PICKUP_R4_7M_3584SGD"
 CM4_S3_ARCHIVE_SHA = "74625fea2618ea9d68ef4fe70b2c01da7219076c10a7c6ac4ff01d446708fa4e"
 
 # Pedestal & Free 6-DOF Box Geometry (FK-verified zero thigh/foot/table collision across ±1.5 cm depth)
@@ -163,7 +163,7 @@ def need(ok, label):
 def pickup_contract():
     return dict(
         schema="IARL_CM5_PICKUP_BOX_PPO_V1",
-        execution_revision="cm5_pickup_6dof_box_bimanual_v3",
+        execution_revision="cm5_pickup_6dof_box_bimanual_v4",
         parent_cm4_s3_sha256=cm4.s3_contract_sha(),
         cm4_s3_archive_sha256=CM4_S3_ARCHIVE_SHA,
         lp1_pin=dict(n.CM_LP1_PIN),
@@ -188,8 +188,8 @@ def pickup_contract():
         modes=list(PICK_MODE_NAMES),
         mode_fractions=list(PICK_MODE_FRACTIONS),
         perturb_x_range_m=list(PICK_PERTURB_X_RANGE),
-        mjx_solver_iterations=8,
-        mjx_solver_ls_iterations=8,
+        mjx_solver_iterations=12,
+        mjx_solver_ls_iterations=10,
         cpu_eval_solver_iterations=50,
         cpu_eval_solver_ls_iterations=20,
         n_envs=N_ENVS,
@@ -934,8 +934,8 @@ def _compile_mjx_pickup_model(args, plan, work_dir):
     (work_dir / "cm5_pickup_robot.xml").write_bytes(rob_b)
     (work_dir / "cm5_pickup_scene.xml").write_bytes(scn_b)
     mj_model = mujoco.MjModel.from_xml_path(str(work_dir / "cm5_pickup_scene.xml"))
-    mj_model.opt.iterations = 8
-    mj_model.opt.ls_iterations = 8
+    mj_model.opt.iterations = 12
+    mj_model.opt.ls_iterations = 10
     mjx_model = mjx.put_model(mj_model)
     s_lin = mujoco.mj_name2id(mj_model, mujoco.mjtObj.mjOBJ_SENSOR, "local_linvel_pelvis")
     s_gyr = mujoco.mj_name2id(mj_model, mujoco.mjtObj.mjOBJ_SENSOR, "gyro_pelvis")
@@ -1372,46 +1372,54 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
     hold_int = np.zeros(3, float)
 
     cpu_act_l = cpu_act_r = mjx_act_l = mjx_act_r = cpu_zero = mjx_zero = 0
-    diffs = []; cpu_f_max = mjx_f_max = 0.0; box_dz_max = 0.0
+    mjx_zero_l = mjx_zero_r = 0
+    diffs = []; cpu_f_max = mjx_f_max = 0.0; cpu_f_l_max = cpu_f_r_max = 0.0; box_dz_max = 0.0
 
-    # Two isolated fresh-box probes (Left hand -> box, then reset box -> Right hand -> box) so asymmetric LP1 sway
-    # cannot knock the free 0.75 kg box off the pedestal before the second hand makes contact.
+    # Two isolated fresh-box probes (Left -> box, reset -> Right -> box) with LP1-asymmetry-compensated
+    # reach/clamp (FK-verified: L_sr=+0.15 vs R_sr=-0.23) and clean stop at >=30 active substeps per side
+    # before the unbraced 0.75 kg box tips over the narrow pedestal edge into grazing corner contacts.
     for side in ("L", "R"):
         cpu_d.qpos[:36] = plan["cm2"]["qpos_reset"]
         cpu_d.qpos[36:39] = BOX_NOM_POS
         cpu_d.qpos[39:43] = np.array([1.0, 0.0, 0.0, 0.0])
         cpu_d.qvel[:] = 0.0
+        cpu_d.qacc_warmstart[:] = 0.0
         cpu_d.mocap_pos[cids["table_mocap"]] = TABLE_NOM_CENTER
         cpu_d.mocap_quat[cids["table_mocap"]] = np.array([1.0, 0.0, 0.0, 0.0])
         mj.mj_forward(cpu_m, cpu_d)
         phase_v = np.array([0.0, np.pi], dtype=np.float32)
         hist = np.zeros(ACTION_DIM, dtype=np.float32)
         hold_int = np.zeros(3, float)
-        reach = clamp = 0.0; last_f = 0.0
+        reach = clamp = 0.0; last_f = 0.0; side_act = 0
+        reach_max = 0.50 if side == "L" else 0.52
+        el_scale = 0.22 if side == "L" else 0.25
+        clamp_max = 0.60 if side == "L" else 0.62
 
         for k in range(55):
+            if side_act >= 30:
+                break
             sens = n.cm_sensors(mj, cpu_m, cpu_d)
             cmd, hold_int = n.cm_r9_cmd(cpu_d.qpos[:36], sens, ref_xy, ref_yaw, hold_int)
             obs = n.cm_r38_observation(cpu_d.qpos[:36], cpu_d.qvel[:35], sens, default, phase_v, hist, command=cmd)
             raw = lp1_mat["act"](obs)
-            if 6 <= k < 24:
-                reach = min(0.36, reach + 0.025)
-            if 18 <= k < 50:
-                if last_f < 4.0:
-                    clamp = min(0.42, clamp + 0.022)
-                elif last_f > 9.0:
+            if 5 <= k < 24:
+                reach = min(reach_max, reach + 0.032)
+            if 14 <= k < 50:
+                if last_f < 6.0:
+                    clamp = min(clamp_max, clamp + 0.030)
+                elif last_f > 14.0:
                     clamp = max(0.0, clamp - 0.020)
             dq = np.zeros(ACTION_DIM, dtype=np.float64)
             if side == "L":
-                dq[l_sp] = -reach; dq[l_el] = -0.15 * reach; dq[l_sr] = -clamp
+                dq[l_sp] = -reach; dq[l_el] = -el_scale * reach; dq[l_sr] = -clamp
                 dq[r_sr] = -0.15  # keep right arm clear during L probe
             else:
-                dq[r_sp] = -reach; dq[r_el] = -0.15 * reach; dq[r_sr] = +clamp
+                dq[r_sp] = -reach; dq[r_el] = -el_scale * reach; dq[r_sr] = +clamp
                 dq[l_sr] = +0.15  # keep left arm clear during R probe
             target = np.clip((default + 0.5 * raw).astype(np.float64) + dq, lim[:, 0], lim[:, 1])
             hist = ((target - default.astype(np.float64)) / 0.5).astype(np.float32)
 
-            near = (k >= 16) or (last_f > 0.0)
+            near = (k >= 12) or (last_f > 0.0)
             c_f_max = 0.0
             for _ in range(10):
                 if near:
@@ -1431,23 +1439,26 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
                     mj, cpu_m, cpu_d, cids["box"], cids["table"], cids["hand_l"], cids["hand_r"], foot_ids, cids["floor"]
                 )
                 box_dz_max = max(box_dz_max, float(cpu_d.qpos[38] - PICK_Z_START))
+                cpu_f_l_max = max(cpu_f_l_max, fl_c); cpu_f_r_max = max(cpu_f_r_max, fr_c)
                 cpu_f_max = max(cpu_f_max, fl_c, fr_c)
                 c_f_max = max(c_f_max, fl_c if side == "L" else fr_c)
                 if fl_mv is not None:
                     mjx_f_max = max(mjx_f_max, fl_mv, fr_mv)
                 if has_l:
                     cpu_act_l += 1
+                    if side == "L": side_act += 1
                     if fl_c == 0.0: cpu_zero += 1
                     if fl_mv is not None:
                         mjx_act_l += 1
-                        if fl_mv == 0.0: mjx_zero += 1
+                        if fl_mv == 0.0: mjx_zero += 1; mjx_zero_l += 1
                         diffs.append(abs(fl_c - fl_mv))
                 if has_r:
                     cpu_act_r += 1
+                    if side == "R": side_act += 1
                     if fr_c == 0.0: cpu_zero += 1
                     if fr_mv is not None:
                         mjx_act_r += 1
-                        if fr_mv == 0.0: mjx_zero += 1
+                        if fr_mv == 0.0: mjx_zero += 1; mjx_zero_r += 1
                         diffs.append(abs(fr_c - fr_mv))
             last_f = c_f_max
             phase_v = np.fmod(phase_v + np.float32(2.0 * np.pi * 0.02 * n.CM_R1_FREQ) + np.float32(np.pi), np.float32(2.0 * np.pi)) - np.float32(np.pi)
@@ -1462,13 +1473,15 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
         and mjx_act_l >= 10 and mjx_act_r >= 10
         and cpu_zero_rate <= 0.15 and mjx_zero_rate <= 0.15
         and abs(mjx_zero_rate - cpu_zero_rate) <= 0.10
-        and mean_diff <= 2.5 and cpu_f_max >= 2.0
+        and mean_diff <= 2.5 and cpu_f_l_max >= 2.0 and cpu_f_r_max >= 2.0
     )
     return dict(
         box_pos_err_m=box_pos_err, box_dz_max_m=box_dz_max,
         cpu_active_l=cpu_act_l, cpu_active_r=cpu_act_r, cpu_zero=cpu_zero, cpu_zero_rate=cpu_zero_rate,
-        mjx_active_l=mjx_act_l, mjx_active_r=mjx_act_r, mjx_zero=mjx_zero, mjx_zero_rate=mjx_zero_rate,
-        same_state_diff_mean_N=mean_diff, cpu_force_max_N=cpu_f_max, mjx_force_max_N=mjx_f_max,
+        mjx_active_l=mjx_act_l, mjx_active_r=mjx_act_r, mjx_zero=mjx_zero, mjx_zero_l=mjx_zero_l,
+        mjx_zero_r=mjx_zero_r, mjx_zero_rate=mjx_zero_rate,
+        same_state_diff_mean_N=mean_diff, cpu_force_max_N=cpu_f_max,
+        cpu_f_l_max_N=cpu_f_l_max, cpu_f_r_max_N=cpu_f_r_max, mjx_force_max_N=mjx_f_max,
         parity_pass=bool(passed),
     )
 
