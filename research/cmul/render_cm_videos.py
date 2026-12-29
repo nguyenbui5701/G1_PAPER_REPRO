@@ -212,16 +212,16 @@ def render_sit_episode_frames(args, plan, lp1_mat, pol, mode_spec, *, width=640,
     return frames
 
 
-def render_pickup_episode_frames(args, plan, lp1_mat, pol, mode_spec, *, width=640, height=480, azimuth=132.0, v3=False):
-    cfg = cm5p._pick_cfg(v3)
+def render_pickup_episode_frames(args, plan, lp1_mat, pol, mode_spec, *, width=640, height=480, azimuth=132.0, v3=False, v4=False):
+    cfg = cm5p._pick_cfg(v3, v4)
     mode_name, presence, ci, la, box_dx = mode_spec
     with tempfile.TemporaryDirectory(prefix="render_pickup_") as td:
-        mj, model, ids, lim, _ = cm5p.compile_pickup_cpu_eval(args, plan, Path(td), presence=presence)
+        mj, model, ids, lim, _ = cm5p.compile_pickup_cpu_eval(args, plan, Path(td), presence=presence, v4=v4)
         data = mj.MjData(model)
         data.qpos[:36] = plan["cm2"]["qpos_reset"]; data.qvel[:] = 0.0
         bx0 = float(cm5p.BOX_NOM_POS[0]) + float(box_dx)
         if presence:
-            data.mocap_pos[ids["table_mocap"]] = cm5p.TABLE_NOM_CENTER + np.array([box_dx, 0.0, 0.0])
+            data.mocap_pos[ids["table_mocap"]] = cfg["table_center"] + np.array([box_dx, 0.0, 0.0])
             data.mocap_quat[ids["table_mocap"]] = np.array([1.0, 0.0, 0.0, 0.0])
             data.qpos[36:39] = np.array([bx0, 0.0, cm5p.PICK_Z_START])
             data.qpos[39:43] = np.array([1.0, 0.0, 0.0, 0.0])
@@ -246,7 +246,7 @@ def render_pickup_episode_frames(args, plan, lp1_mat, pol, mode_spec, *, width=6
                 obs_103, lp1_mean, lp1_std, ci, la, presence, k,
                 data.site_xpos[ids["imu_site"]], sens["imu_matrix"],
                 data.geom_xpos[ids["hand_l"]], data.geom_xpos[ids["hand_r"]], bx0,
-                data.qpos[:2], n.cm_yaw(data.qpos[3:7]), ref_xy, ref_yaw, v3=v3,
+                data.qpos[:2], n.cm_yaw(data.qpos[3:7]), ref_xy, ref_yaw, v3=v3, v4=v4,
             )
             mu, _, _, _ = cm5p.pickup_actor_with_hidden_np(pol, actor_obs)
             target, effective, delta_q = cm3.cm3_apply_action_np(
@@ -269,7 +269,7 @@ def render_pickup_episode_frames(args, plan, lp1_mat, pol, mode_spec, *, width=6
 def main():
     os.environ.setdefault("MUJOCO_GL", "egl")
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("suite", choices=("cm4", "cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-pickup", "cm5-pickup-v2", "cm5-pickup-v3"))
+    ap.add_argument("suite", choices=("cm4", "cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-pickup", "cm5-pickup-v2", "cm5-pickup-v3", "cm5-pickup-v4"))
     ap.add_argument("--d1", type=Path, required=True)
     ap.add_argument("--playground", type=Path, required=True)
     ap.add_argument("--lp1-policy", type=Path, required=True)
@@ -305,9 +305,10 @@ def main():
         _write_mp4(args.out_dir / "cm5_sit_squat_off_vs_sit_on.mp4", side)
     else:
         pol, meta = cm5p.load_pickup_checkpoint_npz(args.policy)
-        v3 = (args.suite == "cm5-pickup-v3") or (meta.get("phase") == cm5p.CM5_PICK_V3_PHASE)
-        f_on = render_pickup_episode_frames(args, plan, lp1_mat, pol, cm5p.PICK_CPU_EVAL_MODES[1], v3=v3)
-        f_off = render_pickup_episode_frames(args, plan, lp1_mat, pol, cm5p.PICK_CPU_EVAL_MODES[2], v3=v3)
+        v4 = (args.suite == "cm5-pickup-v4") or (meta.get("phase") == cm5p.CM5_PICK_V4_PHASE)
+        v3 = (not v4) and ((args.suite == "cm5-pickup-v3") or (meta.get("phase") == cm5p.CM5_PICK_V3_PHASE))
+        f_on = render_pickup_episode_frames(args, plan, lp1_mat, pol, cm5p.PICK_CPU_EVAL_MODES[1], v3=v3, v4=v4)
+        f_off = render_pickup_episode_frames(args, plan, lp1_mat, pol, cm5p.PICK_CPU_EVAL_MODES[2], v3=v3, v4=v4)
         side = [np.concatenate([a, b], axis=1) for a, b in zip(f_off, f_on)]
         _write_mp4(args.out_dir / "cm5_pickup_airlift_off_vs_grasp_on.mp4", side)
 
