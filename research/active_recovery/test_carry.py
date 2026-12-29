@@ -44,6 +44,14 @@ class Carry(unittest.TestCase):
                 dq, _, lean = H.lookup(T, [h]); dq = dq[0].copy(); dq[i] += a; d.qpos[:] = A.nominal(dq, float(lean[0]) - a, h); mj.mj_forward(m, d); f = d.site('left_foot'); self.assertLess(abs(f.xmat[6]), .02); x.append(d.subtree_com[1][0] - f.xpos[0])
         self.assertLess(x[1], x[0] - .015); self.assertLess(x[3], x[2] - .04)
 
+    def test_operator_sees_what_the_scene_says(self):
+        s = dict(self.scene, sense=(.01, 0., 0., .05, 0.), mass_guess=1.3); W = C.World(self.z, self.meta, [s], 1); o = C.Operator(W, 0, s); b = np.array([1., 2., .3, 1., 0., 0., 0.])
+        np.testing.assert_allclose(o.see(b)[:3], (1.01, 2., .3)); self.assertAlmostEqual(C.yaw_of(o.see(b)[3:7]), .05); self.assertAlmostEqual(o.mass, 1.3); self.assertEqual(b[0], 1.)
+        self.assertEqual([len(C.stressed([self.scene], k)) for k in C.STRESS], [1] * 5); self.assertEqual(self.scene['box'][1], 1.)
+
+    def test_success_needs_an_upright_box_that_was_let_go(self):
+        r = C.evaluate(self.z, self.meta, self.params, self.norm, 1, scene_list=[self.scene], ticks=5); self.assertEqual((r['success'], r['lifted'], r['falls']), (0, 0, 0))
+
     def test_load_env(self):
         W = L.Walkers(self.z, self.meta, 32, 2, variants=8); E = C.LoadEnv(W, self.norm, 0); m = np.ones(32, bool); E.reset(m); n = len({id(x) for x in E.pool}); self.assertGreater(n, 4); before = [id(x) for x in W.models]
         E.reload(range(32)); self.assertNotEqual(before, [id(x) for x in W.models])
