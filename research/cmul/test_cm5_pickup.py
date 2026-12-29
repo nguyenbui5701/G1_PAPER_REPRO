@@ -39,10 +39,10 @@ class CM5PickupUnitTests(unittest.TestCase):
         self.assertEqual(c["optimizer_updates_cap"], 3_584)
         self.assertEqual(c["lr_actor_init"], 3.0e-4)
         self.assertEqual(cm5p.phase_sha("cm5-pickup"), sha)
-        self.assertEqual(cm5p.permission_token("cm5-pickup"), "CM5_PICKUP_R2_7M_3584SGD")
+        self.assertEqual(cm5p.permission_token("cm5-pickup"), "CM5_PICKUP_R3_7M_3584SGD")
         launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
         self.assertIn(sha, launch_txt)
-        self.assertIn("CM5_PICKUP_R2_7M_3584SGD", launch_txt)
+        self.assertIn("CM5_PICKUP_R3_7M_3584SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
             r = subprocess.run(
@@ -302,6 +302,9 @@ class CM5PickupUnitTests(unittest.TestCase):
             eng = cm5p._make_jax_pickup_engine(_Jax, jp, _Opt, mjx_m, mjm, mjxm, ids, plan, lp1_mat, lim, eff)
             par = cm5p._run_pickup_solver_parity(None, plan, td_p, _Mj, mjx_m, mjm, mjxm, ids, eng, lp1_mat, lim)
             self.assertTrue(par["parity_pass"])
+            self.assertIn("cpu_zero_rate", par)
+            self.assertGreaterEqual(par["cpu_active_l"], 10)
+            self.assertGreaterEqual(par["cpu_active_r"], 10)
             p = cm5p.init_pickup_params_np(seed=7)
             pol = tmap(lambda x: jp.asarray(x, np.float32), p["policy"]); val = tmap(lambda x: jp.asarray(x, np.float32), p["value"])
             mp, cp, lp_, op_ = cm5p.make_pickup_env_specs(12)

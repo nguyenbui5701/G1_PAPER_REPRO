@@ -2156,3 +2156,13 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
   - `cm5-wipe-v2-s2` Held: `05dfeefbfd72cc898f3a8d698878ff62daa21159f456e7335137b230e83da6dd` (`CM5_WIPE_V2_S2_6M_3072SGD`, `6,291,456` trans, `<=3,072` Adam, pins `policy_CM5_WIPE_V2_FINAL.npz` `06d405b3...`).
   - `cm5-sit-v2` Held: `390e246c009062fa32a44c24d2adbd4631c08e0324871fd879dfd37c9fb4009b` (`CM5_SIT_V2_7M_3584SGD`, `7,340,032` trans, `<=3,584` Adam).
   - `cm5-pickup` R2 Held: `bf82a1977d94561f09b4556a567615b028843cd50545c4ecdbe003e2fe180d62` (`CM5_PICKUP_R2_7M_3584SGD`, `7,340,032` trans, `<=3,584` Adam).
+
+
+
+- 2026-12-29 ICT, R2 CM5 Suite Receipts (`HEAD 08c192066c36721ef8414968f4b9a5626b75fafa`) & Final-Polish Held Contracts:
+  - `cm5-wipe-v2-s2` (`COMPLETE_EVALUATION` / `HOLD_CM5_WIPE`): `iarl_cm5-wipe-v2-s2_native_XX3IEz.tar.gz`, `494,251 B`, SHA256 `1d4b588fa4ac879c2832c5acdfeedeae7d0ea4e537c4053fe2616d342019d3df` (`1,804.49 s`, `2,946/3,072` Adam, `2,911 MiB`, `14/14` survived `0.00 N` self), `policy_CM5_WIPE_V2_S2_FINAL.npz` (`194,334 B`, SHA256 `4d218ef7e03ef31111ef664f4e9dc46af14242a0cc410224defa7c8af7c6ad9b`; `NOM/FAR/NEAR_ON` `dw=15/15/11`, `imp=5.67/5.95/5.19 N·s`, `wdist=7.18/8.57/8.15 cm`, `fpk=15.58/17.02/13.67 N`, `Layer2 F1=0.9398`).
+  - `cm5-sit-v2` (`COMPLETE_EVALUATION` / `HOLD_CM5_SIT`): `iarl_cm5-sit-v2_native_tC1Xnw.tar.gz`, `499,940 B`, SHA256 `ee9b4ab4c26063cd24d2f7350972611348766105d37aff860456bb450f52ef90` (`2,229.46 s`, `3,584/3,584` Adam, `2,931 MiB`, `14/14` survived), `policy_CM5_SIT_V2_FINAL.npz` (`193,046 B`, SHA256 `894f3bd425c1e41b63b0f7cf2e1c42f7881ff6db59a822ae99304a7985ba261c`; `SQUAT_NOM/NEAR/FAR_OFF` PASS `drop=13.08/12.87/13.30 cm`, `rmse=3.48/3.64/3.37 cm`, `fp=0`; `SIT_NOM/NEAR/FAR_ON` `f=38.3/34.9/42.3 N`, `dw=10/6/12`, `peak=196/196/223 N`, `rmse=2.90/3.11/2.52 cm`).
+  - `cm5-pickup` R2 (`STOP_TECHNICAL`, immutable slot `bf82a197...`): outer log `4,463 B`, SHA256 `368cefec2c86a5a7b842822f6a80bca9e691c1706f5ed9d1b05cb98d949fd2ab` (`68.12 s`, `0` SGD, `1,114 MiB`; `box_pos_err=2.15e-8 m`, `cpu_active_l=40, mjx_active_l=40, same_state_diff_mean=0.1086 N`, `cpu_active_r=0, cpu_zero=2, mjx_zero=2`).
+  - `cm5-wipe-v2-s3` Held: `45c320ec070932211fd2b92e91fbb7cd3506a616f0df9544c222a19e2eeb0aa8` (`CM5_WIPE_V2_S3_7M_3584SGD`, `7,340,032` trans, `<=3,584` Adam, pins `4d218ef7...`).
+  - `cm5-sit-v2-s2` Held: `2dcf1ff219aa1ab0e9deb1bfe420a1ff1072c9df0ca3181f5dda970a2a84caf8` (`CM5_SIT_V2_S2_5M_2816SGD`, `5,767,168` trans, `<=2,816` Adam, pins `894f3bd4...`).
+  - `cm5-pickup` R3 Held: `af74a243f4bcdaaadc23cf493742f75076c86b3523276cd0d17d369d4bc29472` (`CM5_PICKUP_R3_7M_3584SGD`, `7,340,032` trans, `<=3,584` Adam).

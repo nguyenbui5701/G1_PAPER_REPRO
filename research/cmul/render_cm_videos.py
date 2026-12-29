@@ -268,7 +268,7 @@ def render_pickup_episode_frames(args, plan, lp1_mat, pol, mode_spec, *, width=6
 def main():
     os.environ.setdefault("MUJOCO_GL", "egl")
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("suite", choices=("cm4", "cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-sit", "cm5-sit-v2", "cm5-pickup"))
+    ap.add_argument("suite", choices=("cm4", "cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-pickup"))
     ap.add_argument("--d1", type=Path, required=True)
     ap.add_argument("--playground", type=Path, required=True)
     ap.add_argument("--lp1-policy", type=Path, required=True)
@@ -288,15 +288,15 @@ def main():
         grid = [np.concatenate([np.concatenate([a, b], axis=1), np.concatenate([c, d], axis=1)], axis=0) for a, b, c, d in zip(f_off, f_l, f_r, f_b)]
         _write_mp4(args.out_dir / "cm4_off_vs_both_push.mp4", side)
         _write_mp4(args.out_dir / "cm4_4mode_bimanual_grid.mp4", grid)
-    elif args.suite in ("cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2"):
+    elif args.suite in ("cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3"):
         pol, meta = cm5w.load_wipe_checkpoint_npz(args.policy)
-        v2 = (args.suite in ("cm5-wipe-v2", "cm5-wipe-v2-s2")) or (meta.get("phase") in (cm5w.CM5_WIPE_V2_PHASE, cm5w.CM5_WIPE_V2_S2_PHASE))
+        v2 = (args.suite in ("cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3")) or (meta.get("phase") in (cm5w.CM5_WIPE_V2_PHASE, cm5w.CM5_WIPE_V2_S2_PHASE, cm5w.CM5_WIPE_V2_S3_PHASE))
         f_on = render_wipe_episode_frames(args, plan, lp1_mat, pol, cm5w.WIPE_CPU_EVAL_MODES[1], v2=v2)
         f_off = render_wipe_episode_frames(args, plan, lp1_mat, pol, cm5w.WIPE_CPU_EVAL_MODES[2], v2=v2)
         side = [np.concatenate([a, b], axis=1) for a, b in zip(f_off, f_on)]
         fname = "cm5_wipe_v2_off_vs_on.mp4" if v2 else "cm5_wipe_off_vs_on.mp4"
         _write_mp4(args.out_dir / fname, side)
-    elif args.suite in ("cm5-sit", "cm5-sit-v2"):
+    elif args.suite in ("cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2"):
         pol, _ = cm5s.load_sit_checkpoint_npz(args.policy)
         f_on = render_sit_episode_frames(args, plan, lp1_mat, pol, cm5s.SIT_CPU_EVAL_MODES[1])
         f_off = render_sit_episode_frames(args, plan, lp1_mat, pol, cm5s.SIT_CPU_EVAL_MODES[2])

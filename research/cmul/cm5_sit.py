@@ -45,8 +45,18 @@ CM5_SIT_PHASE = "cm5-sit"
 CM5_SIT_PERMISSION = "CM5_SIT_R1_6M_3328SGD"
 CM5_SIT_V2_PHASE = "cm5-sit-v2"
 CM5_SIT_V2_PERMISSION = "CM5_SIT_V2_7M_3584SGD"
+CM5_SIT_V2_S2_PHASE = "cm5-sit-v2-s2"
+CM5_SIT_V2_S2_PERMISSION = "CM5_SIT_V2_S2_5M_2816SGD"
 CM4_S3_ARCHIVE_SHA = "74625fea2618ea9d68ef4fe70b2c01da7219076c10a7c6ac4ff01d446708fa4e"
 CM5_SIT_R1_ARCHIVE_SHA = "3e2613d989fbc4d377b5523bc76d5f9641705dded017b2c29b6c6de28508c6a1"
+CM5_SIT_V2_ARCHIVE_SHA = "ee9b4ab4c26063cd24d2f7350972611348766105d37aff860456bb450f52ef90"
+CM5_SIT_V2_FINAL_PIN = dict(
+    file="policy_CM5_SIT_V2_FINAL.npz",
+    bytes=193046,
+    sha256="894f3bd425c1e41b63b0f7cf2e1c42f7881ff6db59a822ae99304a7985ba261c",
+    slot="iarl_cm5-sit-v2_native_once_390e246c009062fa32a44c24d2adbd4631c08e0324871fd879dfd37c9fb4009b",
+    arch="cm5_sit_cmd_skip",
+)
 
 # Bench & pelvis seat pad geometry (world frame at reset pelvis=[0,0,0.755], facing +X)
 # Verified via 3D FK: feet x_min=-0.051 m, shins x_min=-0.033 m, pelvis_seat_bottom=0.665 m (+12 cm over bench).
@@ -131,6 +141,15 @@ SIT_V2_INIT_LOG_STD = np.log(np.array(
     [0.15, 0.11, 0.11, 0.15, 0.15, 0.11] * 2 + [0.11, 0.11, 0.14] + [0.11] * 14,
     dtype=np.float32,
 ))
+# CM5-SIT-V2-S2: warm-started weight-bearing seated lock from V2 FINAL (894f3bd4...)
+SIT_V2_S2_ROLLOUTS = 44
+SIT_V2_S2_CRITIC_WARMUP_ROLLOUTS = 3
+SIT_V2_S2_TRANSITIONS = N_ENVS * HORIZON * SIT_V2_S2_ROLLOUTS  # 5,767,168
+SIT_V2_S2_MAX_ADAM = SIT_V2_S2_ROLLOUTS * SIT_EPOCHS * SIT_MINIBATCHES  # 2,816
+SIT_V2_S2_LR_ACTOR_INIT = 2.0e-4
+SIT_V2_S2_LR_ACTOR_MIN = 8.0e-5
+SIT_V2_S2_LR_ACTOR_MAX = 8.0e-4
+SIT_V2_S2_INIT_STD_CAP = np.array([0.105] * 15 + [0.10] * 14, dtype=np.float32)
 SIT_DEADLINE = 4800
 GPU_CAP = 11264
 OUTPUT_CAP = 128 * 1024**2
@@ -257,11 +276,39 @@ def sit_v2_contract_sha():
     return h.sha(h.canonical(sit_v2_contract()))
 
 
+def sit_v2_s2_contract():
+    """CM5-SIT-V2-S2 warm-started seated weight-bearing polish from V2 FINAL (R1/V2 untouched)."""
+    d = dict(
+        sit_v2_contract(),
+        execution_revision="cm5_sit_v2_s2_warmstart_weight_bearing_v1",
+        parent_sit_v2_sha256=sit_v2_contract_sha(),
+        sit_v2_archive_sha256=CM5_SIT_V2_ARCHIVE_SHA,
+        init_policy_pin=dict(CM5_SIT_V2_FINAL_PIN),
+        init_std_cap=[round(float(x), 4) for x in SIT_V2_S2_INIT_STD_CAP],
+        rollouts=SIT_V2_S2_ROLLOUTS,
+        critic_warmup_rollouts=SIT_V2_S2_CRITIC_WARMUP_ROLLOUTS,
+        lr_actor_init=SIT_V2_S2_LR_ACTOR_INIT,
+        adaptive_kl_band=[0.014, 0.028],
+        training_transitions_cap=SIT_V2_S2_TRANSITIONS,
+        optimizer_updates_cap=SIT_V2_S2_MAX_ADAM,
+        seated_hold_comfort_band_m=0.012,
+        runtime_authorized=False,
+    )
+    d.pop("init_std", None)
+    return d
+
+
+def sit_v2_s2_contract_sha():
+    return h.sha(h.canonical(sit_v2_s2_contract()))
+
+
 def phase_sha(phase):
     if phase == CM5_SIT_PHASE:
         return sit_contract_sha()
     if phase == CM5_SIT_V2_PHASE:
         return sit_v2_contract_sha()
+    if phase == CM5_SIT_V2_S2_PHASE:
+        return sit_v2_s2_contract_sha()
     need(False, "UNKNOWN_PHASE_" + str(phase))
 
 
@@ -270,6 +317,8 @@ def permission_token(phase):
         return CM5_SIT_PERMISSION
     if phase == CM5_SIT_V2_PHASE:
         return CM5_SIT_V2_PERMISSION
+    if phase == CM5_SIT_V2_S2_PHASE:
+        return CM5_SIT_V2_S2_PERMISSION
     need(False, "UNKNOWN_PHASE_" + str(phase))
 
 
@@ -418,6 +467,19 @@ def load_sit_checkpoint_npz(path):
     return dict(layers=layers, log_std=log_std), meta
 
 
+def load_sit_init_policy(args, pin=CM5_SIT_V2_FINAL_PIN):
+    p = getattr(args, "sit_init_policy", None)
+    need(p is not None, "MISSING_SIT_INIT_POLICY")
+    p = Path(p)
+    need(p.is_file() and not p.is_symlink(), "SIT_INIT_POLICY_FILE")
+    b_len = int(p.stat().st_size)
+    sha_v = n.raw_sha(p)
+    need(b_len == int(pin["bytes"]) and sha_v == pin["sha256"], "SIT_INIT_POLICY_PIN")
+    pol, meta = load_sit_checkpoint_npz(p)
+    need(meta.get("arch") == pin["arch"], "SIT_INIT_POLICY_ARCH")
+    return pol, meta, dict(file=p.name, bytes=b_len, sha256=sha_v, arch=meta.get("arch"))
+
+
 def mjx_bench_contacts(
     xp, geom, address, dim, dist, margin, efc_force,
     bench_gid, seat_gid, lt_gid, rt_gid, floor_gid, lf_gid, rf_gid,
@@ -488,9 +550,10 @@ def sit_step_reward_np(
     pelvis_x, pelvis_z, bench_x_front, f_mean, f_max, n_ge50, dwell_cur,
     unwanted_max, self_max, foot_sup_min, foot_slip_rmse,
     root_z_min, tilt_max_deg, jnt_ex_max, fex_max, dy_l, dyaw, leg_tau_rms, delta_q, prev_delta_q,
-    *, v2=False, leg_q_rms=0.0,
+    *, v2=False, v2_s2=False, leg_q_rms=0.0,
 ):
     """Pure-NumPy CM5-B Sit & Squat reward (matching JAX step_single bit-for-bit)."""
+    use_v2 = bool(v2 or v2_s2)
     ci = bool(contact_intent) and bool(obj_present)
     ca = bool(crouch_active)
     op = bool(obj_present)
@@ -501,11 +564,13 @@ def sit_step_reward_np(
     z_err = abs(float(pelvis_z) - z_ref)
     seat_x_back = float(pelvis_x) - 0.075
     clear_x = seat_x_back - float(bench_x_front)  # >0 = clear in front of bench; <0 = overlapping bench
-    if v2:
+    if use_v2:
+        z_eff = max(0.0, z_err - 0.012) if (v2_s2 and ci and in_hold) else z_err
+        qref_w = 2.5 if (v2_s2 and ci and in_hold) else 6.0
         r_z = (
-            5.0 * math.exp(-z_err / 0.075)
-            + 3.0 * (1.0 - float(np.clip(z_err / 0.15, 0.0, 1.0)))
-            + 6.0 * math.exp(-float(leg_q_rms) / 0.35)
+            5.0 * math.exp(-z_eff / 0.075)
+            + 3.0 * (1.0 - float(np.clip(z_eff / 0.15, 0.0, 1.0)))
+            + qref_w * math.exp(-float(leg_q_rms) / 0.35)
             - (6.0 * float(np.clip((float(pelvis_z) - 0.695) / 0.060, 0.0, 1.0)) if (ca and in_hold) else 0.0)
         )
     else:
@@ -516,7 +581,7 @@ def sit_step_reward_np(
         r_task = 2.0 * math.exp(-z_err / 0.025) + 1.5 * math.exp(-(pelvis_x * pelvis_x + dy_l * dy_l) / (0.03 * 0.03)) - 0.2 * float(np.mean(np.square(delta_q)))
     elif not op:
         # NO_OBJECT_SQUAT: exact same vertical squat profile centered over midfoot
-        sq_cx = SIT_V2_SQUAT_CLEAR_X_M if v2 else SQUAT_CLEAR_X_M
+        sq_cx = SIT_V2_SQUAT_CLEAR_X_M if use_v2 else SQUAT_CLEAR_X_M
         r_task = r_z + 1.5 * math.exp(-((pelvis_x - sq_cx) / 0.04) ** 2)
     elif ci:
         # SIT_ON: descend back onto bench, transfer >= 60 N (target 125 N) smoothly, then stand back up cleanly
@@ -528,17 +593,30 @@ def sit_step_reward_np(
         elif in_hold:
             all_ge50 = 1.0 if n_ge50 >= 10 else 0.0
             any_ge50 = 1.0 if n_ge50 > 0 else 0.0
-            r_task = (
-                r_z
-                + 1.5 * math.exp(-abs(pelvis_x - x_sit_tgt) / 0.045)
-                + 2.0 * float(np.clip(f_mean / 60.0, 0.0, 1.2))
-                + 3.0 * (float(n_ge50) / 10.0)
-                + 3.5 * all_ge50
-                + 2.5 * math.exp(-((f_mean - SIT_TARGET_FORCE_N) / 60.0) ** 2) * any_ge50
-                + 0.18 * float(min(int(dwell_cur), 32)) * all_ge50
-                - 0.015 * float(leg_tau_rms) * any_ge50
-                - 2.0 * max(0.0, f_max - 260.0) / 60.0
-            )
+            if v2_s2:
+                r_task = (
+                    r_z
+                    + 1.5 * math.exp(-abs(pelvis_x - x_sit_tgt) / 0.045)
+                    + 3.0 * float(np.clip(f_mean / 60.0, 0.0, 1.5))
+                    + 4.0 * (float(n_ge50) / 10.0)
+                    + 4.5 * all_ge50
+                    + 3.5 * math.exp(-((f_mean - SIT_TARGET_FORCE_N) / 55.0) ** 2) * any_ge50
+                    + 0.25 * float(min(int(dwell_cur), 40)) * all_ge50
+                    - 0.025 * float(leg_tau_rms) * any_ge50
+                    - 2.0 * max(0.0, f_max - 260.0) / 60.0
+                )
+            else:
+                r_task = (
+                    r_z
+                    + 1.5 * math.exp(-abs(pelvis_x - x_sit_tgt) / 0.045)
+                    + 2.0 * float(np.clip(f_mean / 60.0, 0.0, 1.2))
+                    + 3.0 * (float(n_ge50) / 10.0)
+                    + 3.5 * all_ge50
+                    + 2.5 * math.exp(-((f_mean - SIT_TARGET_FORCE_N) / 60.0) ** 2) * any_ge50
+                    + 0.18 * float(min(int(dwell_cur), 32)) * all_ge50
+                    - 0.015 * float(leg_tau_rms) * any_ge50
+                    - 2.0 * max(0.0, f_max - 260.0) / 60.0
+                )
         elif in_rise:
             a = sit_alpha_np(step_t, True)
             x_ref = a * x_sit_tgt
@@ -548,7 +626,7 @@ def sit_step_reward_np(
             r_task = r_z + 1.0 * math.exp(-(pelvis_x / 0.05) ** 2) - pen
     else:
         # SQUAT_OFF: EXACT SAME crouch z_ref over midfoot with ZERO bench contact!
-        x_sq_tgt = max(SIT_V2_SQUAT_CLEAR_X_M, float(bench_x_front) + 0.095) if v2 else max(SQUAT_CLEAR_X_M, float(bench_x_front) + 0.105)
+        x_sq_tgt = max(SIT_V2_SQUAT_CLEAR_X_M, float(bench_x_front) + 0.095) if use_v2 else max(SQUAT_CLEAR_X_M, float(bench_x_front) + 0.105)
         a = sit_alpha_np(step_t, True)
         x_ref = a * x_sq_tgt
         r_task = (
@@ -559,7 +637,7 @@ def sit_step_reward_np(
             - 10.0 * (1.0 if f_max >= 2.0 else 0.0)
         )
 
-    if v2:
+    if use_v2:
         r_stab = (
             0.6 * math.exp(-(dy_l * dy_l) / (0.04 * 0.04))
             + 0.6 * math.exp(-((tilt_max_deg / 14.0) ** 2))
@@ -609,7 +687,12 @@ def sit_cpu_eval_disposition(rows, *, phase=CM5_SIT_PHASE):
         and off["pelvis_z_drop_m"] >= SIT_GUARD["squat_z_drop_min_m"]
         and off["pelvis_z_rmse_m"] <= SIT_GUARD["squat_z_rmse_max_m"]
     )
-    pass_lbl = "CM5_SIT_V2_PASS_REVIEW" if phase == CM5_SIT_V2_PHASE else "CM5_SIT_PASS_REVIEW"
+    if phase == CM5_SIT_V2_S2_PHASE:
+        pass_lbl = "CM5_SIT_V2_S2_PASS_REVIEW"
+    elif phase == CM5_SIT_V2_PHASE:
+        pass_lbl = "CM5_SIT_V2_PASS_REVIEW"
+    else:
+        pass_lbl = "CM5_SIT_PASS_REVIEW"
     return pass_lbl if ok else "HOLD_CM5_SIT"
 
 
@@ -993,7 +1076,8 @@ def _compile_mjx_sit_model(args, plan, work_dir):
     return mujoco, mjx, mj_model, mjx_model, ids, np.asarray(c["jnt_range"])[1:], np.asarray(c["jnt_actfrcrange"])[1:, 1]
 
 
-def _make_jax_sit_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, *, v2=False):
+def _make_jax_sit_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, *, v2=False, v2_s2=False):
+    use_v2 = bool(v2 or v2_s2)
     qpos0 = jp.asarray(plan["cm2"]["qpos_reset"], dtype=jp.float32)
     qvel0 = jp.zeros((35,), dtype=jp.float32)
     default_pose = jp.asarray(lp1_mat["default"], dtype=jp.float32)
@@ -1177,12 +1261,15 @@ def _make_jax_sit_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp
         dy_l = -sy * dx_w + cy * dy_w
         dyaw = jp.arctan2(jp.sin(ref_yaw - yaw), jp.cos(ref_yaw - yaw))
 
-        if v2:
+        if use_v2:
             leg_q_rms = jp.sqrt(jp.mean((d_post.qpos[leg_qpos_idx] - (q0_leg + alpha * qref_dq)) ** 2) + 1e-12)
+            sit_hold_m = (ci_b & in_hold)
+            z_eff = jp.where(sit_hold_m, jp.maximum(0.0, z_err - 0.012), z_err) if v2_s2 else z_err
+            qref_w = jp.where(sit_hold_m, jp.float32(2.5), jp.float32(6.0)) if v2_s2 else jp.float32(6.0)
             r_z = (
-                5.0 * jp.exp(-z_err / 0.075)
-                + 3.0 * (1.0 - jp.clip(z_err / 0.15, 0.0, 1.0))
-                + 6.0 * jp.exp(-leg_q_rms / 0.35)
+                5.0 * jp.exp(-z_eff / 0.075)
+                + 3.0 * (1.0 - jp.clip(z_eff / 0.15, 0.0, 1.0))
+                + qref_w * jp.exp(-leg_q_rms / 0.35)
                 - 6.0 * jp.clip((pel_z - 0.695) / 0.060, 0.0, 1.0) * (ca_b & in_hold).astype(jp.float32)
             )
         else:
@@ -1190,22 +1277,33 @@ def _make_jax_sit_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp
         x_sit_tgt = bx_front + 0.020
         all_ge50 = (n_ge50 >= 10).astype(jp.float32); any_ge50 = (n_ge50 > 0).astype(jp.float32)
         r_sit_desc = r_z + 2.0 * jp.exp(-jp.abs(pel_x - alpha * x_sit_tgt) / 0.040) - 1.5 * jp.maximum(0.0, f_max - 240.0) / 80.0
-        r_sit_hold = (
-            r_z + 1.5 * jp.exp(-jp.abs(pel_x - x_sit_tgt) / 0.045)
-            + 2.0 * jp.clip(f_mean / 60.0, 0.0, 1.2)
-            + 3.0 * (n_ge50.astype(jp.float32) / 10.0) + 3.5 * all_ge50
-            + 2.5 * jp.exp(-((f_mean - SIT_TARGET_FORCE_N) / 60.0) ** 2) * any_ge50
-            + 0.18 * jp.minimum(dw_cur.astype(jp.float32), 32.0) * all_ge50
-            - 0.015 * leg_tau_rms * any_ge50
-            - 2.0 * jp.maximum(0.0, f_max - 260.0) / 60.0
-        )
+        if v2_s2:
+            r_sit_hold = (
+                r_z + 1.5 * jp.exp(-jp.abs(pel_x - x_sit_tgt) / 0.045)
+                + 3.0 * jp.clip(f_mean / 60.0, 0.0, 1.5)
+                + 4.0 * (n_ge50.astype(jp.float32) / 10.0) + 4.5 * all_ge50
+                + 3.5 * jp.exp(-((f_mean - SIT_TARGET_FORCE_N) / 55.0) ** 2) * any_ge50
+                + 0.25 * jp.minimum(dw_cur.astype(jp.float32), 40.0) * all_ge50
+                - 0.025 * leg_tau_rms * any_ge50
+                - 2.0 * jp.maximum(0.0, f_max - 260.0) / 60.0
+            )
+        else:
+            r_sit_hold = (
+                r_z + 1.5 * jp.exp(-jp.abs(pel_x - x_sit_tgt) / 0.045)
+                + 2.0 * jp.clip(f_mean / 60.0, 0.0, 1.2)
+                + 3.0 * (n_ge50.astype(jp.float32) / 10.0) + 3.5 * all_ge50
+                + 2.5 * jp.exp(-((f_mean - SIT_TARGET_FORCE_N) / 60.0) ** 2) * any_ge50
+                + 0.18 * jp.minimum(dw_cur.astype(jp.float32), 32.0) * all_ge50
+                - 0.015 * leg_tau_rms * any_ge50
+                - 2.0 * jp.maximum(0.0, f_max - 260.0) / 60.0
+            )
         r_sit_rise = r_z + 1.5 * jp.exp(-jp.abs(pel_x - alpha * x_sit_tgt) / 0.045)
         is_end_idle = (step_t < SIT_APP_START) | (step_t >= SIT_STAND_END)
         r_sit_idle = r_z + 1.0 * jp.exp(-((pel_x / 0.05) ** 2)) - 6.0 * (is_end_idle & (f_max >= 2.0)).astype(jp.float32)
         r_sit = jp.where(in_desc, r_sit_desc, jp.where(in_hold, r_sit_hold, jp.where(in_rise, r_sit_rise, r_sit_idle)))
 
-        sq_cx = jp.float32(SIT_V2_SQUAT_CLEAR_X_M if v2 else SQUAT_CLEAR_X_M)
-        x_sq_tgt = jp.maximum(sq_cx, bx_front + (0.095 if v2 else 0.105))
+        sq_cx = jp.float32(SIT_V2_SQUAT_CLEAR_X_M if use_v2 else SQUAT_CLEAR_X_M)
+        x_sq_tgt = jp.maximum(sq_cx, bx_front + (0.095 if use_v2 else 0.105))
         r_squat = (
             r_z + 2.0 * jp.exp(-jp.abs(pel_x - alpha * x_sq_tgt) / 0.035)
             + 1.2 * jp.clip(clear_x / 0.030, 0.0, 1.0)
@@ -1215,7 +1313,7 @@ def _make_jax_sit_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp
         r_stance = 2.0 * jp.exp(-z_err / 0.025) + 1.5 * jp.exp(-(pel_x * pel_x + dy_l * dy_l) / (0.03 * 0.03)) - 0.2 * jp.mean(delta_q * delta_q)
         r_task = jp.where(~ca_b, r_stance, jp.where(~op_b, r_no_obj, jp.where(ci_b, r_sit, r_squat)))
 
-        if v2:
+        if use_v2:
             r_stab = (
                 0.6 * jp.exp(-(dy_l * dy_l) / (0.04 * 0.04))
                 + 0.6 * jp.exp(-((tilt_max / 14.0) ** 2))
@@ -1466,9 +1564,10 @@ def _run_sit_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids, 
 
 def run_worker(args, plan):
     phase = args.phase
-    need(phase in (CM5_SIT_PHASE, CM5_SIT_V2_PHASE), "EXPECTED_SIT_PHASE")
-    v2 = phase == CM5_SIT_V2_PHASE
-    tag = "CM5_SIT_V2" if v2 else "CM5_SIT"
+    need(phase in (CM5_SIT_PHASE, CM5_SIT_V2_PHASE, CM5_SIT_V2_S2_PHASE), "EXPECTED_SIT_PHASE")
+    v2_s2 = phase == CM5_SIT_V2_S2_PHASE
+    v2 = phase in (CM5_SIT_V2_PHASE, CM5_SIT_V2_S2_PHASE)
+    tag = "CM5_SIT_V2_S2" if v2_s2 else ("CM5_SIT_V2" if v2 else "CM5_SIT")
     source_admission(args.expected_head)
     slot = slot_path(args.output_root, phase)
     claim = json.loads((slot / "claim.json").read_bytes())
@@ -1486,10 +1585,18 @@ def run_worker(args, plan):
     work_dir.mkdir(mode=0o700)
     args._work_dir = work_dir
     mj, mjx, mj_model, mjx_model, ids, lim, eff = _compile_mjx_sit_model(args, plan, work_dir)
-    engine = _make_jax_sit_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, v2=v2)
+    engine = _make_jax_sit_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, v2=v2, v2_s2=v2_s2)
 
-    seed_v = 26022202 if v2 else 26022201
+    seed_v = 26022203 if v2_s2 else (26022202 if v2 else 26022201)
     params_np = init_sit_params_np(seed=seed_v, v2=v2)
+    init_receipt = None
+    if v2_s2:
+        init_pol_np, _, init_receipt = load_sit_init_policy(args, pin=CM5_SIT_V2_FINAL_PIN)
+        init_pol_np["log_std"] = np.minimum(
+            np.asarray(init_pol_np["log_std"], dtype=np.float32),
+            np.log(SIT_V2_S2_INIT_STD_CAP).astype(np.float32),
+        )
+        params_np["policy"] = init_pol_np
     pol_p = jax.tree_util.tree_map(lambda x: jp.asarray(x, dtype=jp.float32), params_np["policy"])
     val_p = jax.tree_util.tree_map(lambda x: jp.asarray(x, dtype=jp.float32), params_np["value"])
     modes_np, ci_np, ca_np, op_np = make_sit_env_specs(N_ENVS)
@@ -1506,20 +1613,24 @@ def run_worker(args, plan):
     need(lp1_parity < 1e-5, "LP1_PARITY")
     mu0_jx, _ = engine["actor_dist"](pol_p, init_st["actor_obs"][0])
     mu0_np, _, _, _ = sit_actor_with_hidden_np(params_np["policy"], np.asarray(init_st["actor_obs"][0]))
-    need(float(np.max(np.abs(np.asarray(mu0_jx)))) == 0.0 and float(np.max(np.abs(np.asarray(mu0_jx) - mu0_np))) < 1e-6, "ZERO_INIT")
+    mu0_jx_np = np.asarray(mu0_jx)
+    if v2_s2:
+        need(bool(np.isfinite(mu0_jx_np).all()) and float(np.max(np.abs(mu0_jx_np - mu0_np))) < 1e-5, "WARMSTART_PARITY")
+    else:
+        need(float(np.max(np.abs(mu0_jx_np))) == 0.0 and float(np.max(np.abs(mu0_jx_np - mu0_np))) < 1e-6, "ZERO_INIT")
 
     parity = _run_sit_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids, engine, lp1_mat, lim)
     n.write_new(slot / "solver_parity.json", parity)
     print(f"{tag}_SOLVER_PARITY", json.dumps(parity, sort_keys=True), flush=True)
     need(parity["parity_pass"], "SOLVER_PARITY_FAIL")
 
-    n_rollouts = SIT_V2_ROLLOUTS if v2 else SIT_ROLLOUTS
-    n_transitions = SIT_V2_TRANSITIONS if v2 else SIT_TRANSITIONS
-    max_adam = SIT_V2_MAX_ADAM if v2 else SIT_MAX_ADAM
-    warmup_r = SIT_V2_CRITIC_WARMUP_ROLLOUTS if v2 else SIT_CRITIC_WARMUP_ROLLOUTS
-    lr_actor = float(SIT_V2_LR_ACTOR_INIT if v2 else SIT_LR_ACTOR_INIT)
-    lr_min = float(SIT_V2_LR_ACTOR_MIN if v2 else SIT_LR_ACTOR_MIN)
-    lr_max = float(SIT_V2_LR_ACTOR_MAX if v2 else SIT_LR_ACTOR_MAX)
+    n_rollouts = SIT_V2_S2_ROLLOUTS if v2_s2 else (SIT_V2_ROLLOUTS if v2 else SIT_ROLLOUTS)
+    n_transitions = SIT_V2_S2_TRANSITIONS if v2_s2 else (SIT_V2_TRANSITIONS if v2 else SIT_TRANSITIONS)
+    max_adam = SIT_V2_S2_MAX_ADAM if v2_s2 else (SIT_V2_MAX_ADAM if v2 else SIT_MAX_ADAM)
+    warmup_r = SIT_V2_S2_CRITIC_WARMUP_ROLLOUTS if v2_s2 else (SIT_V2_CRITIC_WARMUP_ROLLOUTS if v2 else SIT_CRITIC_WARMUP_ROLLOUTS)
+    lr_actor = float(SIT_V2_S2_LR_ACTOR_INIT if v2_s2 else (SIT_V2_LR_ACTOR_INIT if v2 else SIT_LR_ACTOR_INIT))
+    lr_min = float(SIT_V2_S2_LR_ACTOR_MIN if v2_s2 else (SIT_V2_LR_ACTOR_MIN if v2 else SIT_LR_ACTOR_MIN))
+    lr_max = float(SIT_V2_S2_LR_ACTOR_MAX if v2_s2 else (SIT_V2_LR_ACTOR_MAX if v2 else SIT_LR_ACTOR_MAX))
     collector = engine["make_collector"](HORIZON)
     opt_a = engine["tx_actor"].init(pol_p)
     opt_c = engine["tx_critic"].init(val_p)
@@ -1627,7 +1738,7 @@ def run_worker(args, plan):
     unique_ckpts = [("BEST", ckpts_dir / f"policy_{tag}_BEST.npz", best_rec)]
     if final_rec["sha256"] != best_rec["sha256"]:
         unique_ckpts.append(("FINAL", ckpts_dir / f"policy_{tag}_FINAL.npz", final_rec))
-    pass_lbl = "CM5_SIT_V2_PASS_REVIEW" if v2 else "CM5_SIT_PASS_REVIEW"
+    pass_lbl = "CM5_SIT_V2_S2_PASS_REVIEW" if v2_s2 else ("CM5_SIT_V2_PASS_REVIEW" if v2 else "CM5_SIT_PASS_REVIEW")
     for role, cpath, crec in unique_ckpts:
         pol, _ = load_sit_checkpoint_npz(cpath)
         rdir = slot / f"cpu_eval_{role.lower()}"; rdir.mkdir(mode=0o700)
@@ -1644,6 +1755,7 @@ def run_worker(args, plan):
     overall = pass_lbl if any(v["disposition"] == pass_lbl for v in eval_results.values()) else "HOLD_CM5_SIT"
     report = dict(
         phase=phase, contract_sha256=phase_sha(phase), lp1_pin=dict(n.CM_LP1_PIN),
+        init_policy_receipt=init_receipt,
         lp1_jax_numpy_max_diff=lp1_parity, solver_parity=parity,
         training_transitions=n_transitions, optimizer_updates=adam_updates, optimizer_updates_cap=max_adam,
         rollouts=rollout_logs, checkpoints=dict(BEST=best_rec, FINAL=final_rec),
@@ -1656,13 +1768,18 @@ def run_worker(args, plan):
 def admission(args, plan):
     n.cm_inputs(args, plan)
     lp1_mat = cm3._load_lp1_raw(args)
+    v2_s2 = args.phase == CM5_SIT_V2_S2_PHASE
     xml_check = _dry_compile_sit_xml(args, plan)
+    init_rec = None
+    if v2_s2:
+        _, _, init_rec = load_sit_init_policy(args, pin=CM5_SIT_V2_FINAL_PIN)
     return dict(
         schema="IARL_CM5_SIT_ADMISSION_1", phase=args.phase, head=args.expected_head,
         host_sha256=phase_sha(args.phase), source_sha256=n.raw_sha(Path(__file__)),
         lp1_policy_sha256=n.CM_LP1_PIN["sha256"], lp1_receipt=lp1_mat["receipt"],
+        init_policy_receipt=init_rec,
         xml_preflight=xml_check,
-        backend_contract=(sit_v2_contract() if args.phase == CM5_SIT_V2_PHASE else sit_contract()),
+        backend_contract=(sit_v2_s2_contract() if v2_s2 else (sit_v2_contract() if args.phase == CM5_SIT_V2_PHASE else sit_contract())),
         runtime_authorized=False,
     )
 
@@ -1696,6 +1813,8 @@ def supervise(args, plan):
             "--expected-head", args.expected_head, "--output-root", str(args.output_root),
             "--d1", str(args.d1), "--playground", str(args.playground), "--lp1-policy", str(args.lp1_policy),
         ]
+        if phase == CM5_SIT_V2_S2_PHASE:
+            cmd.extend(["--sit-init-policy", str(args.sit_init_policy)])
         with (slot / "worker.log").open("xb") as log:
             proc = subprocess.Popen(cmd, cwd=n.ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             while proc.poll() is None:
@@ -1743,16 +1862,19 @@ def supervise(args, plan):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("command", choices=("plan", "run", "worker"))
-    ap.add_argument("phase", choices=(CM5_SIT_PHASE, CM5_SIT_V2_PHASE))
+    ap.add_argument("phase", choices=(CM5_SIT_PHASE, CM5_SIT_V2_PHASE, CM5_SIT_V2_S2_PHASE))
     ap.add_argument("--expected-head", required=True)
     ap.add_argument("--output-root", type=Path, default=Path("/data/nguyenbui/iarl"))
     ap.add_argument("--d1", type=Path, required=True)
     ap.add_argument("--playground", type=Path, required=True)
     ap.add_argument("--lp1-policy", type=Path, required=True)
+    ap.add_argument("--sit-init-policy", type=Path)
     ap.add_argument("--approve")
     args = ap.parse_args()
     for nm in ("d1", "playground", "lp1_policy", "output_root"):
         setattr(args, nm, getattr(args, nm).absolute())
+    if args.sit_init_policy is not None:
+        args.sit_init_policy = args.sit_init_policy.absolute()
     plan = n.frozen_plan()
     if args.command == "plan":
         source_admission(args.expected_head)

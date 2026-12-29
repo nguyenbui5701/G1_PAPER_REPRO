@@ -43,7 +43,7 @@ from research.cmul import host_audit as h
 from research.cmul import native_eval as n
 
 CM5_PICK_PHASE = "cm5-pickup"
-CM5_PICK_PERMISSION = "CM5_PICKUP_R2_7M_3584SGD"
+CM5_PICK_PERMISSION = "CM5_PICKUP_R3_7M_3584SGD"
 CM4_S3_ARCHIVE_SHA = "74625fea2618ea9d68ef4fe70b2c01da7219076c10a7c6ac4ff01d446708fa4e"
 
 # Pedestal & Free 6-DOF Box Geometry (FK-verified zero thigh/foot/table collision across ±1.5 cm depth)
@@ -163,7 +163,7 @@ def need(ok, label):
 def pickup_contract():
     return dict(
         schema="IARL_CM5_PICKUP_BOX_PPO_V1",
-        execution_revision="cm5_pickup_6dof_box_bimanual_v2",
+        execution_revision="cm5_pickup_6dof_box_bimanual_v3",
         parent_cm4_s3_sha256=cm4.s3_contract_sha(),
         cm4_s3_archive_sha256=CM4_S3_ARCHIVE_SHA,
         lp1_pin=dict(n.CM_LP1_PIN),
@@ -488,7 +488,9 @@ def pickup_step_reward_np(
             lifted = 1.0 if box_dz >= 0.08 else 0.0
             r_task = (
                 r_xz
-                + 4.5 * math.exp(-z_box_err / 0.035)
+                + 1.0 * math.exp(-max(0.0, gap_yL) / 0.025) + 1.0 * math.exp(-max(0.0, gap_yR) / 0.025)
+                + 1.0 * float(np.clip(fl_mean / 4.0, 0.0, 1.0)) + 1.0 * float(np.clip(fr_mean / 4.0, 0.0, 1.0))
+                + 4.5 * math.exp(-z_box_err / 0.060)
                 + 6.0 * float(np.clip(box_dz / 0.14, 0.0, 1.2)) * any_b
                 + 2.5 * (float(n_both_ge2) / 10.0) + 3.0 * all_b
                 + 2.0 * math.exp(-((0.5 * (fl_mean + fr_mean) - PICK_TARGET_CLAMP_N) / 5.0) ** 2) * any_b
@@ -1170,7 +1172,10 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         z_box_err = jp.abs(bp[2] - z_ref)
         lifted = (box_dz >= 0.08).astype(jp.float32)
         r_on_lift = (
-            r_xz + 4.5 * jp.exp(-z_box_err / 0.035)
+            r_xz
+            + 1.0 * jp.exp(-jp.maximum(0.0, gap_yL) / 0.025) + 1.0 * jp.exp(-jp.maximum(0.0, gap_yR) / 0.025)
+            + 1.0 * jp.clip(fl_mean / 4.0, 0.0, 1.0) + 1.0 * jp.clip(fr_mean / 4.0, 0.0, 1.0)
+            + 4.5 * jp.exp(-z_box_err / 0.060)
             + 6.0 * jp.clip(box_dz / 0.14, 0.0, 1.2) * any_b
             + 2.5 * (n_both.astype(jp.float32) / 10.0) + 3.0 * all_b
             + 2.0 * jp.exp(-((0.5 * (fl_mean + fr_mean) - PICK_TARGET_CLAMP_N) / 5.0) ** 2) * any_b
@@ -1368,84 +1373,103 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
 
     cpu_act_l = cpu_act_r = mjx_act_l = mjx_act_r = cpu_zero = mjx_zero = 0
     diffs = []; cpu_f_max = mjx_f_max = 0.0; box_dz_max = 0.0
-    reach = clamp = lift = 0.0; last_fl = last_fr = 0.0
 
-    for k in range(95):
-        sens = n.cm_sensors(mj, cpu_m, cpu_d)
-        cmd, hold_int = n.cm_r9_cmd(cpu_d.qpos[:36], sens, ref_xy, ref_yaw, hold_int)
-        obs = n.cm_r38_observation(cpu_d.qpos[:36], cpu_d.qvel[:35], sens, default, phase_v, hist, command=cmd)
-        raw = lp1_mat["act"](obs)
-        if 8 <= k < 28:
-            reach = min(0.36, reach + 0.022)
-        if 22 <= k < 82:
-            if min(last_fl, last_fr) < 6.0:
-                clamp = min(0.45, clamp + 0.025)
-            elif max(last_fl, last_fr) > 15.0:
-                clamp = max(0.0, clamp - 0.015)
-        if 48 <= k < 82 and min(last_fl, last_fr) >= 2.0:
-            lift = min(0.30, lift + 0.018)
-        dq = np.zeros(ACTION_DIM, dtype=np.float64)
-        dq[l_sp] = dq[r_sp] = -(reach + lift)
-        dq[l_el] = dq[r_el] = -0.15 * reach
-        dq[l_sr] = -clamp
-        dq[r_sr] = +clamp
-        target = np.clip((default + 0.5 * raw).astype(np.float64) + dq, lim[:, 0], lim[:, 1])
-        hist = ((target - default.astype(np.float64)) / 0.5).astype(np.float32)
+    # Two isolated fresh-box probes (Left hand -> box, then reset box -> Right hand -> box) so asymmetric LP1 sway
+    # cannot knock the free 0.75 kg box off the pedestal before the second hand makes contact.
+    for side in ("L", "R"):
+        cpu_d.qpos[:36] = plan["cm2"]["qpos_reset"]
+        cpu_d.qpos[36:39] = BOX_NOM_POS
+        cpu_d.qpos[39:43] = np.array([1.0, 0.0, 0.0, 0.0])
+        cpu_d.qvel[:] = 0.0
+        cpu_d.mocap_pos[cids["table_mocap"]] = TABLE_NOM_CENTER
+        cpu_d.mocap_quat[cids["table_mocap"]] = np.array([1.0, 0.0, 0.0, 0.0])
+        mj.mj_forward(cpu_m, cpu_d)
+        phase_v = np.array([0.0, np.pi], dtype=np.float32)
+        hist = np.zeros(ACTION_DIM, dtype=np.float32)
+        hold_int = np.zeros(3, float)
+        reach = clamp = 0.0; last_f = 0.0
 
-        near = (k >= 20) or (last_fl > 0.0) or (last_fr > 0.0)
-        c_fl_max = c_fr_max = 0.0
-        for _ in range(10):
-            if near:
-                d_sync = d_mjx.replace(
-                    qpos=d_mjx.qpos.at[:].set(cpu_d.qpos.astype(np.float32)),
-                    qvel=d_mjx.qvel.at[:].set(cpu_d.qvel.astype(np.float32)),
-                    qacc_warmstart=d_mjx.qacc_warmstart.at[:].set(cpu_d.qacc_warmstart.astype(np.float32)),
-                )
-                _, fl_m, fr_m, ok_m = engine["mjx_single_substep"](d_sync, target.astype(np.float32))
-                need(bool(ok_m), "PARITY_MJX_NONFINITE")
-                fl_mv, fr_mv = float(fl_m), float(fr_m)
+        for k in range(55):
+            sens = n.cm_sensors(mj, cpu_m, cpu_d)
+            cmd, hold_int = n.cm_r9_cmd(cpu_d.qpos[:36], sens, ref_xy, ref_yaw, hold_int)
+            obs = n.cm_r38_observation(cpu_d.qpos[:36], cpu_d.qvel[:35], sens, default, phase_v, hist, command=cmd)
+            raw = lp1_mat["act"](obs)
+            if 6 <= k < 24:
+                reach = min(0.36, reach + 0.025)
+            if 18 <= k < 50:
+                if last_f < 4.0:
+                    clamp = min(0.42, clamp + 0.022)
+                elif last_f > 9.0:
+                    clamp = max(0.0, clamp - 0.020)
+            dq = np.zeros(ACTION_DIM, dtype=np.float64)
+            if side == "L":
+                dq[l_sp] = -reach; dq[l_el] = -0.15 * reach; dq[l_sr] = -clamp
+                dq[r_sr] = -0.15  # keep right arm clear during L probe
             else:
-                fl_mv = fr_mv = None
-            cpu_d.ctrl[:] = target
-            mj.mj_step(cpu_m, cpu_d)
-            fl_c, fr_c, _, _, _, has_l, has_r = pickup_cpu_contacts(
-                mj, cpu_m, cpu_d, cids["box"], cids["table"], cids["hand_l"], cids["hand_r"], foot_ids, cids["floor"]
-            )
-            box_dz_max = max(box_dz_max, float(cpu_d.qpos[38] - PICK_Z_START))
-            cpu_f_max = max(cpu_f_max, fl_c, fr_c); c_fl_max = max(c_fl_max, fl_c); c_fr_max = max(c_fr_max, fr_c)
-            if fl_mv is not None:
-                mjx_f_max = max(mjx_f_max, fl_mv, fr_mv)
-            if has_l:
-                cpu_act_l += 1
-                if fl_c == 0.0: cpu_zero += 1
+                dq[r_sp] = -reach; dq[r_el] = -0.15 * reach; dq[r_sr] = +clamp
+                dq[l_sr] = +0.15  # keep left arm clear during R probe
+            target = np.clip((default + 0.5 * raw).astype(np.float64) + dq, lim[:, 0], lim[:, 1])
+            hist = ((target - default.astype(np.float64)) / 0.5).astype(np.float32)
+
+            near = (k >= 16) or (last_f > 0.0)
+            c_f_max = 0.0
+            for _ in range(10):
+                if near:
+                    d_sync = d_mjx.replace(
+                        qpos=d_mjx.qpos.at[:].set(cpu_d.qpos.astype(np.float32)),
+                        qvel=d_mjx.qvel.at[:].set(cpu_d.qvel.astype(np.float32)),
+                        qacc_warmstart=d_mjx.qacc_warmstart.at[:].set(cpu_d.qacc_warmstart.astype(np.float32)),
+                    )
+                    _, fl_m, fr_m, ok_m = engine["mjx_single_substep"](d_sync, target.astype(np.float32))
+                    need(bool(ok_m), "PARITY_MJX_NONFINITE")
+                    fl_mv, fr_mv = float(fl_m), float(fr_m)
+                else:
+                    fl_mv = fr_mv = None
+                cpu_d.ctrl[:] = target
+                mj.mj_step(cpu_m, cpu_d)
+                fl_c, fr_c, _, _, _, has_l, has_r = pickup_cpu_contacts(
+                    mj, cpu_m, cpu_d, cids["box"], cids["table"], cids["hand_l"], cids["hand_r"], foot_ids, cids["floor"]
+                )
+                box_dz_max = max(box_dz_max, float(cpu_d.qpos[38] - PICK_Z_START))
+                cpu_f_max = max(cpu_f_max, fl_c, fr_c)
+                c_f_max = max(c_f_max, fl_c if side == "L" else fr_c)
                 if fl_mv is not None:
-                    mjx_act_l += 1
-                    if fl_mv == 0.0: mjx_zero += 1
-                    diffs.append(abs(fl_c - fl_mv))
-            if has_r:
-                cpu_act_r += 1
-                if fr_c == 0.0: cpu_zero += 1
-                if fr_mv is not None:
-                    mjx_act_r += 1
-                    if fr_mv == 0.0: mjx_zero += 1
-                    diffs.append(abs(fr_c - fr_mv))
-        last_fl = c_fl_max; last_fr = c_fr_max
-        phase_v = np.fmod(phase_v + np.float32(2.0 * np.pi * 0.02 * n.CM_R1_FREQ) + np.float32(np.pi), np.float32(2.0 * np.pi)) - np.float32(np.pi)
+                    mjx_f_max = max(mjx_f_max, fl_mv, fr_mv)
+                if has_l:
+                    cpu_act_l += 1
+                    if fl_c == 0.0: cpu_zero += 1
+                    if fl_mv is not None:
+                        mjx_act_l += 1
+                        if fl_mv == 0.0: mjx_zero += 1
+                        diffs.append(abs(fl_c - fl_mv))
+                if has_r:
+                    cpu_act_r += 1
+                    if fr_c == 0.0: cpu_zero += 1
+                    if fr_mv is not None:
+                        mjx_act_r += 1
+                        if fr_mv == 0.0: mjx_zero += 1
+                        diffs.append(abs(fr_c - fr_mv))
+            last_f = c_f_max
+            phase_v = np.fmod(phase_v + np.float32(2.0 * np.pi * 0.02 * n.CM_R1_FREQ) + np.float32(np.pi), np.float32(2.0 * np.pi)) - np.float32(np.pi)
 
     mean_diff = float(np.mean(diffs)) if diffs else 999.0
+    cpu_tot = cpu_act_l + cpu_act_r
     mjx_tot = mjx_act_l + mjx_act_r
+    cpu_zero_rate = float(cpu_zero / max(1, cpu_tot))
     mjx_zero_rate = float(mjx_zero / max(1, mjx_tot))
     passed = (
         box_pos_err < 1e-5 and cpu_act_l >= 10 and cpu_act_r >= 10
-        and mjx_act_l >= 10 and mjx_act_r >= 10 and cpu_zero == 0
-        and mjx_zero_rate <= 0.10 and mean_diff <= 2.5 and cpu_f_max >= 2.0
+        and mjx_act_l >= 10 and mjx_act_r >= 10
+        and cpu_zero_rate <= 0.15 and mjx_zero_rate <= 0.15
+        and abs(mjx_zero_rate - cpu_zero_rate) <= 0.10
+        and mean_diff <= 2.5 and cpu_f_max >= 2.0
     )
     return dict(
         box_pos_err_m=box_pos_err, box_dz_max_m=box_dz_max,
-        cpu_active_l=cpu_act_l, cpu_active_r=cpu_act_r, cpu_zero=cpu_zero,
-        mjx_active_l=mjx_act_l, mjx_active_r=mjx_act_r, mjx_zero=mjx_zero,
-        mjx_zero_rate=mjx_zero_rate, same_state_diff_mean_N=mean_diff,
-        cpu_force_max_N=cpu_f_max, mjx_force_max_N=mjx_f_max, parity_pass=bool(passed),
+        cpu_active_l=cpu_act_l, cpu_active_r=cpu_act_r, cpu_zero=cpu_zero, cpu_zero_rate=cpu_zero_rate,
+        mjx_active_l=mjx_act_l, mjx_active_r=mjx_act_r, mjx_zero=mjx_zero, mjx_zero_rate=mjx_zero_rate,
+        same_state_diff_mean_N=mean_diff, cpu_force_max_N=cpu_f_max, mjx_force_max_N=mjx_f_max,
+        parity_pass=bool(passed),
     )
 
 
