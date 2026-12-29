@@ -129,11 +129,26 @@ class CM5WipeUnitTests(unittest.TestCase):
         self.assertEqual(cv2s5["optimizer_updates_cap"], 2_560)
         self.assertEqual(cm5w.phase_sha("cm5-wipe-v2-s5"), shav2s5)
         self.assertEqual(cm5w.permission_token("cm5-wipe-v2-s5"), "CM5_WIPE_V2_S5_5M_2560SGD")
+        self.assertEqual(shav2s5, "5e0bce12ee31c8cd77304704621f67b1d2e15265c8db6f6a629af57c1e95c360")
         self.assertIn(shav2s5, launch_txt)
         self.assertIn("CM5_WIPE_V2_S5_5M_2560SGD", launch_txt)
+        # CM5-WIPE-V2-S6 tight force-envelope closure contract & launcher
+        cv2s6 = cm5w.wipe_v2_s6_contract()
+        shav2s6 = cm5w.wipe_v2_s6_contract_sha()
+        self.assertFalse(cv2s6["runtime_authorized"])
+        self.assertEqual(cv2s6["parent_wipe_v2_s5_sha256"], shav2s5)
+        self.assertEqual(cv2s6["init_policy_pin"]["sha256"], "f7ba1f2366a3e649c76cf4dae64c577b0b035a0850f4b32cd7dc62cfa9ea76df")
+        self.assertEqual(cv2s6["tight_force_ceiling_knees_N"], [12.0, 16.0])
+        self.assertEqual(cv2s6["target_force_N"], 6.2)
+        self.assertEqual(cv2s6["training_transitions_cap"], 4_718_592)
+        self.assertEqual(cv2s6["optimizer_updates_cap"], 2_304)
+        self.assertEqual(cm5w.phase_sha("cm5-wipe-v2-s6"), shav2s6)
+        self.assertEqual(cm5w.permission_token("cm5-wipe-v2-s6"), "CM5_WIPE_V2_S6_4M_2304SGD")
+        self.assertIn(shav2s6, launch_txt)
+        self.assertIn("CM5_WIPE_V2_S6_4M_2304SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
-            for ph, exp_sha in (("cm5-wipe", sha), ("cm5-wipe-s2", sha2), ("cm5-wipe-v2", shav2), ("cm5-wipe-v2-s2", shav2s2), ("cm5-wipe-v2-s3", shav2s3), ("cm5-wipe-v2-s4", shav2s4), ("cm5-wipe-v2-s5", shav2s5)):
+            for ph, exp_sha in (("cm5-wipe", sha), ("cm5-wipe-s2", sha2), ("cm5-wipe-v2", shav2), ("cm5-wipe-v2-s2", shav2s2), ("cm5-wipe-v2-s3", shav2s3), ("cm5-wipe-v2-s4", shav2s4), ("cm5-wipe-v2-s5", shav2s5), ("cm5-wipe-v2-s6", shav2s6)):
                 r = subprocess.run(
                     ["bash", str(n.ROOT / "research/cmul/launch.sh"), ph, "status"],
                     capture_output=True, text=True, env=env, check=True,
@@ -285,12 +300,14 @@ class CM5WipeUnitTests(unittest.TestCase):
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(good7, phase="cm5-wipe-v2-s3"), "CM5_WIPE_V2_S3_PASS_REVIEW")
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(good7, phase="cm5-wipe-v2-s4"), "CM5_WIPE_V2_S4_PASS_REVIEW")
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(good7, phase="cm5-wipe-v2-s5"), "CM5_WIPE_V2_S5_PASS_REVIEW")
+        self.assertEqual(cm5w.wipe_cpu_eval_disposition(good7, phase="cm5-wipe-v2-s6"), "CM5_WIPE_V2_S6_PASS_REVIEW")
         bad_near_off = [dict(r, survived=False) if r["mode"] == "WIPE_NEAR_OFF" else r for r in good7]
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(bad_near_off, phase="cm5-wipe-v2"), "HOLD_CM5_WIPE")
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(bad_near_off, phase="cm5-wipe-v2-s2"), "HOLD_CM5_WIPE")
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(bad_near_off, phase="cm5-wipe-v2-s3"), "HOLD_CM5_WIPE")
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(bad_near_off, phase="cm5-wipe-v2-s4"), "HOLD_CM5_WIPE")
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(bad_near_off, phase="cm5-wipe-v2-s5"), "HOLD_CM5_WIPE")
+        self.assertEqual(cm5w.wipe_cpu_eval_disposition(bad_near_off, phase="cm5-wipe-v2-s6"), "HOLD_CM5_WIPE")
         # V2-S3 wide r_yz + oval-gated slide strongly beats off-oval sliding
         b3 = dict(b2, s2=False, v2=True, v2_s3=True)
         r_on_oval = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.0, yz_err=0.025, step_slide_m=0.006, f_mean=6.5, f_max=8.5, n_ge1=10, dwell_cur=20, **b3)
@@ -306,6 +323,13 @@ class CM5WipeUnitTests(unittest.TestCase):
         r_firm = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.0, yz_err=0.03, step_slide_m=0.006, f_mean=7.5, f_max=11.0, f_min=3.0, n_ge1=10, dwell_cur=25, **b5)
         r_dip = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.0, yz_err=0.03, step_slide_m=0.006, f_mean=7.5, f_max=11.0, f_min=0.7, n_ge1=10, dwell_cur=25, **b5)
         self.assertGreater(r_firm, r_dip + 3.0)
+        # V2-S6 tight force-envelope strongly prefers 13.5N/f_min=2.5N over BOTH 22.4N spike AND 0.6N dip
+        b6 = dict(b2, s2=False, v2=True, v2_s6=True)
+        r_s6_ok = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.0, yz_err=0.03, step_slide_m=0.006, f_mean=6.5, f_max=13.5, f_min=2.5, n_ge1=10, dwell_cur=25, **b6)
+        r_s6_sp = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=-0.003, yz_err=0.03, step_slide_m=0.006, f_mean=9.0, f_max=22.4, f_min=2.5, n_ge1=10, dwell_cur=25, **b6)
+        r_s6_dp = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.0, yz_err=0.03, step_slide_m=0.006, f_mean=6.5, f_max=13.5, f_min=0.6, n_ge1=9, dwell_cur=0, **b6)
+        self.assertGreater(r_s6_ok, r_s6_sp + 25.0)
+        self.assertGreater(r_s6_ok, r_s6_dp + 12.0)
         with tempfile.TemporaryDirectory() as td:
             bad_ck2 = Path(td) / "bad_v2.npz"
             bad_ck2.write_bytes(b"tampered_v2")
@@ -317,6 +341,8 @@ class CM5WipeUnitTests(unittest.TestCase):
                 cm5w.load_wipe_init_policy(SimpleNamespace(wipe_init_policy=bad_ck2), pin=cm5w.CM5_WIPE_V2_S3_FINAL_PIN)
             with self.assertRaises(RuntimeError):
                 cm5w.load_wipe_init_policy(SimpleNamespace(wipe_init_policy=bad_ck2), pin=cm5w.CM5_WIPE_V2_S4_FINAL_PIN)
+            with self.assertRaises(RuntimeError):
+                cm5w.load_wipe_init_policy(SimpleNamespace(wipe_init_policy=bad_ck2), pin=cm5w.CM5_WIPE_V2_S5_FINAL_PIN)
         # V2 oval arc length ~40.0 cm
         pts_v2 = [cm5w.wipe_target_yz_np(k, v2=True)[:2] for k in range(cm5w.WIPE_V2_START, cm5w.WIPE_V2_END + 1)]
         arc_v2 = sum(math.hypot(pts_v2[i + 1][0] - pts_v2[i][0], pts_v2[i + 1][1] - pts_v2[i][1]) for i in range(len(pts_v2) - 1))
@@ -485,10 +511,10 @@ class CM5WipeUnitTests(unittest.TestCase):
             oa = eng["tx_actor"].init(pol); oc = eng["tx_critic"].init(val)
             val_w, oc_w = eng["apply_critic_only"](val, oc, vg, jp.float32(3e-3))
             eng["apply_adam"](pol, val_w, oa, oc_w, ag, vg, jp.float32(3e-4), jp.float32(3e-3))
-            # Also exercise V2-S5 engine end-to-end (substep-min-force floor + global force guard)
+            # Also exercise V2-S6 engine end-to-end (tight force-envelope + substep-min-force floor)
             td_v2 = td_p / "v2"; td_v2.mkdir()
             _, _, mjm2, mjxm2, ids2, lim2, eff2 = cm5w._compile_mjx_wipe_model(None, plan, td_v2, v2=True)
-            eng2 = cm5w._make_jax_wipe_engine(_Jax, jp, _Opt, mjx_m, mjm2, mjxm2, ids2, plan, lp1_mat, lim2, eff2, v2=True, v2_s5=True)
+            eng2 = cm5w._make_jax_wipe_engine(_Jax, jp, _Opt, mjx_m, mjm2, mjxm2, ids2, plan, lp1_mat, lim2, eff2, v2=True, v2_s6=True)
             p2 = cm5w.init_wipe_params_np(seed=9, v2=True)
             pol2 = tmap(lambda x: jp.asarray(x, np.float32), p2["policy"]); val2 = tmap(lambda x: jp.asarray(x, np.float32), p2["value"])
             st2 = eng2["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(3), 12), jp.asarray(mw), jp.asarray(cw), jp.asarray(ww), jp.asarray(ow))

@@ -45,17 +45,30 @@ class CM5PickupUnitTests(unittest.TestCase):
         self.assertTrue(c["global_smooth_force_guard"])
         self.assertEqual(cm5p.phase_sha("cm5-pickup"), sha)
         self.assertEqual(cm5p.permission_token("cm5-pickup"), "CM5_PICKUP_R5_7M_3584SGD")
+        self.assertEqual(sha, "4f86b47dcc0fe92342a64ae282092a91262f34b67c6f72fd2fa2a7814422c370")
         launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
         self.assertIn(sha, launch_txt)
         self.assertIn("CM5_PICKUP_R5_7M_3584SGD", launch_txt)
+        # CM5-PICKUP-V2 contract (Table 6 contact-agnostic sp/el qref + wide r_xz + X-gated clamping)
+        c2 = cm5p.pickup_v2_contract()
+        sha2 = cm5p.pickup_v2_contract_sha()
+        self.assertFalse(c2["runtime_authorized"])
+        self.assertEqual(c2["parent_pickup_r5_sha256"], sha)
+        self.assertEqual(c2["lr_actor_init"], 3.0e-4)
+        self.assertTrue(c2["x_gated_clamp_reward"])
+        self.assertEqual(cm5p.phase_sha("cm5-pickup-v2"), sha2)
+        self.assertEqual(cm5p.permission_token("cm5-pickup-v2"), "CM5_PICKUP_V2_7M_3584SGD")
+        self.assertIn(sha2, launch_txt)
+        self.assertIn("CM5_PICKUP_V2_7M_3584SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
-            r = subprocess.run(
-                ["bash", str(n.ROOT / "research/cmul/launch.sh"), "cm5-pickup", "status"],
-                capture_output=True, text=True, env=env, check=True,
-            )
-            self.assertIn(f"iarl_cm5-pickup_native_once_{sha}", r.stdout)
-            self.assertIn("UNCLAIMED", r.stdout)
+            for ph, exp_sha in (("cm5-pickup", sha), ("cm5-pickup-v2", sha2)):
+                r = subprocess.run(
+                    ["bash", str(n.ROOT / "research/cmul/launch.sh"), ph, "status"],
+                    capture_output=True, text=True, env=env, check=True,
+                )
+                self.assertIn(f"iarl_{ph}_native_once_{exp_sha}", r.stdout)
+                self.assertIn("UNCLAIMED", r.stdout)
 
     def test_schedule_obs_decoupling_and_checkpoint_roundtrip(self):
         self.assertAlmostEqual(cm5p.pick_z_ref_np(20, True), cm5p.PICK_Z_START, places=5)
@@ -122,6 +135,15 @@ class CM5PickupUnitTests(unittest.TestCase):
         r_pre_ok = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.14, 0.22, 0.71], hr_pos=[0.14, -0.22, 0.71], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, **b_pre)
         r_pre_spike = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.14, 0.22, 0.71], hr_pos=[0.14, -0.22, 0.71], box_pos=[0.28, 0.0, 0.71], fl_mean=20.0, fr_mean=20.0, fl_max=32.0, fr_max=32.0, n_both_ge2=10, dwell_cur=0, **b_pre)
         self.assertGreater(r_pre_ok, r_pre_spike + 8.0)
+        # V2 contact-agnostic sp/el qref + X-gated clamping beats behind-box cheat & lifts OFF
+        bv2 = dict(base, step_t=45, v2=True)
+        r_v2_cheat = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.14, 0.14, 0.70], hr_pos=[0.14, -0.14, 0.70], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, arm_spel_q=(0.2, 0.6, 0.2, 0.6), **bv2)
+        r_v2_fwd = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.27, 0.18, 0.725], hr_pos=[0.27, -0.18, 0.725], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, arm_spel_q=(-0.42, 1.18, -0.42, 1.18), **bv2)
+        self.assertGreater(r_v2_fwd, r_v2_cheat + 8.0)
+        bv2_hi = dict(base, step_t=95, v2=True)
+        r_off_v2_idle = cm5p.pickup_step_reward_np(contact_intent=False, hl_pos=[0.14, 0.22, 0.70], hr_pos=[0.14, -0.22, 0.70], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, arm_spel_q=(0.2, 0.6, 0.2, 0.6), **bv2_hi)
+        r_off_v2_up = cm5p.pickup_step_reward_np(contact_intent=False, hl_pos=[0.28, 0.215, 0.875], hr_pos=[0.28, -0.215, 0.875], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, arm_spel_q=(-0.06, 0.18, -0.06, 0.18), **bv2_hi)
+        self.assertGreater(r_off_v2_up, r_off_v2_idle + 7.0)
         r_off_ok = cm5p.pickup_step_reward_np(contact_intent=False, hl_pos=[0.28, 0.215, 0.86], hr_pos=[0.28, -0.215, 0.86], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, **base)
         r_off_touch = cm5p.pickup_step_reward_np(contact_intent=False, hl_pos=[0.28, 0.155, 0.86], hr_pos=[0.28, -0.155, 0.86], box_pos=[0.28, 0.0, 0.74], fl_mean=6.0, fr_mean=6.0, fl_max=7.0, fr_max=7.0, n_both_ge2=10, dwell_cur=0, **base)
         self.assertGreater(r_off_ok, r_off_touch + 25.0)
@@ -157,6 +179,7 @@ class CM5PickupUnitTests(unittest.TestCase):
         # Disposition pass + anti-cheat falsifiers
         good7 = [dict(mode=m[0], survived=True, lift_dwell=28 if m[2] else 0, box_lift_max_m=0.14 if m[2] else 0.0, box_lift_hold_mean_m=0.12 if m[2] else 0.0, box_disp_max_m=0.15 if m[2] else 0.001, hand_lift_max_m=0.18 if m[3] else 0.01, hand_force_peak_N=14.0 if m[2] else 0.0, fp_controls=0) for m in cm5p.PICK_CPU_EVAL_MODES]
         self.assertEqual(cm5p.pickup_cpu_eval_disposition(good7), "CM5_PICKUP_PASS_REVIEW")
+        self.assertEqual(cm5p.pickup_cpu_eval_disposition(good7, phase="cm5-pickup-v2"), "CM5_PICKUP_V2_PASS_REVIEW")
         cheat_off_frozen = [dict(r, hand_lift_max_m=0.02) if r["mode"] == "PICK_NOM_OFF" else r for r in good7]
         self.assertEqual(cm5p.pickup_cpu_eval_disposition(cheat_off_frozen), "HOLD_CM5_PICKUP")
         cheat_off_bumped = [dict(r, box_disp_max_m=0.02) if r["mode"] == "PICK_NOM_OFF" else r for r in good7]
@@ -340,6 +363,11 @@ class CM5PickupUnitTests(unittest.TestCase):
             row, pdata = cm5p.run_pickup_cpu_eval_episode(None, plan, ep_dir, lp1_mat, p["policy"], cm5p.PICK_CPU_EVAL_MODES[1], collect_probe=True)
             self.assertTrue(row["survived"])
             self.assertEqual(pdata["obs_130"].shape, (cm5p.HORIZON, 130))
+            # Also exercise CM5-PICKUP-V2 engine end-to-end
+            eng2 = cm5p._make_jax_pickup_engine(_Jax, jp, _Opt, mjx_m, mjm, mjxm, ids, plan, lp1_mat, lim, eff, v2=True)
+            st2 = eng2["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(5), 12), jp.asarray(mp), jp.asarray(cp), jp.asarray(lp_), jp.asarray(op_))
+            _, traj2, _ = eng2["make_collector"](2)(dict(policy=pol, value=val), st2, _Jax.random.PRNGKey(6))
+            self.assertTrue(bool(np.all(np.asarray(traj2["all_fin"]) > 0.5)))
 
 
 if __name__ == "__main__":
