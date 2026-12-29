@@ -37,17 +37,31 @@ class CM5SitUnitTests(unittest.TestCase):
         self.assertEqual(c["optimizer_updates_cap"], 3_328)
         self.assertEqual(cm5s.phase_sha("cm5-sit"), sha)
         self.assertEqual(cm5s.permission_token("cm5-sit"), "CM5_SIT_R1_6M_3328SGD")
+        self.assertEqual(sha, "e796284c114dd301f32066e4c95b6057d68e89c800e531fffd6ef0c242ac5eb3")
+        # CM5-SIT-V2 dense squat qref + anti-standing contract & launcher
+        c2 = cm5s.sit_v2_contract()
+        sha2 = cm5s.sit_v2_contract_sha()
+        self.assertFalse(c2["runtime_authorized"])
+        self.assertEqual(c2["parent_sit_r1_sha256"], sha)
+        self.assertEqual(c2["lr_actor_init"], 3.0e-4)
+        self.assertEqual(c2["training_transitions_cap"], 7_340_032)
+        self.assertEqual(c2["optimizer_updates_cap"], 3_584)
+        self.assertEqual(cm5s.phase_sha("cm5-sit-v2"), sha2)
+        self.assertEqual(cm5s.permission_token("cm5-sit-v2"), "CM5_SIT_V2_7M_3584SGD")
         launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
         self.assertIn(sha, launch_txt)
         self.assertIn("CM5_SIT_R1_6M_3328SGD", launch_txt)
+        self.assertIn(sha2, launch_txt)
+        self.assertIn("CM5_SIT_V2_7M_3584SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
-            r = subprocess.run(
-                ["bash", str(n.ROOT / "research/cmul/launch.sh"), "cm5-sit", "status"],
-                capture_output=True, text=True, env=env, check=True,
-            )
-            self.assertIn(f"iarl_cm5-sit_native_once_{sha}", r.stdout)
-            self.assertIn("UNCLAIMED", r.stdout)
+            for ph, exp_sha in (("cm5-sit", sha), ("cm5-sit-v2", sha2)):
+                r = subprocess.run(
+                    ["bash", str(n.ROOT / "research/cmul/launch.sh"), ph, "status"],
+                    capture_output=True, text=True, env=env, check=True,
+                )
+                self.assertIn(f"iarl_{ph}_native_once_{exp_sha}", r.stdout)
+                self.assertIn("UNCLAIMED", r.stdout)
 
     def test_schedule_obs_decoupling_and_checkpoint_roundtrip(self):
         self.assertAlmostEqual(cm5s.sit_z_ref_np(0, True), cm5s.SIT_Z_STAND, places=5)
@@ -110,6 +124,12 @@ class CM5SitUnitTests(unittest.TestCase):
         r_fp = cm5s.sit_step_reward_np(contact_intent=False, pelvis_x=-0.045, pelvis_z=0.630, f_mean=80.0, f_max=90.0, n_ge50=10, dwell_cur=0, leg_tau_rms=20.0, **base)
         self.assertGreater(r_sq, r_st + 3.0)
         self.assertGreater(r_sq, r_fp + 14.0)
+        # V2 strong anti-standing + dense squat qref reward gap
+        r_sq_v2 = cm5s.sit_step_reward_np(contact_intent=False, pelvis_x=0.035, pelvis_z=0.631, f_mean=0.0, f_max=0.0, n_ge50=0, dwell_cur=0, leg_tau_rms=35.0, v2=True, leg_q_rms=0.05, **base)
+        r_st_v2 = cm5s.sit_step_reward_np(contact_intent=False, pelvis_x=0.000, pelvis_z=0.750, f_mean=0.0, f_max=0.0, n_ge50=0, dwell_cur=0, leg_tau_rms=10.0, v2=True, leg_q_rms=0.55, **base)
+        r_sit_v2 = cm5s.sit_step_reward_np(contact_intent=True, pelvis_x=-0.045, pelvis_z=0.630, f_mean=125.0, f_max=135.0, n_ge50=10, dwell_cur=20, leg_tau_rms=15.0, v2=True, leg_q_rms=0.09, **base)
+        self.assertGreater(r_sq_v2, r_st_v2 + 12.0)
+        self.assertGreater(r_sit_v2, r_st_v2 + 25.0)
 
         # XML builder: zero-mass pelvis_seat_collision + mocap bench + solref="0.04 1.0"
         fake_robot = (
@@ -131,8 +151,10 @@ class CM5SitUnitTests(unittest.TestCase):
         # Disposition anti-cheat falsifier: SQUAT_OFF MUST drop pelvis >= 8 cm!
         good7 = [dict(mode=m[0], survived=True, hold_dwell=30 if m[2] else 0, bench_force_hold_mean_N=120.0 if m[2] else 0.0, bench_force_peak_N=150.0 if m[2] else 0.0, pelvis_z_rmse_m=0.02 if m[3] else 0.0, pelvis_z_drop_m=0.12 if m[3] else 0.0, fp_controls=0) for m in cm5s.SIT_CPU_EVAL_MODES]
         self.assertEqual(cm5s.sit_cpu_eval_disposition(good7), "CM5_SIT_PASS_REVIEW")
+        self.assertEqual(cm5s.sit_cpu_eval_disposition(good7, phase="cm5-sit-v2"), "CM5_SIT_V2_PASS_REVIEW")
         cheat_stand = [dict(r, pelvis_z_drop_m=0.02) if r["mode"] == "SQUAT_NOM_OFF" else r for r in good7]
         self.assertEqual(cm5s.sit_cpu_eval_disposition(cheat_stand), "HOLD_CM5_SIT")
+        self.assertEqual(cm5s.sit_cpu_eval_disposition(cheat_stand, phase="cm5-sit-v2"), "HOLD_CM5_SIT")
 
     def test_ast_attributes_and_sit_mock_e2e(self):
         src = (n.ROOT / "research/cmul/cm5_sit.py").read_text(encoding="utf-8")
@@ -298,6 +320,13 @@ class CM5SitUnitTests(unittest.TestCase):
             row, pdata = cm5s.run_sit_cpu_eval_episode(None, plan, ep_dir, lp1_mat, p["policy"], cm5s.SIT_CPU_EVAL_MODES[1], collect_probe=True)
             self.assertTrue(row["survived"])
             self.assertEqual(pdata["obs_123"].shape, (cm5s.HORIZON, 123))
+            # Also exercise V2 engine (dense squat qref + anti-standing) end-to-end
+            eng2 = cm5s._make_jax_sit_engine(_Jax, jp, _Opt, mjx_m, mjm, mjxm, ids, plan, lp1_mat, lim, eff, v2=True)
+            p2 = cm5s.init_sit_params_np(seed=9, v2=True)
+            pol2 = tmap(lambda x: jp.asarray(x, np.float32), p2["policy"]); val2 = tmap(lambda x: jp.asarray(x, np.float32), p2["value"])
+            st2 = eng2["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(3), 12), jp.asarray(ms), jp.asarray(cs), jp.asarray(cas), jp.asarray(os_))
+            _, traj2, boot2 = eng2["make_collector"](2)(dict(policy=pol2, value=val2), st2, _Jax.random.PRNGKey(4))
+            self.assertTrue(bool(np.all(np.asarray(traj2["all_fin"]) > 0.5)))
 
 
 if __name__ == "__main__":

@@ -72,11 +72,25 @@ class CM5WipeUnitTests(unittest.TestCase):
         self.assertEqual(cv2["optimizer_updates_cap"], 3_584)
         self.assertEqual(cm5w.phase_sha("cm5-wipe-v2"), shav2)
         self.assertEqual(cm5w.permission_token("cm5-wipe-v2"), "CM5_WIPE_V2_7M_3584SGD")
+        self.assertEqual(shav2, "00aa7bfa51e67fb4c883474bc6dbada8c339e26cbef5a5645881c0ce023e2d32")
         self.assertIn(shav2, launch_txt)
         self.assertIn("CM5_WIPE_V2_7M_3584SGD", launch_txt)
+        # CM5-WIPE-V2-S2 warm-start polish contract & launcher
+        cv2s2 = cm5w.wipe_v2_s2_contract()
+        shav2s2 = cm5w.wipe_v2_s2_contract_sha()
+        self.assertFalse(cv2s2["runtime_authorized"])
+        self.assertEqual(cv2s2["parent_wipe_v2_sha256"], shav2)
+        self.assertEqual(cv2s2["init_policy_pin"]["sha256"], "06d405b3c0259a321fef472aeeebefef4a029a07c6fc0e802676bfb617dc50ca")
+        self.assertEqual(cv2s2["critic_warmup_rollouts"], 3)
+        self.assertEqual(cv2s2["training_transitions_cap"], 6_291_456)
+        self.assertEqual(cv2s2["optimizer_updates_cap"], 3_072)
+        self.assertEqual(cm5w.phase_sha("cm5-wipe-v2-s2"), shav2s2)
+        self.assertEqual(cm5w.permission_token("cm5-wipe-v2-s2"), "CM5_WIPE_V2_S2_6M_3072SGD")
+        self.assertIn(shav2s2, launch_txt)
+        self.assertIn("CM5_WIPE_V2_S2_6M_3072SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
-            for ph, exp_sha in (("cm5-wipe", sha), ("cm5-wipe-s2", sha2), ("cm5-wipe-v2", shav2)):
+            for ph, exp_sha in (("cm5-wipe", sha), ("cm5-wipe-s2", sha2), ("cm5-wipe-v2", shav2), ("cm5-wipe-v2-s2", shav2s2)):
                 r = subprocess.run(
                     ["bash", str(n.ROOT / "research/cmul/launch.sh"), ph, "status"],
                     capture_output=True, text=True, env=env, check=True,
@@ -224,8 +238,15 @@ class CM5WipeUnitTests(unittest.TestCase):
         self.assertIn("0.295000 -0.180000 0.800000", rv2.find("worldbody/body[@name='cm5_board_body']").get("pos"))
         good7 = [dict(mode=m[0], survived=True, hold_dwell=35 if m[2] else 0, contact_wipe_dist_m=0.30 if m[2] else 0.0, air_sweep_dist_m=0.30 if m[3] else 0.0, wipe_yz_rmse_m=0.028 if m[3] else 0.0, fp_controls=0, board_force_peak=9.0 if m[2] else 0.0) for m in cm5w.WIPE_CPU_EVAL_MODES]
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(good7, phase="cm5-wipe-v2"), "CM5_WIPE_V2_PASS_REVIEW")
+        self.assertEqual(cm5w.wipe_cpu_eval_disposition(good7, phase="cm5-wipe-v2-s2"), "CM5_WIPE_V2_S2_PASS_REVIEW")
         bad_near_off = [dict(r, survived=False) if r["mode"] == "WIPE_NEAR_OFF" else r for r in good7]
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(bad_near_off, phase="cm5-wipe-v2"), "HOLD_CM5_WIPE")
+        self.assertEqual(cm5w.wipe_cpu_eval_disposition(bad_near_off, phase="cm5-wipe-v2-s2"), "HOLD_CM5_WIPE")
+        with tempfile.TemporaryDirectory() as td:
+            bad_ck2 = Path(td) / "bad_v2.npz"
+            bad_ck2.write_bytes(b"tampered_v2")
+            with self.assertRaises(RuntimeError):
+                cm5w.load_wipe_init_policy(SimpleNamespace(wipe_init_policy=bad_ck2), pin=cm5w.CM5_WIPE_V2_FINAL_PIN)
         # V2 oval arc length ~40.0 cm
         pts_v2 = [cm5w.wipe_target_yz_np(k, v2=True)[:2] for k in range(cm5w.WIPE_V2_START, cm5w.WIPE_V2_END + 1)]
         arc_v2 = sum(math.hypot(pts_v2[i + 1][0] - pts_v2[i][0], pts_v2[i + 1][1] - pts_v2[i][1]) for i in range(len(pts_v2) - 1))

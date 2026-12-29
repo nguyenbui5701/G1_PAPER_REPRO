@@ -37,11 +37,12 @@ class CM5PickupUnitTests(unittest.TestCase):
         self.assertEqual(c["box_hand_solref"], "0.035 1.0")
         self.assertEqual(c["training_transitions_cap"], 7_340_032)
         self.assertEqual(c["optimizer_updates_cap"], 3_584)
+        self.assertEqual(c["lr_actor_init"], 3.0e-4)
         self.assertEqual(cm5p.phase_sha("cm5-pickup"), sha)
-        self.assertEqual(cm5p.permission_token("cm5-pickup"), "CM5_PICKUP_R1_7M_3584SGD")
+        self.assertEqual(cm5p.permission_token("cm5-pickup"), "CM5_PICKUP_R2_7M_3584SGD")
         launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
         self.assertIn(sha, launch_txt)
-        self.assertIn("CM5_PICKUP_R1_7M_3584SGD", launch_txt)
+        self.assertIn("CM5_PICKUP_R2_7M_3584SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
             r = subprocess.run(
@@ -113,26 +114,33 @@ class CM5PickupUnitTests(unittest.TestCase):
         r_off_touch = cm5p.pickup_step_reward_np(contact_intent=False, hl_pos=[0.28, 0.155, 0.86], hr_pos=[0.28, -0.155, 0.86], box_pos=[0.28, 0.0, 0.74], fl_mean=6.0, fr_mean=6.0, fl_max=7.0, fr_max=7.0, n_both_ge2=10, dwell_cur=0, **base)
         self.assertGreater(r_off_ok, r_off_touch + 25.0)
 
-        # XML builder: <keyframe> extended +7/+6 (43/41), <freejoint>, mocap table, solref
+        # XML builder: <keyframe> extended +7/+6 (43/41) in BOTH robot AND scene XMLs (matching real cm2_scene.xml!)
         qp36 = " ".join(["0"] * 36); qv35 = " ".join(["0"] * 35)
         fake_robot = (
             f"<mujoco><asset><mesh file='../../a/pelvis.STL'/></asset>"
             f"<worldbody><body name='pelvis'/></worldbody><contact/>"
-            f"<keyframe><key name='home' qpos='{qp36}' qvel='{qv35}'/></keyframe></mujoco>"
+            f"<keyframe><key name='rob_home' qpos='{qp36}' qvel='{qv35}'/></keyframe></mujoco>"
         ).encode("utf-8")
-        fake_scene = b"<mujoco><include file='cm2_robot.xml'/></mujoco>"
+        fake_scene = (
+            f"<mujoco><include file='cm2_robot.xml'/>"
+            f"<keyframe><key name='home' qpos='{qp36}'/><key name='knees_bent' qpos='{qp36}'/></keyframe></mujoco>"
+        ).encode("utf-8")
         fake_vars = dict(object={"cm2_robot.xml": fake_robot, "cm2_scene.xml": fake_scene}, no_object={"cm2_robot.xml": fake_robot, "cm2_scene.xml": fake_scene})
         fake_compiled = dict(jnt_range=[[0.0, 0.0]] + [[-3.0, 3.0]] * 29, jnt_actfrcrange=[[0.0, 0.0]] + [[-80.0, 80.0]] * 29)
         with mock.patch.object(n, "cm_inputs", return_value=(None, fake_compiled, {"pelvis.STL": Path("/abs/pelvis.STL")}, fake_vars)):
             rob_b, scn_b, _ = cm5p.build_cm5_pickup_xml_blobs(None, None, presence=True)
         rt = ET.fromstring(rob_b)
-        k_el = rt.find(".//keyframe/key[@name='home']")
-        self.assertEqual(len(k_el.get("qpos").split()), 43)
-        self.assertEqual(len(k_el.get("qvel").split()), 41)
+        st = ET.fromstring(scn_b)
+        k_rob = rt.find(".//keyframe/key[@name='rob_home']")
+        self.assertEqual(len(k_rob.get("qpos").split()), 43)
+        self.assertEqual(len(k_rob.get("qvel").split()), 41)
+        for knm in ("home", "knees_bent"):
+            k_scn = st.find(f".//keyframe/key[@name='{knm}']")
+            self.assertEqual(len(k_scn.get("qpos").split()), 43)
         self.assertIsNotNone(rt.find("worldbody/body[@name='cm5_box_body']/freejoint[@name='cm5_box_free']"))
         self.assertEqual(rt.find("worldbody/body[@name='cm5_table_body']").get("mocap"), "true")
         self.assertEqual(rt.find(".//contact/pair[@name='cm5_pick_pair_L']").get("solref"), "0.035 1.0")
-        self.assertEqual(ET.fromstring(scn_b).find("include").get("file"), "cm5_pickup_robot.xml")
+        self.assertEqual(st.find("include").get("file"), "cm5_pickup_robot.xml")
 
         # Disposition pass + anti-cheat falsifiers
         good7 = [dict(mode=m[0], survived=True, lift_dwell=28 if m[2] else 0, box_lift_max_m=0.14 if m[2] else 0.0, box_lift_hold_mean_m=0.12 if m[2] else 0.0, box_disp_max_m=0.15 if m[2] else 0.001, hand_lift_max_m=0.18 if m[3] else 0.01, hand_force_peak_N=14.0 if m[2] else 0.0, fp_controls=0) for m in cm5p.PICK_CPU_EVAL_MODES]

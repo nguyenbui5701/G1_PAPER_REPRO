@@ -2146,3 +2146,13 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
   - `cm5-wipe-v2` Held: `00aa7bfa51e67fb4c883474bc6dbada8c339e26cbef5a5645881c0ce023e2d32` (`CM5_WIPE_V2_7M_3584SGD`, `7,340,032` trans, `<=3,584` Adam).
   - `cm5-sit` Held: `e796284c114dd301f32066e4c95b6057d68e89c800e531fffd6ef0c242ac5eb3` (`CM5_SIT_R1_6M_3328SGD`, `6,815,744` trans, `<=3,328` Adam).
   - `cm5-pickup` Held: `a03ab247b510b38504c787377c8252fb289776793148a14b5b2b6ec6f308a2c3` (`CM5_PICKUP_R1_7M_3584SGD`, `7,340,032` trans, `<=3,584` Adam).
+
+
+
+- 2026-12-29 ICT, Overnight CM5 Suite Receipts (`HEAD c94a2f5d8ac768c78cbb64c494fd0cc6e5fa4fcb`) & Held R2/V2 Contracts:
+  - `cm5-wipe-v2` (`COMPLETE_EVALUATION` / `HOLD_CM5_WIPE`): `iarl_cm5-wipe-v2_native_WbJmgn.tar.gz`, `498,747 B`, SHA256 `ea6911c064be24858a970decf1402d60b1aef23db0657143415e782549bd7a23` (`2,116.31 s`, `3,584/3,584` Adam, `2,886 MiB`, parity `268/268` `diff=0.000873 N`, `14/14` survived `0.00 N` self-collision), `policy_CM5_WIPE_V2_FINAL.npz` (`194,322 B`, SHA256 `06d405b3c0259a321fef472aeeebefef4a029a07c6fc0e802676bfb617dc50ca`; `NOM/NEAR/FAR_ON` `fpk=10.03/10.10/7.77 N`, `dw=6/6/4`, `Obs_proprio_103 F1=0.933`, `Layer2 F1=0.941`).
+  - `cm5-sit` R1 (`COMPLETE_EVALUATION` / `HOLD_CM5_SIT`): `iarl_cm5-sit_native_Ex9NGK.tar.gz`, `492,514 B`, SHA256 `3e2613d989fbc4d377b5523bc76d5f9641705dded017b2c29b6c6de28508c6a1` (`2,060.98 s`, `3,328/3,328` Adam, `2,851 MiB`, parity `cpu=261, mjx=237, diff=13.19 N, min_pelvis_z=0.420 m`, `14/14` survived standing `drop=0.6 cm`), `policy_CM5_SIT_BEST.npz` `eb7ef8e0...`, `policy_CM5_SIT_FINAL.npz` `d8e101be...`.
+  - `cm5-pickup` R1 (`CAPTURE_STOP`, slot `a03ab247...` UNCLAIMED): outer log `1,123 B`, SHA256 `8a65c25487e7bb5371f457a97d270062e76ed95c969bd95c8cba5066878790c6` (`keyframe 0: invalid qpos size, expected length 43` in `cm2_scene.xml`).
+  - `cm5-wipe-v2-s2` Held: `05dfeefbfd72cc898f3a8d698878ff62daa21159f456e7335137b230e83da6dd` (`CM5_WIPE_V2_S2_6M_3072SGD`, `6,291,456` trans, `<=3,072` Adam, pins `policy_CM5_WIPE_V2_FINAL.npz` `06d405b3...`).
+  - `cm5-sit-v2` Held: `390e246c009062fa32a44c24d2adbd4631c08e0324871fd879dfd37c9fb4009b` (`CM5_SIT_V2_7M_3584SGD`, `7,340,032` trans, `<=3,584` Adam).
+  - `cm5-pickup` R2 Held: `bf82a1977d94561f09b4556a567615b028843cd50545c4ecdbe003e2fe180d62` (`CM5_PICKUP_R2_7M_3584SGD`, `7,340,032` trans, `<=3,584` Adam).

@@ -43,7 +43,7 @@ from research.cmul import host_audit as h
 from research.cmul import native_eval as n
 
 CM5_PICK_PHASE = "cm5-pickup"
-CM5_PICK_PERMISSION = "CM5_PICKUP_R1_7M_3584SGD"
+CM5_PICK_PERMISSION = "CM5_PICKUP_R2_7M_3584SGD"
 CM4_S3_ARCHIVE_SHA = "74625fea2618ea9d68ef4fe70b2c01da7219076c10a7c6ac4ff01d446708fa4e"
 
 # Pedestal & Free 6-DOF Box Geometry (FK-verified zero thigh/foot/table collision across ±1.5 cm depth)
@@ -81,7 +81,7 @@ PICK_HIDDEN_DIMS = (192, 96)
 # Symmetric bimanual reach authority (verified max FK error <= 1.02 cm across z=0.68..0.86 m)
 PICK_RES_CAP_RAD = np.array([0.15] * 12 + [0.22] * 3 + [0.80] * 7 + [0.80] * 7, dtype=np.float32)
 PICK_RES_EMA_BETA = 0.55
-PICK_INIT_LOG_STD = np.log(np.array([0.10] * 12 + [0.12] * 3 + [0.12] * 7 + [0.12] * 7, dtype=np.float32))
+PICK_INIT_LOG_STD = np.log(np.array([0.10] * 12 + [0.12] * 3 + [0.16] * 7 + [0.16] * 7, dtype=np.float32))
 PICK_LOG_STD_MIN = float(math.log(0.025))
 PICK_LOG_STD_MAX = float(math.log(0.35))
 
@@ -105,9 +105,9 @@ PICK_TRANSITIONS = N_ENVS * HORIZON * PICK_ROLLOUTS  # 7,340,032
 PICK_EPOCHS = 4
 PICK_MINIBATCHES = 16
 PICK_MAX_ADAM = PICK_ROLLOUTS * PICK_EPOCHS * PICK_MINIBATCHES  # 3,584
-PICK_LR_ACTOR_INIT = 1.5e-4
+PICK_LR_ACTOR_INIT = 3.0e-4
 PICK_LR_ACTOR_MIN = 8.0e-5
-PICK_LR_ACTOR_MAX = 1.0e-3
+PICK_LR_ACTOR_MAX = 1.2e-3
 PICK_LR_CRITIC = 3.0e-3
 PICK_SOFT_KL = 0.06
 PICK_HARD_KL = 0.35
@@ -163,7 +163,7 @@ def need(ok, label):
 def pickup_contract():
     return dict(
         schema="IARL_CM5_PICKUP_BOX_PPO_V1",
-        execution_revision="cm5_pickup_6dof_box_bimanual_v1",
+        execution_revision="cm5_pickup_6dof_box_bimanual_v2",
         parent_cm4_s3_sha256=cm4.s3_contract_sha(),
         cm4_s3_archive_sha256=CM4_S3_ARCHIVE_SHA,
         lp1_pin=dict(n.CM_LP1_PIN),
@@ -587,9 +587,9 @@ def build_cm5_pickup_xml_blobs(args, plan, *, presence=True):
                 contact.remove(pr)
 
     if presence:
-        # Extend any <keyframe><key qpos/qvel> by +7/+6 for the free 6-DOF box!
+        # Extend any <keyframe><key qpos/qvel> across BOTH robot and scene XMLs by +7/+6 for the free 6-DOF box!
         box_qpos_str = f"{BOX_NOM_POS[0]:.6f} {BOX_NOM_POS[1]:.6f} {BOX_NOM_POS[2]:.6f} 1 0 0 0"
-        for k_el in rob.findall(".//keyframe/key"):
+        for k_el in list(rob.findall(".//keyframe/key")) + list(scn.findall(".//keyframe/key")):
             if k_el.get("qpos"):
                 k_el.set("qpos", k_el.get("qpos").strip() + " " + box_qpos_str)
             if k_el.get("qvel"):
@@ -1376,7 +1376,7 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
         obs = n.cm_r38_observation(cpu_d.qpos[:36], cpu_d.qvel[:35], sens, default, phase_v, hist, command=cmd)
         raw = lp1_mat["act"](obs)
         if 8 <= k < 28:
-            reach = min(0.34, reach + 0.020)
+            reach = min(0.36, reach + 0.022)
         if 22 <= k < 82:
             if min(last_fl, last_fr) < 6.0:
                 clamp = min(0.45, clamp + 0.025)
@@ -1386,7 +1386,7 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
             lift = min(0.30, lift + 0.018)
         dq = np.zeros(ACTION_DIM, dtype=np.float64)
         dq[l_sp] = dq[r_sp] = -(reach + lift)
-        dq[l_el] = dq[r_el] = -0.35 * reach
+        dq[l_el] = dq[r_el] = -0.15 * reach
         dq[l_sr] = -clamp
         dq[r_sr] = +clamp
         target = np.clip((default + 0.5 * raw).astype(np.float64) + dq, lim[:, 0], lim[:, 1])
@@ -1526,9 +1526,9 @@ def run_worker(args, plan):
         off_disp_mm = 1000.0 * float(np.mean(disp_end[m_off]))
         off_hlift_cm = 100.0 * float(np.mean(hlift_end[m_off]))
         score = (
-            4.0 * on_ge20 + 0.10 * on_dw + 0.30 * min(on_lift_cm, 18.0)
+            4.0 * on_ge20 + 0.12 * on_dw + 0.35 * min(on_lift_cm, 18.0)
             + 0.15 * min(off_hlift_cm, 16.0) - 0.20 * min(off_disp_mm, 30.0)
-            - 5.0 * off_fp - 2.0 * over_cap
+            - 5.0 * off_fp - 0.5 * over_cap
         )
         pol_before = pol_p
 
@@ -1565,9 +1565,9 @@ def run_worker(args, plan):
         mean_kl = float(np.mean(kl_vals)) if kl_vals else 0.0
         lr_used = 0.0 if in_warmup else lr_actor
         if not in_warmup:
-            if soft_stopped or mean_kl > 0.025:
+            if soft_stopped or mean_kl > 0.028:
                 lr_actor = max(PICK_LR_ACTOR_MIN, lr_actor * 0.75)
-            elif mean_kl < 0.008 and not soft_stopped:
+            elif mean_kl < 0.014 and not soft_stopped:
                 lr_actor = min(PICK_LR_ACTOR_MAX, lr_actor * 1.25)
 
         log_row = dict(

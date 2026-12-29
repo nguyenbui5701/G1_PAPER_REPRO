@@ -1837,3 +1837,10 @@ CM2-R1 Lab plan hit JAX CUDA namespace import fault before native; UL2-B-R1 stat
   - `cm5-sit`: `e796284c114dd301f32066e4c95b6057d68e89c800e531fffd6ef0c242ac5eb3` (`CM5_SIT_R1_6M_3328SGD`)
   - `cm5-pickup`: `a03ab247b510b38504c787377c8252fb289776793148a14b5b2b6ec6f308a2c3` (`CM5_PICKUP_R1_7M_3584SGD`)
 - `render_cm_videos.py` extended for `cm4`, `cm5-wipe`, `cm5-wipe-v2`, `cm5-sit`, `cm5-pickup`. All frozen modules & historical SHAs untouched.
+
+
+
+## 2026-12-29 ICT — Overnight CM5 Suite Receipts Recorded & 3 Surgical R2/V2 Contracts Held Ready
+- **`cm5-wipe-v2` (`00aa7bfa...`, SHA256 `ea6911c0...`):** `COMPLETE_EVALUATION` / `HOLD_CM5_WIPE` (`3,584` Adam, `EV=0.9992`; compliant `solref="0.05 1.0"` parity PASS `268/268`, `diff=0.87 mN`; **14/14 CPU survived with `0.00 N` self-collision** and `7.8–10.1 N << 20 N` peaks; `FINAL 06d405b3...` already touches Near/Nom/Far `dw=6/6/4`, `Layer2 F1=0.941`, slowed by stuck `lr=1.5e-4`). → Warm-start **`cm5-wipe-v2-s2`** (`05dfeefbfd72cc898f3a8d698878ff62daa21159f456e7335137b230e83da6dd`, `CM5_WIPE_V2_S2_6M_3072SGD`).
+- **`cm5-sit` R1 (`e796284c...`, SHA256 `3e2613d9...`):** `COMPLETE_EVALUATION` / `HOLD_CM5_SIT` (`3,328` Adam, `EV=0.9977`; parity PASS `261/237`, `min_pelvis_z=0.420 m`; 14/14 survived but stood still `drop=0.6 cm` on flat `exp(-0.125/0.03)` tail). → Dense squat `r_qref` + anti-standing **`cm5-sit-v2`** (`390e246c009062fa32a44c24d2adbd4631c08e0324871fd879dfd37c9fb4009b`, `CM5_SIT_V2_7M_3584SGD`).
+- **`cm5-pickup` R1 (`a03ab247...`, outer log `8a65c254...`, slot UNCLAIMED):** stopped in `admission()` on `cm2_scene.xml` `<keyframe>` length 36 vs 43. → Fixed **`cm5-pickup` R2** (`bf82a1977d94561f09b4556a567615b028843cd50545c4ecdbe003e2fe180d62`, `CM5_PICKUP_R2_7M_3584SGD`). All frozen modules & historical SHAs untouched (`runtime_authorized=false`).
