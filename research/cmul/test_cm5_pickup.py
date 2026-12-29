@@ -60,9 +60,25 @@ class CM5PickupUnitTests(unittest.TestCase):
         self.assertEqual(cm5p.permission_token("cm5-pickup-v2"), "CM5_PICKUP_V2_7M_3584SGD")
         self.assertIn(sha2, launch_txt)
         self.assertIn("CM5_PICKUP_V2_7M_3584SGD", launch_txt)
+        self.assertEqual(sha2, "dcc6edffecce743c488c5e4c72173864856864d2e3ae21412cc2e98c2e3dba63")
+        # CM5-PICKUP-V3 contract (exact XML IK + grasp-gated ON lift + anti-retreat + tight wrists)
+        c3 = cm5p.pickup_v3_contract()
+        sha3 = cm5p.pickup_v3_contract_sha()
+        self.assertFalse(c3["runtime_authorized"])
+        self.assertEqual(c3["parent_pickup_v2_sha256"], sha2)
+        self.assertEqual(c3["lift_schedule"], [12, 34, 58, 86, 128])
+        self.assertEqual(c3["qref_sp_el_rest_low_high"], [[0.2, 0.6], [-0.22, 0.66], [-0.02, -0.16]])
+        self.assertEqual(c3["res_cap_rad"][19:22], [0.2, 0.2, 0.2])
+        self.assertEqual(c3["res_cap_rad"][26:29], [0.2, 0.2, 0.2])
+        self.assertTrue(c3["grasp_gated_on_lift_target"])
+        self.assertTrue(c3["anti_retreat_penalty"])
+        self.assertEqual(cm5p.phase_sha("cm5-pickup-v3"), sha3)
+        self.assertEqual(cm5p.permission_token("cm5-pickup-v3"), "CM5_PICKUP_V3_7M_3584SGD")
+        self.assertIn(sha3, launch_txt)
+        self.assertIn("CM5_PICKUP_V3_7M_3584SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
-            for ph, exp_sha in (("cm5-pickup", sha), ("cm5-pickup-v2", sha2)):
+            for ph, exp_sha in (("cm5-pickup", sha), ("cm5-pickup-v2", sha2), ("cm5-pickup-v3", sha3)):
                 r = subprocess.run(
                     ["bash", str(n.ROOT / "research/cmul/launch.sh"), ph, "status"],
                     capture_output=True, text=True, env=env, check=True,
@@ -144,6 +160,20 @@ class CM5PickupUnitTests(unittest.TestCase):
         r_off_v2_idle = cm5p.pickup_step_reward_np(contact_intent=False, hl_pos=[0.14, 0.22, 0.70], hr_pos=[0.14, -0.22, 0.70], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, arm_spel_q=(0.2, 0.6, 0.2, 0.6), **bv2_hi)
         r_off_v2_up = cm5p.pickup_step_reward_np(contact_intent=False, hl_pos=[0.28, 0.215, 0.875], hr_pos=[0.28, -0.215, 0.875], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, arm_spel_q=(-0.06, 0.18, -0.06, 0.18), **bv2_hi)
         self.assertGreater(r_off_v2_up, r_off_v2_idle + 7.0)
+        # V3 exact XML IK + grasp-gated ON lift + anti-retreat staircase
+        bv3_lift = dict(base, step_t=70, v3=True)
+        r_v3_idle = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.14, 0.215, 0.70], hr_pos=[0.14, -0.215, 0.70], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, arm_spel_q=(0.2, 0.6, 0.2, 0.6), **bv3_lift)
+        r_v3_air = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.215, 0.82], hr_pos=[0.28, -0.215, 0.82], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, arm_spel_q=(-0.08, 0.10, -0.08, 0.10), **bv3_lift)
+        r_v3_low = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.18, 0.725], hr_pos=[0.28, -0.18, 0.725], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, arm_spel_q=(-0.22, 0.66, -0.22, 0.66), **bv3_lift)
+        r_v3_clmp = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.155, 0.725], hr_pos=[0.28, -0.155, 0.725], box_pos=[0.28, 0.0, 0.71], fl_mean=9.5, fr_mean=9.5, fl_max=10.5, fr_max=10.5, fl_min=7.0, fr_min=7.0, n_both_ge2=10, dwell_cur=0, arm_spel_q=(-0.22, 0.66, -0.22, 0.66), **bv3_lift)
+        self.assertGreater(r_v3_low, r_v3_idle + 10.0)
+        self.assertGreater(r_v3_low, r_v3_air + 2.0)  # grasp-gated: ungrasped ON prefers staying at box height over empty air!
+        self.assertGreater(r_v3_clmp, r_v3_low + 10.0)  # positive jump on clamp transition!
+        # V3 OFF still rewards full upward hover lift to Q_HIGH
+        bv3_hi = dict(base, step_t=95, v3=True)
+        r_v3_off_low = cm5p.pickup_step_reward_np(contact_intent=False, hl_pos=[0.28, 0.215, 0.725], hr_pos=[0.28, -0.215, 0.725], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, arm_spel_q=(-0.22, 0.66, -0.22, 0.66), **bv3_hi)
+        r_v3_off_hi = cm5p.pickup_step_reward_np(contact_intent=False, hl_pos=[0.283, 0.215, 0.877], hr_pos=[0.283, -0.215, 0.877], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, arm_spel_q=(-0.02, -0.16, -0.02, -0.16), **bv3_hi)
+        self.assertGreater(r_v3_off_hi, r_v3_off_low + 5.0)
         r_off_ok = cm5p.pickup_step_reward_np(contact_intent=False, hl_pos=[0.28, 0.215, 0.86], hr_pos=[0.28, -0.215, 0.86], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, **base)
         r_off_touch = cm5p.pickup_step_reward_np(contact_intent=False, hl_pos=[0.28, 0.155, 0.86], hr_pos=[0.28, -0.155, 0.86], box_pos=[0.28, 0.0, 0.74], fl_mean=6.0, fr_mean=6.0, fl_max=7.0, fr_max=7.0, n_both_ge2=10, dwell_cur=0, **base)
         self.assertGreater(r_off_ok, r_off_touch + 25.0)
@@ -180,6 +210,7 @@ class CM5PickupUnitTests(unittest.TestCase):
         good7 = [dict(mode=m[0], survived=True, lift_dwell=28 if m[2] else 0, box_lift_max_m=0.14 if m[2] else 0.0, box_lift_hold_mean_m=0.12 if m[2] else 0.0, box_disp_max_m=0.15 if m[2] else 0.001, hand_lift_max_m=0.18 if m[3] else 0.01, hand_force_peak_N=14.0 if m[2] else 0.0, fp_controls=0) for m in cm5p.PICK_CPU_EVAL_MODES]
         self.assertEqual(cm5p.pickup_cpu_eval_disposition(good7), "CM5_PICKUP_PASS_REVIEW")
         self.assertEqual(cm5p.pickup_cpu_eval_disposition(good7, phase="cm5-pickup-v2"), "CM5_PICKUP_V2_PASS_REVIEW")
+        self.assertEqual(cm5p.pickup_cpu_eval_disposition(good7, phase="cm5-pickup-v3"), "CM5_PICKUP_V3_PASS_REVIEW")
         cheat_off_frozen = [dict(r, hand_lift_max_m=0.02) if r["mode"] == "PICK_NOM_OFF" else r for r in good7]
         self.assertEqual(cm5p.pickup_cpu_eval_disposition(cheat_off_frozen), "HOLD_CM5_PICKUP")
         cheat_off_bumped = [dict(r, box_disp_max_m=0.02) if r["mode"] == "PICK_NOM_OFF" else r for r in good7]
@@ -363,11 +394,23 @@ class CM5PickupUnitTests(unittest.TestCase):
             row, pdata = cm5p.run_pickup_cpu_eval_episode(None, plan, ep_dir, lp1_mat, p["policy"], cm5p.PICK_CPU_EVAL_MODES[1], collect_probe=True)
             self.assertTrue(row["survived"])
             self.assertEqual(pdata["obs_130"].shape, (cm5p.HORIZON, 130))
-            # Also exercise CM5-PICKUP-V2 engine end-to-end
+            # Also exercise CM5-PICKUP-V2 & V3 engines + V3 CPU eval end-to-end
             eng2 = cm5p._make_jax_pickup_engine(_Jax, jp, _Opt, mjx_m, mjm, mjxm, ids, plan, lp1_mat, lim, eff, v2=True)
             st2 = eng2["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(5), 12), jp.asarray(mp), jp.asarray(cp), jp.asarray(lp_), jp.asarray(op_))
             _, traj2, _ = eng2["make_collector"](2)(dict(policy=pol, value=val), st2, _Jax.random.PRNGKey(6))
             self.assertTrue(bool(np.all(np.asarray(traj2["all_fin"]) > 0.5)))
+            p3 = cm5p.init_pickup_params_np(seed=9, v3=True)
+            self.assertAlmostEqual(float(np.exp(p3["policy"]["log_std"][19])), 0.05, places=4)
+            pol3 = tmap(lambda x: jp.asarray(x, np.float32), p3["policy"]); val3 = tmap(lambda x: jp.asarray(x, np.float32), p3["value"])
+            eng3 = cm5p._make_jax_pickup_engine(_Jax, jp, _Opt, mjx_m, mjm, mjxm, ids, plan, lp1_mat, lim, eff, v3=True)
+            st3 = eng3["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(7), 12), jp.asarray(mp), jp.asarray(cp), jp.asarray(lp_), jp.asarray(op_))
+            _, traj3, _ = eng3["make_collector"](2)(dict(policy=pol3, value=val3), st3, _Jax.random.PRNGKey(8))
+            self.assertTrue(bool(np.all(np.asarray(traj3["all_fin"]) > 0.5)))
+            self.assertIn("on_clamped", traj3)
+            ep_dir3 = td_p / "cpu_ep3"; ep_dir3.mkdir()
+            row3, pdata3 = cm5p.run_pickup_cpu_eval_episode(None, plan, ep_dir3, lp1_mat, p3["policy"], cm5p.PICK_CPU_EVAL_MODES[1], collect_probe=True, v3=True)
+            self.assertTrue(row3["survived"])
+            self.assertEqual(pdata3["obs_130"].shape, (cm5p.HORIZON, 130))
 
 
 if __name__ == "__main__":
