@@ -218,7 +218,7 @@ class Screen:
     def draw(self, title, table, footer):
         mj, s = self.mj, self.sim; W, H_ = self.size()
         if W < 50 or H_ < 50: return
-        x = s.W.x[0]; self.d.qpos[:] = x[:self.m.nq]; mj.mj_kinematics(self.m, self.d); mj.mj_comPos(self.m, self.d); mj.mj_camlight(self.m, self.d)
+        x = s.W.x[0]; self.d.qpos[:] = s.pose() if hasattr(s, 'pose') else x[:self.m.nq]; mj.mj_kinematics(self.m, self.d); mj.mj_comPos(self.m, self.d); mj.mj_camlight(self.m, self.d)
         if self.tracking: near = np.linalg.norm(x[:2] - x[36:38]) < 2.5; look = .5 * (x[:2] + x[36:38]) if near else x[:2]; self.cam.lookat[:] += (np.array([*look, .55]) - self.cam.lookat) * .08
         left = int(W * .62); view = mj.MjrRect(0, 0, left, H_); mj.mjv_updateScene(self.m, self.d, self.opt, None, self.cam, mj.mjtCatBit.mjCAT_ALL, self.scn)
         if self.base is not None:
@@ -260,7 +260,7 @@ class Video:
 
 
 def labels(s, extra=()):
-    o = s.op; size, mass, mu = s.scene['box']; b, g = (abs(round(s.scene[k][2] - size[2], 2)) for k in ('box_pose', 'goal')); title = ('FELL' if s.fell else 'CARRY' if o.holding else TEXT.get(o.phase, o.phase)) + ('   PUSH' if s.t - s.last_push < 25 else '')
+    o = s.op; size, mass, mu = s.scene['box']; b, g = (abs(round(s.scene[k][2] - size[2], 2)) for k in ('box_pose', 'goal')); title = ('FELL' if s.fell else TEXT.get(o.phase, o.phase)) + ('   PUSH' if s.t - s.last_push < 25 else '')
     rows = [('task', s.name), ('box', f'{mass:.1f} kg, friction {mu:.2f}'), ('time', f'{s.t * DT:.1f} s'), ('command', '{:+.2f} {:+.2f} {:+.2f}'.format(*(o.cmd if not o.auto else o.v))), ('from / to height', f'{b:.2f} / {g:.2f} m'), *extra]
     if o.note: rows.append(('note', o.note))
     return title, ('\n'.join(a for a, _ in rows), '\n'.join(b for _, b in rows))
@@ -335,8 +335,8 @@ class App:
             o.note = ''; self.say('command vx={:+.1f} vy={:+.1f} yaw={:+.1f}'.format(*o.cmd))
 
     def run(self, max_wall=None):
-        a, scr, g = self.a, self.scr, self.g; out = Path(a.out).expanduser() / f'{a.command}_{datetime.now():%Y%m%d_%H%M%S}'; out.mkdir(parents=True); vid = Video(out / f'{a.command}.mp4', *scr.size()) if a.video else None; print(__doc__.split('Manual keys: ')[1] if self.person else 'N/B next / previous task, R restart, M weight, arrows push, Space pause, C camera, Q quit', flush=True)
-        foot = 'W/S A/D J/L walk  X stop  I/K height | G pick up  T put down  H all  F let go\nM weight  N/B task  R restart | arrows push ({:.1f})  Space  C  Q' if self.person else 'automatic | N/B task  R restart  M weight  arrows push ({:.1f})  Space pause  C camera  Q quit'
+        a, scr, g = self.a, self.scr, self.g; out = Path(a.out).expanduser() / f'{a.command}_{datetime.now():%Y%m%d_%H%M%S}'; out.mkdir(parents=True); vid = Video(out / f'{a.command}.mp4', *scr.size()) if a.video else None; print((getattr(self, 'HELP', None) or __doc__.split('Manual keys: ')[1]) if self.person else 'N/B next / previous task, R restart, M weight, arrows push, Space pause, C camera, Q quit', flush=True)
+        foot = getattr(self, 'FOOT', None) or 'W/S A/D J/L walk  X stop  I/K height | G pick up  T put down  H all  F let go\nM weight  N/B task  R restart | arrows push ({:.1f})  Space  C  Q' if self.person else 'automatic | N/B task  R restart  M weight  arrows push ({:.1f})  Space pause  C camera  Q quit'
         t0 = due = time.perf_counter(); n = slow = 0
         while not self.quit and not g.window_should_close(scr.win):
             g.poll_events(); s = self.sim

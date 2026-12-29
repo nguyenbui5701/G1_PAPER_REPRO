@@ -339,6 +339,8 @@ class Operator:
 
 # ---- simulation -------------------------------------------------------------------------------------------------
 class Task:
+    STILL = False   # stop the gait clock while no motion is wanted
+
     def __init__(self, z, meta, params, norm, scenes, threads=1):
         self.W = W = World(z, meta, scenes, threads); self.E = L.PushEnv(W, 1); self.pol = L.np_policy(params, norm); self.mean = norm['mean_state']; self.scenes = scenes; self.table = H.pose_table(W.names); self.ankle = [i for i, k in enumerate(W.names) if 'ankle_pitch' in k]; self.hip = [i for i, k in enumerate(W.names) if 'hip_pitch' in k]; n = W.n; E = self.E
         W.x[:, :36] = W.m.qpos0[:36] if W.m.nkey == 0 else W.m.key_qpos[0][:36]; W.x[:, 7:36] = W.qdef; W.x[:, 2] = .765; W.xv[:] = 0
@@ -350,10 +352,19 @@ class Task:
         dq, tgt, lean = H.lookup(self.table, h); back = np.array([o.lean for o in self.op], np.float32); bend = np.array([o.bend for o in self.op], np.float32)
         for x in (dq, tgt): x[:, self.ankle] += back[:, None]; x[:, self.hip] -= bend[:, None]
         lean = lean - back + bend; a = self.pol(H.view(E.observe(0.)[0], dq, lean, w, self.mean, h)); a[:, ARM] = w[:, None] * (arm - W.qdef[ARM]) / .5 + (1 - w[:, None]) * a[:, ARM]
-        bad = W.step(np.clip(W.qdef + tgt + .5 * a, W.lo, W.hi)); E.last = a.astype(np.float32); E.ph = np.fmod(E.ph + E.dph + np.pi, L.TWO_PI) - np.pi
+        bad = W.step(np.clip(W.qdef + tgt + .5 * a, W.lo, W.hi)); E.last = a.astype(np.float32); self.clock(); E.ph = np.fmod(E.ph + E.dph + np.pi, L.TWO_PI) - np.pi
         for i, (o, s) in enumerate(zip(self.op, self.scenes)):
             if 'push' in s and o.phase == 'carry' and o.t - o.t0 == 60: W.xv[i, :2] += s['push']
         self.dead |= bad | (W.rot()[:, 2, 2] < .45) | (W.q[:, 2] < np.minimum(.42, h - .12)); return self.dead
+
+
+    def clock(self):
+        """The walker steps in time with a clock and marches on the spot at zero command, drifting a few cm/s. With the clock held where one foot
+        would be at the top of its swing it stands on both feet instead. A command, a shove or a stumble starts the clock again."""
+        if not self.STILL: return
+        W, E = self.W, self.E; rate = self.rate = getattr(self, 'rate', E.dph.copy()); move = np.abs(E.cmd).max(1) > 1e-6; speed = np.linalg.norm(W.v[:, :2], axis=1); turn = np.linalg.norm(W.v[:, 3:5], axis=1)
+        self.calm = np.where(move | (speed > .4) | (turn > 2.5), 0, getattr(self, 'calm', np.zeros(W.n, int)) + 1); top = np.abs(np.sin(E.ph[:, 0])) < .13
+        hold = (E.dph[:, 0] == 0) | (top & (self.calm > 15) & (speed < .25)); E.dph[:, 0] = np.where(hold & (self.calm > 0), 0., rate[:, 0])
 
 
 def scene(pick_top, place_top, size=(.10, .13, .10), mass=1., mu=.8, start=(0., 0., 0.), box_xy=(2., 0.), box_yaw=0., goal_xy=(2., 2.5), goal_yaw=0., force=45.):

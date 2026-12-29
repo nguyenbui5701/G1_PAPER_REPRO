@@ -36,4 +36,16 @@ class Dex(unittest.TestCase):
         self.assertGreater(W.f[0, 2], .4); self.assertLess(W.f[0, 3], -.4); np.testing.assert_allclose(W.f[0, :7], W.f[0, 7:] * self.X.SIGN, atol=.08)
 
 
+    def test_a_task_does_not_depend_on_its_neighbours(self):
+        import os, lateral_push as L
+        X = self.X; q = os.environ.get('IARL_TEST_POLICY')
+        if not q: self.skipTest('needs a policy')
+        p, n = L.load_policy(q); S = X.scenes(5, 1, True); out = []   # tables, floor, shelf and basket together
+        for s, th in ((S[:1], 1), (S, 2)):
+            T = X.Task(self.z, self.meta, p, n, s, self.h, th)
+            for _ in range(150): T.step()
+            out.append(T.W.x[0].copy())
+        np.testing.assert_array_equal(*out)
+
+
 if __name__ == '__main__': unittest.main()
