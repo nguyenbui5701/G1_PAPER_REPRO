@@ -24,9 +24,10 @@ WRIST_KP, WRIST_KD = 20., .8     # the walker's 2 / 0.2 lets a loaded wrist fold
 
 
 # ---- model ------------------------------------------------------------------------------------------------------
-def rebuild(m, box=None, tables=()):
+def rebuild(m, box=None, tables=(), edit=None):
     """The training model only exists compiled, so it is written out again body by body; box and tables are added at the
-    end, which leaves every robot index unchanged. box = (half sizes, mass, friction); table = (x, y, half x, half y, top, yaw)."""
+    end, which leaves every robot index unchanged. box = (half sizes, mass, friction); table = (x, y, half x, half y, top, yaw).
+    edit(spec, bodies, pair, world, body) may add more before compiling."""
     import mujoco as mj
     s = mj.MjSpec(); o = s.option
     for k in ('timestep', 'iterations', 'ls_iterations', 'solver', 'cone', 'impratio', 'integrator', 'disableflags', 'gravity', 'tolerance'): setattr(o, k, getattr(m.opt, k))
@@ -73,6 +74,7 @@ def rebuild(m, box=None, tables=()):
         for h in body:
             if h not in HANDS: pair(h, 'box', 3, [mu, mu, .005, 0, 0], [.01, 1], si)
     k = s.add_key(); k.name = 'knees_bent'; k.qpos = np.concatenate([m.key('knees_bent').qpos, [0, 0, 5, 1, 0, 0, 0] if box is not None else []])
+    if edit: edit(s, B, pair, world, body)
     return s.compile()
 
 
