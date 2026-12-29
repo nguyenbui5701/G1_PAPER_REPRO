@@ -148,6 +148,8 @@ def lean_for(shift, hx, hc, T, load): return LEAN_BACK * (shift * T + load * hx)
 class Operator:
     """approach -> align -> squat -> reach -> squeeze -> lift -> rise -> carry -> align -> lower -> release -> retreat"""
     UP = .02                              # hands this far above the box centre, so that it hangs upright instead of turning over
+    HOLD = .0                            # height of the held box centre above the pelvis (m): forearms level, wrists nearly straight
+    PITCH = (.5, .2)                     # downward pitch of the hand (rad) when gripping at the floor / at table height; kept until release
     LEAST = .25                          # smallest velocity command (m/s, rad/s) the walker answers reliably
     NEAR, CLOSE = .8, .06                 # first waypoint in front of the box; hand clearance before the squeeze (m)
 
@@ -223,7 +225,7 @@ class Operator:
             gap = self.CLOSE + .06 * max(0., 1 - max(0., T - .8) / .5) if ph == 'reach' else max(0., self.CLOSE * (1 - T / .5)); rise = .12 * max(0., 1 - max(0., T - .8) / .5) if ph == 'reach' else 0.; c = box
             if self.h > .5 and ph != 'squat': self.drive(self.pick[:2] - fwd(y0) * st, y0, (.05, .08), (.2, .2, .3))   # hold position where the walker can still step
             if ph == 'reach' and T < 1.3: self.late = float(np.clip(off[0] - .05, 0, .035))   # a little short of the box: hold it further back
-            if ph != 'squat': pos, R = self.hands(np.array([c[0], c[1], max(c[2], .07) + rise]), byaw, gap, .02 + self.late); down = self.down = float(np.interp(self.goal_h, (.35, .75), (.7, .4)))
+            if ph != 'squat': pos, R = self.hands(np.array([c[0], c[1], max(c[2], .07) + rise]), byaw, gap, .02 + self.late); down = self.down = float(np.interp(self.goal_h, (.35, .75), self.PITCH))
             if ph in ('reach', 'grip') and pos is not None:   # soft wrists sag: correct the measured hand position, not the commanded one
                 if ph == 'reach' and T > 1.3:
                     e = np.array(pos) - self.arms.actual(W.x[i]); self.corr = np.clip(self.corr + 1.5 * DT * e, -.08, .08); self.ebar += .1 * (e - self.ebar); self.miss = float(np.linalg.norm(self.ebar * (1, 1, .4), axis=1).max())   # height matters less: above the centre the box still hangs
@@ -237,7 +239,7 @@ class Operator:
             if T > .8: self.goal_h = H.H0
             if self.h > H.H0 - .01 and T > 1.5: self.byaw = byaw; self.pick = box.copy(); self.go('align')
         elif ph in ('lift', 'rise', 'carry', 'place', 'lower'):
-            z_c = lambda h: h + .10   # box centre above the pelvis when held
+            z_c = lambda h: h + self.HOLD   # box centre above the pelvis when held
             if ph == 'lift':
                 # first clear of the support, then - for a low box - above the knees, and only then stand up
                 top = max(self.grip[0][2] + .06, .33 + self.size[2] if self.crouch_for(self.pick_z) < .55 else 0.); self.rel[2] = min(top, self.grip[0][2] + .1 * min(T, .5) + .25 * max(0., T - .5)); self.rel[0] += np.clip(max(self.rel[0], self.size[0] + float(np.interp(self.crouch_for(self.pick_z), (.4, .55), (.40, .33)))) - self.rel[0], 0, .15 * DT)   # past the knees
