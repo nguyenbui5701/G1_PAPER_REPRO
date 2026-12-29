@@ -48,7 +48,7 @@ def save(path, p, mean, std, meta):
     C.save_policy(path, {k: p[k] for k in ('frame', 'student')}, dict({k: p[k] for k in HEADS + (('side',) if 'side' in p else ())}, log_std=p['log_std'], linear=D.LINEAR), mean, std, meta)
 
 
-def calibrate(files, p, mean, std, threads, lanes=128, target=.065, offsets=(0., .03, .06, .09, .12, .15, .18)):
+def calibrate(files, p, mean, std, threads, lanes=128, target=.065, offsets=(0., .03, .06, .09, .12, .15, .18, .21, .24)):
     """Smallest offsets that bring the sideways speed error at +-0.2 m/s within `target`. PPO trains with exploration noise, and
     the noisy policy walks sideways about twice as fast as the same policy without noise: training cannot see this error."""
     best, rows = [], []
@@ -57,7 +57,9 @@ def calibrate(files, p, mean, std, threads, lanes=128, target=.065, offsets=(0.,
         for x in offsets:
             q = dict(p, side=[(np.full(2, x, np.float32), np.zeros(2, np.float32))]); v = C.evaluate(files, bind(q, mean, std), threads, lanes, seed=8401, suites=dict(side=dict(O.SUITES['side'], cmd=(0, .2 * sign, 0))))['side']; e = abs(v.get('mean_error', [9, 9, 9])[1]); rows.append([.2 * sign, x, v['held'], round(float(e), 4)]); found.append((e, x))
             if e <= target: break
-        best.append(x if found[-1][0] <= target else min(found)[1])
+        if found[-1][0] > target: best.append(min(found)[1])
+        elif len(found) == 1: best.append(x)
+        else: (e0, x0), (e1, x1) = found[-2:]; best.append(x0 + (x1 - x0) * (e0 - target) / (e0 - e1))     # between the last two: a full step more would drop more objects
     return dict(p, side=[(np.array(best, np.float32), np.zeros(2, np.float32))]), rows
 
 

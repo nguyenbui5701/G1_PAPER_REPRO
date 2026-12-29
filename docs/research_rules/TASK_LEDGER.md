@@ -1734,3 +1734,7 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 - V8.0 on the Lab: teacher 22 of 23 gates, student 19 of 23. `REVIEWED_NOT_PASSED`
 - V8.1 `check` then `train` on the Lab host. `PENDING_OWNER`
 - Paper comparisons that need separate training (End2End, FiLM only, action only): not started, Owner decision. `OPEN`
+
+## 2026-12-30 ICT — V8.1 checked again before the Lab run: training noise kept, calibration range widened
+- V8.1 with less arm noise: rehearsed, worse. `REJECTED`
+- V8.1 `check` then `train` on the Lab host. `PENDING_OWNER`

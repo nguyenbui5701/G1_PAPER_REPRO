@@ -1892,3 +1892,21 @@ Better camera data at test time does not help this student, so the limit is what
 **Rehearsal** (CPU, `1.5 M` steps, 64 lanes, final seed, seven suites without sideways walking): `292 -> 317` of `448` upright. By suite: stand `55 -> 59`, walk `0.2` `56 -> 60`, walk `0.4` `52 -> 60`, turn `50 -> 52`, kicked `42 -> 45`, pushed standing `24 -> 22`, pushed walking `13 -> 19`. No gain for the push while standing yet; whether `150 M` steps reach those gates is open.
 
 **compare_carry.py.** 20 s episodes, zero command in the first second, command drawn again every 10 s, a push every 5 s in the push tasks; success is an upright object and a standing robot at the end. Policies: V6.2 base without correction, V8.0 teacher, V8.0 and V8.1 students. Also success by radius/height of the object, by delay, and by direction and size of one push. The push sizes are ours (speed jumps, robot up to `0.5` m/s per axis, object up to `0.3`), so numbers are not directly comparable with the paper. First number (CPU, 256 lanes): base without correction, no pushes, `17.2%`.
+
+## 2026-12-30 ICT — V8.1 checked again before the Lab run: training noise kept, calibration range widened
+
+**Did the V8.0 student improve after `20 M` steps?** Hardly. The nine evaluations from `20 M` to `100 M` steps give `324` of `512` on average with a spread of `7`; the trend is `+10` (95% range `-7` to `+26`) over `80 M` steps. On a fresh seed with 96 lanes per suite: `20 M` `495/768`, `100 M` `513/768`, also within the noise of such a test. The `100 M` checkpoint has the best score and remains the start of V8.1.
+
+**Exploration noise** (V8.0 student, standing, 64 lanes): none `56`, a third `55`, all joints `10`, legs only `54`, arms only `15`.
+
+**Rehearsal of two noise levels** (CPU, `3 M` steps, fresh seed, 96 lanes per suite, all objects):
+| Policy | stand | pushed standing | walk 0.2 | walk 0.4 | pushed walking | turn | sideways | kicked | total |
+|---|---|---|---|---|---|---|---|---|---|
+| start (V8.0 student) | 84 | 29 | 78 | 66 | 13 | 76 | 68 | 62 | 476 |
+| noise as in V8.1 | 95 | 34 | 80 | 71 | 31 | 80 | 85 | 63 | 539 |
+| a third of the arm noise | 93 | 21 | 71 | 70 | 15 | 80 | 72 | 64 | 486 |
+| teacher | 96 | 72 | 96 | 93 | 51 | 96 | 92 | 96 | 692 |
+
+One run per setting. The version with less noise also had a lower learning rate, which its smaller noise requires. Part of the sideways gain comes from walking slower (error `0.163` m/s before calibration). Refitting the state estimator on the student changed little (stand `61`, walk `0.4` `48`, pushed `17` of `64`) and was not adopted.
+
+**Calibration.** The offset is now interpolated between the last two tested values instead of taking the larger one. On the `3 M` step rehearsal, sideways, 96 lanes: `69` upright, `65/77` stable (`84.4%`, gate `85%`), error `0.068` m/s; with the larger offset `63`, `61/77` and `0.047`. The V8.0 student has `68`, `61/67` and `0.085` on its evaluation of the same seed. The sideways gates therefore stay a close call.
