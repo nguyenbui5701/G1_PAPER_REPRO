@@ -98,9 +98,34 @@ class CM5PickupUnitTests(unittest.TestCase):
         self.assertEqual(cm5p.permission_token("cm5-pickup-v4"), "CM5_PICKUP_V4_8M_4096SGD")
         self.assertIn(sha4, launch_txt)
         self.assertIn("CM5_PICKUP_V4_8M_4096SGD", launch_txt)
+        self.assertEqual(sha4, "93376cfae5cffd899f375c31c957849d6b8fa5ec69a088799278f91b7a54afd4")
+        # CM5-PICKUP-V4-S2 contract (warm-started from V4 FINAL ebe34435..., elbow cap 1.30, direct hand lift & planted stance)
+        cs2 = cm5p.pickup_v4_s2_contract()
+        shas2 = cm5p.pickup_v4_s2_contract_sha()
+        self.assertFalse(cs2["runtime_authorized"])
+        self.assertEqual(cs2["parent_pickup_v4_sha256"], sha4)
+        self.assertEqual(cs2["pickup_v4_archive_sha256"], "8ce378163f0c1fc434785f4e17bf8e58c8fa8e507bad6a58fec780d34ffc47a4")
+        self.assertEqual(cs2["init_policy_pin"]["sha256"], "ebe34435b4f3512ae5fabbbecede7250dd5c86a80830f82f1280508cc8eb4fbf")
+        self.assertEqual(cs2["res_cap_rad"][18], 1.3)
+        self.assertEqual(cs2["res_cap_rad"][25], 1.3)
+        self.assertEqual(cs2["rollouts"], 56)
+        self.assertEqual(cs2["critic_warmup_rollouts"], 4)
+        self.assertEqual(cs2["training_transitions_cap"], 7_340_032)
+        self.assertEqual(cs2["optimizer_updates_cap"], 3_584)
+        self.assertEqual(cs2["lr_actor_init"], 2.0e-4)
+        self.assertEqual(cs2["lr_actor_max"], 5.5e-4)
+        self.assertTrue(cs2["direct_hand_lift_and_x_keep"])
+        self.assertTrue(cs2["planted_stance_slip_suppression"])
+        self.assertTrue(cs2["smooth_force_cushion_16_21N"])
+        self.assertEqual(cm5p.phase_sha("cm5-pickup-v4-s2"), shas2)
+        self.assertEqual(cm5p.permission_token("cm5-pickup-v4-s2"), "CM5_PICKUP_V4_S2_7M_3584SGD")
+        self.assertEqual(shas2, "7f5c4bd3fe4c26c4a25cd26a0896cf351375f05e67bb74ac53b6c58eed605a04")
+        self.assertIn(shas2, launch_txt)
+        self.assertIn("CM5_PICKUP_V4_S2_7M_3584SGD", launch_txt)
+        self.assertIn("policy_CM5_PICKUP_V4_FINAL.npz", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
-            for ph, exp_sha in (("cm5-pickup", sha), ("cm5-pickup-v2", sha2), ("cm5-pickup-v3", sha3), ("cm5-pickup-v4", sha4)):
+            for ph, exp_sha in (("cm5-pickup", sha), ("cm5-pickup-v2", sha2), ("cm5-pickup-v3", sha3), ("cm5-pickup-v4", sha4), ("cm5-pickup-v4-s2", shas2)):
                 r = subprocess.run(
                     ["bash", str(n.ROOT / "research/cmul/launch.sh"), ph, "status"],
                     capture_output=True, text=True, env=env, check=True,
@@ -138,6 +163,24 @@ class CM5PickupUnitTests(unittest.TestCase):
             pol2, meta2 = cm5p.load_pickup_checkpoint_npz(ck)
             self.assertEqual(meta2["arch"], "cm5_pickup_cmd_skip")
             np.testing.assert_array_equal(pol2["log_std"], p["policy"]["log_std"])
+            # V4-S2 pinned init-policy loader + elbow cap 0.95 -> 1.30 t=0 continuity adapter
+            ck_v4 = Path(td) / "policy_CM5_PICKUP_V4_TEST.npz"
+            p_v4 = cm5p.init_pickup_params_np(seed=17, v4=True)["policy"]
+            p_v4["layers"]["2"]["b"][:] = np.linspace(-0.25, 0.25, 29, dtype=np.float32)
+            p_v4["log_std"][:] = np.log(np.full(29, 0.16, dtype=np.float32))
+            rec_v4 = cm3.save_checkpoint_npz(ck_v4, p_v4, dict(arch="cm5_pickup_cmd_skip", phase="cm5-pickup-v4", role="FINAL"))
+            pin_ok = dict(file=ck_v4.name, bytes=rec_v4["bytes"], sha256=rec_v4["sha256"], arch="cm5_pickup_cmd_skip")
+            pol_ld, _, rec_ld = cm5p.load_pickup_init_policy(SimpleNamespace(pickup_init_policy=ck_v4), pin=pin_ok)
+            self.assertEqual(rec_ld["sha256"], rec_v4["sha256"])
+            with self.assertRaisesRegex(RuntimeError, "CM5P_PICKUP_INIT_POLICY_PIN"):
+                cm5p.load_pickup_init_policy(SimpleNamespace(pickup_init_policy=ck_v4), pin=dict(pin_ok, bytes=rec_v4["bytes"] + 1))
+            pol_ad = cm5p.adapt_pickup_v4_s2_init_policy(pol_ld)
+            mu_v4, _, _, _ = cm5p.pickup_actor_with_hidden_np(pol_ld, o_on)
+            mu_s2, ls_s2, _, _ = cm5p.pickup_actor_with_hidden_np(pol_ad, o_on)
+            dq_v4 = cm5p.PICK_V4_RES_CAP_RAD * np.tanh(mu_v4)
+            dq_s2 = cm5p.PICK_V4_S2_RES_CAP_RAD * np.tanh(mu_s2)
+            self.assertLess(float(np.max(np.abs(dq_s2 - dq_v4))), 0.004)  # < 4 mrad t=0 action continuity!
+            np.testing.assert_allclose(np.exp(ls_s2), cm5p.PICK_V4_S2_INIT_STD_CAP, rtol=0, atol=1e-6)
 
     def test_box_contact_decoder_reward_xml_keyframe_and_falsifiers(self):
         # Geoms: 0=floor, 1=lf, 2=rf, 3=hl, 4=hr, 5=box, 6=table, 7=torso
@@ -218,6 +261,20 @@ class CM5PickupUnitTests(unittest.TestCase):
         r_v4_off_hi = cm5p.pickup_step_reward_np(contact_intent=False, hl_pos=[0.284, 0.21, 0.88], hr_pos=[0.284, -0.21, 0.88], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, arm_spel_q=(-0.02, -0.16, -0.02, -0.16), arm_srsy_q=(0.40, 0.0, -0.40, 0.0), **bv4_hi)
         r_v4_off_touch = cm5p.pickup_step_reward_np(contact_intent=False, hl_pos=[0.283, 0.155, 0.875], hr_pos=[0.283, -0.155, 0.875], box_pos=[0.28, 0.0, 0.74], fl_mean=6.0, fr_mean=6.0, fl_max=7.0, fr_max=7.0, n_both_ge2=10, dwell_cur=0, arm_spel_q=(-0.02, -0.16, -0.02, -0.16), arm_srsy_q=(0.015, 0.0, -0.015, 0.0), **bv4_hi)
         self.assertGreater(r_v4_off_hi, r_v4_off_touch + 25.0)
+        # V4-S2 reward ordering: direct hand lift + X-keep, centered bilateral clamp > unilateral 5 cm push, planted stance > 19 cm/s slip, 14 N > 27 N cushion
+        bs2_hi = dict(base, step_t=95, v4_s2=True)
+        r_s2_off_low = cm5p.pickup_step_reward_np(contact_intent=False, hl_pos=[0.17, 0.215, 0.74], hr_pos=[0.17, -0.215, 0.74], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, arm_spel_q=(-0.02, 0.55, -0.02, 0.55), arm_srsy_q=(0.40, 0.0, -0.40, 0.0), **bs2_hi)
+        r_s2_off_hi = cm5p.pickup_step_reward_np(contact_intent=False, hl_pos=[0.28, 0.215, 0.875], hr_pos=[0.28, -0.215, 0.875], box_pos=[0.28, 0.0, 0.71], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, n_both_ge2=0, dwell_cur=0, arm_spel_q=(-0.02, -0.16, -0.02, -0.16), arm_srsy_q=(0.40, 0.0, -0.40, 0.0), **bs2_hi)
+        self.assertGreater(r_s2_off_hi, r_s2_off_low + 12.0)  # strong direct upward + forward X lift pull on OFF!
+        bs2_cl = dict(base, step_t=45, v4_s2=True)
+        r_s2_uni_push = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.26, 0.11, 0.725], hr_pos=[0.26, -0.22, 0.725], box_pos=[0.28, -0.05, 0.71], fl_mean=9.0, fr_mean=0.0, fl_max=11.0, fr_max=0.0, fl_min=5.0, fr_min=0.0, n_both_ge2=0, dwell_cur=0, arm_spel_q=(-0.22, 0.66, -0.22, 0.66), arm_srsy_q=(0.045, 0.0, -0.08, 0.0), **bs2_cl)
+        r_s2_bi_center = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.155, 0.725], hr_pos=[0.28, -0.155, 0.725], box_pos=[0.28, 0.0, 0.71], fl_mean=9.5, fr_mean=9.5, fl_max=11.0, fr_max=11.0, fl_min=6.5, fr_min=6.5, n_both_ge2=10, dwell_cur=0, arm_spel_q=(-0.22, 0.66, -0.22, 0.66), arm_srsy_q=(0.045, 0.0, -0.045, 0.0), **bs2_cl)
+        self.assertGreater(r_s2_bi_center, r_s2_uni_push + 16.0)
+        r_s2_slip = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.155, 0.875], hr_pos=[0.28, -0.155, 0.875], box_pos=[0.28, 0.0, 0.86], fl_mean=9.5, fr_mean=9.5, fl_max=11.0, fr_max=11.0, fl_min=6.5, fr_min=6.5, n_both_ge2=10, dwell_cur=20, arm_spel_q=(-0.02, -0.16, -0.02, -0.16), arm_srsy_q=(0.015, 0.0, -0.015, 0.0), **dict(bs2_hi, foot_slip_rmse=0.19, tilt_max_deg=7.5))
+        r_s2_planted = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.155, 0.875], hr_pos=[0.28, -0.155, 0.875], box_pos=[0.28, 0.0, 0.86], fl_mean=9.5, fr_mean=9.5, fl_max=11.0, fr_max=11.0, fl_min=6.5, fr_min=6.5, n_both_ge2=10, dwell_cur=20, arm_spel_q=(-0.02, -0.16, -0.02, -0.16), arm_srsy_q=(0.015, 0.0, -0.015, 0.0), **bs2_hi)
+        self.assertGreater(r_s2_planted, r_s2_slip + 5.0)
+        r_s2_27N = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.155, 0.875], hr_pos=[0.28, -0.155, 0.875], box_pos=[0.28, 0.0, 0.86], fl_mean=18.0, fr_mean=18.0, fl_max=27.0, fr_max=27.0, fl_min=10.0, fr_min=10.0, n_both_ge2=10, dwell_cur=20, arm_spel_q=(-0.02, -0.16, -0.02, -0.16), arm_srsy_q=(0.015, 0.0, -0.015, 0.0), **bs2_hi)
+        self.assertGreater(r_s2_planted, r_s2_27N + 25.0)
 
         # XML builder: <keyframe> extended +7/+6 (43/41) in BOTH robot AND scene XMLs (matching real cm2_scene.xml!)
         qp36 = " ".join(["0"] * 36); qv35 = " ".join(["0"] * 35)
@@ -260,6 +317,7 @@ class CM5PickupUnitTests(unittest.TestCase):
         self.assertEqual(cm5p.pickup_cpu_eval_disposition(good7, phase="cm5-pickup-v2"), "CM5_PICKUP_V2_PASS_REVIEW")
         self.assertEqual(cm5p.pickup_cpu_eval_disposition(good7, phase="cm5-pickup-v3"), "CM5_PICKUP_V3_PASS_REVIEW")
         self.assertEqual(cm5p.pickup_cpu_eval_disposition(good7, phase="cm5-pickup-v4"), "CM5_PICKUP_V4_PASS_REVIEW")
+        self.assertEqual(cm5p.pickup_cpu_eval_disposition(good7, phase="cm5-pickup-v4-s2"), "CM5_PICKUP_V4_S2_PASS_REVIEW")
         cheat_off_frozen = [dict(r, hand_lift_max_m=0.02) if r["mode"] == "PICK_NOM_OFF" else r for r in good7]
         self.assertEqual(cm5p.pickup_cpu_eval_disposition(cheat_off_frozen), "HOLD_CM5_PICKUP")
         cheat_off_bumped = [dict(r, box_disp_max_m=0.02) if r["mode"] == "PICK_NOM_OFF" else r for r in good7]
@@ -478,6 +536,17 @@ class CM5PickupUnitTests(unittest.TestCase):
             row4, pdata4 = cm5p.run_pickup_cpu_eval_episode(None, plan, ep_dir4, lp1_mat, p4["policy"], cm5p.PICK_CPU_EVAL_MODES[1], collect_probe=True, v4=True)
             self.assertTrue(row4["survived"])
             self.assertEqual(pdata4["obs_130"].shape, (cm5p.HORIZON, 130))
+            # Also exercise CM5-PICKUP-V4-S2 warm-started adapter + engine + CPU eval end-to-end
+            pol_s2_np = cm5p.adapt_pickup_v4_s2_init_policy(p4["policy"])
+            pol_s2 = tmap(lambda x: jp.asarray(x, np.float32), pol_s2_np)
+            eng_s2 = cm5p._make_jax_pickup_engine(_Jax, jp, _Opt, mjx_m, mjm4, mjxm4, ids4, plan, lp1_mat, lim4, eff4, v4_s2=True)
+            st_s2 = eng_s2["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(11), 12), jp.asarray(mp), jp.asarray(cp), jp.asarray(lp_), jp.asarray(op_))
+            _, traj_s2, _ = eng_s2["make_collector"](2)(dict(policy=pol_s2, value=val4), st_s2, _Jax.random.PRNGKey(12))
+            self.assertTrue(bool(np.all(np.asarray(traj_s2["all_fin"]) > 0.5)))
+            ep_dirs2 = td_p / "cpu_eps2"; ep_dirs2.mkdir()
+            rows2, pdatas2 = cm5p.run_pickup_cpu_eval_episode(None, plan, ep_dirs2, lp1_mat, pol_s2_np, cm5p.PICK_CPU_EVAL_MODES[1], collect_probe=True, v4_s2=True)
+            self.assertTrue(rows2["survived"])
+            self.assertEqual(pdatas2["obs_130"].shape, (cm5p.HORIZON, 130))
 
 
 if __name__ == "__main__":
