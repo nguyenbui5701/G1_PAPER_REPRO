@@ -2027,3 +2027,6 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 
 ## 2026-12-30 ICT — V8.1 checked again before the Lab run: training noise kept, calibration range widened
 V8.1 has not been run on the Lab. The V8.0 student holds only `10/64` objects standing still under the exploration noise of PPO, almost all of it due to the noise on the arms. A version with a third of the arm noise was therefore rehearsed and rejected: after `3 M` steps it held `486/768`, the unchanged version `539/768`, the start `476/768` (same fresh seed). The training settings of V8.1 stay as committed. Only change: the calibration of the sideways command may use offsets up to `0.24` instead of `0.18` m/s and interpolates between the tested values. Gates unchanged. Pending Owner Lab run. See `LM2_DESIGN.md`.
+
+## 2026-12-30 ICT — V8.1 reviewed (22 of 23 gates, not passed); V8.2 adds a velocity network and more, smaller updates
+- V8.1 archive `iarl_finetune_carry_train_UIm3qwlF.tar.gz` (`148,461,487` B, SHA256 `c433fee2369da2b003a2b42fd6e673e609ee986c12993f39d5219039b683a63b`); result `student.npz` SHA256 `0a0d0852fd5bad8569d87edf761a31647670e950ed366c9b075b6416f4e1c381`; best file before calibration `tray_0130023424.npz` SHA256 `27db048313f73971ea286aeef6f7ee16f2f0a8003d737f75485bb3b8b773dbf8`. Both are needed by V8.2 and checked by `velocity_carry.sh`.

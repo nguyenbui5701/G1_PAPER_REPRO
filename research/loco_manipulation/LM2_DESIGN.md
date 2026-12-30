@@ -1910,3 +1910,38 @@ Better camera data at test time does not help this student, so the limit is what
 One run per setting. The version with less noise also had a lower learning rate, which its smaller noise requires. Part of the sideways gain comes from walking slower (error `0.163` m/s before calibration). Refitting the state estimator on the student changed little (stand `61`, walk `0.4` `48`, pushed `17` of `64`) and was not adopted.
 
 **Calibration.** The offset is now interpolated between the last two tested values instead of taking the larger one. On the `3 M` step rehearsal, sideways, 96 lanes: `69` upright, `65/77` stable (`84.4%`, gate `85%`), error `0.068` m/s; with the larger offset `63`, `61/77` and `0.047`. The V8.0 student has `68`, `61/67` and `0.085` on its evaluation of the same seed. The sideways gates therefore stay a close call.
+
+## 2026-12-30 ICT — V8.1 reviewed (22 of 23 gates, not passed); V8.2 adds a velocity network and more, smaller updates
+
+**V8.1 on the evaluation protocol of the paper** (Lab, 256 episodes each, success in %; the pushes are ours):
+| Policy | command only | robot pushed | object pushed |
+|---|---|---|---|
+| V6.2 base, no correction | 16.8 | 3.9 | 14.8 |
+| V8.0 student | 67.2 | 41.0 | 59.8 |
+| V8.1 student | 77.0 | 44.9 | 65.6 |
+| V8.0 teacher | 92.6 | 74.2 | 87.5 |
+
+**Why pushed standing fails** (CPU).
+1. The linear velocity estimate misses the push. True speed after a push about `0.5` m/s; error of the estimate `0.51 / 0.41 / 0.31 / 0.24` m/s after 60 / 100 / 140 / 200 ms.
+2. The teacher reads the true velocity from its object view. With the estimate in its place it keeps `20` instead of `52` of `63` stable objects when pushed while standing, `10` instead of `45` of `68` when pushed while walking. It was never trained that way, so this shows dependence, not the best possible result.
+3. A network trained to predict all 20 object and tray values of the teacher from what the student has (173 k samples) leaves a code error of `0.0048`, and `0.0247` in the half second after a push. With a clean 50 Hz camera 40 ms old: `0.0033` and `0.0162`. The V8.0 student ended at `0.0054`. So most of its remaining error is information it does not have, and more copying cannot remove it.
+
+**V8.2.** A network (512, 256) estimates the three linear velocities from the same 16 late sensor frames and actions. The other estimates stay linear: replacing them too lost objects in every tested suite, because the policy was trained on them. Fit: three on-policy rounds, half of the robots with exploration noise, samples up to 0.5 s after a push weighted 3. Then PPO from the best V8.1 file before calibration, `120 M` steps in batches of `33 k` (V8.1: `131 k`), then calibration as in V8.1.
+
+Velocity error, linear -> network: all `0.153 -> 0.105`, calm `0.111 -> 0.066`, 100 ms after a push `0.409 -> 0.275`, 200 ms `0.237 -> 0.127` m/s (384 k samples; the Lab run uses 922 k).
+
+**Rehearsal** (CPU, 256 lanes per suite, fresh seed, stable objects):
+| Policy | pushed standing | pushed walking |
+|---|---|---|
+| V8.1 before calibration | `87/175` | `61/184` |
+| the same with the network, no training | `98/175` | `79/184` |
+| after `3 M` PPO steps | `94/175` | `64/184` |
+| after `3 M` steps with 40% standing commands | `89/175` | `61/184` |
+
+The network helps at once; `3 M` further steps added nothing and may have cost some of the gain while walking. More standing practice did not help and was dropped. Copying the teacher again with the network (`2.5 M` steps) did not lower the action error clearly (about `0.018`) and was dropped.
+
+Sideways speed error without calibration: `0.159` m/s before, `0.071` with the network, `0.060` after `3 M` steps, with `62/67` stable objects. The linear estimate caused most of the slow sideways walking.
+
+Whether V8.2 reaches the pushed standing gate is open. The V8.1 student has `43%` on the gate seed and `50%` on the seed above, so seeds differ by several points.
+
+**Batch size.** On the CPU, 125 updates of `25 k` steps improved the V8.0 student by as much as roughly 100 updates of `131 k` steps on the Lab. Progress seems to follow the number of updates; this is one observation, not a controlled test.

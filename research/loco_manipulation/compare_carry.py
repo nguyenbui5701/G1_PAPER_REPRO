@@ -13,7 +13,8 @@ import argparse, json, math, os, sys, time
 from pathlib import Path
 import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import finetune_carry as F
+import velocity_carry as V
+F = V.F
 D, O, T, C = F.D, F.O, F.T, F.C
 
 TASKS = ('command', 'push_robot', 'push_object')
@@ -58,8 +59,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for k in ('lp1', 'scene', 'base', 'teacher', 'policy', 'out'): p.add_argument('--' + k, required=True)
     p.add_argument('--before', help='an older student to compare with'); p.add_argument('--quick', action='store_true', help='test run'); p.add_argument('--threads', type=int, default=os.cpu_count()); p.add_argument('--lanes', type=int, default=256); p.add_argument('--sweep-lanes', type=int, default=16); a = p.parse_args(); a.command, a.seed, a.envs = 'eval', 0, 0
-    files, m, s, t = D.configure(a); student = F.policy(a.policy, m, s); fitted = D.LINEAR; b = T.load_policy(a.base); base = lambda o: np.tanh(T.latent(np, b, o[:, :T.OBS], m, s)); t0 = time.time()
-    quick = dict(n=48, steps=60, rounds=2) if a.quick else dict(n=960); P = dict(base=(base, D.fit_linear(files, base, a.threads, 3, **quick)), teacher=(C.teacher_policy(t, m, s), fitted), student=(student, fitted))
+    files, m, s, t = D.configure(a); fitted = D.LINEAR; V.attach(a.policy); student = F.policy(a.policy, m, s); own = D.LINEAR; b = T.load_policy(a.base); base = lambda o: np.tanh(T.latent(np, b, o[:, :T.OBS], m, s)); t0 = time.time()
+    quick = dict(n=48, steps=60, rounds=2) if a.quick else dict(n=960); P = dict(base=(base, D.fit_linear(files, base, a.threads, 3, **quick)), teacher=(C.teacher_policy(t, m, s), fitted), student=(student, own))
     if a.before: P['student_before'] = (F.policy(a.before, m, s), fitted)
     def emit(*x): print('COMPARE', *x[:2], json.dumps(x[2]), f'{time.time() - t0:.0f}s', flush=True)
     r = dict(files={k: T.sha(getattr(a, k)) for k in ('base', 'teacher', 'policy')}, table=table(files, P, a.lanes, a.threads, emit, 100 if a.quick else 1000), sweep=sweep(files, {k: P[k] for k in ('base', 'teacher', 'student')}, a.threads, emit, lanes=a.sweep_lanes, steps=300 if a.quick else 500)); Path(a.out).write_text(json.dumps(r, indent=2))

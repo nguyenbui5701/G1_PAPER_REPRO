@@ -45,7 +45,7 @@ def policy(path, mean, std): return bind(load(path), mean, std)
 
 
 def save(path, p, mean, std, meta):
-    C.save_policy(path, {k: p[k] for k in ('frame', 'student')}, dict({k: p[k] for k in HEADS + (('side',) if 'side' in p else ())}, log_std=p['log_std'], linear=D.LINEAR), mean, std, meta)
+    C.save_policy(path, {k: p[k] for k in ('frame', 'student')}, dict({k: p[k] for k in HEADS + (('side',) if 'side' in p else ())}, log_std=p['log_std'], linear=D.LINEAR, **({'velocity': D.LINEAR.net} if hasattr(D.LINEAR, 'net') else {})), mean, std, meta)
 
 
 def calibrate(files, p, mean, std, threads, lanes=128, target=.065, offsets=(0., .03, .06, .09, .12, .15, .18, .21, .24)):
@@ -80,11 +80,11 @@ def finish(a):
     (out / 'result.json').write_text(json.dumps(r, indent=2)); print('FINETUNE_FINAL', json.dumps({k: r[k] for k in ('side', 'calibration', 'final', 'acceptance')}), flush=True)
 
 
-def main():
+def main(**defaults):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); p.add_argument('command', choices=('check', 'train', 'eval'))
     for k in ('lp1', 'scene', 'base', 'teacher', 'policy'): p.add_argument('--' + k, required=True)
     p.add_argument('--out'); f = lambda n, t, d: p.add_argument('--' + n, type=t, default=d); f('threads', int, os.cpu_count()); f('seed', int, 0); f('steps', float, 150e6); f('envs', int, 4096); f('unroll', int, 32); f('epochs', int, 4); f('minibatches', int, 16)
-    f('eval-every', float, 10e6); f('eval-lanes', int, 64); f('final-lanes', int, 256); f('max-hours', float, 6.); f('gamma', float, .99); f('lam', float, .95); f('entropy', float, 1e-3); f('keep', float, .02); f('critic-warmup', int, 10); f('level', float, 1.); f('raise-below', float, 4.); a = p.parse_args()
+    f('eval-every', float, 10e6); f('eval-lanes', int, 64); f('final-lanes', int, 256); f('max-hours', float, 6.); f('gamma', float, .99); f('lam', float, .95); f('entropy', float, 1e-3); f('keep', float, .02); f('critic-warmup', int, 10); f('level', float, 1.); f('raise-below', float, 4.); p.set_defaults(**defaults); a = p.parse_args()
     need('linear__0__w' in np.load(a.policy, allow_pickle=False).files, 'V80_STUDENT_NEEDED')
     if a.command == 'check': a.steps, a.envs, a.unroll, a.minibatches, a.eval_lanes, a.final_lanes, a.eval_every, a.critic_warmup = 2 * 256 * 8, 256, 8, 4, 4, 8, 1e12, 1
     if a.command == 'eval':
