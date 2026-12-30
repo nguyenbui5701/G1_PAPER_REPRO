@@ -123,9 +123,33 @@ class CM5PickupUnitTests(unittest.TestCase):
         self.assertIn(shas2, launch_txt)
         self.assertIn("CM5_PICKUP_V4_S2_7M_3584SGD", launch_txt)
         self.assertIn("policy_CM5_PICKUP_V4_FINAL.npz", launch_txt)
+        # CM5-PICKUP-V5 contract (wrist kp=20/kd=0.8 + low-creep solimp + side-flank gate + squeeze sr/sy + bilateral symmetry)
+        c5 = cm5p.pickup_v5_contract()
+        sha5 = cm5p.pickup_v5_contract_sha()
+        self.assertFalse(c5["runtime_authorized"])
+        self.assertEqual(c5["parent_pickup_v4_s2_sha256"], shas2)
+        self.assertEqual(c5["pickup_v4_s2_archive_sha256"], "f9c0774e5f17ef3918229ae827774a1628a57839f791a6b26ab1e927749cac8c")
+        self.assertEqual(c5["wrist_pd_kp_damping"], [20.0, 0.8])
+        self.assertEqual(c5["box_hand_friction_mu"], 1.2)
+        self.assertEqual(c5["box_hand_solref"], "0.025 1.0")
+        self.assertEqual(c5["box_hand_solimp"], "0.95 0.99 0.001 0.5 2")
+        self.assertEqual(c5["res_cap_rad"][18], 1.3)
+        self.assertEqual(c5["res_cap_rad"][19:22], [0.35, 0.35, 0.35])
+        self.assertEqual(c5["rollouts"], 64)
+        self.assertEqual(c5["training_transitions_cap"], 8_388_608)
+        self.assertEqual(c5["optimizer_updates_cap"], 4_096)
+        self.assertTrue(c5["strict_side_flank_clamp_gate"])
+        self.assertTrue(c5["anti_top_lid_slam_penalty"])
+        self.assertTrue(c5["bilateral_arm_pose_mirror_reg"])
+        self.assertTrue(c5["bimanual_lift_solver_parity_gate"])
+        self.assertEqual(cm5p.phase_sha("cm5-pickup-v5"), sha5)
+        self.assertEqual(cm5p.permission_token("cm5-pickup-v5"), "CM5_PICKUP_V5_8M_4096SGD")
+        self.assertEqual(sha5, "229783bcceb8679b0b484994aadbee09e737f8f9295ca8eb5a31c6b7f2d467da")
+        self.assertIn(sha5, launch_txt)
+        self.assertIn("CM5_PICKUP_V5_8M_4096SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
-            for ph, exp_sha in (("cm5-pickup", sha), ("cm5-pickup-v2", sha2), ("cm5-pickup-v3", sha3), ("cm5-pickup-v4", sha4), ("cm5-pickup-v4-s2", shas2)):
+            for ph, exp_sha in (("cm5-pickup", sha), ("cm5-pickup-v2", sha2), ("cm5-pickup-v3", sha3), ("cm5-pickup-v4", sha4), ("cm5-pickup-v4-s2", shas2), ("cm5-pickup-v5", sha5)):
                 r = subprocess.run(
                     ["bash", str(n.ROOT / "research/cmul/launch.sh"), ph, "status"],
                     capture_output=True, text=True, env=env, check=True,
@@ -275,11 +299,28 @@ class CM5PickupUnitTests(unittest.TestCase):
         self.assertGreater(r_s2_planted, r_s2_slip + 5.0)
         r_s2_27N = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.155, 0.875], hr_pos=[0.28, -0.155, 0.875], box_pos=[0.28, 0.0, 0.86], fl_mean=18.0, fr_mean=18.0, fl_max=27.0, fr_max=27.0, fl_min=10.0, fr_min=10.0, n_both_ge2=10, dwell_cur=20, arm_spel_q=(-0.02, -0.16, -0.02, -0.16), arm_srsy_q=(0.015, 0.0, -0.015, 0.0), **bs2_hi)
         self.assertGreater(r_s2_planted, r_s2_27N + 25.0)
+        # V5 anti-top-lid falsifier + flank-gated clamp + bilateral mirror symmetry
+        self.assertTrue(np.allclose(cm5p.pick_v5_srsy_ref_np(46, True, True), (-0.025, -0.085), atol=1e-12))
+        self.assertTrue(np.allclose(cm5p.pick_v5_srsy_ref_np(95, True, True), (-0.045, -0.110), atol=1e-12))
+        self.assertTrue(np.allclose(cm5p.pick_v5_srsy_ref_np(95, False, True), (0.40, 0.0), atol=1e-12))
+        bv5_hi = dict(base, step_t=95, v5=True)
+        r_v5_toplid_slam = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.05, 0.835], hr_pos=[0.28, -0.05, 0.835], box_pos=[0.28, 0.0, 0.71], fl_mean=10.5, fr_mean=10.5, fl_max=12.0, fr_max=12.0, fl_min=8.0, fr_min=8.0, n_both_ge2=10, dwell_cur=0, arm_spel_q=(-0.02, -0.16, -0.02, -0.16), arm_srsy_q=(-0.045, -0.11, 0.045, 0.11), **bv5_hi)
+        r_v5_low_flank = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.145, 0.728], hr_pos=[0.28, -0.145, 0.728], box_pos=[0.28, 0.0, 0.71], fl_mean=10.5, fr_mean=10.5, fl_max=12.0, fr_max=12.0, fl_min=8.0, fr_min=8.0, n_both_ge2=10, dwell_cur=0, arm_spel_q=(-0.22, 0.66, -0.22, 0.66), arm_srsy_q=(-0.025, -0.085, 0.025, 0.085), **bv5_hi)
+        r_v5_true_lift = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.145, 0.875], hr_pos=[0.28, -0.145, 0.875], box_pos=[0.28, 0.0, 0.855], fl_mean=10.5, fr_mean=10.5, fl_max=12.0, fr_max=12.0, fl_min=8.0, fr_min=8.0, n_both_ge2=10, dwell_cur=25, arm_spel_q=(-0.02, -0.16, -0.02, -0.16), arm_srsy_q=(-0.045, -0.11, 0.045, 0.11), **bv5_hi)
+        self.assertGreater(r_v5_low_flank, r_v5_toplid_slam + 22.0)  # even at k=95 (Q_HIGH ref), low flank beats top-lid slam by >22/step!
+        self.assertGreater(r_v5_true_lift, r_v5_low_flank + 32.0)    # massive reward jump for true flank-clamped box lift!
+        bv5_cl = dict(base, step_t=46, v5=True)
+        r_v5_cl_toplid = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.05, 0.835], hr_pos=[0.28, -0.05, 0.835], box_pos=[0.28, 0.0, 0.71], fl_mean=10.5, fr_mean=10.5, fl_max=12.0, fr_max=12.0, fl_min=8.0, fr_min=8.0, n_both_ge2=10, dwell_cur=0, arm_spel_q=(-0.02, -0.16, -0.02, -0.16), arm_srsy_q=(-0.045, -0.11, 0.045, 0.11), **bv5_cl)
+        r_v5_cl_flank = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.145, 0.728], hr_pos=[0.28, -0.145, 0.728], box_pos=[0.28, 0.0, 0.71], fl_mean=10.5, fr_mean=10.5, fl_max=12.0, fr_max=12.0, fl_min=8.0, fr_min=8.0, n_both_ge2=10, dwell_cur=0, arm_spel_q=(-0.22, 0.66, -0.22, 0.66), arm_srsy_q=(-0.025, -0.085, 0.025, 0.085), **bv5_cl)
+        self.assertGreater(r_v5_cl_flank, r_v5_cl_toplid + 34.0)     # during k=46 clamp window, flank clamp beats top-lid slam by >34/step!
+        r_v5_asym = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.145, 0.875], hr_pos=[0.28, -0.145, 0.875], box_pos=[0.28, 0.0, 0.855], fl_mean=10.5, fr_mean=10.5, fl_max=12.0, fr_max=12.0, fl_min=8.0, fr_min=8.0, n_both_ge2=10, dwell_cur=25, arm_spel_q=(-0.22, 0.66, 0.15, -0.35), arm_srsy_q=(-0.25, -0.30, -0.20, -0.25), **bv5_hi)
+        self.assertGreater(r_v5_true_lift, r_v5_asym + 4.0)
 
         # XML builder: <keyframe> extended +7/+6 (43/41) in BOTH robot AND scene XMLs (matching real cm2_scene.xml!)
         qp36 = " ".join(["0"] * 36); qv35 = " ".join(["0"] * 35)
         fake_robot = (
-            f"<mujoco><asset><mesh file='../../a/pelvis.STL'/></asset>"
+            f"<mujoco><default><default class='wrist'><position kp='2'/><joint damping='.2'/></default></default>"
+            f"<asset><mesh file='../../a/pelvis.STL'/></asset>"
             f"<worldbody><body name='pelvis'/></worldbody><contact/>"
             f"<keyframe><key name='rob_home' qpos='{qp36}' qvel='{qv35}'/></keyframe></mujoco>"
         ).encode("utf-8")
@@ -292,9 +333,21 @@ class CM5PickupUnitTests(unittest.TestCase):
         with mock.patch.object(n, "cm_inputs", return_value=(None, fake_compiled, {"pelvis.STL": Path("/abs/pelvis.STL")}, fake_vars)):
             rob_b, scn_b, _ = cm5p.build_cm5_pickup_xml_blobs(None, None, presence=True)
             rob_v4_b, _, _ = cm5p.build_cm5_pickup_xml_blobs(None, None, presence=True, v4=True)
+            rob_v5_b, _, _ = cm5p.build_cm5_pickup_xml_blobs(None, None, presence=True, v5=True)
+            rob_v5_nb, _, _ = cm5p.build_cm5_pickup_xml_blobs(None, None, presence=False, v5=True)
         rt = ET.fromstring(rob_b)
         st = ET.fromstring(scn_b)
         rt4 = ET.fromstring(rob_v4_b)
+        rt5 = ET.fromstring(rob_v5_b)
+        rt5_nb = ET.fromstring(rob_v5_nb)
+        self.assertEqual(rt.find(".//default[@class='wrist']/position").get("kp"), "2")
+        self.assertEqual(rt4.find(".//default[@class='wrist']/position").get("kp"), "2")
+        self.assertEqual(rt5.find(".//default[@class='wrist']/position").get("kp"), "20")
+        self.assertEqual(rt5.find(".//default[@class='wrist']/joint").get("damping"), "0.8")
+        self.assertEqual(rt5_nb.find(".//default[@class='wrist']/position").get("kp"), "20")
+        self.assertEqual(rt5.find(".//contact/pair[@name='cm5_pick_pair_L']").get("solref"), "0.025 1.0")
+        self.assertEqual(rt5.find(".//contact/pair[@name='cm5_pick_pair_L']").get("solimp"), "0.95 0.99 0.001 0.5 2")
+        self.assertIn("1.20 1.20", rt5.find(".//contact/pair[@name='cm5_pick_pair_R']").get("friction"))
         self.assertEqual(rt4.find("worldbody/body[@name='cm5_table_body']").get("pos"), "0.280000 0.000000 0.620000")
         self.assertEqual(rt4.find("worldbody/body[@name='cm5_table_body']/geom[@name='cm5_table']").get("size"), "0.060000 0.085000 0.025000")
         self.assertIsNotNone(rt4.find("worldbody/body[@name='cm5_table_body']/geom[@name='cm5_table_leg_vis']"))
@@ -318,6 +371,7 @@ class CM5PickupUnitTests(unittest.TestCase):
         self.assertEqual(cm5p.pickup_cpu_eval_disposition(good7, phase="cm5-pickup-v3"), "CM5_PICKUP_V3_PASS_REVIEW")
         self.assertEqual(cm5p.pickup_cpu_eval_disposition(good7, phase="cm5-pickup-v4"), "CM5_PICKUP_V4_PASS_REVIEW")
         self.assertEqual(cm5p.pickup_cpu_eval_disposition(good7, phase="cm5-pickup-v4-s2"), "CM5_PICKUP_V4_S2_PASS_REVIEW")
+        self.assertEqual(cm5p.pickup_cpu_eval_disposition(good7, phase="cm5-pickup-v5"), "CM5_PICKUP_V5_PASS_REVIEW")
         cheat_off_frozen = [dict(r, hand_lift_max_m=0.02) if r["mode"] == "PICK_NOM_OFF" else r for r in good7]
         self.assertEqual(cm5p.pickup_cpu_eval_disposition(cheat_off_frozen), "HOLD_CM5_PICKUP")
         cheat_off_bumped = [dict(r, box_disp_max_m=0.02) if r["mode"] == "PICK_NOM_OFF" else r for r in good7]
@@ -421,10 +475,13 @@ class CM5PickupUnitTests(unittest.TestCase):
             def replace(self, **kw):
                 d = {k: getattr(self, k) for k in self._f}; d.update(kw); return _Dat(**d)
         def _mk_d(_):
+            qp0 = np.zeros(43, np.float32)
+            qp0[:36] = np.asarray(n.frozen_plan()["cm2"]["qpos_reset"], np.float32)
+            qp0[36:39] = cm5p.BOX_NOM_POS.astype(np.float32); qp0[39] = 1.0
             gx = np.zeros((7, 3), np.float32)
             gx[3] = [0.28, 0.155, 0.71]; gx[4] = [0.28, -0.155, 0.71]; gx[5] = cm5p.BOX_NOM_POS; gx[6] = cm5p.TABLE_NOM_CENTER
             return _Dat(
-                qpos=_Arr(np.zeros(43, np.float32)), qvel=_Arr(np.zeros(41, np.float32)), ctrl=_Arr(np.zeros(29, np.float32)),
+                qpos=_Arr(qp0), qvel=_Arr(np.zeros(41, np.float32)), ctrl=_Arr(np.zeros(29, np.float32)),
                 qacc_warmstart=_Arr(np.zeros(41, np.float32)), mocap_pos=_Arr(np.zeros((1, 3), np.float32)), mocap_quat=_Arr(np.array([[1.0, 0.0, 0.0, 0.0]], np.float32)),
                 geom_xpos=_Arr(gx), geom_xmat=_Arr(np.tile(np.eye(3, dtype=np.float32).reshape(1, 9), (7, 1))),
                 site_xpos=_Arr(np.array([[0.0, 0.0, 0.755]], np.float32)), site_xmat=_Arr(np.eye(3, dtype=np.float32).reshape(1, 9)),
@@ -432,7 +489,11 @@ class CM5PickupUnitTests(unittest.TestCase):
                 contact=_Con(geom=_Arr(np.array([[5, 3], [5, 4], [0, 1], [0, 2]], np.int32)), efc_address=_Arr(np.array([0, 4, 8, 12], np.int32)), dim=_Arr(np.full(4, 3, np.int32)), dist=_Arr(np.full(4, -0.001, np.float32)), includemargin=_Arr(np.zeros(4, np.float32))),
                 efc_force=_Arr(np.array([2.5]*4 + [2.5]*4 + [50.0]*8, np.float32)),
             )
-        mjx_m = SimpleNamespace(make_data=_mk_d, forward=lambda m, d: d, step=lambda m, d: d, put_model=lambda m: m)
+        def _mjx_step_mock(m, d):
+            if float(d.ctrl[18]) < 0.45 and float(d.ctrl[25]) < 0.45:
+                return d.replace(qpos=d.qpos.at[38].set(np.float32(cm5p.PICK_Z_START + 0.13)))
+            return d
+        mjx_m = SimpleNamespace(make_data=_mk_d, forward=lambda m, d: d, step=_mjx_step_mock, put_model=lambda m: m)
         plan = n.frozen_plan()
         class _MjM:
             nq = 43; nv = 41; nu = 29; opt = SimpleNamespace(iterations=0, ls_iterations=0); body_mocapid = [0]; sensor_adr = [0, 3, 6, 9]
@@ -453,12 +514,13 @@ class CM5PickupUnitTests(unittest.TestCase):
             MjData = _MjD
             mj_name2id = staticmethod(lambda m, k, nm: {"floor": 0, "left_foot": 1, "right_foot": 2, "left_hand_collision": 3, "right_hand_collision": 4, "cm5_box": 5, "cm5_table": 6, "cm5_table_body": 0, "imu_in_pelvis": 0, "local_linvel_pelvis": 0, "gyro_pelvis": 1, "left_foot_global_linvel": 2, "right_foot_global_linvel": 3}[nm])
             mj_resetData = staticmethod(lambda m, d: None)
-            mj_forward = staticmethod(lambda m, d: None); mj_step = staticmethod(lambda m, d: None)
+            mj_forward = staticmethod(lambda m, d: None)
+            mj_step = staticmethod(lambda m, d: d.qpos.__setitem__(38, cm5p.PICK_Z_START + 0.13) if (d.ctrl[18] < 0.45 and d.ctrl[25] < 0.45) else None)
             mj_contactForce = staticmethod(lambda m, d, i, out: out.__setitem__(slice(None), [10.0 if i < 2 else 150.0, 0, 0, 0, 0, 0]))
             mj_objectVelocity = staticmethod(lambda m, d, t, i, out, fl: out.__setitem__(slice(None), 0.0))
             mjx = mjx_m
         fake_compiled = dict(jnt_range=[[0.0, 0.0]] + [[-3.0, 3.0]] * 29, jnt_actfrcrange=[[0.0, 0.0]] + [[-80.0, 80.0]] * 29)
-        fake_robot = b"<mujoco><asset><mesh file='../../a/pelvis.STL'/></asset><worldbody><body name='pelvis'/></worldbody><contact/></mujoco>"
+        fake_robot = b"<mujoco><default><default class='wrist'><position kp='2'/><joint damping='.2'/></default></default><asset><mesh file='../../a/pelvis.STL'/></asset><worldbody><body name='pelvis'/></worldbody><contact/></mujoco>"
         fake_scene = b"<mujoco><include file='cm2_robot.xml'/></mujoco>"
         fake_vars = dict(object={"cm2_robot.xml": fake_robot, "cm2_scene.xml": fake_scene}, no_object={"cm2_robot.xml": fake_robot, "cm2_scene.xml": fake_scene})
         lp1_mat = dict(
@@ -547,6 +609,23 @@ class CM5PickupUnitTests(unittest.TestCase):
             rows2, pdatas2 = cm5p.run_pickup_cpu_eval_episode(None, plan, ep_dirs2, lp1_mat, pol_s2_np, cm5p.PICK_CPU_EVAL_MODES[1], collect_probe=True, v4_s2=True)
             self.assertTrue(rows2["survived"])
             self.assertEqual(pdatas2["obs_130"].shape, (cm5p.HORIZON, 130))
+            # Also exercise CM5-PICKUP-V5 stiff-wrist + Stage-3 bimanual-lift parity + engine + CPU eval end-to-end
+            p5 = cm5p.init_pickup_params_np(seed=15, v5=True)
+            pol5 = tmap(lambda x: jp.asarray(x, np.float32), p5["policy"]); val5 = tmap(lambda x: jp.asarray(x, np.float32), p5["value"])
+            td5 = td_p / "mjx_v5"; td5.mkdir()
+            _, _, mjm5, mjxm5, ids5, lim5, eff5 = cm5p._compile_mjx_pickup_model(None, plan, td5, v5=True)
+            eng5 = cm5p._make_jax_pickup_engine(_Jax, jp, _Opt, mjx_m, mjm5, mjxm5, ids5, plan, lp1_mat, lim5, eff5, v5=True)
+            par5 = cm5p._run_pickup_solver_parity(None, plan, td5, _Mj, mjx_m, mjm5, mjxm5, ids5, eng5, lp1_mat, lim5, v5=True)
+            self.assertTrue(par5["parity_pass"])
+            self.assertIn("bimanual_lift", par5["probe_diag"])
+            self.assertTrue(par5["probe_diag"]["bimanual_lift"]["bimanual_pass"])
+            st5 = eng5["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(13), 12), jp.asarray(mp), jp.asarray(cp), jp.asarray(lp_), jp.asarray(op_))
+            _, traj5, _ = eng5["make_collector"](2)(dict(policy=pol5, value=val5), st5, _Jax.random.PRNGKey(14))
+            self.assertTrue(bool(np.all(np.asarray(traj5["all_fin"]) > 0.5)))
+            ep_dir5 = td_p / "cpu_ep5"; ep_dir5.mkdir()
+            row5, pdata5 = cm5p.run_pickup_cpu_eval_episode(None, plan, ep_dir5, lp1_mat, p5["policy"], cm5p.PICK_CPU_EVAL_MODES[1], collect_probe=True, v5=True)
+            self.assertTrue(row5["survived"])
+            self.assertEqual(pdata5["obs_130"].shape, (cm5p.HORIZON, 130))
 
 
 if __name__ == "__main__":
