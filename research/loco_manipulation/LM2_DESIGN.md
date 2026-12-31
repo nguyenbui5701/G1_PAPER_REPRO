@@ -1945,3 +1945,27 @@ Sideways speed error without calibration: `0.159` m/s before, `0.071` with the n
 Whether V8.2 reaches the pushed standing gate is open. The V8.1 student has `43%` on the gate seed and `50%` on the seed above, so seeds differ by several points.
 
 **Batch size.** On the CPU, 125 updates of `25 k` steps improved the V8.0 student by as much as roughly 100 updates of `131 k` steps on the Lab. Progress seems to follow the number of updates; this is one observation, not a controlled test.
+
+## 2026-12-31 ICT — V8.2 reviewed (21 of 23 gates, not passed, not clearly better than V8.1); V8.3 averages checkpoints and trains in 10 M step trials
+
+**What V8.2 showed.**
+1. The velocity network works on the Lab as in the rehearsal: error 100 ms after a push `0.405 -> 0.260` m/s, 200 ms `0.241 -> 0.113`, calm `0.112 -> 0.054`.
+2. PPO in batches of `33 k` did not improve the policy. The training reward stayed at `5.8` and the selection score never passed the one at `10 M` steps. Pushed standing fell from `28` to `21` of `51`. The guess in the V8.2 section, that progress follows the number of updates, was wrong.
+3. V8.1 with batches of `131 k` did improve, slowly: `352` to `376` of `512` upright from `10 M` to `130 M` steps.
+
+**A tried and rejected alternative** (CPU, 128 lanes, stable objects). The V8.0 teacher acting on a learned estimate of its 20 object and tray values, fitted in three on-policy rounds: stand `66/98`, pushed standing `16/98`, walk `0.4` `62/105`. V8.2 on the same seed: `97`, `43`, `92`. Not continued.
+
+**Averages of checkpoints** (CPU, 128 lanes, fresh seed, stable objects of `493`):
+| Weights | stand | pushed standing | walk 0.4 | pushed walking | kicked | total |
+|---|---|---|---|---|---|---|
+| V8.2 result | 97 | 43 | 92 | 30 | 77 | 339 |
+| V8.1 best with the network (V8.2 start) | 97 | 48 | 96 | 36 | 79 | 356 |
+| mean of the 13 V8.2 files | 97 | 44 | 97 | 44 | 79 | 361 |
+| mean of V8.1 from 90 M, with the network | 97 | 48 | 99 | 37 | 79 | 360 |
+| mean of both groups (7 + 7 files) | 97 | 40 | 99 | 43 | 80 | 359 |
+
+Two equal policies differ by about 13 in such a total. The averages are better than the V8.2 result; that they beat the V8.2 start is not shown.
+
+**V8.3.** Step 1: six candidates are compared on seed 8301 with 256 robots per suite, the best becomes the start. Step 2: up to three PPO variants, all with batches of `131 k`, each evaluated as an average over the recent updates (factor `0.97`): `large` (V8.1 settings), `pushes` (robot pushes every 1 to 2 s instead of 2 to 4 s), `quiet` (arm noise `0.02` instead of `0.05`; worse in small batches on the CPU, not tried in large ones). A variant that does not beat the start by `30` points after `10 M` steps stops there. One that does continues up to `60 M` steps and stops after two blocks without a new best; then no further variant is tried. Points: stable objects kept, minus two per fall, minus a share for speed errors. Step 3: calibration and the gates of V8.0, once, on seed 9001, which plays no part in the selection.
+
+If no variant earns its continuation, the result is the best average. In that case this line of PPO settings is exhausted for this student and more steps are not advised.

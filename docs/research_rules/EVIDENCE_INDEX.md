@@ -2030,3 +2030,7 @@ V8.1 has not been run on the Lab. The V8.0 student holds only `10/64` objects st
 
 ## 2026-12-30 ICT — V8.1 reviewed (22 of 23 gates, not passed); V8.2 adds a velocity network and more, smaller updates
 - V8.1 archive `iarl_finetune_carry_train_UIm3qwlF.tar.gz` (`148,461,487` B, SHA256 `c433fee2369da2b003a2b42fd6e673e609ee986c12993f39d5219039b683a63b`); result `student.npz` SHA256 `0a0d0852fd5bad8569d87edf761a31647670e950ed366c9b075b6416f4e1c381`; best file before calibration `tray_0130023424.npz` SHA256 `27db048313f73971ea286aeef6f7ee16f2f0a8003d737f75485bb3b8b773dbf8`. Both are needed by V8.2 and checked by `velocity_carry.sh`.
+
+## 2026-12-31 ICT — V8.2 reviewed (21 of 23 gates, not passed, not clearly better than V8.1); V8.3 averages checkpoints and trains in 10 M step trials
+- V8.2 archive `iarl_velocity_carry_train_nvLS2YzA.tar.gz` (`169,871,843` B, SHA256 `1e5601c7175cf49267d5fed85d60d2d2dbd9819b3b474fc73e4942432a8c5d1a`); start with velocity network `tray_0000000000.npz` SHA256 `9db66400120f38f8c72ac733bc499edd9efb9c11764255eddb32d53e79615b85`. V8.3 needs all checkpoints of this folder and those of V8.1.
+- `iarl_tray_carry_train_Z2r0nAyc.tar.gz` (SHA256 `ae313add84c26c730032304f6291f2acb343d80d59de0045abc54acf42df834f`): V6.2 started again by mistake. Its final weights are identical to the frozen V6.2 base, number by number. Not used.

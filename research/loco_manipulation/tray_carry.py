@@ -328,7 +328,7 @@ def train(a, task=None):
     out = Path(a.out); out.mkdir(parents=True); log = open(out / 'train.jsonl', 'x')
     def emit(tag, row): log.write(json.dumps({tag: row}) + '\n'); log.flush(); print('TRAY_' + tag.upper(), json.dumps(row), flush=True)
     to = lambda t: jax.tree_util.tree_map(jp.asarray, t); params = to(params); parent = to([tuple(l) for l in base]); M, S = jp.asarray(mean), jp.asarray(std)
-    logstd = lambda p: jp.clip(p['log_std'], math.log(STD_RANGE[0]), math.log(STD_RANGE[1])); value = lambda p, s: mlp(jp.tanh, p['value'], s)[:, 0]
+    LO, HI = (jp.log(jp.asarray(x, jp.float32)) for x in getattr(X, 'STD_RANGE', STD_RANGE)); logstd = lambda p: jp.clip(p['log_std'], LO, HI); value = lambda p, s: mlp(jp.tanh, p['value'], s)[:, 0]
     logp = lambda z, mu, ls: (-.5 * ((z - mu) * jp.exp(-ls)) ** 2 - ls).sum(-1)
 
     @jax.jit
@@ -350,19 +350,21 @@ def train(a, task=None):
         return q, s, dict(i, finite=jp.isfinite(optax.global_norm(g)))
 
     E = X.Carry(files, a.envs, a.threads, a.seed); E.level = a.level; key = jax.random.PRNGKey(a.seed); rng = np.random.default_rng(a.seed)
-    E.reset(np.ones(a.envs, bool)); E.t[:] = 0; o, s = E.observe(); steps = it = 0; t0 = time.time(); best = None; lr = 3e-4; size = a.envs * a.unroll; mb = size // a.minibatches; next_eval = 0
+    E.reset(np.ones(a.envs, bool)); E.t[:] = 0; o, s = E.observe(); steps = it = 0; t0 = time.time(); best = None; lr = 3e-4; size = a.envs * a.unroll; mb = size // a.minibatches; next_eval = 0; mean_p, keep_p, done_at = None, getattr(a, 'average', 0.), -1     # average > 0: evaluate and save an average of the recent policies
 
     def check(steps):
-        nonlocal best
-        pn = jax.tree_util.tree_map(np.asarray, params); f = out / f'tray_{steps:010d}.npz'; ev = X.evaluate(files, lambda x: np.asarray(mean_j(params, x)), a.threads, a.eval_lanes)
+        nonlocal best, done_at
+        done_at = steps; q = params if mean_p is None else mean_p; pn = jax.tree_util.tree_map(np.asarray, q); f = out / f'tray_{steps:010d}.npz'; ev = X.evaluate(files, lambda x: np.asarray(mean_j(q, x)), a.threads, a.eval_lanes)
         X.save_policy(f, pn, mean, std, dict(steps=steps, level=E.level, start=start)); v = X.score(ev); emit('eval', dict(policy=f.name, score=round(v, 2), level=round(E.level, 2), suites=ev))
         if best is None or v > best[0]: best = (v, f.name, ev)
         (out / 'result.json').write_text(json.dumps(dict(schema=X.SCHEMA, start=start, best=best[1], best_sha256=sha(out / best[1]), eval=best[2], steps=steps, wall_s=round(time.time() - t0),
                                                          args={k: str(v) for k, v in vars(a).items()}), indent=2))
     while steps < a.steps and time.time() - t0 < 3600 * a.max_hours:
-        if steps >= next_eval: check(steps); next_eval += a.eval_every
+        if steps >= next_eval:
+            check(steps); next_eval += a.eval_every
+            if getattr(X, 'stop', None) and X.stop(steps): break
         learn = it >= a.critic_warmup
-        if it == a.critic_warmup: state = opt.init(params); lr = 3e-5
+        if it == a.critic_warmup: state = opt.init(params); lr = getattr(a, 'lr_start', 3e-5)
         B = {k: [] for k in ('o', 's', 'z', 'lp', 'v', 'r', 'd')}; nl = nf = mv = mf = 0; tl = 0.
         for _ in range(a.unroll):
             key, k = jax.random.split(key); z, ac, lp, v = (np.asarray(x) for x in act(params, o, s, k)); r, lost, fall, late, m = E.step(ac)
@@ -382,12 +384,15 @@ def train(a, task=None):
                 if kls[-1] > .02: break
             if kls[-1] > .02: break
         need(bool(info['finite']), 'NONFINITE_GRADIENT')
-        if learn: k = max(kls); lr = float(np.clip(lr * (.8 if k > .016 else 1.1 if k < .008 else 1.), 1e-5, 5e-4))
+        if learn: k = max(kls); lr = float(np.clip(lr * (.8 if k > .016 else 1.1 if k < .008 else 1.), getattr(a, 'lr_min', 1e-5), 5e-4))
+        if learn and keep_p: mean_p = params if mean_p is None else jax.tree_util.tree_map(lambda x, y: keep_p * x + (1 - keep_p) * y, mean_p, params)
         fail = 1000 * mf / max(mv, 1)   # walking robots only, standing ones would hide them
         if learn and fail < a.raise_below: E.level = min(1., E.level + .01)   # harder pushes and faster commands
         if it % 5 == 0: emit('train', dict(steps=steps, sps=round(steps / (time.time() - t0)), level=round(E.level, 2), lost=nl, falls=nf, fail_per_1000=round(fail, 2), reward=round(float(B['r'].mean() / DT), 3),
                                            tilt=round(tl / a.unroll, 2), kl=round(max(kls), 4), lr=lr, keep=round(float(info['keep']), 4), value=round(float(info['value_loss']), 4)))
-    check(steps); policy = X.numpy_policy(X.load_policy(out / best[1]), mean, std); final = X.evaluate(files, policy, a.threads, a.final_lanes, seed=9001, trace=out / 'final_trace.npz')
+    if done_at != steps: check(steps)
+    if getattr(X, 'stop', None): return out / best[1]     # a sprint: the caller judges the result
+    policy = X.numpy_policy(X.load_policy(out / best[1]), mean, std); final = X.evaluate(files, policy, a.threads, a.final_lanes, seed=9001, trace=out / 'final_trace.npz')
     hard = X.hard_tests(files, policy, a)
     verdict = X.accept(final); r = json.loads((out / 'result.json').read_text()); r.update(final=final, hard=hard, acceptance=verdict); (out / 'result.json').write_text(json.dumps(r, indent=2))
     emit('final', dict(policy=best[1], suites=final, hard=hard, acceptance=verdict))

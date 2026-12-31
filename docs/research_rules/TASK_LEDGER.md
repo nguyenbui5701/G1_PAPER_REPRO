@@ -1743,3 +1743,8 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 - V8.1 on the Lab: 22 of 23 gates. `REVIEWED_NOT_PASSED`
 - V8.2 `check` then `train` on the Lab host. `PENDING_OWNER`
 - Paper comparisons that need separate training (End2End, FiLM only, action only): Owner decision. `OPEN`
+
+## 2026-12-31 ICT — V8.2 reviewed (21 of 23 gates, not passed, not clearly better than V8.1); V8.3 averages checkpoints and trains in 10 M step trials
+- V8.2 on the Lab: 21 of 23 gates. `REVIEWED_NOT_PASSED`
+- V8.3 `check` then `train` on the Lab host. `PENDING_OWNER`
+- Paper comparisons that need separate training (End2End, FiLM only, action only): Owner decision. `OPEN`
