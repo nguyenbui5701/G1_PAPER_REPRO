@@ -1775,3 +1775,6 @@ Not run on the Lab yet. All eight suites, 128 robots each, the same fresh seeds 
 
 ## 2026-12-31 ICT — V8.3: a trial without the price for moving the tray, and a report after every trial
 Not run on the Lab yet. V8.3 now runs four 10 M step trials (`large`, `reward`, `pushes`, `quiet`), prints for each what happens after a push (`AFTER_PUSH`), and continues only the best one, if it beats the start by 30 points. New trial `reward`: training without the prices for tray acceleration, tray speed and tray turning, as in the last stage of the paper. Gates and selection seed unchanged. See `LM2_DESIGN.md`.
+
+## 2026-12-31 ICT — V9.0: the teacher sees the object as late as the student does
+Owner decision: V8.3 is not run for now; the teacher is corrected first. SteadyTray delays the object data of the teacher too, ours saw it at once. Implemented V9.0 `late_carry.py`, started by `late_carry.sh check | train`: teacher with object data 40 to 100 ms old, then plain DAgger, in blocks of 10 M steps that stop when they no longer help. Conditions differ from V8 (robot sensors 0 to 20 instead of 0 to 40 ms late, camera 40 to 100 instead of 40 to 140 ms), so V9 results are compared only with policies measured in the same run. V8 records and gates unchanged. Pending Owner Lab run. See `LM2_DESIGN.md`.

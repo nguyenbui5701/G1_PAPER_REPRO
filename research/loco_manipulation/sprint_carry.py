@@ -41,9 +41,11 @@ def hub(x): return np.where(x <= 1, x, 2 * np.sqrt(np.maximum(x, 1)) - 1)
 class FreeTray(V.Carry):
     """Training only: no price for moving the tray, as in the last stage of the paper, which switches off its tray speed terms. A tray that
     follows a tipping object must accelerate; our acceleration price is then about as large as the reward for the object."""
-    def step(self, action):
-        before = self.before[:, :2].copy(); r, lost, fall, late, k = super().step(action); f = self.features(); jerk = ((self.v[:, 35:37] - before) ** 2).sum(1) / T.DT ** 2
+    def free(self, action):
+        before = self.before[:, :2].copy(); r, lost, fall, late, k = D.Carry.step(self, action); f = self.features(); jerk = ((self.v[:, 35:37] - before) ** 2).sum(1) / T.DT ** 2
         free = .3 * hub(jerk) + .2 * hub((f['tv'][:, :2] ** 2).sum(1) / .15 ** 2) - .3 * np.exp(-(f['tw'][:, :2] ** 2).sum(1)); return np.where(lost | fall, r, r + T.DT * free).astype(np.float32), lost, fall, late, k
+
+    step = free
 
 
 def push_report(files, policy, threads, n=512, seed=8401, speed=.5):

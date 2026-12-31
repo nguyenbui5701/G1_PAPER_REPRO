@@ -1997,3 +1997,19 @@ The student loses the object because it tips, half of them within 300 ms. The ga
 **Reward.** For the student, the price for tray acceleration alone costs `1.1` to `1.2` per second between 60 and 220 ms after the push; the reward for an upright object in its place is `1.2` to `1.3` there. The paper switches off its tray speed terms in the object stage; ours kept them and added the acceleration price in V7.0. The trial `reward` removes the three terms. The teacher keeps `91%` with the same reward, so this price is not the main cause; whether removing it helps the late student is what the trial measures.
 
 **Differences from the paper that matter for a comparison.** Reward: same goals and the same form for the upright object, but own terms and weights (sharper speed tracking on a running average, prices for sliding, tray acceleration and object speed). Training: PPO on the student after distillation is ours. Sensors: robot sensors are 0 to 40 ms late here, the paper describes the observation delay for the object only. Robot pushes in training: every 2 to 4 s up to `0.7` m/s here, every 3 to 5 s up to `0.5` m/s per axis there. Known before: MuJoCo, MLP history encoder and separate state estimators, LP1 legs, FiLM and action correction together.
+
+## 2026-12-31 ICT — V9.0: the teacher sees the object as late as the student does
+
+**Question.** Does a teacher that must act on late object data teach a better student than the V8.0 teacher, which reacts to things its student has not seen yet?
+
+**Ages.** The paper names no number. Chosen: object, tray and own velocity of the teacher 40 to 100 ms, the same value as the camera of that robot, constant during an episode; robot sensors 0 to 20 ms. The lean of a cylinder of radius 3 cm and height 10 cm grows, without any reaction, by a factor of `1.2` in 60 ms, `1.7` in 100 ms and `2.5` in 140 ms.
+
+**Teacher input.** 103 own values, 8 late frames of the 20 view values, 8 frames of own velocity, turning and gravity, the age. The critic sees the true present. The paper uses a transformer over 32 steps; this is a plain network over 8.
+
+**Start.** The V8.0 teacher fails on late data (16 robots, 2.4 s, age 100 ms: `19%` kept, without delay all). A linear prediction of the present view, fitted on-policy and folded into the first layer, repairs much of it without training. CPU, 96 robots, 20 s, ages 40 to 100 ms: command `70.8%`, robot pushed `40.6%`, object pushed `65.6%`. The V8.0 teacher without delay on the same seeds: `94.8%` and `77.1%` (object push not measured).
+
+**Trials.** `late`: V8.0 reward. `free`: without the prices for tray acceleration, tray speed and tray turning. Both continue the V8.0 teacher, which was still improving at 150 M steps, in blocks of 10 M, up to 30 M, and stop when a block adds less than 15 points. Then DAgger from scratch, 15 M steps, for the V8.0 teacher (which sees the present, as in V8.0) and both new ones.
+
+**Decision, fixed before the run.** The better new student must keep the object at least 5 percentage points more often than the student of the V8.0 teacher when the robot is pushed, and not be worse on the average of the three tasks (512 robots per task, seed 9401). Then it trains 40 M steps more and is judged once on seed 9001 with the V8.0 gates. Otherwise the run stops for review. Two equal students differ by about 3 points per task.
+
+**Slender objects** (tip angle under 15 degrees) are reported separately in every measurement. They are not trained more often yet; one change at a time.

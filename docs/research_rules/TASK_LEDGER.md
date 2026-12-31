@@ -1754,3 +1754,7 @@ Owner returned exact host plan 8d723239182782519b50868dd5aef0f79d90f3aa1df68aa9c
 
 ## 2026-12-31 ICT — V8.3: a trial without the price for moving the tray, and a report after every trial
 - V8.3 with four trials: `check` then `train` on the Lab host. `PENDING_OWNER`
+
+## 2026-12-31 ICT — V9.0: the teacher sees the object as late as the student does
+- V8.3 on the Lab. `ON_HOLD` (Owner)
+- V9.0 `check` then `train` on the Lab host. `PENDING_OWNER`
