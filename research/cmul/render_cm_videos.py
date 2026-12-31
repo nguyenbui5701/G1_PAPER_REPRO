@@ -212,11 +212,11 @@ def render_sit_episode_frames(args, plan, lp1_mat, pol, mode_spec, *, width=640,
     return frames
 
 
-def render_pickup_episode_frames(args, plan, lp1_mat, pol, mode_spec, *, width=640, height=480, azimuth=132.0, v3=False, v4=False, v4_s2=False, v5=False):
-    cfg = cm5p._pick_cfg(v3, v4, v4_s2, v5)
+def render_pickup_episode_frames(args, plan, lp1_mat, pol, mode_spec, *, width=640, height=480, azimuth=132.0, v3=False, v4=False, v4_s2=False, v5=False, v5_s4=False):
+    cfg = cm5p._pick_cfg(v3, v4, v4_s2, v5, v5_s4=v5_s4)
     mode_name, presence, ci, la, box_dx = mode_spec
     with tempfile.TemporaryDirectory(prefix="render_pickup_") as td:
-        mj, model, ids, lim, _ = cm5p.compile_pickup_cpu_eval(args, plan, Path(td), presence=presence, v4=(v4 or v4_s2), v5=v5)
+        mj, model, ids, lim, _ = cm5p.compile_pickup_cpu_eval(args, plan, Path(td), presence=presence, v4=(v4 or v4_s2), v5=(v5 or v5_s4))
         data = mj.MjData(model)
         data.qpos[:36] = plan["cm2"]["qpos_reset"]; data.qvel[:] = 0.0
         bx0 = float(cm5p.BOX_NOM_POS[0]) + float(box_dx)
@@ -246,7 +246,7 @@ def render_pickup_episode_frames(args, plan, lp1_mat, pol, mode_spec, *, width=6
                 obs_103, lp1_mean, lp1_std, ci, la, presence, k,
                 data.site_xpos[ids["imu_site"]], sens["imu_matrix"],
                 data.geom_xpos[ids["hand_l"]], data.geom_xpos[ids["hand_r"]], bx0,
-                data.qpos[:2], n.cm_yaw(data.qpos[3:7]), ref_xy, ref_yaw, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5,
+                data.qpos[:2], n.cm_yaw(data.qpos[3:7]), ref_xy, ref_yaw, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s4=v5_s4,
             )
             mu, _, _, _ = cm5p.pickup_actor_with_hidden_np(pol, actor_obs)
             target, effective, delta_q = cm3.cm3_apply_action_np(
@@ -269,7 +269,7 @@ def render_pickup_episode_frames(args, plan, lp1_mat, pol, mode_spec, *, width=6
 def main():
     os.environ.setdefault("MUJOCO_GL", "egl")
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("suite", choices=("cm4", "cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-pickup", "cm5-pickup-v2", "cm5-pickup-v3", "cm5-pickup-v4", "cm5-pickup-v4-s2", "cm5-pickup-v5", "cm5-pickup-v5-s2", "cm5-pickup-v5-s3"))
+    ap.add_argument("suite", choices=("cm4", "cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-pickup", "cm5-pickup-v2", "cm5-pickup-v3", "cm5-pickup-v4", "cm5-pickup-v4-s2", "cm5-pickup-v5", "cm5-pickup-v5-s2", "cm5-pickup-v5-s3", "cm5-pickup-v5-s4"))
     ap.add_argument("--d1", type=Path, required=True)
     ap.add_argument("--playground", type=Path, required=True)
     ap.add_argument("--lp1-policy", type=Path, required=True)
@@ -305,12 +305,13 @@ def main():
         _write_mp4(args.out_dir / "cm5_sit_squat_off_vs_sit_on.mp4", side)
     else:
         pol, meta = cm5p.load_pickup_checkpoint_npz(args.policy)
-        v5 = (args.suite in ("cm5-pickup-v5", "cm5-pickup-v5-s2", "cm5-pickup-v5-s3")) or (meta.get("phase") in (cm5p.CM5_PICK_V5_PHASE, cm5p.CM5_PICK_V5_S2_PHASE, cm5p.CM5_PICK_V5_S3_PHASE))
+        v5_s4 = (args.suite == "cm5-pickup-v5-s4") or (meta.get("phase") == cm5p.CM5_PICK_V5_S4_PHASE)
+        v5 = v5_s4 or (args.suite in ("cm5-pickup-v5", "cm5-pickup-v5-s2", "cm5-pickup-v5-s3")) or (meta.get("phase") in (cm5p.CM5_PICK_V5_PHASE, cm5p.CM5_PICK_V5_S2_PHASE, cm5p.CM5_PICK_V5_S3_PHASE))
         v4_s2 = (not v5) and ((args.suite == "cm5-pickup-v4-s2") or (meta.get("phase") == cm5p.CM5_PICK_V4_S2_PHASE))
         v4 = (not v5) and (not v4_s2) and ((args.suite == "cm5-pickup-v4") or (meta.get("phase") == cm5p.CM5_PICK_V4_PHASE))
         v3 = (not v5) and (not v4_s2) and (not v4) and ((args.suite == "cm5-pickup-v3") or (meta.get("phase") == cm5p.CM5_PICK_V3_PHASE))
-        f_on = render_pickup_episode_frames(args, plan, lp1_mat, pol, cm5p.PICK_CPU_EVAL_MODES[1], v3=v3, v4=v4, v4_s2=v4_s2, v5=v5)
-        f_off = render_pickup_episode_frames(args, plan, lp1_mat, pol, cm5p.PICK_CPU_EVAL_MODES[2], v3=v3, v4=v4, v4_s2=v4_s2, v5=v5)
+        f_on = render_pickup_episode_frames(args, plan, lp1_mat, pol, cm5p.PICK_CPU_EVAL_MODES[1], v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s4=v5_s4)
+        f_off = render_pickup_episode_frames(args, plan, lp1_mat, pol, cm5p.PICK_CPU_EVAL_MODES[2], v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s4=v5_s4)
         side = [np.concatenate([a, b], axis=1) for a, b in zip(f_off, f_on)]
         _write_mp4(args.out_dir / "cm5_pickup_airlift_off_vs_grasp_on.mp4", side)
 

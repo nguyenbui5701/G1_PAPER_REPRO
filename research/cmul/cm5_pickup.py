@@ -59,6 +59,8 @@ CM5_PICK_V5_S2_PHASE = "cm5-pickup-v5-s2"
 CM5_PICK_V5_S2_PERMISSION = "CM5_PICKUP_V5_S2_9M_4608SGD"
 CM5_PICK_V5_S3_PHASE = "cm5-pickup-v5-s3"
 CM5_PICK_V5_S3_PERMISSION = "CM5_PICKUP_V5_S3_9M_4608SGD"
+CM5_PICK_V5_S4_PHASE = "cm5-pickup-v5-s4"
+CM5_PICK_V5_S4_PERMISSION = "CM5_PICKUP_V5_S4_7M_3584SGD"
 CM4_S3_ARCHIVE_SHA = "74625fea2618ea9d68ef4fe70b2c01da7219076c10a7c6ac4ff01d446708fa4e"
 CM5_PICK_R5_ARCHIVE_SHA = "275190a7c8c391d6b0238f220392e86b6dcd7c945c03be1a09f83ad554417be1"
 CM5_PICK_V2_ARCHIVE_SHA = "b1f44dd1c184482846f5355eb91f8beaea741f709066a6d527f68d91f73c6834"
@@ -67,6 +69,7 @@ CM5_PICK_V4_ARCHIVE_SHA = "8ce378163f0c1fc434785f4e17bf8e58c8fa8e507bad6a58fec78
 CM5_PICK_V4_S2_ARCHIVE_SHA = "f9c0774e5f17ef3918229ae827774a1628a57839f791a6b26ab1e927749cac8c"
 CM5_PICK_V5_ARCHIVE_SHA = "d6b49215cc1f6b3a48f465f215b0d06ed2e0e67fed6714f12d94d9c07fdd0ed7"
 CM5_PICK_V5_S2_ARCHIVE_SHA = "4d5c24c84d7fe6af4bc2352afbd53a861d2f2296dbe8c205c7184697de89e074"
+CM5_PICK_V5_S3_ARCHIVE_SHA = "f9da86d5f77f54f0bf8aa6808ac86c7ab7d0647ff7842a9671bdf8918c3db4d3"
 CM5_PICK_V4_FINAL_PIN = dict(
     file="policy_CM5_PICKUP_V4_FINAL.npz",
     bytes=201946,
@@ -79,6 +82,13 @@ CM5_PICK_V5_S2_FINAL_PIN = dict(
     bytes=201958,
     sha256="e2b219ae7c97f43a866bae55377316b302e98995100be8970f8b3b2c092c904c",
     slot="iarl_cm5-pickup-v5-s2_native_once_aaa5c72604b3b9dbc7f6c9a44e9509e45187910feba94b8ba3084453b073bd34",
+    arch="cm5_pickup_cmd_skip",
+)
+CM5_PICK_V5_S3_FINAL_PIN = dict(
+    file="policy_CM5_PICKUP_V5_S3_FINAL.npz",
+    bytes=201958,
+    sha256="305b1d55358a881ee16ede923f88d55a6614f2c58cbdbc70eda95907b4722c48",
+    slot="iarl_cm5-pickup-v5-s3_native_once_7db61cef19785e42930aa3b75c9a5c54c69df5a91d98b4bc51f96ede0139d38f",
     arch="cm5_pickup_cmd_skip",
 )
 
@@ -274,6 +284,27 @@ PICK_V5_S3_INIT_STD_FLOOR = np.array(
     + [0.050, 0.050, 0.050, 0.060] + [0.025] * 3,
     dtype=np.float32,
 )
+# CM5-PICKUP-V5-S4: surgical hold-closure warm-start from pinned V5_S3_FINAL (305b1d55..., +15.5-16.3 cm CPU lift, 3/3 OFF PASS)
+# Zeroes inherited k=85->86 cue_hold step-shock columns (0.0000 rad k=0..85 diff, 126x shock reduction), replaces cue_hold step
+# with smooth 8-step cosine ramp, adds explicit in_hold sustained-hold/drop guard, tightens 21.5/25.0 N upper peak brake, & boosts L/R mirror symmetry.
+PICK_V5_S4_ROLLOUTS = 56
+PICK_V5_S4_CRITIC_WARMUP_ROLLOUTS = 4
+PICK_V5_S4_TRANSITIONS = N_ENVS * HORIZON * PICK_V5_S4_ROLLOUTS  # 7,340,032
+PICK_V5_S4_MAX_ADAM = PICK_V5_S4_ROLLOUTS * PICK_EPOCHS * PICK_MINIBATCHES  # 3,584
+PICK_V5_S4_LR_ACTOR_INIT = 2.2e-4
+PICK_V5_S4_LR_ACTOR_MAX = 5.5e-4
+PICK_V5_S4_HOLD_RAMP_STEPS = 8
+PICK_V5_S4_DEADLINE = 5400
+PICK_V5_S4_INIT_STD_CAP = np.array(
+    [0.038] * 12 + [0.060] * 3 + [0.065, 0.065, 0.065, 0.065] + [0.032] * 3
+    + [0.065, 0.065, 0.065, 0.065] + [0.032] * 3,
+    dtype=np.float32,
+)
+PICK_V5_S4_INIT_STD_FLOOR = np.array(
+    [0.025] * 12 + [0.040] * 3 + [0.048, 0.048, 0.048, 0.052] + [0.025] * 3
+    + [0.048, 0.048, 0.048, 0.052] + [0.025] * 3,
+    dtype=np.float32,
+)
 PICK_LR_CRITIC = 3.0e-3
 PICK_SOFT_KL = 0.06
 PICK_HARD_KL = 0.35
@@ -401,8 +432,8 @@ def pickup_v2_contract_sha():
     return h.sha(h.canonical(pickup_v2_contract()))
 
 
-def _pick_cfg(v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False):
-    if v5 or v5_s2 or v5_s3:
+def _pick_cfg(v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False, v5_s4=False):
+    if v5 or v5_s2 or v5_s3 or v5_s4:
         return dict(
             app_start=PICK_APP_START, clamp_start=PICK_V3_CLAMP_START, lift_start=PICK_V3_LIFT_START,
             hold_start=PICK_V3_HOLD_START, hold_end=PICK_HOLD_END,
@@ -632,6 +663,39 @@ def pickup_v5_s3_contract_sha():
     return h.sha(h.canonical(pickup_v5_s3_contract()))
 
 
+def pickup_v5_s4_contract():
+    """CM5-PICKUP-V5-S4: surgical cue_hold shock zero-init + 8-step hold ramp + in_hold guard + 21.5/25.0 N peak brake from V5_S3_FINAL."""
+    return dict(
+        pickup_v5_s3_contract(),
+        execution_revision="cm5_pickup_v5_s4_hold_shock_fix_guard_polish_v1",
+        parent_pickup_v5_s3_sha256=pickup_v5_s3_contract_sha(),
+        pickup_v5_s3_archive_sha256=CM5_PICK_V5_S3_ARCHIVE_SHA,
+        init_policy_pin=dict(CM5_PICK_V5_S3_FINAL_PIN),
+        init_std_cap=[round(float(x), 4) for x in PICK_V5_S4_INIT_STD_CAP],
+        init_std_floor=[round(float(x), 4) for x in PICK_V5_S4_INIT_STD_FLOOR],
+        rollouts=PICK_V5_S4_ROLLOUTS,
+        critic_warmup_rollouts=PICK_V5_S4_CRITIC_WARMUP_ROLLOUTS,
+        lr_actor_init=PICK_V5_S4_LR_ACTOR_INIT,
+        lr_actor_max=PICK_V5_S4_LR_ACTOR_MAX,
+        adaptive_kl_band=[0.020, 0.036],
+        training_transitions_cap=PICK_V5_S4_TRANSITIONS,
+        optimizer_updates_cap=PICK_V5_S4_MAX_ADAM,
+        cue_hold_zero_init_columns=True,
+        cue_hold_smooth_ramp_steps=PICK_V5_S4_HOLD_RAMP_STEPS,
+        in_hold_sustained_guard_v5s4=True,
+        split_mean17_5_peak22_5_26_5N_force_guard=False,
+        split_mean17_5_peak21_5_25_0N_force_guard=True,
+        arm_mirror_reg_weight=2.5,
+        hand_sym_3d_weight=2.5,
+        runtime_authorized=False,
+    )
+
+
+@functools.lru_cache(maxsize=1)
+def pickup_v5_s4_contract_sha():
+    return h.sha(h.canonical(pickup_v5_s4_contract()))
+
+
 def phase_sha(phase):
     if phase == CM5_PICK_PHASE:
         return pickup_contract_sha()
@@ -649,6 +713,8 @@ def phase_sha(phase):
         return pickup_v5_s2_contract_sha()
     if phase == CM5_PICK_V5_S3_PHASE:
         return pickup_v5_s3_contract_sha()
+    if phase == CM5_PICK_V5_S4_PHASE:
+        return pickup_v5_s4_contract_sha()
     need(False, "UNKNOWN_PHASE_" + str(phase))
 
 
@@ -669,6 +735,8 @@ def permission_token(phase):
         return CM5_PICK_V5_S2_PERMISSION
     if phase == CM5_PICK_V5_S3_PHASE:
         return CM5_PICK_V5_S3_PERMISSION
+    if phase == CM5_PICK_V5_S4_PHASE:
+        return CM5_PICK_V5_S4_PERMISSION
     need(False, "UNKNOWN_PHASE_" + str(phase))
 
 
@@ -686,10 +754,10 @@ def source_admission(head):
 # Pure-NumPy Bimanual Lift Schedule, Obs, Actor, Contact, & Reward Kernels
 # ---------------------------------------------------------------------------
 
-def pick_lift_alpha_np(step_t, lift_active, *, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False):
+def pick_lift_alpha_np(step_t, lift_active, *, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False, v5_s4=False):
     if not bool(lift_active):
         return 0.0
-    cfg = _pick_cfg(v3, v4, v4_s2, v5, v5_s2, v5_s3)
+    cfg = _pick_cfg(v3, v4, v4_s2, v5, v5_s2, v5_s3, v5_s4)
     t = float(step_t)
     if t < float(cfg["lift_start"]):
         return 0.0
@@ -699,16 +767,16 @@ def pick_lift_alpha_np(step_t, lift_active, *, v3=False, v4=False, v4_s2=False, 
     return 1.0
 
 
-def pick_z_ref_np(step_t, lift_active, *, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False):
-    a = pick_lift_alpha_np(step_t, lift_active, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3)
+def pick_z_ref_np(step_t, lift_active, *, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False, v5_s4=False):
+    a = pick_lift_alpha_np(step_t, lift_active, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3, v5_s4=v5_s4)
     return float(PICK_Z_START + a * (PICK_Z_LIFT - PICK_Z_START))
 
 
-def pick_v2_arm_qref_np(step_t, lift_active, *, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False):
+def pick_v2_arm_qref_np(step_t, lift_active, *, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False, v5_s4=False):
     """Contact-agnostic Table 6 reference (q_sp_ref, q_el_ref) identical for ON, OFF, & NO_OBJECT_LIFT."""
     if not bool(lift_active):
         return PICK_V2_Q_REST_SP_EL
-    cfg = _pick_cfg(v3, v4, v4_s2, v5, v5_s2, v5_s3)
+    cfg = _pick_cfg(v3, v4, v4_s2, v5, v5_s2, v5_s3, v5_s4)
     q_lo, q_hi = cfg["q_low"], cfg["q_high"]
     t = float(step_t)
     if t < float(cfg["app_start"]):
@@ -720,7 +788,7 @@ def pick_v2_arm_qref_np(step_t, lift_active, *, v3=False, v4=False, v4_s2=False,
             float(PICK_V2_Q_REST_SP_EL[0] + w * (q_lo[0] - PICK_V2_Q_REST_SP_EL[0])),
             float(PICK_V2_Q_REST_SP_EL[1] + w * (q_lo[1] - PICK_V2_Q_REST_SP_EL[1])),
         )
-    a = pick_lift_alpha_np(step_t, True, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3)
+    a = pick_lift_alpha_np(step_t, True, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3, v5_s4=v5_s4)
     return (
         float(q_lo[0] + a * (q_hi[0] - q_lo[0])),
         float(q_lo[1] + a * (q_hi[1] - q_lo[1])),
@@ -773,23 +841,30 @@ def pick_v5_srsy_ref_np(step_t, contact_intent, lift_active):
     return (float(PICK_V4_SR_OFF_LO + a * (PICK_V4_SR_OFF_HI - PICK_V4_SR_OFF_LO)), 0.0)
 
 
-def pick_cue_np(step_t, lift_active, *, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False):
+def pick_cue_np(step_t, lift_active, *, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False, v5_s4=False):
     if not bool(lift_active):
         return np.zeros(3, dtype=np.float32)
-    cfg = _pick_cfg(v3, v4, v4_s2, v5, v5_s2, v5_s3)
-    a = pick_lift_alpha_np(step_t, True, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3)
+    cfg = _pick_cfg(v3, v4, v4_s2, v5, v5_s2, v5_s3, v5_s4)
+    a = pick_lift_alpha_np(step_t, True, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3, v5_s4=v5_s4)
     in_grasp = 1.0 if (cfg["clamp_start"] <= step_t < cfg["hold_end"]) else 0.0
-    in_hold = 1.0 if (cfg["hold_start"] <= step_t < cfg["hold_end"]) else 0.0
+    if v5_s4:
+        if cfg["hold_start"] <= step_t < cfg["hold_end"]:
+            u_h = max(0.0, min(1.0, (float(step_t) - float(cfg["hold_start"])) / float(PICK_V5_S4_HOLD_RAMP_STEPS)))
+            in_hold = 0.5 * (1.0 - math.cos(math.pi * u_h))
+        else:
+            in_hold = 0.0
+    else:
+        in_hold = 1.0 if (cfg["hold_start"] <= step_t < cfg["hold_end"]) else 0.0
     return np.array([a, in_grasp, in_hold], dtype=np.float32)
 
 
 def build_pickup_actor_obs_np(
     obs_103, lp1_mean, lp1_std, contact_intent, lift_active, obj_present, step_t,
     pelvis_pos, imu_mat_9, hand_l_pos, hand_r_pos, box_x_init,
-    qpos_root_xy, yaw, ref_xy, ref_yaw, *, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False,
+    qpos_root_xy, yaw, ref_xy, ref_yaw, *, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False, v5_s4=False,
 ):
     """Build 130D proprioception-only actor observation (103D LP1 + 27D pickup cmd_skip)."""
-    cfg = _pick_cfg(v3, v4, v4_s2, v5, v5_s2, v5_s3)
+    cfg = _pick_cfg(v3, v4, v4_s2, v5, v5_s2, v5_s3, v5_s4)
     norm_103 = (np.asarray(obs_103, dtype=np.float32) - np.asarray(lp1_mean, dtype=np.float32)) / np.asarray(lp1_std, dtype=np.float32)
     R = np.asarray(imu_mat_9, dtype=np.float64).reshape(3, 3)
     pel = np.asarray(pelvis_pos, dtype=np.float64)
@@ -800,8 +875,8 @@ def build_pickup_actor_obs_np(
     c_bar = 1.0 if (ci and in_grasp) else 0.0
     intent_f = 1.0 if ci else 0.0
     act_f = 1.0 if la else 0.0
-    alpha = pick_lift_alpha_np(step_t, la, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3)
-    z_ref = pick_z_ref_np(step_t, la, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3)
+    alpha = pick_lift_alpha_np(step_t, la, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3, v5_s4=v5_s4)
+    z_ref = pick_z_ref_np(step_t, la, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3, v5_s4=v5_s4)
     z_ref_n = float((z_ref - PICK_Z_START) / (PICK_Z_LIFT - PICK_Z_START))
     x_b0 = float(box_x_init) if op else float(BOX_NOM_POS[0])
     box0_w = np.array([x_b0, 0.0, PICK_Z_START], dtype=np.float64)
@@ -817,7 +892,7 @@ def build_pickup_actor_obs_np(
         p_b0 = np.zeros(3, dtype=np.float32); hl_t = np.zeros(3, dtype=np.float32)
         hr_t = np.zeros(3, dtype=np.float32); hz_err = np.zeros(2, dtype=np.float32); sym_z = 0.0
     bx_obs = float(np.clip((x_b0 - float(BOX_NOM_POS[0])) / 0.05, -2.0, 2.0)) if op else 0.0
-    cue = pick_cue_np(step_t, la, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3)
+    cue = pick_cue_np(step_t, la, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3, v5_s4=v5_s4)
 
     dx_w = float(ref_xy[0] - qpos_root_xy[0]); dy_w = float(ref_xy[1] - qpos_root_xy[1])
     cy, sy = math.cos(yaw), math.sin(yaw)
@@ -835,8 +910,8 @@ def build_pickup_actor_obs_np(
     return np.concatenate([norm_103, cmd_27]).astype(np.float32)
 
 
-def init_pickup_params_np(seed=26022301, *, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False):
-    cfg = _pick_cfg(v3, v4, v4_s2, v5, v5_s2, v5_s3)
+def init_pickup_params_np(seed=26022301, *, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False, v5_s4=False):
+    cfg = _pick_cfg(v3, v4, v4_s2, v5, v5_s2, v5_s3, v5_s4)
     rng = np.random.default_rng(seed)
 
     def _lin(din, dout, scale):
@@ -943,6 +1018,24 @@ def adapt_pickup_v5_s3_init_policy(pol_in):
     return dict(layers=ly, log_std=ls)
 
 
+def adapt_pickup_v5_s4_init_policy(pol_in):
+    """Surgical V5_S3_FINAL -> V5-S4 adapter: zero inherited cue_hold (obs[121] / cmd[18]) columns & bound log_std.
+
+    Preserves k=0..85 approach + clamp + +16 cm lift with 0.000000 rad diff (since cue_hold==0 for k<86)
+    while instantaneously removing the inherited 0.263 rad asymmetric k=85->86 release shock!
+    """
+    ly = {k: dict(w=v["w"].copy(), b=v["b"].copy()) for k, v in pol_in["layers"].items()}
+    ly["0"]["w"][103 + 18, :] = 0.0
+    ly["1"]["w"][PICK_HIDDEN_DIMS[0] + 18, :] = 0.0
+    ly["2"]["w"][PICK_HIDDEN_DIMS[1] + 18, :] = 0.0
+    ls = np.clip(
+        np.asarray(pol_in["log_std"], dtype=np.float32),
+        np.log(PICK_V5_S4_INIT_STD_FLOOR).astype(np.float32),
+        np.log(PICK_V5_S4_INIT_STD_CAP).astype(np.float32),
+    )
+    return dict(layers=ly, log_std=ls)
+
+
 def mjx_box_contacts(
     xp, geom, address, dim, dist, margin, efc_force,
     box_gid, table_gid, hand_l_gid, hand_r_gid, floor_gid, lf_gid, rf_gid,
@@ -1018,12 +1111,13 @@ def pickup_step_reward_np(
     fl_mean, fr_mean, fl_max, fr_max, n_both_ge2, dwell_cur,
     unwanted_max, self_max, foot_sup_min, foot_slip_rmse,
     root_z_min, tilt_max_deg, jnt_ex_max, fex_max, dx_l, dy_l, dyaw, delta_q, prev_delta_q,
-    *, fl_min=0.0, fr_min=0.0, v2=False, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False,
+    *, fl_min=0.0, fr_min=0.0, v2=False, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False, v5_s4=False,
     arm_spel_q=None, arm_srsy_q=None, arm_wrist_q=None,
 ):
     """Pure-NumPy CM5-C Pick Up 6-DOF Box reward (matching JAX step_single bit-for-bit)."""
-    cfg = _pick_cfg(v3, v4, v4_s2, v5, v5_s2, v5_s3)
-    v5_s2_or_s3 = bool(v5_s2 or v5_s3)
+    cfg = _pick_cfg(v3, v4, v4_s2, v5, v5_s2, v5_s3, v5_s4)
+    v5_s2_or_s3 = bool(v5_s2 or v5_s3 or v5_s4)
+    v5_s3_or_s4 = bool(v5_s3 or v5_s4)
     v5_any = bool(v5 or v5_s2_or_s3)
     v4_any = bool(v4 or v4_s2 or v5_any)
     v4_s2_or_v5 = bool(v4_s2 or v5_any)
@@ -1034,19 +1128,20 @@ def pickup_step_reward_np(
     bp = np.asarray(box_pos, dtype=np.float64)
     dq_arr = np.asarray(delta_q, dtype=np.float64)
     prev_dq_arr = np.asarray(prev_delta_q, dtype=np.float64)
-    alpha = pick_lift_alpha_np(step_t, la, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3)
-    z_ref = pick_z_ref_np(step_t, la, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3)
+    alpha = pick_lift_alpha_np(step_t, la, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3, v5_s4=v5_s4)
+    z_ref = pick_z_ref_np(step_t, la, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3, v5_s4=v5_s4)
     x_tgt = float(box_x_init) if op else float(BOX_NOM_POS[0])
     in_app = cfg["app_start"] <= step_t < cfg["clamp_start"]
     in_clamp = cfg["clamp_start"] <= step_t < cfg["lift_start"]
     in_lift = cfg["lift_start"] <= step_t < cfg["hold_end"]
+    in_hold = cfg["hold_start"] <= step_t < cfg["hold_end"]
     flank_l = (abs(float(hl[2] - bp[2])) <= PICK_V5_FLANK_DZ_MAX) and (float(hl[1] - bp[1]) >= PICK_V5_FLANK_DY_MIN) and (abs(float(hl[0] - bp[0])) <= PICK_V5_FLANK_DX_MAX)
     flank_r = (abs(float(hr[2] - bp[2])) <= PICK_V5_FLANK_DZ_MAX) and (float(bp[1] - hr[1]) >= PICK_V5_FLANK_DY_MIN) and (abs(float(hr[0] - bp[0])) <= PICK_V5_FLANK_DX_MAX)
     flank_both = flank_l and flank_r
     nb_eff_v5 = int(n_both_ge2) if flank_both else 0
     on_ungrasped_lift = bool(
         (v3 and (not v4_any) and ci and in_lift and (int(n_both_ge2) == 0))
-        or (v5_s2_or_s3 and ci and in_lift and (nb_eff_v5 == 0))
+        or (v5_s2_or_s3 and ci and in_lift and (not (v5_s4 and in_hold)) and (nb_eff_v5 == 0))
     )
     z_hand_ref = (float(bp[2]) + PICK_V2_HAND_Z_OFFSET) if on_ungrasped_lift else (z_ref + (PICK_V2_HAND_Z_OFFSET if use_qref else 0.0))
     box_dz = float(bp[2] - PICK_Z_START)
@@ -1057,7 +1152,7 @@ def pickup_step_reward_np(
     l_sp_q = l_el_q = r_sp_q = r_el_q = 0.0
     if use_qref:
         r_xz = 3.5 * math.exp(-xz_err / 0.085) + 2.5 * (1.0 - float(np.clip(xz_err / 0.35, 0.0, 1.0)))
-        q_sp_r, q_el_r = cfg["q_low"] if on_ungrasped_lift else pick_v2_arm_qref_np(step_t, la, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3)
+        q_sp_r, q_el_r = cfg["q_low"] if on_ungrasped_lift else pick_v2_arm_qref_np(step_t, la, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3, v5_s4=v5_s4)
         if arm_spel_q is None:
             arm_spel_q = (q_sp_r, q_el_r, q_sp_r, q_el_r)
         l_sp_q, l_el_q, r_sp_q, r_el_q = [float(v) for v in arm_spel_q]
@@ -1154,10 +1249,10 @@ def pickup_step_reward_np(
                 box_ok = 1.0 if abs(float(bp[1])) < (0.045 if v5_s2_or_s3 else 0.025) else 0.0
                 w_1h_cl = 1.5 if v5_s2_or_s3 else 0.7
                 w_bxy_v5 = 4.5 if v5_s2_or_s3 else 12.0
-                tgt_f_v5 = PICK_V5_S3_TARGET_CLAMP_N if v5_s3 else (PICK_V5_S2_TARGET_CLAMP_N if v5_s2 else PICK_V5_TARGET_CLAMP_N)
+                tgt_f_v5 = PICK_V5_S3_TARGET_CLAMP_N if v5_s3_or_s4 else (PICK_V5_S2_TARGET_CLAMP_N if v5_s2 else PICK_V5_TARGET_CLAMP_N)
                 box_xy_err = float(math.hypot(bp[0] - x_tgt, bp[1]))
                 h_sym = abs(float(hl[0] - hr[0])) + abs(float((hl[1] - bp[1]) + (hr[1] - bp[1]))) + abs(float(hl[2] - hr[2]))
-                r_sym_3d = 2.0 * math.exp(-h_sym / 0.045)
+                r_sym_3d = (2.5 if v5_s4 else 2.0) * math.exp(-h_sym / 0.045)
                 p_prelift = -4.0 * float(np.clip((max_hz - (float(bp[2]) + 0.040)) / 0.050, 0.0, 1.0))
                 r_task = (
                     r_xz + r_qref + r_sy0 + r_w0 + r_sym_z + r_sym_3d + r_x_keep + p_toplid + p_prelift
@@ -1232,15 +1327,16 @@ def pickup_step_reward_np(
                 box_ok = 1.0 if abs(float(bp[1])) < (0.045 if v5_s2_or_s3 else 0.025) else 0.0
                 w_1h_li = 1.3 if v5_s2_or_s3 else 0.6
                 w_bxy_v5 = 4.5 if v5_s2_or_s3 else 12.0
-                tgt_f_v5 = PICK_V5_S3_TARGET_CLAMP_N if v5_s3 else (PICK_V5_S2_TARGET_CLAMP_N if v5_s2 else PICK_V5_TARGET_CLAMP_N)
-                w_zbox_v5 = 9.0 if v5_s3 else 8.5
-                tau_zbox_v5 = 0.075 if v5_s3 else 0.055
-                w_bdz_v5 = 24.0 if v5_s3 else 18.0
-                mid_lifted = (1.0 if box_dz >= 0.04 else 0.0) if v5_s3 else 0.0
+                tgt_f_v5 = PICK_V5_S3_TARGET_CLAMP_N if v5_s3_or_s4 else (PICK_V5_S2_TARGET_CLAMP_N if v5_s2 else PICK_V5_TARGET_CLAMP_N)
+                w_zbox_v5 = 9.0 if v5_s3_or_s4 else 8.5
+                tau_zbox_v5 = 0.075 if v5_s3_or_s4 else 0.055
+                w_bdz_v5 = 24.0 if v5_s3_or_s4 else 18.0
+                mid_lifted = (1.0 if box_dz >= 0.04 else 0.0) if v5_s3_or_s4 else 0.0
                 box_xy_err = float(math.hypot(bp[0] - x_tgt, bp[1]))
                 h_sym = abs(float(hl[0] - hr[0])) + abs(float((hl[1] - bp[1]) + (hr[1] - bp[1]))) + abs(float(hl[2] - hr[2]))
-                r_sym_3d = 2.0 * math.exp(-h_sym / 0.045)
+                r_sym_3d = (2.5 if v5_s4 else 2.0) * math.exp(-h_sym / 0.045)
                 dw_eff = int(dwell_cur) if flank_both else 0
+                r_hold_v5s4 = (6.0 * lifted * all_bv5 - 6.0 * (1.0 - lifted)) if (v5_s4 and in_hold) else 0.0
                 r_task = (
                     r_xz + 0.90 * r_qref + r_sy0 + r_w0 + r_sym_z + r_sym_3d + r_x_keep + p_toplid
                     + x_align * (2.2 * math.exp(-sr_rms / 0.14) + 1.8 * lin_y + 1.5 * exp_y)
@@ -1251,6 +1347,7 @@ def pickup_step_reward_np(
                     + w_bdz_v5 * float(np.clip(box_dz / 0.13, 0.0, 1.2)) * any_bv5
                     + 3.0 * mid_lifted * all_bv5
                     + 4.5 * lifted * all_bv5
+                    + r_hold_v5s4
                     + 3.8 * (float(nb_eff) / 10.0) + 4.5 * all_bv5
                     + 2.4 * math.exp(-((0.5 * (fl_eff + fr_eff) - tgt_f_v5) / 5.0) ** 2) * any_bv5
                     + 0.42 * float(min(dw_eff, 44)) * all_bv5 * lifted
@@ -1369,7 +1466,7 @@ def pickup_step_reward_np(
             (l_sp_q - r_sp_q) ** 2 + (l_sr_q + r_sr_q) ** 2 + (l_sy_q + r_sy_q) ** 2 + (l_el_q - r_el_q) ** 2
             + (l_wr_q + r_wr_q) ** 2 + (l_wp_q - r_wp_q) ** 2 + (l_wy_q + r_wy_q) ** 2
         ) / 7.0
-        mirror_pen = 1.5 * arm_mirror_msq
+        mirror_pen = (2.5 if v5_s4 else 1.5) * arm_mirror_msq
     else:
         mirror_pen = 0.0
     r_stab = (
@@ -1385,7 +1482,14 @@ def pickup_step_reward_np(
         - ddq_w * float(np.sum(np.square(dq_arr - prev_dq_arr)))
         - dq_w * float(np.sum(np.square(dq_arr)))
     )
-    if v5_s3:
+    if v5_s4:
+        f_mean_both = max(float(fl_mean), float(fr_mean))
+        f_pen = (
+            2.5 * max(0.0, f_mean_both - 17.5) / 5.0
+            + 4.5 * max(0.0, f_max_both - 21.5) / 3.5
+            + 10.0 * max(0.0, f_max_both - 25.0) / 3.0
+        )
+    elif v5_s3:
         f_mean_both = max(float(fl_mean), float(fr_mean))
         f_pen = (
             2.5 * max(0.0, f_mean_both - 17.5) / 5.0
@@ -1434,7 +1538,9 @@ def pickup_cpu_eval_disposition(rows, *, phase=CM5_PICK_PHASE):
         and off["box_disp_max_m"] <= PICK_GUARD["off_box_disp_max_m"]
         and off["hand_lift_max_m"] >= PICK_GUARD["off_hand_lift_min_m"]
     )
-    if phase == CM5_PICK_V5_S3_PHASE:
+    if phase == CM5_PICK_V5_S4_PHASE:
+        pass_lbl = "CM5_PICKUP_V5_S4_PASS_REVIEW"
+    elif phase == CM5_PICK_V5_S3_PHASE:
         pass_lbl = "CM5_PICKUP_V5_S3_PASS_REVIEW"
     elif phase == CM5_PICK_V5_S2_PHASE:
         pass_lbl = "CM5_PICKUP_V5_S2_PASS_REVIEW"
@@ -1657,10 +1763,10 @@ def compile_pickup_cpu_eval(args, plan, ep, *, presence=True, v4=False, v5=False
     return mujoco, model, ids, np.asarray(c["jnt_range"])[1:], np.asarray(c["jnt_actfrcrange"])[1:, 1]
 
 
-def run_pickup_cpu_eval_episode(args, plan, ep, lp1_mat, pick_policy, mode_spec, *, collect_probe=False, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False):
-    cfg = _pick_cfg(v3, v4, v4_s2, v5, v5_s2, v5_s3)
+def run_pickup_cpu_eval_episode(args, plan, ep, lp1_mat, pick_policy, mode_spec, *, collect_probe=False, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False, v5_s4=False):
+    cfg = _pick_cfg(v3, v4, v4_s2, v5, v5_s2, v5_s3, v5_s4)
     mode_name, presence, contact_intent, lift_active, box_dx = mode_spec
-    mj, model, ids, lim, eff = compile_pickup_cpu_eval(args, plan, ep, presence=presence, v4=(v4 or v4_s2), v5=(v5 or v5_s2 or v5_s3))
+    mj, model, ids, lim, eff = compile_pickup_cpu_eval(args, plan, ep, presence=presence, v4=(v4 or v4_s2), v5=(v5 or v5_s2 or v5_s3 or v5_s4))
     data = mj.MjData(model)
     data.qpos[:36] = plan["cm2"]["qpos_reset"]
     data.qvel[:] = 0.0
@@ -1704,7 +1810,7 @@ def run_pickup_cpu_eval_episode(args, plan, ep, lp1_mat, pick_policy, mode_spec,
         actor_obs = build_pickup_actor_obs_np(
             obs_103, lp1_mean, lp1_std, contact_intent, lift_active, presence, k,
             pelvis_pos, sens["imu_matrix"], hl_pos, hr_pos, box_x_init,
-            data.qpos[:2], yaw, ref_xy, ref_yaw, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3,
+            data.qpos[:2], yaw, ref_xy, ref_yaw, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3, v5_s4=v5_s4,
         )
         mu, _, h0, h1 = pickup_actor_with_hidden_np(pick_policy, actor_obs)
         target, effective, delta_q = cm3.cm3_apply_action_np(
@@ -1881,9 +1987,10 @@ def _compile_mjx_pickup_model(args, plan, work_dir, *, v4=False, v5=False):
     return mujoco, mjx, mj_model, mjx_model, ids, np.asarray(c["jnt_range"])[1:], np.asarray(c["jnt_actfrcrange"])[1:, 1]
 
 
-def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, *, v2=False, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False):
-    cfg = _pick_cfg(v3, v4, v4_s2, v5, v5_s2, v5_s3)
-    v5_s2_or_s3 = bool(v5_s2 or v5_s3)
+def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, *, v2=False, v3=False, v4=False, v4_s2=False, v5=False, v5_s2=False, v5_s3=False, v5_s4=False):
+    cfg = _pick_cfg(v3, v4, v4_s2, v5, v5_s2, v5_s3, v5_s4)
+    v5_s2_or_s3 = bool(v5_s2 or v5_s3 or v5_s4)
+    v5_s3_or_s4 = bool(v5_s3 or v5_s4)
     v5_any = bool(v5 or v5_s2_or_s3)
     v4_any = bool(v4 or v4_s2 or v5_any)
     v4_s2_or_v5 = bool(v4_s2 or v5_any)
@@ -2011,6 +2118,11 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         op_b = op > 0; ci_b = (ci > 0) & op_b; la_b = la > 0
         in_grasp = (step_t >= clamp_s) & (step_t < hold_e)
         in_hold = (step_t >= hold_s) & (step_t < hold_e)
+        if v5_s4:
+            u_h = jp.clip((step_t.astype(jp.float32) - float(hold_s)) / float(PICK_V5_S4_HOLD_RAMP_STEPS), 0.0, 1.0)
+            in_hold_cue = jp.where(in_hold, jp.float32(0.5) * (1.0 - jp.cos(math.pi * u_h)), jp.float32(0.0))
+        else:
+            in_hold_cue = in_hold.astype(jp.float32)
         c_bar = (ci_b & in_grasp).astype(jp.float32)
         alpha = _alpha_jax(step_t, la_b)
         z_ref = jp.float32(PICK_Z_START) + alpha * jp.float32(PICK_Z_LIFT - PICK_Z_START)
@@ -2027,7 +2139,7 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         hz_err = jp.where(la_b, jp.stack([(z_ref - hl[2]) / 0.15, (z_ref - hr[2]) / 0.15]), jp.zeros(2, dtype=jp.float32))
         sym_z = jp.where(la_b, (hl[2] - hr[2]) / 0.10, jp.float32(0.0))
         bx_obs = jp.where(op_b, jp.clip((x_b0 - float(BOX_NOM_POS[0])) / 0.05, -2.0, 2.0), jp.float32(0.0))
-        cue = jp.where(la_b, jp.stack([alpha, in_grasp.astype(jp.float32), in_hold.astype(jp.float32)]), jp.zeros(3, dtype=jp.float32))
+        cue = jp.where(la_b, jp.stack([alpha, in_grasp.astype(jp.float32), in_hold_cue]), jp.zeros(3, dtype=jp.float32))
         qw, qx, qy, qz = d.qpos[3], d.qpos[4], d.qpos[5], d.qpos[6]
         yaw = jp.arctan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
         dx_w, dy_w = ref_xy[0] - d.qpos[0], ref_xy[1] - d.qpos[1]
@@ -2071,7 +2183,7 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
             data=d, mode_id=mode_id, ci=ci, la=la, op=op, box_x_init=box_x_init,
             step_t=jp.int32(0), phase=ph, history=hist, prev_dq=jp.zeros((ACTION_DIM,), dtype=jp.float32),
             dw_cur=jp.int32(0), dw_max=jp.int32(0), box_lift_max=jp.float32(0.0),
-            box_disp_max=jp.float32(0.0), hand_lift_max=jp.float32(0.0),
+            box_disp_max=jp.float32(0.0), hand_lift_max=jp.float32(0.0), hold_lift_sum=jp.float32(0.0),
             obs_103=obs103, actor_obs=a_obs, critic_obs=c_obs,
         )
 
@@ -2124,6 +2236,7 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         in_app = (step_t >= app_s) & (step_t < clamp_s)
         in_clamp = (step_t >= clamp_s) & (step_t < lift_s)
         in_lift = (step_t >= lift_s) & (step_t < hold_e)
+        in_hold = (step_t >= hold_s) & (step_t < hold_e)
         flank_l = (jp.abs(hl[2] - bp[2]) <= jp.float32(PICK_V5_FLANK_DZ_MAX)) & ((hl[1] - bp[1]) >= jp.float32(PICK_V5_FLANK_DY_MIN)) & (jp.abs(hl[0] - bp[0]) <= jp.float32(PICK_V5_FLANK_DX_MAX))
         flank_r = (jp.abs(hr[2] - bp[2]) <= jp.float32(PICK_V5_FLANK_DZ_MAX)) & ((bp[1] - hr[1]) >= jp.float32(PICK_V5_FLANK_DY_MIN)) & (jp.abs(hr[0] - bp[0]) <= jp.float32(PICK_V5_FLANK_DX_MAX))
         flank_both = flank_l & flank_r
@@ -2133,6 +2246,8 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         box_lift_max = jp.maximum(env_st["box_lift_max"], box_dz)
         box_disp_max = jp.maximum(env_st["box_disp_max"], box_disp)
         hand_lift_max = jp.maximum(env_st["hand_lift_max"], h_lift)
+        hold_lift_sum = env_st["hold_lift_sum"] + jp.where(in_hold, box_dz, jp.float32(0.0))
+        hold_lift_mean = hold_lift_sum / jp.float32(max(1, hold_e - hold_s))
 
         qw, qx, qy, qz = d_post.qpos[3], d_post.qpos[4], d_post.qpos[5], d_post.qpos[6]
         yaw = jp.arctan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
@@ -2142,7 +2257,10 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         dyaw = jp.arctan2(jp.sin(ref_yaw - yaw), jp.cos(ref_yaw - yaw))
         drift_m = jp.sqrt(dx_l * dx_l + dy_l * dy_l)
 
-        on_ungrasped_lift = ((jp.bool_(v3 and (not v4_any))) & ci_b & in_lift & (n_both == 0)) | (jp.bool_(v5_s2_or_s3) & ci_b & in_lift & (n_both_dw == 0))
+        on_ungrasped_lift = (
+            (jp.bool_(v3 and (not v4_any)) & ci_b & in_lift & (n_both == 0))
+            | (jp.bool_(v5_s2_or_s3) & ci_b & in_lift & (~(jp.bool_(v5_s4) & in_hold)) & (n_both_dw == 0))
+        )
         z_hand_ref = jp.where(on_ungrasped_lift, bp[2] + jp.float32(PICK_V2_HAND_Z_OFFSET), z_ref + jp.float32(PICK_V2_HAND_Z_OFFSET if use_qref else 0.0))
         xz_err = 0.5 * (jp.sqrt((hl[0] - x_tgt) ** 2 + (hl[2] - z_hand_ref) ** 2 + 1e-12) + jp.sqrt((hr[0] - x_tgt) ** 2 + (hr[2] - z_hand_ref) ** 2 + 1e-12))
         x_mean_h = 0.5 * (hl[0] + hr[0])
@@ -2232,13 +2350,13 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
             w_1h_cl = 1.5 if v5_s2_or_s3 else 0.7
             w_1h_li = 1.3 if v5_s2_or_s3 else 0.6
             w_bxy_v5 = 4.5 if v5_s2_or_s3 else 12.0
-            tgt_f_v5 = PICK_V5_S3_TARGET_CLAMP_N if v5_s3 else (PICK_V5_S2_TARGET_CLAMP_N if v5_s2 else PICK_V5_TARGET_CLAMP_N)
-            w_zbox_v5 = 9.0 if v5_s3 else 8.5
-            tau_zbox_v5 = 0.075 if v5_s3 else 0.055
-            w_bdz_v5 = 24.0 if v5_s3 else 18.0
+            tgt_f_v5 = PICK_V5_S3_TARGET_CLAMP_N if v5_s3_or_s4 else (PICK_V5_S2_TARGET_CLAMP_N if v5_s2 else PICK_V5_TARGET_CLAMP_N)
+            w_zbox_v5 = 9.0 if v5_s3_or_s4 else 8.5
+            tau_zbox_v5 = 0.075 if v5_s3_or_s4 else 0.055
+            w_bdz_v5 = 24.0 if v5_s3_or_s4 else 18.0
             box_xy_err = jp.sqrt((bp[0] - x_tgt) ** 2 + bp[1] ** 2 + 1e-12)
             h_sym = jp.abs(hl[0] - hr[0]) + jp.abs((hl[1] - bp[1]) + (hr[1] - bp[1])) + jp.abs(hl[2] - hr[2])
-            r_sym_3d = 2.0 * jp.exp(-h_sym / 0.045)
+            r_sym_3d = (2.5 if v5_s4 else 2.0) * jp.exp(-h_sym / 0.045)
             r_f_sym = 2.0 * jp.exp(-jp.abs(fl_eff - fr_eff) / 3.5) * all_bv5
             p_prelift = -4.0 * jp.clip((max_hz - (bp[2] + 0.040)) / 0.050, 0.0, 1.0)
             r_on_clamp = (
@@ -2252,7 +2370,8 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
             )
             z_box_err = jp.abs(bp[2] - z_ref)
             lifted = (box_dz >= 0.08).astype(jp.float32)
-            mid_lifted = (box_dz >= 0.04).astype(jp.float32) if v5_s3 else jp.float32(0.0)
+            mid_lifted = (box_dz >= 0.04).astype(jp.float32) if v5_s3_or_s4 else jp.float32(0.0)
+            r_hold_v5s4 = jp.where(in_hold, 6.0 * lifted * all_bv5 - 6.0 * (1.0 - lifted), jp.float32(0.0)) if v5_s4 else jp.float32(0.0)
             r_on_lift = (
                 r_xz + 0.90 * r_qref + r_sy0 + r_w0 + r_sym_z + r_sym_3d + r_x_keep + p_toplid
                 + x_align * (2.2 * jp.exp(-sr_rms / 0.14) + 1.8 * lin_y + 1.5 * exp_y)
@@ -2262,6 +2381,7 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
                 + w_bdz_v5 * jp.clip(box_dz / 0.13, 0.0, 1.2) * any_bv5
                 + 3.0 * mid_lifted * all_bv5
                 + 4.5 * lifted * all_bv5
+                + r_hold_v5s4
                 + 3.8 * (nb_eff.astype(jp.float32) / 10.0) + 4.5 * all_bv5
                 + 2.4 * jp.exp(-((0.5 * (fl_eff + fr_eff) - tgt_f_v5) / 5.0) ** 2) * any_bv5
                 + 0.42 * jp.minimum(dw_cur.astype(jp.float32), 44.0) * all_bv5 * lifted
@@ -2420,7 +2540,7 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
                 + (d_post.qpos[l_wp_q] - d_post.qpos[r_wp_q]) ** 2
                 + (d_post.qpos[l_wy_q] + d_post.qpos[r_wy_q]) ** 2
             ) / 7.0
-            mirror_pen_j = jp.where(la_b & (step_t >= app_s), 1.5 * arm_mirror_msq, jp.float32(0.0))
+            mirror_pen_j = jp.where(la_b & (step_t >= app_s), (2.5 if v5_s4 else 1.5) * arm_mirror_msq, jp.float32(0.0))
         else:
             mirror_pen_j = jp.float32(0.0)
         r_stab = (
@@ -2434,7 +2554,14 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
             - jp.float32(0.002 if (v3 or v4_any) else 0.004) * jp.sum(delta_q * delta_q)
         )
         hard_fail = (~all_fin) | (rz_min < 0.55) | (tilt_max > 35.0)
-        if v5_s3:
+        if v5_s4:
+            f_mean_both = jp.maximum(fl_mean, fr_mean)
+            f_pen_j = (
+                2.5 * jp.maximum(0.0, f_mean_both - 17.5) / 5.0
+                + 4.5 * jp.maximum(0.0, f_max_both - 21.5) / 3.5
+                + 10.0 * jp.maximum(0.0, f_max_both - 25.0) / 3.0
+            )
+        elif v5_s3:
             f_mean_both = jp.maximum(fl_mean, fr_mean)
             f_pen_j = (
                 2.5 * jp.maximum(0.0, f_mean_both - 17.5) / 5.0
@@ -2471,12 +2598,13 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
             data=d_post, mode_id=env_st["mode_id"], ci=env_st["ci"], la=env_st["la"], op=env_st["op"],
             box_x_init=x_b0, step_t=next_t, phase=ph_next, history=effective, prev_dq=delta_q,
             dw_cur=dw_cur, dw_max=dw_max, box_lift_max=box_lift_max, box_disp_max=box_disp_max, hand_lift_max=hand_lift_max,
+            hold_lift_sum=hold_lift_sum,
             obs_103=obs103_n, actor_obs=a_obs_n, critic_obs=c_obs_n,
         )
         info = dict(
             reward=rew, terminated=hard_fail.astype(jp.float32), truncated=truncated.astype(jp.float32),
             dw_max=dw_max.astype(jp.float32), box_lift_max=box_lift_max, box_disp_max=box_disp_max,
-            hand_lift_max=hand_lift_max,
+            hand_lift_max=hand_lift_max, hold_lift_mean=hold_lift_mean,
             on_clamped=(n_both_dw > 0).astype(jp.float32),
             on_l_touch=((fl_max >= 2.0) & (flank_l if v5_any else True)).astype(jp.float32),
             on_r_touch=((fr_max >= 2.0) & (flank_r if v5_any else True)).astype(jp.float32),
@@ -2507,7 +2635,7 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
                     actor_obs=st["actor_obs"], critic_obs=st["critic_obs"], z=z, old_lp=lp, value=val,
                     reward=info["reward"], terminated=info["terminated"], truncated=info["truncated"],
                     dw_max=info["dw_max"], box_lift_max=info["box_lift_max"], box_disp_max=info["box_disp_max"],
-                    hand_lift_max=info["hand_lift_max"], on_clamped=info["on_clamped"],
+                    hand_lift_max=info["hand_lift_max"], hold_lift_mean=info["hold_lift_mean"], on_clamped=info["on_clamped"],
                     on_l_touch=info["on_l_touch"], on_r_touch=info["on_r_touch"],
                     off_fp=info["off_fp"], over_cap=info["over_cap"],
                     tilt_max=info["tilt_max"], all_fin=info["all_fin"],
@@ -2921,7 +3049,7 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
 
 def run_worker(args, plan):
     phase = args.phase
-    need(phase in (CM5_PICK_PHASE, CM5_PICK_V2_PHASE, CM5_PICK_V3_PHASE, CM5_PICK_V4_PHASE, CM5_PICK_V4_S2_PHASE, CM5_PICK_V5_PHASE, CM5_PICK_V5_S2_PHASE, CM5_PICK_V5_S3_PHASE), "EXPECTED_PICKUP_PHASE")
+    need(phase in (CM5_PICK_PHASE, CM5_PICK_V2_PHASE, CM5_PICK_V3_PHASE, CM5_PICK_V4_PHASE, CM5_PICK_V4_S2_PHASE, CM5_PICK_V5_PHASE, CM5_PICK_V5_S2_PHASE, CM5_PICK_V5_S3_PHASE, CM5_PICK_V5_S4_PHASE), "EXPECTED_PICKUP_PHASE")
     v2 = phase == CM5_PICK_V2_PHASE
     v3 = phase == CM5_PICK_V3_PHASE
     v4 = phase == CM5_PICK_V4_PHASE
@@ -2929,15 +3057,18 @@ def run_worker(args, plan):
     v5 = phase == CM5_PICK_V5_PHASE
     v5_s2 = phase == CM5_PICK_V5_S2_PHASE
     v5_s3 = phase == CM5_PICK_V5_S3_PHASE
-    v5_any = bool(v5 or v5_s2 or v5_s3)
+    v5_s4 = phase == CM5_PICK_V5_S4_PHASE
+    v5_any = bool(v5 or v5_s2 or v5_s3 or v5_s4)
     v4_any = bool(v4 or v4_s2 or v5_any)
     tag = (
-        "CM5_PICKUP_V5_S3" if v5_s3 else (
-            "CM5_PICKUP_V5_S2" if v5_s2 else (
-                "CM5_PICKUP_V5" if v5 else (
-                    "CM5_PICKUP_V4_S2" if v4_s2 else (
-                        "CM5_PICKUP_V4" if v4 else (
-                            "CM5_PICKUP_V3" if v3 else ("CM5_PICKUP_V2" if v2 else "CM5_PICKUP")
+        "CM5_PICKUP_V5_S4" if v5_s4 else (
+            "CM5_PICKUP_V5_S3" if v5_s3 else (
+                "CM5_PICKUP_V5_S2" if v5_s2 else (
+                    "CM5_PICKUP_V5" if v5 else (
+                        "CM5_PICKUP_V4_S2" if v4_s2 else (
+                            "CM5_PICKUP_V4" if v4 else (
+                                "CM5_PICKUP_V3" if v3 else ("CM5_PICKUP_V2" if v2 else "CM5_PICKUP")
+                            )
                         )
                     )
                 )
@@ -2961,10 +3092,10 @@ def run_worker(args, plan):
     work_dir.mkdir(mode=0o700)
     args._work_dir = work_dir
     mj, mjx, mj_model, mjx_model, ids, lim, eff = _compile_mjx_pickup_model(args, plan, work_dir, v4=(v4 or v4_s2), v5=v5_any)
-    engine = _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, v2=v2, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3)
+    engine = _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, v2=v2, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3, v5_s4=v5_s4)
 
-    seed_v = 26022308 if v5_s3 else (26022307 if v5_s2 else (26022306 if v5 else (26022305 if v4_s2 else (26022304 if v4 else (26022303 if v3 else (26022302 if v2 else 26022301))))))
-    params_np = init_pickup_params_np(seed=seed_v, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3)
+    seed_v = 26022309 if v5_s4 else (26022308 if v5_s3 else (26022307 if v5_s2 else (26022306 if v5 else (26022305 if v4_s2 else (26022304 if v4 else (26022303 if v3 else (26022302 if v2 else 26022301)))))))
+    params_np = init_pickup_params_np(seed=seed_v, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3, v5_s4=v5_s4)
     init_receipt = None
     if v4_s2:
         init_pol_np, _, init_receipt = load_pickup_init_policy(args, pin=CM5_PICK_V4_FINAL_PIN)
@@ -2975,6 +3106,9 @@ def run_worker(args, plan):
     elif v5_s3:
         init_pol_np, _, init_receipt = load_pickup_init_policy(args, pin=CM5_PICK_V5_S2_FINAL_PIN)
         params_np["policy"] = adapt_pickup_v5_s3_init_policy(init_pol_np)
+    elif v5_s4:
+        init_pol_np, _, init_receipt = load_pickup_init_policy(args, pin=CM5_PICK_V5_S3_FINAL_PIN)
+        params_np["policy"] = adapt_pickup_v5_s4_init_policy(init_pol_np)
     pol_p = jax.tree_util.tree_map(lambda x: jp.asarray(x, dtype=jp.float32), params_np["policy"])
     val_p = jax.tree_util.tree_map(lambda x: jp.asarray(x, dtype=jp.float32), params_np["value"])
     modes_np, ci_np, la_np, op_np = make_pickup_env_specs(N_ENVS)
@@ -2992,7 +3126,7 @@ def run_worker(args, plan):
     mu0_jx, _ = engine["actor_dist"](pol_p, init_st["actor_obs"][0])
     mu0_np, _, _, _ = pickup_actor_with_hidden_np(params_np["policy"], np.asarray(init_st["actor_obs"][0]))
     mu0_jx_np = np.asarray(mu0_jx)
-    if v4_s2 or v5_s2 or v5_s3:
+    if v4_s2 or v5_s2 or v5_s3 or v5_s4:
         need(bool(np.isfinite(mu0_jx_np).all()) and float(np.max(np.abs(mu0_jx_np - mu0_np))) < 1e-5, "WARMSTART_PARITY")
     else:
         need(float(np.max(np.abs(mu0_jx_np))) == 0.0 and float(np.max(np.abs(mu0_jx_np - mu0_np))) < 1e-6, "ZERO_INIT")
@@ -3006,12 +3140,12 @@ def run_worker(args, plan):
     opt_a = engine["tx_actor"].init(pol_p)
     opt_c = engine["tx_critic"].init(val_p)
     adam_updates = 0
-    n_rollouts = PICK_V5_S3_ROLLOUTS if v5_s3 else (PICK_V5_S2_ROLLOUTS if v5_s2 else (PICK_V4_ROLLOUTS if (v4 or v5) else (PICK_V4_S2_ROLLOUTS if v4_s2 else PICK_ROLLOUTS)))
-    n_transitions = PICK_V5_S3_TRANSITIONS if v5_s3 else (PICK_V5_S2_TRANSITIONS if v5_s2 else (PICK_V4_TRANSITIONS if (v4 or v5) else (PICK_V4_S2_TRANSITIONS if v4_s2 else PICK_TRANSITIONS)))
-    max_adam = PICK_V5_S3_MAX_ADAM if v5_s3 else (PICK_V5_S2_MAX_ADAM if v5_s2 else (PICK_V4_MAX_ADAM if (v4 or v5) else (PICK_V4_S2_MAX_ADAM if v4_s2 else PICK_MAX_ADAM)))
-    warmup_r = PICK_V5_S3_CRITIC_WARMUP_ROLLOUTS if v5_s3 else (PICK_V5_S2_CRITIC_WARMUP_ROLLOUTS if v5_s2 else (PICK_V4_CRITIC_WARMUP_ROLLOUTS if (v4 or v5) else (PICK_V4_S2_CRITIC_WARMUP_ROLLOUTS if v4_s2 else PICK_CRITIC_WARMUP_ROLLOUTS)))
-    lr_actor = float(PICK_V5_S3_LR_ACTOR_INIT if v5_s3 else (PICK_V5_S2_LR_ACTOR_INIT if v5_s2 else (PICK_V5_LR_ACTOR_INIT if v5 else (PICK_V4_S2_LR_ACTOR_INIT if v4_s2 else (PICK_V4_LR_ACTOR_INIT if v4 else (PICK_V2_LR_ACTOR_INIT if (v2 or v3) else PICK_LR_ACTOR_INIT))))))
-    lr_actor_max = float(PICK_V5_S3_LR_ACTOR_MAX if v5_s3 else (PICK_V5_S2_LR_ACTOR_MAX if v5_s2 else (PICK_V5_LR_ACTOR_MAX if v5 else (PICK_V4_S2_LR_ACTOR_MAX if v4_s2 else (PICK_V4_LR_ACTOR_MAX if v4 else PICK_LR_ACTOR_MAX)))))
+    n_rollouts = PICK_V5_S4_ROLLOUTS if v5_s4 else (PICK_V5_S3_ROLLOUTS if v5_s3 else (PICK_V5_S2_ROLLOUTS if v5_s2 else (PICK_V4_ROLLOUTS if (v4 or v5) else (PICK_V4_S2_ROLLOUTS if v4_s2 else PICK_ROLLOUTS))))
+    n_transitions = PICK_V5_S4_TRANSITIONS if v5_s4 else (PICK_V5_S3_TRANSITIONS if v5_s3 else (PICK_V5_S2_TRANSITIONS if v5_s2 else (PICK_V4_TRANSITIONS if (v4 or v5) else (PICK_V4_S2_TRANSITIONS if v4_s2 else PICK_TRANSITIONS))))
+    max_adam = PICK_V5_S4_MAX_ADAM if v5_s4 else (PICK_V5_S3_MAX_ADAM if v5_s3 else (PICK_V5_S2_MAX_ADAM if v5_s2 else (PICK_V4_MAX_ADAM if (v4 or v5) else (PICK_V4_S2_MAX_ADAM if v4_s2 else PICK_MAX_ADAM))))
+    warmup_r = PICK_V5_S4_CRITIC_WARMUP_ROLLOUTS if v5_s4 else (PICK_V5_S3_CRITIC_WARMUP_ROLLOUTS if v5_s3 else (PICK_V5_S2_CRITIC_WARMUP_ROLLOUTS if v5_s2 else (PICK_V4_CRITIC_WARMUP_ROLLOUTS if (v4 or v5) else (PICK_V4_S2_CRITIC_WARMUP_ROLLOUTS if v4_s2 else PICK_CRITIC_WARMUP_ROLLOUTS))))
+    lr_actor = float(PICK_V5_S4_LR_ACTOR_INIT if v5_s4 else (PICK_V5_S3_LR_ACTOR_INIT if v5_s3 else (PICK_V5_S2_LR_ACTOR_INIT if v5_s2 else (PICK_V5_LR_ACTOR_INIT if v5 else (PICK_V4_S2_LR_ACTOR_INIT if v4_s2 else (PICK_V4_LR_ACTOR_INIT if v4 else (PICK_V2_LR_ACTOR_INIT if (v2 or v3) else PICK_LR_ACTOR_INIT)))))))
+    lr_actor_max = float(PICK_V5_S4_LR_ACTOR_MAX if v5_s4 else (PICK_V5_S3_LR_ACTOR_MAX if v5_s3 else (PICK_V5_S2_LR_ACTOR_MAX if v5_s2 else (PICK_V5_LR_ACTOR_MAX if v5 else (PICK_V4_S2_LR_ACTOR_MAX if v4_s2 else (PICK_V4_LR_ACTOR_MAX if v4 else PICK_LR_ACTOR_MAX))))))
     lr_critic = float(PICK_LR_CRITIC)
     rollout_logs = []; best_score = -1e9; best_policy_np = None; best_rollout = -1
     m_on = (modes_np == PMODE_ON) | (modes_np == PMODE_PERT_ON)
@@ -3029,6 +3163,7 @@ def run_worker(args, plan):
         ev_score = cm3.explained_variance_np(np.asarray(ret), np.asarray(traj["value"]))
         dw_end = np.asarray(traj["dw_max"][-1])
         lift_end = np.asarray(traj["box_lift_max"][-1])
+        hold_end = np.asarray(traj["hold_lift_mean"][-1])
         disp_end = np.asarray(traj["box_disp_max"][-1])
         hlift_end = np.asarray(traj["hand_lift_max"][-1])
         on_clamped = float(np.mean(np.sum(np.asarray(traj["on_clamped"]), axis=0)[m_on] > 0.5))
@@ -3039,9 +3174,17 @@ def run_worker(args, plan):
         on_dw = float(np.mean(dw_end[m_on]))
         on_ge20 = float(np.mean(dw_end[m_on] >= 20.0))
         on_lift_cm = 100.0 * float(np.mean(lift_end[m_on]))
+        on_hold_cm = 100.0 * float(np.mean(hold_end[m_on]))
         off_disp_mm = 1000.0 * float(np.mean(disp_end[m_off]))
         off_hlift_cm = 100.0 * float(np.mean(hlift_end[m_off]))
-        if v5_s3:
+        if v5_s4:
+            score = (
+                8.0 * on_ge20 + 0.30 * min(on_dw, 42.0) + 1.0 * min(on_hold_cm, 15.0)
+                + 0.45 * min(on_lift_cm, 18.0) + 1.0 * on_clamped
+                + 0.20 * min(off_hlift_cm, 16.0) - 0.20 * min(off_disp_mm, 30.0)
+                - 5.0 * off_fp - 3.5 * over_cap
+            )
+        elif v5_s3:
             score = (
                 6.0 * on_ge20 + 0.25 * on_dw + 1.2 * on_clamped + 0.75 * min(on_lift_cm, 18.0)
                 + 0.20 * min(off_hlift_cm, 16.0) - 0.20 * min(off_disp_mm, 30.0)
@@ -3074,10 +3217,10 @@ def run_worker(args, plan):
         )
         n_total = HORIZON * N_ENVS; mb_size = n_total // PICK_MINIBATCHES
         kl_vals, vl_vals = [], []; soft_stopped = False
-        cold_actor = bool((v5_s2 and (r_idx == warmup_r + 1)) or (v5_s3 and (r_idx in (warmup_r + 1, warmup_r + 2))))
-        if v5_s3 and r_idx == warmup_r + 1:
+        cold_actor = bool((v5_s2 and (r_idx == warmup_r + 1)) or ((v5_s3 or v5_s4) and (r_idx in (warmup_r + 1, warmup_r + 2))))
+        if (v5_s3 or v5_s4) and r_idx == warmup_r + 1:
             lr_step = 0.30 * lr_actor
-        elif v5_s3 and r_idx == warmup_r + 2:
+        elif (v5_s3 or v5_s4) and r_idx == warmup_r + 2:
             lr_step = 0.65 * lr_actor
         elif v5_s2 and r_idx == warmup_r + 1:
             lr_step = 0.5 * lr_actor
@@ -3109,8 +3252,8 @@ def run_worker(args, plan):
         mean_kl = float(np.mean(kl_vals)) if kl_vals else 0.0
         lr_used = 0.0 if in_warmup else lr_step
         if (not in_warmup) and (not cold_actor):
-            kl_hi = 0.040 if v5_s3 else (0.036 if v5_s2 else (0.032 if v5 else (0.028 if v4_s2 else (0.034 if v4 else (0.030 if (v2 or v3) else 0.028)))))
-            kl_lo = 0.024 if v5_s3 else (0.018 if v5_s2 else (0.016 if v5 else (0.014 if v4_s2 else (0.018 if v4 else (0.015 if (v2 or v3) else 0.014)))))
+            kl_hi = 0.036 if v5_s4 else (0.040 if v5_s3 else (0.036 if v5_s2 else (0.032 if v5 else (0.028 if v4_s2 else (0.034 if v4 else (0.030 if (v2 or v3) else 0.028))))))
+            kl_lo = 0.020 if v5_s4 else (0.024 if v5_s3 else (0.018 if v5_s2 else (0.016 if v5 else (0.014 if v4_s2 else (0.018 if v4 else (0.015 if (v2 or v3) else 0.014))))))
             if soft_stopped or mean_kl > kl_hi:
                 lr_actor = max(PICK_LR_ACTOR_MIN, lr_actor * 0.75)
             elif mean_kl < kl_lo and not soft_stopped:
@@ -3132,6 +3275,8 @@ def run_worker(args, plan):
         if v4_any:
             log_row["on_l_touch"] = on_l_touch
             log_row["on_r_touch"] = on_r_touch
+        if v5_s4:
+            log_row["on_hold_cm"] = on_hold_cm
         rollout_logs.append(log_row)
         print(f"{tag}_ROLLOUT", json.dumps(log_row, sort_keys=True), flush=True)
         if (not in_warmup) and (score > best_score or best_policy_np is None):
@@ -3150,13 +3295,15 @@ def run_worker(args, plan):
     if final_rec["sha256"] != best_rec["sha256"]:
         unique_ckpts.append(("FINAL", ckpts_dir / f"policy_{tag}_FINAL.npz", final_rec))
     pass_lbl = (
-        "CM5_PICKUP_V5_S3_PASS_REVIEW" if v5_s3 else (
-            "CM5_PICKUP_V5_S2_PASS_REVIEW" if v5_s2 else (
-                "CM5_PICKUP_V5_PASS_REVIEW" if v5 else (
-                    "CM5_PICKUP_V4_S2_PASS_REVIEW" if v4_s2 else (
-                        "CM5_PICKUP_V4_PASS_REVIEW" if v4 else (
-                            "CM5_PICKUP_V3_PASS_REVIEW" if v3 else (
-                                "CM5_PICKUP_V2_PASS_REVIEW" if v2 else "CM5_PICKUP_PASS_REVIEW"
+        "CM5_PICKUP_V5_S4_PASS_REVIEW" if v5_s4 else (
+            "CM5_PICKUP_V5_S3_PASS_REVIEW" if v5_s3 else (
+                "CM5_PICKUP_V5_S2_PASS_REVIEW" if v5_s2 else (
+                    "CM5_PICKUP_V5_PASS_REVIEW" if v5 else (
+                        "CM5_PICKUP_V4_S2_PASS_REVIEW" if v4_s2 else (
+                            "CM5_PICKUP_V4_PASS_REVIEW" if v4 else (
+                                "CM5_PICKUP_V3_PASS_REVIEW" if v3 else (
+                                    "CM5_PICKUP_V2_PASS_REVIEW" if v2 else "CM5_PICKUP_PASS_REVIEW"
+                                )
                             )
                         )
                     )
@@ -3170,7 +3317,7 @@ def run_worker(args, plan):
         ep_rows, probe_eps = [], []
         for idx_e, spec in enumerate(PICK_CPU_EVAL_MODES):
             ep_dir = rdir / f"episode_{idx_e:02d}"; ep_dir.mkdir(mode=0o700)
-            row, pdata = run_pickup_cpu_eval_episode(args, plan, ep_dir, lp1_mat, pol, spec, collect_probe=True, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3)
+            row, pdata = run_pickup_cpu_eval_episode(args, plan, ep_dir, lp1_mat, pol, spec, collect_probe=True, v3=v3, v4=v4, v4_s2=v4_s2, v5=v5, v5_s2=v5_s2, v5_s3=v5_s3, v5_s4=v5_s4)
             ep_rows.append(row); probe_eps.append(pdata)
             print(f"{tag}_CPU_{role}", json.dumps(row, sort_keys=True), flush=True)
         disp = pickup_cpu_eval_disposition(ep_rows, phase=phase)
@@ -3200,9 +3347,12 @@ def admission(args, plan):
     v5 = args.phase == CM5_PICK_V5_PHASE
     v5_s2 = args.phase == CM5_PICK_V5_S2_PHASE
     v5_s3 = args.phase == CM5_PICK_V5_S3_PHASE
-    xml_check = _dry_compile_pickup_xml(args, plan, v4=(v4 or v4_s2), v5=(v5 or v5_s2 or v5_s3))
+    v5_s4 = args.phase == CM5_PICK_V5_S4_PHASE
+    xml_check = _dry_compile_pickup_xml(args, plan, v4=(v4 or v4_s2), v5=(v5 or v5_s2 or v5_s3 or v5_s4))
     init_rec = None
-    if v5_s3:
+    if v5_s4:
+        _, _, init_rec = load_pickup_init_policy(args, pin=CM5_PICK_V5_S3_FINAL_PIN)
+    elif v5_s3:
         _, _, init_rec = load_pickup_init_policy(args, pin=CM5_PICK_V5_S2_FINAL_PIN)
     elif v4_s2 or v5_s2:
         _, _, init_rec = load_pickup_init_policy(args, pin=CM5_PICK_V4_FINAL_PIN)
@@ -3213,13 +3363,15 @@ def admission(args, plan):
         init_policy_receipt=init_rec,
         xml_preflight=xml_check,
         backend_contract=(
-            pickup_v5_s3_contract() if v5_s3 else (
-                pickup_v5_s2_contract() if v5_s2 else (
-                    pickup_v5_contract() if v5 else (
-                        pickup_v4_s2_contract() if v4_s2 else (
-                            pickup_v4_contract() if v4 else (
-                                pickup_v3_contract() if args.phase == CM5_PICK_V3_PHASE else
-                                (pickup_v2_contract() if args.phase == CM5_PICK_V2_PHASE else pickup_contract())
+            pickup_v5_s4_contract() if v5_s4 else (
+                pickup_v5_s3_contract() if v5_s3 else (
+                    pickup_v5_s2_contract() if v5_s2 else (
+                        pickup_v5_contract() if v5 else (
+                            pickup_v4_s2_contract() if v4_s2 else (
+                                pickup_v4_contract() if v4 else (
+                                    pickup_v3_contract() if args.phase == CM5_PICK_V3_PHASE else
+                                    (pickup_v2_contract() if args.phase == CM5_PICK_V2_PHASE else pickup_contract())
+                                )
                             )
                         )
                     )
@@ -3243,7 +3395,7 @@ def supervise(args, plan):
     n.write_new(slot / "claim.json", dict(phase=phase, head=args.expected_head, nonce=nonce, host_sha256=phase_sha(phase), permission=args.approve))
     n.write_new(slot / "admission.json", material)
 
-    deadline = PICK_V5_S3_DEADLINE if phase == CM5_PICK_V5_S3_PHASE else (PICK_V5_S2_DEADLINE if phase == CM5_PICK_V5_S2_PHASE else (PICK_V4_DEADLINE if phase in (CM5_PICK_V4_PHASE, CM5_PICK_V4_S2_PHASE, CM5_PICK_V5_PHASE) else PICK_DEADLINE))
+    deadline = PICK_V5_S4_DEADLINE if phase == CM5_PICK_V5_S4_PHASE else (PICK_V5_S3_DEADLINE if phase == CM5_PICK_V5_S3_PHASE else (PICK_V5_S2_DEADLINE if phase == CM5_PICK_V5_S2_PHASE else (PICK_V4_DEADLINE if phase in (CM5_PICK_V4_PHASE, CM5_PICK_V4_S2_PHASE, CM5_PICK_V5_PHASE) else PICK_DEADLINE)))
     started = time.monotonic()
     peak_gpu = 0; gpu_uuid = None; proc = None; error = None
     try:
@@ -3260,7 +3412,7 @@ def supervise(args, plan):
             "--expected-head", args.expected_head, "--output-root", str(args.output_root),
             "--d1", str(args.d1), "--playground", str(args.playground), "--lp1-policy", str(args.lp1_policy),
         ]
-        if phase in (CM5_PICK_V4_S2_PHASE, CM5_PICK_V5_S2_PHASE, CM5_PICK_V5_S3_PHASE):
+        if phase in (CM5_PICK_V4_S2_PHASE, CM5_PICK_V5_S2_PHASE, CM5_PICK_V5_S3_PHASE, CM5_PICK_V5_S4_PHASE):
             cmd.extend(["--pickup-init-policy", str(args.pickup_init_policy)])
         with (slot / "worker.log").open("xb") as log:
             proc = subprocess.Popen(cmd, cwd=n.ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -3309,7 +3461,7 @@ def supervise(args, plan):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("command", choices=("plan", "run", "worker"))
-    ap.add_argument("phase", choices=(CM5_PICK_PHASE, CM5_PICK_V2_PHASE, CM5_PICK_V3_PHASE, CM5_PICK_V4_PHASE, CM5_PICK_V4_S2_PHASE, CM5_PICK_V5_PHASE, CM5_PICK_V5_S2_PHASE, CM5_PICK_V5_S3_PHASE))
+    ap.add_argument("phase", choices=(CM5_PICK_PHASE, CM5_PICK_V2_PHASE, CM5_PICK_V3_PHASE, CM5_PICK_V4_PHASE, CM5_PICK_V4_S2_PHASE, CM5_PICK_V5_PHASE, CM5_PICK_V5_S2_PHASE, CM5_PICK_V5_S3_PHASE, CM5_PICK_V5_S4_PHASE))
     ap.add_argument("--expected-head", required=True)
     ap.add_argument("--output-root", type=Path, default=Path("/data/nguyenbui/iarl"))
     ap.add_argument("--d1", type=Path, required=True)

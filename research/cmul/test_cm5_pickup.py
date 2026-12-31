@@ -204,9 +204,35 @@ class CM5PickupUnitTests(unittest.TestCase):
         self.assertIn(sha5s3, launch_txt)
         self.assertIn("CM5_PICKUP_V5_S3_9M_4608SGD", launch_txt)
         self.assertIn("policy_CM5_PICKUP_V5_S2_FINAL.npz", launch_txt)
+        # CM5-PICKUP-V5-S4 contract (surgical cue_hold shock zero-init + 8-step ramp + in_hold guard + 21.5/25.0 N brake from V5_S3_FINAL)
+        c5s4 = cm5p.pickup_v5_s4_contract()
+        sha5s4 = cm5p.pickup_v5_s4_contract_sha()
+        self.assertFalse(c5s4["runtime_authorized"])
+        self.assertEqual(c5s4["parent_pickup_v5_s3_sha256"], sha5s3)
+        self.assertEqual(c5s4["pickup_v5_s3_archive_sha256"], "f9da86d5f77f54f0bf8aa6808ac86c7ab7d0647ff7842a9671bdf8918c3db4d3")
+        self.assertEqual(c5s4["init_policy_pin"]["sha256"], "305b1d55358a881ee16ede923f88d55a6614f2c58cbdbc70eda95907b4722c48")
+        self.assertEqual(c5s4["rollouts"], 56)
+        self.assertEqual(c5s4["critic_warmup_rollouts"], 4)
+        self.assertEqual(c5s4["training_transitions_cap"], 7_340_032)
+        self.assertEqual(c5s4["optimizer_updates_cap"], 3_584)
+        self.assertEqual(c5s4["lr_actor_init"], 2.2e-4)
+        self.assertEqual(c5s4["lr_actor_max"], 5.5e-4)
+        self.assertEqual(c5s4["adaptive_kl_band"], [0.020, 0.036])
+        self.assertEqual(c5s4["cue_hold_smooth_ramp_steps"], 8)
+        self.assertTrue(c5s4["cue_hold_zero_init_columns"])
+        self.assertTrue(c5s4["in_hold_sustained_guard_v5s4"])
+        self.assertTrue(c5s4["split_mean17_5_peak21_5_25_0N_force_guard"])
+        self.assertEqual(c5s4["arm_mirror_reg_weight"], 2.5)
+        self.assertEqual(c5s4["hand_sym_3d_weight"], 2.5)
+        self.assertEqual(cm5p.phase_sha("cm5-pickup-v5-s4"), sha5s4)
+        self.assertEqual(cm5p.permission_token("cm5-pickup-v5-s4"), "CM5_PICKUP_V5_S4_7M_3584SGD")
+        self.assertEqual(sha5s4, "48d56b38d437b2055a4db89843b714456d86a33eb2af36b23a015e95b444bcab")
+        self.assertIn(sha5s4, launch_txt)
+        self.assertIn("CM5_PICKUP_V5_S4_7M_3584SGD", launch_txt)
+        self.assertIn("policy_CM5_PICKUP_V5_S3_FINAL.npz", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
-            for ph, exp_sha in (("cm5-pickup", sha), ("cm5-pickup-v2", sha2), ("cm5-pickup-v3", sha3), ("cm5-pickup-v4", sha4), ("cm5-pickup-v4-s2", shas2), ("cm5-pickup-v5", sha5), ("cm5-pickup-v5-s2", sha5s2), ("cm5-pickup-v5-s3", sha5s3)):
+            for ph, exp_sha in (("cm5-pickup", sha), ("cm5-pickup-v2", sha2), ("cm5-pickup-v3", sha3), ("cm5-pickup-v4", sha4), ("cm5-pickup-v4-s2", shas2), ("cm5-pickup-v5", sha5), ("cm5-pickup-v5-s2", sha5s2), ("cm5-pickup-v5-s3", sha5s3), ("cm5-pickup-v5-s4", sha5s4)):
                 r = subprocess.run(
                     ["bash", str(n.ROOT / "research/cmul/launch.sh"), ph, "status"],
                     capture_output=True, text=True, env=env, check=True,
@@ -274,6 +300,28 @@ class CM5PickupUnitTests(unittest.TestCase):
             dq_v5s3 = cm5p.PICK_V5_RES_CAP_RAD * np.tanh(mu_v5s3)
             self.assertEqual(float(np.max(np.abs(dq_v5s3 - dq_v5s2))), 0.0)
             np.testing.assert_allclose(np.exp(ls_v5s3), cm5p.PICK_V5_S3_INIT_STD_CAP, rtol=0, atol=1e-6)
+            # V5-S4 surgical cue_hold-zeroing adapter + smooth 8-step cue_hold cosine ramp
+            self.assertAlmostEqual(float(cm5p.pick_cue_np(85, True, v5_s4=True)[2]), 0.0, places=6)
+            self.assertAlmostEqual(float(cm5p.pick_cue_np(86, True, v5_s4=True)[2]), 0.0, places=6)
+            self.assertAlmostEqual(float(cm5p.pick_cue_np(90, True, v5_s4=True)[2]), 0.5, places=6)
+            self.assertAlmostEqual(float(cm5p.pick_cue_np(94, True, v5_s4=True)[2]), 1.0, places=6)
+            self.assertAlmostEqual(float(cm5p.pick_cue_np(86, True, v5_s3=True)[2]), 1.0, places=6)
+            pol_shock = {
+                "layers": {k: dict(w=v["w"].copy(), b=v["b"].copy()) for k, v in pol_v5s3["layers"].items()},
+                "log_std": pol_v5s3["log_std"].copy(),
+            }
+            pol_shock["layers"]["2"]["w"][96 + 18, :] = 0.40  # artificial k=86 step shock
+            pol_v5s4 = cm5p.adapt_pickup_v5_s4_init_policy(pol_shock)
+            o_k70 = cm5p.build_pickup_actor_obs_np(obs103, mean, std, True, **dict(kw, step_t=70, v5_s4=True))
+            o_k95_step = cm5p.build_pickup_actor_obs_np(obs103, mean, std, True, **dict(kw, step_t=95, v5_s3=True))
+            o_k95_zero = o_k95_step.copy(); o_k95_zero[121] = 0.0
+            mu_sh70, _, _, _ = cm5p.pickup_actor_with_hidden_np(pol_shock, o_k70)
+            mu_s470, ls_s4, _, _ = cm5p.pickup_actor_with_hidden_np(pol_v5s4, o_k70)
+            self.assertEqual(float(np.max(np.abs(mu_s470 - mu_sh70))), 0.0)  # literal 0.0 rad diff on k<86!
+            mu_s495_on, _, _, _ = cm5p.pickup_actor_with_hidden_np(pol_v5s4, o_k95_step)
+            mu_s495_off, _, _, _ = cm5p.pickup_actor_with_hidden_np(pol_v5s4, o_k95_zero)
+            self.assertEqual(float(np.max(np.abs(mu_s495_on - mu_s495_off))), 0.0)  # cue_hold column shock 100% zeroed!
+            np.testing.assert_allclose(np.exp(ls_s4), cm5p.PICK_V5_S4_INIT_STD_CAP, rtol=0, atol=1e-6)
 
     def test_box_contact_decoder_reward_xml_keyframe_and_falsifiers(self):
         # Geoms: 0=floor, 1=lf, 2=rf, 3=hl, 4=hr, 5=box, 6=table, 7=torso
@@ -423,6 +471,17 @@ class CM5PickupUnitTests(unittest.TestCase):
         self.assertGreater(r_s3_0cm, r_s3_0cm_28 + 8.0)              # strong 8.56-pt brake at 28.0 N CPU cap!
         self.assertGreater(r_s3_45cm, r_s3_0cm + 12.0)               # strong gradient + 4 cm milestone!
         self.assertGreater(r_s3_13cm, r_s3_45cm + 35.0)              # full lift + dwell dominates!
+        # V5-S4: zero phobia up to 21.5 N, strong 27.5 N brake (>16 pts), in_hold sustained hold vs drop guard, boosted L/R mirror symmetry
+        bv5s4_hi = dict(base, step_t=95, v5_s4=True)
+        r_s4_hold_19 = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.145, 0.855], hr_pos=[0.28, -0.145, 0.855], box_pos=[0.28, 0.0, 0.840], fl_mean=12.0, fr_mean=12.0, fl_max=19.5, fr_max=19.5, fl_min=9.0, fr_min=9.0, n_both_ge2=10, dwell_cur=25, arm_spel_q=(-0.02, -0.16, -0.02, -0.16), arm_srsy_q=(-0.045, -0.11, 0.045, 0.11), **bv5s4_hi)
+        r_s4_hold_21 = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.145, 0.855], hr_pos=[0.28, -0.145, 0.855], box_pos=[0.28, 0.0, 0.840], fl_mean=12.0, fr_mean=12.0, fl_max=21.0, fr_max=21.0, fl_min=9.0, fr_min=9.0, n_both_ge2=10, dwell_cur=25, arm_spel_q=(-0.02, -0.16, -0.02, -0.16), arm_srsy_q=(-0.045, -0.11, 0.045, 0.11), **bv5s4_hi)
+        r_s4_hold_275 = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.145, 0.855], hr_pos=[0.28, -0.145, 0.855], box_pos=[0.28, 0.0, 0.840], fl_mean=12.0, fr_mean=12.0, fl_max=27.5, fr_max=27.5, fl_min=9.0, fr_min=9.0, n_both_ge2=10, dwell_cur=25, arm_spel_q=(-0.02, -0.16, -0.02, -0.16), arm_srsy_q=(-0.045, -0.11, 0.045, 0.11), **bv5s4_hi)
+        r_s4_drop = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.28, 0.175, 0.725], hr_pos=[0.28, -0.175, 0.725], box_pos=[0.28, 0.0, 0.710], fl_mean=0.0, fr_mean=0.0, fl_max=0.0, fr_max=0.0, fl_min=0.0, fr_min=0.0, n_both_ge2=0, dwell_cur=0, arm_spel_q=(-0.22, 0.66, -0.22, 0.66), arm_srsy_q=(-0.025, -0.085, 0.025, 0.085), **bv5s4_hi)
+        r_s4_asym = cm5p.pickup_step_reward_np(contact_intent=True, hl_pos=[0.30, 0.145, 0.885], hr_pos=[0.26, -0.145, 0.815], box_pos=[0.28, 0.0, 0.840], fl_mean=12.0, fr_mean=12.0, fl_max=19.5, fr_max=19.5, fl_min=9.0, fr_min=9.0, n_both_ge2=10, dwell_cur=25, arm_spel_q=(-0.40, -0.20, -0.10, -0.05), arm_srsy_q=(-0.42, -0.20, 0.23, 0.35), **bv5s4_hi)
+        self.assertAlmostEqual(r_s4_hold_19, r_s4_hold_21, places=6)  # zero phobia up to 21.5 N!
+        self.assertGreater(r_s4_hold_21, r_s4_hold_275 + 16.0)        # strong 16.05-pt brake at 27.5 N (FAR_ON safety margin)!
+        self.assertGreater(r_s4_hold_19, r_s4_drop + 70.0)            # massive in_hold sustained-hold vs drop separation!
+        self.assertGreater(r_s4_hold_19, r_s4_asym + 3.5)             # symmetry polish penalizes L/R arm lean!
 
         # XML builder: <keyframe> extended +7/+6 (43/41) in BOTH robot AND scene XMLs (matching real cm2_scene.xml!)
         qp36 = " ".join(["0"] * 36); qv35 = " ".join(["0"] * 35)
@@ -817,6 +876,52 @@ class CM5PickupUnitTests(unittest.TestCase):
                     arm_wrist_q=(qp[ji("left_wrist_roll_joint")], qp[ji("left_wrist_pitch_joint")], qp[ji("left_wrist_yaw_joint")], qp[ji("right_wrist_roll_joint")], qp[ji("right_wrist_pitch_joint")], qp[ji("right_wrist_yaw_joint")]),
                 )
                 self.assertAlmostEqual(r_jax, r_np, delta=1e-3, msg=f"V5-S3 JAX vs NumPy reward mismatch at t={test_t} ci={test_ci} f={test_fl} bz={test_bz_off}")
+            # Also exercise CM5-PICKUP-V5-S4 surgical hold-closure adapter + engine + CPU eval + JAX vs NumPy obs & reward bit-parity!
+            pol_v5s4_np = cm5p.adapt_pickup_v5_s4_init_policy(pol_v5s3_np)
+            pol_v5s4 = tmap(lambda x: jp.asarray(x, np.float32), pol_v5s4_np)
+            eng5s4 = cm5p._make_jax_pickup_engine(_Jax, jp, _Opt, mjx_m, mjm5, mjxm5, ids5, plan, lp1_mat, lim5, eff5, v5_s4=True)
+            st5s4 = eng5s4["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(25), 12), jp.asarray(mp), jp.asarray(cp), jp.asarray(lp_), jp.asarray(op_))
+            _, traj5s4, _ = eng5s4["make_collector"](2)(dict(policy=pol_v5s4, value=val5), st5s4, _Jax.random.PRNGKey(26))
+            self.assertTrue(bool(np.all(np.asarray(traj5s4["all_fin"]) > 0.5)))
+            self.assertIn("hold_lift_mean", traj5s4)
+            ep_dir5s4 = td_p / "cpu_ep5s4"; ep_dir5s4.mkdir()
+            row5s4, pdata5s4 = cm5p.run_pickup_cpu_eval_episode(None, plan, ep_dir5s4, lp1_mat, pol_v5s4_np, cm5p.PICK_CPU_EVAL_MODES[1], collect_probe=True, v5_s4=True)
+            self.assertTrue(row5s4["survived"])
+            self.assertEqual(pdata5s4["obs_130"].shape, (cm5p.HORIZON, 130))
+            for test_t, test_ci, test_fl, test_bz_off in ((46, 1, 12.0, 0.0), (75, 1, 12.0, 0.055), (86, 1, 12.0, 0.110), (95, 1, 12.0, 0.110), (95, 1, 27.5, 0.110), (95, 1, 0.0, 0.0), (95, 0, 0.0, 0.0)):
+                st_p = eng5s4["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(27), 1), jp.asarray([1 if test_ci else 0], np.int32), jp.asarray([test_ci], np.int32), jp.asarray([1], np.int32), jp.asarray([1], np.int32))
+                efc_v = np.array(([test_fl / 4.0] * 4) * 2 + [50.0] * 8, np.float32)
+                qp_mod = np.asarray(st_p["data"].qpos, np.float32).copy()
+                gx_mod = np.asarray(st_p["data"].geom_xpos, np.float32).copy()
+                qp_mod[0, 38] += test_bz_off
+                gx_mod[0, 3, 2] += test_bz_off; gx_mod[0, 4, 2] += test_bz_off
+                d_mod = st_p["data"].replace(qpos=_Arr(qp_mod), geom_xpos=_Arr(gx_mod), efc_force=_Arr(efc_v[None, :]))
+                st_p = dict(st_p, data=d_mod, step_t=jp.asarray([test_t], np.int32))
+                nxt_p, inf_p = eng5s4["step_batch"](st_p, jp.zeros((1, 29), np.float32))
+                # Verify smooth 8-step cue_hold cosine ramp in JAX next_t obs matches NumPy pick_cue_np!
+                cue_hold_jax = float(np.asarray(nxt_p["actor_obs"])[0, 121])
+                cue_hold_np = float(cm5p.pick_cue_np(test_t + 1, True, v5_s4=True)[2])
+                self.assertAlmostEqual(cue_hold_jax, cue_hold_np, places=5)
+                r_jax = float(np.asarray(inf_p["reward"])[0])
+                qp = np.asarray(nxt_p["data"].qpos)[0]
+                hl_p = np.asarray(nxt_p["data"].geom_xpos)[0, 3]; hr_p = np.asarray(nxt_p["data"].geom_xpos)[0, 4]
+                bp_p = qp[36:39]
+                ref_xy = np.asarray(plan["cm2"]["qpos_reset"][:2], float); ref_yaw = n.cm_yaw(plan["cm2"]["qpos_reset"][3:7])
+                yaw = n.cm_yaw(qp[3:7]); dx_w, dy_w = ref_xy[0] - qp[0], ref_xy[1] - qp[1]
+                dx_l = math.cos(yaw) * dx_w + math.sin(yaw) * dy_w; dy_l = -math.sin(yaw) * dx_w + math.cos(yaw) * dy_w
+                dyaw = math.atan2(math.sin(ref_yaw - yaw), math.cos(ref_yaw - yaw))
+                nb_c = 10 if test_fl >= 2.0 else 0
+                dw_exp = 1 if (test_t >= cm5p.PICK_V3_LIFT_START and nb_c >= 10 and (bp_p[2] - cm5p.PICK_Z_START) >= 0.08) else 0
+                r_np = cm5p.pickup_step_reward_np(
+                    test_ci, 1, 1, test_t, hl_p, hr_p, bp_p, float(cm5p.BOX_NOM_POS[0]),
+                    test_fl, test_fl, test_fl, test_fl, nb_c, dw_exp, 0.0, 0.0, 2, 0.0, float(qp[2]),
+                    n.tilt_deg(qp[3:7]), 0.0, 0.0, dx_l, dy_l, dyaw, np.zeros(29), np.zeros(29),
+                    fl_min=test_fl, fr_min=test_fl, v5_s4=True,
+                    arm_spel_q=(qp[ji("left_shoulder_pitch_joint")], qp[ji("left_elbow_joint")], qp[ji("right_shoulder_pitch_joint")], qp[ji("right_elbow_joint")]),
+                    arm_srsy_q=(qp[ji("left_shoulder_roll_joint")], qp[ji("left_shoulder_yaw_joint")], qp[ji("right_shoulder_roll_joint")], qp[ji("right_shoulder_yaw_joint")]),
+                    arm_wrist_q=(qp[ji("left_wrist_roll_joint")], qp[ji("left_wrist_pitch_joint")], qp[ji("left_wrist_yaw_joint")], qp[ji("right_wrist_roll_joint")], qp[ji("right_wrist_pitch_joint")], qp[ji("right_wrist_yaw_joint")]),
+                )
+                self.assertAlmostEqual(r_jax, r_np, delta=1e-3, msg=f"V5-S4 JAX vs NumPy reward mismatch at t={test_t} ci={test_ci} f={test_fl} bz={test_bz_off}")
 
 
 if __name__ == "__main__":
