@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # LM2-A V8.3: average of the V8.1 and V8.2 checkpoints, 10 M step trials that must earn their continuation, then the evaluation
 # protocol of the paper.  Usage: sprint_carry.sh check | train [extra trainer options]
-#   check : short run of both programs (GPU, threads, speed).      train : full run, about 1.5 h if no trial earns its continuation, else up to about 3.5 h.
+#   check : short run of both programs (GPU, threads, speed).      train : full run: four trials, about 2 h; about 3.5 h if the best one continues.
 set -Eeuo pipefail
 umask 077
 [[ $# -ge 1 && ( $1 == check || $1 == train ) ]] || { echo "Usage: $0 check | train [options]" >&2; exit 64; }

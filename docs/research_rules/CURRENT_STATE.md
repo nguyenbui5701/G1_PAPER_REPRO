@@ -1772,3 +1772,6 @@ V8.2 `iarl_velocity_carry_train_nvLS2YzA.tar.gz` (`169,871,843` B, SHA256 `1e560
 
 ## 2026-12-31 ICT — V8.3 checked against V8.1 before the Lab run: reference measurements added
 Not run on the Lab yet. All eight suites, 128 robots each, the same fresh seeds (CPU), stable objects of `761` and falls: V8.1 result `604` (9 falls), V8.2 result `587` (2), V8.2 start `611` (5), mean of the 13 V8.2 files `627` (1), mean of V8.1 from 90 M with the network `619` (2), both groups `621` (2). `sprint_carry.py` now also measures the V8.1 and V8.2 results on the selection seed and reports the difference (`REFERENCE`, `AGAINST_REFERENCE`). Selection rule, trials and gates unchanged. See `LM2_DESIGN.md`.
+
+## 2026-12-31 ICT — V8.3: a trial without the price for moving the tray, and a report after every trial
+Not run on the Lab yet. V8.3 now runs four 10 M step trials (`large`, `reward`, `pushes`, `quiet`), prints for each what happens after a push (`AFTER_PUSH`), and continues only the best one, if it beats the start by 30 points. New trial `reward`: training without the prices for tray acceleration, tray speed and tray turning, as in the last stage of the paper. Gates and selection seed unchanged. See `LM2_DESIGN.md`.

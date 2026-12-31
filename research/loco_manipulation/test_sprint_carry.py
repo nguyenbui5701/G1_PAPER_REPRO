@@ -20,19 +20,26 @@ class Sprint(unittest.TestCase):
         np.testing.assert_allclose(b['student'][1][0], np.mean([x['student'][1][0] for x in q], 0), atol=1e-6); np.testing.assert_array_equal(b['base'][0][0], q[0]['base'][0][0])
         for p in c['both']: np.testing.assert_array_equal(F.load(p)['base'][0][0], q[0]['base'][0][0])
 
-    def trial(self, name, values, limit=1e9):
+    def trial(self, name, values, limit=1e9, trial=True):
         """`values`: points of the blocks after the start (100). The training itself is real, only the evaluation is replaced."""
         with tempfile.TemporaryDirectory() as d:
             self.a.out = d; left = iter(values)
-            with mock.patch.object(C, 'evaluate', lambda *q, **k: EV), mock.patch.object(S, 'points', lambda ev: next(left)): best, top, seen = S.sprint(self.a, self.a.policy, name, limit, dict(points=100., ev=EV))
+            with mock.patch.object(C, 'evaluate', lambda *q, **k: EV), mock.patch.object(S, 'points', lambda ev: next(left)): best, top, seen = S.sprint(self.a, self.a.policy, name, limit, dict(points=100., ev=EV), trial=trial)
             z = np.load(best); first = np.load(Path(d) / name / 'tray_0000000000.npz'); last = np.load(sorted((Path(d) / name).glob('tray_*.npz'))[-1]); np.testing.assert_array_equal(z['velocity__0__w'], first['velocity__0__w']); return Path(best).name, seen, np.abs(last['student__0__w'] - first['student__0__w']).max(), np.exp(last['log_std'])
 
-    def test_a_trial_without_a_clear_gain_stops_after_one_block(self): self.assertEqual(self.trial('large', [0, 110.] * 9)[1], [100., 110.])
+    def test_a_trial_is_one_block(self): self.assertEqual(self.trial('large', [0, 110.] * 9)[1], [100., 110.])
 
-    def test_a_trial_with_a_gain_continues_until_two_blocks_without_a_new_best(self):
-        seq = [140., 150., 145., 149., 170.]; name, seen, moved, _ = self.trial('pushes', [x for v in seq for x in (v, v)]); self.assertEqual(seen, [100.] + seq[:4]); self.assertGreater(moved, 0)
+    def test_a_continuation_stops_after_two_blocks_without_a_new_best(self):
+        seq = [140., 150., 145., 149., 170.]; name, seen, moved, _ = self.trial('pushes', [x for v in seq for x in (v, v)], trial=False); self.assertEqual(seen, [100.] + seq[:4]); self.assertGreater(moved, 0)
 
     def test_quiet_noise(self): T_ = self.trial('quiet', [0.] * 9); self.assertEqual(T_[1], [100., 0.])
+
+    def test_free_tray_changes_only_the_price_of_moving_the_tray(self):
+        files, *_ = D.configure(self.a); A, B = (k(files, 16, 2, 4) for k in (V.Carry, S.FreeTray)); u = np.random.default_rng(0).normal(size=(16, T.ACT)).astype(np.float32) * .3
+        for E in (A, B): E.reset(np.ones(16, bool))
+        for _ in range(3): b = A.before[:, :2].copy(); x, y = A.step(u), B.step(u)
+        np.testing.assert_array_equal(A.q, B.q); f = A.features(); ok = ~(x[1] | x[2]); gain = .3 * S.hub(((A.v[:, 35:37] - b) ** 2).sum(1) / T.DT ** 2) + .2 * S.hub((f['tv'][:, :2] ** 2).sum(1) / .15 ** 2) - .3 * np.exp(-(f['tw'][:, :2] ** 2).sum(1)); self.assertTrue(ok.any())
+        np.testing.assert_allclose((y[0] - x[0])[ok], T.DT * gain[ok], atol=1e-5); np.testing.assert_array_equal(x[0][~ok], y[0][~ok])
 
     def test_pushes_come_twice_as_often(self): files, *_ = D.configure(self.a); self.assertEqual(S.Pushed(files, 4, 2, 1).push_every, (50, 100)); self.assertEqual(V.Carry(files, 4, 2, 1).push_every, (100, 200))
 

@@ -1983,3 +1983,17 @@ If no variant earns its continuation, the result is the best average. In that ca
 | both groups | 359 | 85 | 88 | 89 | 621 | 2 |
 
 Two equal policies differ by about 16 in the total. So V8.2 is not shown to be worse than V8.1 (17 objects), and the mean of the V8.2 files is better than the V8.2 result (40 objects); against V8.1 (23 objects) it is probably better, not certainly. Without calibration that mean has a sideways speed error of `0.050` m/s. It holds `44/98` when pushed while standing, so this gate is likely to be missed again unless a trial helps.
+
+## 2026-12-31 ICT — V8.3: a trial without the price for moving the tray, and a report after every trial
+
+**What happens after a push** (CPU, one push of `0.5` m/s in a random direction on a standing robot that holds the tray with an object, 182 stable objects):
+| Policy | kept | object tipped | tray lost | robot fell | mean lean of the object 60 to 120 ms after the push |
+|---|---|---|---|---|---|
+| mean of the 13 V8.2 files | 139 (76%) | 40 | 3 | 0 | 6.9 degrees |
+| V8.0 teacher | 166 (91%) | 15 | 0 | 1 | 3.5 degrees |
+
+The student loses the object because it tips, half of them within 300 ms. The gate has a push every 4 s for 20 s, so the losses of several pushes add up: 76% for one push, 45% for the episode.
+
+**Reward.** For the student, the price for tray acceleration alone costs `1.1` to `1.2` per second between 60 and 220 ms after the push; the reward for an upright object in its place is `1.2` to `1.3` there. The paper switches off its tray speed terms in the object stage; ours kept them and added the acceleration price in V7.0. The trial `reward` removes the three terms. The teacher keeps `91%` with the same reward, so this price is not the main cause; whether removing it helps the late student is what the trial measures.
+
+**Differences from the paper that matter for a comparison.** Reward: same goals and the same form for the upright object, but own terms and weights (sharper speed tracking on a running average, prices for sliding, tray acceleration and object speed). Training: PPO on the student after distillation is ours. Sensors: robot sensors are 0 to 40 ms late here, the paper describes the observation delay for the object only. Robot pushes in training: every 2 to 4 s up to `0.7` m/s here, every 3 to 5 s up to `0.5` m/s per axis there. Known before: MuJoCo, MLP history encoder and separate state estimators, LP1 legs, FiLM and action correction together.
