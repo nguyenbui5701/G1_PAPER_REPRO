@@ -269,7 +269,7 @@ def render_pickup_episode_frames(args, plan, lp1_mat, pol, mode_spec, *, width=6
 def main():
     os.environ.setdefault("MUJOCO_GL", "egl")
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("suite", choices=("cm4", "cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-pickup", "cm5-pickup-v2", "cm5-pickup-v3", "cm5-pickup-v4", "cm5-pickup-v4-s2", "cm5-pickup-v5"))
+    ap.add_argument("suite", choices=("cm4", "cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-pickup", "cm5-pickup-v2", "cm5-pickup-v3", "cm5-pickup-v4", "cm5-pickup-v4-s2", "cm5-pickup-v5", "cm5-pickup-v5-s2"))
     ap.add_argument("--d1", type=Path, required=True)
     ap.add_argument("--playground", type=Path, required=True)
     ap.add_argument("--lp1-policy", type=Path, required=True)
@@ -305,7 +305,7 @@ def main():
         _write_mp4(args.out_dir / "cm5_sit_squat_off_vs_sit_on.mp4", side)
     else:
         pol, meta = cm5p.load_pickup_checkpoint_npz(args.policy)
-        v5 = (args.suite == "cm5-pickup-v5") or (meta.get("phase") == cm5p.CM5_PICK_V5_PHASE)
+        v5 = (args.suite in ("cm5-pickup-v5", "cm5-pickup-v5-s2")) or (meta.get("phase") in (cm5p.CM5_PICK_V5_PHASE, cm5p.CM5_PICK_V5_S2_PHASE))
         v4_s2 = (not v5) and ((args.suite == "cm5-pickup-v4-s2") or (meta.get("phase") == cm5p.CM5_PICK_V4_S2_PHASE))
         v4 = (not v5) and (not v4_s2) and ((args.suite == "cm5-pickup-v4") or (meta.get("phase") == cm5p.CM5_PICK_V4_PHASE))
         v3 = (not v5) and (not v4_s2) and (not v4) and ((args.suite == "cm5-pickup-v3") or (meta.get("phase") == cm5p.CM5_PICK_V3_PHASE))
