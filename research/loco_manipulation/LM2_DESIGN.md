@@ -1969,3 +1969,17 @@ Two equal policies differ by about 13 in such a total. The averages are better t
 **V8.3.** Step 1: six candidates are compared on seed 8301 with 256 robots per suite, the best becomes the start. Step 2: up to three PPO variants, all with batches of `131 k`, each evaluated as an average over the recent updates (factor `0.97`): `large` (V8.1 settings), `pushes` (robot pushes every 1 to 2 s instead of 2 to 4 s), `quiet` (arm noise `0.02` instead of `0.05`; worse in small batches on the CPU, not tried in large ones). A variant that does not beat the start by `30` points after `10 M` steps stops there. One that does continues up to `60 M` steps and stops after two blocks without a new best; then no further variant is tried. Points: stable objects kept, minus two per fall, minus a share for speed errors. Step 3: calibration and the gates of V8.0, once, on seed 9001, which plays no part in the selection.
 
 If no variant earns its continuation, the result is the best average. In that case this line of PPO settings is exhausted for this student and more steps are not advised.
+
+## 2026-12-31 ICT — V8.3 checked against V8.1 before the Lab run: reference measurements added
+
+**V8.1 and V8.2 results against the averages** (CPU, 128 robots per suite, the same fresh seeds, stable objects):
+| Weights | five suites above | walk 0.2 | turn | sideways | total of 761 | falls |
+|---|---|---|---|---|---|---|
+| V8.1 result (calibrated) | 351 | 84 | 88 | 81 | 604 | 9 |
+| V8.2 result (calibrated) | 339 | 82 | 86 | 80 | 587 | 2 |
+| V8.2 start | 356 | 83 | 88 | 84 | 611 | 5 |
+| mean of the 13 V8.2 files | 361 | 87 | 88 | 91 | 627 | 1 |
+| mean of V8.1 from 90 M, with the network | 360 | 85 | 88 | 86 | 619 | 2 |
+| both groups | 359 | 85 | 88 | 89 | 621 | 2 |
+
+Two equal policies differ by about 16 in the total. So V8.2 is not shown to be worse than V8.1 (17 objects), and the mean of the V8.2 files is better than the V8.2 result (40 objects); against V8.1 (23 objects) it is probably better, not certainly. Without calibration that mean has a sideways speed error of `0.050` m/s. It holds `44/98` when pushed while standing, so this gate is likely to be missed again unless a trial helps.

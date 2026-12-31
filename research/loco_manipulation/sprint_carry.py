@@ -3,7 +3,7 @@
 
 V8.2 trained 120 M steps and was best at 10 M: the reward stayed flat and the checkpoints moved around at random. Two changes.
 1. Blend. The mean of the weights of such checkpoints removes part of the random movement and needs no training. Several means
-   are compared on a selection seed and the best one is the start.
+   are compared on a selection seed and the best one is the start. The results of V8.1 and V8.2 are measured on the same seed.
 2. Sprints. Each training variant gets 10 M steps. It continues only if it beats the start by MARGIN stable objects, and then
    stops after PATIENCE blocks without a new best. The first variant that earns its continuation ends the search.
 Every policy that is evaluated or saved in a sprint is an average over the recent updates. Selection uses seed 8301 with 256
@@ -70,7 +70,11 @@ def main():
     f('gamma', float, .99); f('lam', float, .95); f('entropy', float, 1e-3); f('keep', float, .02); f('critic-warmup', int, 10); f('level', float, 1.); f('raise-below', float, 4.); a = p.parse_args(); size = a.envs * a.unroll
     if a.command == 'check': a.envs, a.unroll, a.minibatches, a.eval_lanes, a.final_lanes, a.critic_warmup, a.margin = 256, 8, 4, 4, 8, 1, 1e9; size = 2048; a.eval_every, a.steps = 2 * size, 4 * size
     need('velocity__0__w' in np.load(a.policy, allow_pickle=False).files, 'V82_START_NEEDED'); D.configure = V.configure; out = Path(a.out); out.mkdir(parents=True); files, mean, std, _ = D.configure(a); table = {}; t0 = time.time(); meta = dict(steps=0, level=1., start=sha(a.policy), teacher=sha(a.teacher))
-    todo = candidates(a); todo = {k: todo[k] for k in ('v82_start', 'both')} if a.command == 'check' else todo
+    net, reference = D.LINEAR, {}
+    for name, d in (('V8.1', a.v81), ('V8.2', a.v82)):      # the finished results on the same seed, to compare with; never chosen
+        f = Path(d) / 'student.npz'; D.LINEAR = net if 'velocity__0__w' in np.load(f, allow_pickle=False).files else list(net); ev = C.evaluate(files, F.policy(f, mean, std), a.threads, a.eval_lanes, seed=SEED); reference[name] = dict(points=round(points(ev), 1), file=sha(f), suites=ev)
+        print('REFERENCE', name, round(points(ev), 1), json.dumps({k: (v['stable'], v['falls']) for k, v in ev.items()}), flush=True)
+    D.LINEAR = net; todo = candidates(a); todo = {k: todo[k] for k in ('v82_start', 'both')} if a.command == 'check' else todo
     for name, paths in todo.items():
         q = blend(paths); ev = C.evaluate(files, F.bind(q, mean, std), a.threads, a.eval_lanes, seed=SEED); table[name] = dict(points=round(points(ev), 1), files=[sha(x) for x in paths], ev=ev)
         print('BLEND', name, len(paths), round(points(ev), 1), json.dumps({k: (v['stable'], v['falls']) for k, v in ev.items()}), f'{time.time() - t0:.0f}s', flush=True)
@@ -80,8 +84,9 @@ def main():
         if score > top and earned: best, top = g, score
         print('SPRINT_RESULT', v, runs[v], 'earned' if earned else 'rejected', f'{time.time() - t0:.0f}s', flush=True)
         if earned: break
+    print('AGAINST_REFERENCE', json.dumps({k: round(top - x['points'], 1) for k, x in reference.items()}), flush=True)
     import shutil; shutil.copyfile(best, out / 'chosen.npz'); final = C.evaluate(files, F.policy(best, mean, std), a.threads, a.final_lanes, seed=9001)
-    (out / 'result.json').write_text(json.dumps(dict(schema=D.SCHEMA, start=sha(a.policy), chosen=str(best.relative_to(out)), blend={k: dict(points=x['points'], files=x['files'], suites=x['ev']) for k, x in table.items()}, runs=runs, best='chosen.npz', best_sha256=sha(out / 'chosen.npz'), final=final, hard={}, acceptance=C.accept(final), wall_s=round(time.time() - t0), args={k: str(v) for k, v in vars(a).items()}), indent=2)); F.finish(a)
+    (out / 'result.json').write_text(json.dumps(dict(schema=D.SCHEMA, start=sha(a.policy), chosen=str(best.relative_to(out)), blend={k: dict(points=x['points'], files=x['files'], suites=x['ev']) for k, x in table.items()}, runs=runs, reference=reference, points=top, best='chosen.npz', best_sha256=sha(out / 'chosen.npz'), final=final, hard={}, acceptance=C.accept(final), wall_s=round(time.time() - t0), args={k: str(v) for k, v in vars(a).items()}), indent=2)); F.finish(a)
 
 
 if __name__ == '__main__': main()
