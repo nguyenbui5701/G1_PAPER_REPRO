@@ -53,7 +53,7 @@ CM5_PICK_V4_PERMISSION = "CM5_PICKUP_V4_8M_4096SGD"
 CM5_PICK_V4_S2_PHASE = "cm5-pickup-v4-s2"
 CM5_PICK_V4_S2_PERMISSION = "CM5_PICKUP_V4_S2_7M_3584SGD"
 CM5_PICK_V5_PHASE = "cm5-pickup-v5"
-CM5_PICK_V5_PERMISSION = "CM5_PICKUP_V5_8M_4096SGD"
+CM5_PICK_V5_PERMISSION = "CM5_PICKUP_V5_R2_8M_4096SGD"
 CM4_S3_ARCHIVE_SHA = "74625fea2618ea9d68ef4fe70b2c01da7219076c10a7c6ac4ff01d446708fa4e"
 CM5_PICK_R5_ARCHIVE_SHA = "275190a7c8c391d6b0238f220392e86b6dcd7c945c03be1a09f83ad554417be1"
 CM5_PICK_V2_ARCHIVE_SHA = "b1f44dd1c184482846f5355eb91f8beaea741f709066a6d527f68d91f73c6834"
@@ -206,8 +206,8 @@ PICK_V5_INIT_LOG_STD = np.log(np.array(
     + [0.150, 0.150, 0.150, 0.160] + [0.050] * 3,
     dtype=np.float32,
 ))
-PICK_V5_LR_ACTOR_INIT = 3.5e-4
-PICK_V5_LR_ACTOR_MAX = 1.0e-3
+PICK_V5_LR_ACTOR_INIT = 2.2e-4
+PICK_V5_LR_ACTOR_MAX = 8.0e-4
 PICK_V5_TARGET_CLAMP_N = 10.5
 PICK_V5_SQUEEZE_Y_MAG = 0.132
 PICK_V5_FLANK_DZ_MAX = 0.055
@@ -475,7 +475,7 @@ def pickup_v5_contract():
     """CM5-PICKUP-V5: wrist kp=20/kd=0.8 + low-creep solimp + strict side-flank gate + squeeze (sr,sy) + bilateral symmetry."""
     return dict(
         pickup_v4_contract(),
-        execution_revision="cm5_pickup_v5_stiff_wrist_flank_gate_squeeze_v1",
+        execution_revision="cm5_pickup_v5_stiff_wrist_flank_gate_squeeze_v2",
         parent_pickup_v4_s2_sha256=pickup_v4_s2_contract_sha(),
         pickup_v4_s2_archive_sha256=CM5_PICK_V4_S2_ARCHIVE_SHA,
         wrist_pd_kp_damping=[BOX_V5_WRIST_KP, BOX_V5_WRIST_DAMPING],
@@ -2370,8 +2370,29 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         obs_m, _, _ = _build_obs(d_out, jp.int32(1), jp.int32(1), jp.int32(1), jp.float32(BOX_NOM_POS[0]), jp.int32(0), jp.array([0.0, math.pi], dtype=jp.float32), jp.zeros((ACTION_DIM,), dtype=jp.float32))
         return d_out, obs_m, jp.max(fl_a), jp.max(fr_a), jp.max(unw_a), jp.all(fin_a)
 
+    @jax.jit
+    def mjx_bimanual_ten_substeps(d_in, target_ctrl):
+        d0_c = d_in.replace(ctrl=target_ctrl)
+        def _sub(dc, _):
+            dn = mjx.step(mjx_model, dc)
+            fl_c, fr_c, _, unw_c, _, _, _, _, ok = mjx_box_contacts(
+                jp, dn.contact.geom, dn.contact.efc_address, dn.contact.dim,
+                dn.contact.dist, dn.contact.includemargin, dn.efc_force,
+                ids["box"], ids["table"], ids["hand_l"], ids["hand_r"], ids["floor"], ids["left_foot"], ids["right_foot"],
+            )
+            fin = ok & jp.all(jp.isfinite(dn.qpos)) & jp.all(jp.isfinite(dn.qvel))
+            dn = dn.replace(
+                qpos=dn.qpos.at[:22].set(qpos0[:22]),
+                qvel=dn.qvel.at[:21].set(0.0),
+                qacc_warmstart=dn.qacc_warmstart.at[:21].set(0.0),
+            )
+            return dn, (fl_c, fr_c, unw_c, fin)
+        d_out, (fl_a, fr_a, unw_a, fin_a) = jax.lax.scan(_sub, d0_c, None, length=10)
+        return d_out, jp.max(fl_a), jp.max(fr_a), jp.max(unw_a), jp.all(fin_a)
+
     return dict(
         base_data=base_data, mjx_single_substep=mjx_single_substep, mjx_ten_substeps=mjx_ten_substeps,
+        mjx_bimanual_ten_substeps=mjx_bimanual_ten_substeps,
         lp1_forward=lp1_forward, actor_dist=actor_dist, critic_val=critic_val,
         reset_batch=reset_batch, step_batch=step_batch, make_collector=make_collector,
         compute_gae=compute_gae, grad_step=grad_step, apply_adam=apply_adam,
@@ -2567,7 +2588,8 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
                     qc[4:] = 0.0
             return latched, bx_lat
 
-        # 3a) CPU free-running bimanual lift (96 controls = 960 substeps)
+        # 3a) CPU free-running 2x7-DOF arm + 6-DOF box bimanual lift (96 controls = 960 substeps; torso held at qpos_reset[:22])
+        qpos_fix22 = np.asarray(plan["cm2"]["qpos_reset"][:22], dtype=np.float64)
         mj.mj_resetData(cpu_m, cpu_d)
         cpu_d.qpos[:36] = plan["cm2"]["qpos_reset"]
         cpu_d.qpos[36:39] = BOX_NOM_POS
@@ -2577,21 +2599,16 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
         cpu_d.mocap_pos[cids["table_mocap"]] = cfg["table_center"]
         cpu_d.mocap_quat[cids["table_mocap"]] = np.array([1.0, 0.0, 0.0, 0.0])
         mj.mj_forward(cpu_m, cpu_d)
-        ph_c = np.array([0.0, np.pi], dtype=np.float32); hist_c = np.zeros(ACTION_DIM, dtype=np.float32)
         ql_c = cpu_d.qpos[[7 + j for j in arm_l_idx]].copy(); qr_c = cpu_d.qpos[[7 + j for j in arm_r_idx]].copy()
         lfl_c = lfr_c = 0.0; lat_c = False; bxl_c = float(BOX_NOM_POS[0])
         bi_cpu_lift = 0.0; bi_cpu_unw = 0.0; bi_cpu_rz_min = 10.0
+        base_nom = default.astype(np.float64)
         for k in range(96):
-            sens_c = n.cm_sensors(mj, cpu_m, cpu_d)
-            obs_c = n.cm_r38_observation(cpu_d.qpos[:36], cpu_d.qvel[:35], sens_c, default, ph_c, hist_c, command=None)
-            raw_c = lp1_mat["act"](obs_c)
             lat_c, bxl_c = _servo_step(k, cpu_d.geom_xpos[cids["hand_l"]], cpu_d.geom_xpos[cids["hand_r"]], cpu_d.qpos[36:39], ql_c, qr_c, lfl_c, lfr_c, lat_c, bxl_c)
-            base_c = (default + 0.5 * raw_c).astype(np.float64)
             dq_c = np.zeros(ACTION_DIM, dtype=np.float64)
-            dq_c[arm_l_idx] = np.clip(ql_c - base_c[arm_l_idx], -cap7, cap7)
-            dq_c[arm_r_idx] = np.clip(qr_c - base_c[arm_r_idx], -cap7, cap7)
-            tgt_c = np.clip(base_c + dq_c, lim[:, 0], lim[:, 1])
-            hist_c = ((tgt_c - default.astype(np.float64)) / 0.5).astype(np.float32)
+            dq_c[arm_l_idx] = np.clip(ql_c - base_nom[arm_l_idx], -cap7, cap7)
+            dq_c[arm_r_idx] = np.clip(qr_c - base_nom[arm_r_idx], -cap7, cap7)
+            tgt_c = np.clip(base_nom + dq_c, lim[:, 0], lim[:, 1])
             cfl_k = cfr_k = 0.0
             for _ in range(10):
                 cpu_d.ctrl[:] = tgt_c
@@ -2599,41 +2616,34 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
                 fl_i, fr_i, unw_i, _, _, _, _ = pickup_cpu_contacts(mj, cpu_m, cpu_d, cids["box"], cids["table"], cids["hand_l"], cids["hand_r"], foot_ids, cids["floor"])
                 cfl_k = max(cfl_k, fl_i); cfr_k = max(cfr_k, fr_i)
                 bi_cpu_unw = max(bi_cpu_unw, unw_i)
+                cpu_d.qpos[:22] = qpos_fix22
+                cpu_d.qvel[:21] = 0.0
+                cpu_d.qacc_warmstart[:21] = 0.0
                 bi_cpu_rz_min = min(bi_cpu_rz_min, float(cpu_d.qpos[2]))
             lfl_c, lfr_c = cfl_k, cfr_k
             bi_cpu_lift = max(bi_cpu_lift, float(cpu_d.qpos[38] - PICK_Z_START))
-            ph_c = np.fmod(ph_c + np.float32(2.0 * np.pi * 0.02 * n.CM_R1_FREQ) + np.float32(np.pi), np.float32(2.0 * np.pi)) - np.float32(np.pi)
 
-        # 3b) MJX free-running bimanual lift (96 controls = 960 substeps, zero state re-sync!)
+        # 3b) MJX free-running 2x7-DOF arm + 6-DOF box bimanual lift (96 controls = 960 substeps, zero state re-sync!)
         dm = d_mjx
-        ph_m = np.array([0.0, np.pi], dtype=np.float32); hist_m = np.zeros(ACTION_DIM, dtype=np.float32)
         qp_m0 = np.asarray(dm.qpos, float)
         ql_m = qp_m0[[7 + j for j in arm_l_idx]].copy(); qr_m = qp_m0[[7 + j for j in arm_r_idx]].copy()
         lfl_m = lfr_m = 0.0; lat_m = False; bxl_m = float(BOX_NOM_POS[0])
         bi_mjx_lift = 0.0; bi_mjx_unw = 0.0; bi_mjx_rz_min = 10.0
-        lin_a = ids["linvel_adr"]; gyr_a = ids["gyro_adr"]
         for k in range(96):
-            qp_mk = np.asarray(dm.qpos, float); qv_mk = np.asarray(dm.qvel, float); sd_mk = np.asarray(dm.sensordata, float)
-            Rm = np.asarray(dm.site_xmat[ids["imu_site"]], float).reshape(3, 3)
-            sens_m = dict(linvel=sd_mk[lin_a : lin_a + 3], gyro=sd_mk[gyr_a : gyr_a + 3], imu_matrix=Rm.reshape(9), gravity=Rm.T @ np.array([0.0, 0.0, -1.0]))
-            obs_m = n.cm_r38_observation(qp_mk[:36], qv_mk[:35], sens_m, default, ph_m, hist_m, command=None)
-            raw_m = lp1_mat["act"](obs_m)
+            qp_mk = np.asarray(dm.qpos, float)
             hl_mk = np.asarray(dm.geom_xpos[ids["hand_l"]], float); hr_mk = np.asarray(dm.geom_xpos[ids["hand_r"]], float)
             lat_m, bxl_m = _servo_step(k, hl_mk, hr_mk, qp_mk[36:39], ql_m, qr_m, lfl_m, lfr_m, lat_m, bxl_m)
-            base_m = (default + 0.5 * raw_m).astype(np.float64)
             dq_m = np.zeros(ACTION_DIM, dtype=np.float64)
-            dq_m[arm_l_idx] = np.clip(ql_m - base_m[arm_l_idx], -cap7, cap7)
-            dq_m[arm_r_idx] = np.clip(qr_m - base_m[arm_r_idx], -cap7, cap7)
-            tgt_m = np.clip(base_m + dq_m, lim[:, 0], lim[:, 1])
-            hist_m = ((tgt_m - default.astype(np.float64)) / 0.5).astype(np.float32)
-            dm, _, fl_mx, fr_mx, unw_mx, fin_mx = engine["mjx_ten_substeps"](dm, tgt_m.astype(np.float32))
+            dq_m[arm_l_idx] = np.clip(ql_m - base_nom[arm_l_idx], -cap7, cap7)
+            dq_m[arm_r_idx] = np.clip(qr_m - base_nom[arm_r_idx], -cap7, cap7)
+            tgt_m = np.clip(base_nom + dq_m, lim[:, 0], lim[:, 1])
+            dm, fl_mx, fr_mx, unw_mx, fin_mx = engine["mjx_bimanual_ten_substeps"](dm, tgt_m.astype(np.float32))
             need(bool(fin_mx), "PARITY_BIMANUAL_MJX_NONFINITE")
             lfl_m, lfr_m = float(fl_mx), float(fr_mx)
             bi_mjx_unw = max(bi_mjx_unw, float(unw_mx))
             qp_mp = np.asarray(dm.qpos, float)
             bi_mjx_rz_min = min(bi_mjx_rz_min, float(qp_mp[2]))
             bi_mjx_lift = max(bi_mjx_lift, float(qp_mp[38] - PICK_Z_START))
-            ph_m = np.fmod(ph_m + np.float32(2.0 * np.pi * 0.02 * n.CM_R1_FREQ) + np.float32(np.pi), np.float32(2.0 * np.pi)) - np.float32(np.pi)
 
         box_dz_max = max(box_dz_max, bi_cpu_lift)
         bimanual_ok = (

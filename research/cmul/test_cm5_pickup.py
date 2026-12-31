@@ -142,11 +142,13 @@ class CM5PickupUnitTests(unittest.TestCase):
         self.assertTrue(c5["anti_top_lid_slam_penalty"])
         self.assertTrue(c5["bilateral_arm_pose_mirror_reg"])
         self.assertTrue(c5["bimanual_lift_solver_parity_gate"])
+        self.assertEqual(c5["lr_actor_init"], 2.2e-4)
+        self.assertEqual(c5["lr_actor_max"], 8.0e-4)
         self.assertEqual(cm5p.phase_sha("cm5-pickup-v5"), sha5)
-        self.assertEqual(cm5p.permission_token("cm5-pickup-v5"), "CM5_PICKUP_V5_8M_4096SGD")
-        self.assertEqual(sha5, "229783bcceb8679b0b484994aadbee09e737f8f9295ca8eb5a31c6b7f2d467da")
+        self.assertEqual(cm5p.permission_token("cm5-pickup-v5"), "CM5_PICKUP_V5_R2_8M_4096SGD")
+        self.assertEqual(sha5, "d06fd68ebeef1da42af98ce5faa5e7255dce297b33027051ae166adc352b878c")
         self.assertIn(sha5, launch_txt)
-        self.assertIn("CM5_PICKUP_V5_8M_4096SGD", launch_txt)
+        self.assertIn("CM5_PICKUP_V5_R2_8M_4096SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
             for ph, exp_sha in (("cm5-pickup", sha), ("cm5-pickup-v2", sha2), ("cm5-pickup-v3", sha3), ("cm5-pickup-v4", sha4), ("cm5-pickup-v4-s2", shas2), ("cm5-pickup-v5", sha5)):

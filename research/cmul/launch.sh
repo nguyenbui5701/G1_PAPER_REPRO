@@ -87,8 +87,8 @@ case "$phase" in
          permission=CM5_PICKUP_V4_S2_7M_3584SGD
          args+=(--pickup-init-policy "${CMUL_PICKUP_INIT_POLICY:-$store/iarl_cm5-pickup-v4_native_once_93376cfae5cffd899f375c31c957849d6b8fa5ec69a088799278f91b7a54afd4/checkpoints/policy_CM5_PICKUP_V4_FINAL.npz}")
        else
-         sha=229783bcceb8679b0b484994aadbee09e737f8f9295ca8eb5a31c6b7f2d467da
-         permission=CM5_PICKUP_V5_8M_4096SGD
+         sha=d06fd68ebeef1da42af98ce5faa5e7255dce297b33027051ae166adc352b878c
+         permission=CM5_PICKUP_V5_R2_8M_4096SGD
        fi
        export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
        unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
