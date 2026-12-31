@@ -53,7 +53,7 @@ CM5_PICK_V4_PERMISSION = "CM5_PICKUP_V4_8M_4096SGD"
 CM5_PICK_V4_S2_PHASE = "cm5-pickup-v4-s2"
 CM5_PICK_V4_S2_PERMISSION = "CM5_PICKUP_V4_S2_7M_3584SGD"
 CM5_PICK_V5_PHASE = "cm5-pickup-v5"
-CM5_PICK_V5_PERMISSION = "CM5_PICKUP_V5_R2_8M_4096SGD"
+CM5_PICK_V5_PERMISSION = "CM5_PICKUP_V5_R3_8M_4096SGD"
 CM4_S3_ARCHIVE_SHA = "74625fea2618ea9d68ef4fe70b2c01da7219076c10a7c6ac4ff01d446708fa4e"
 CM5_PICK_R5_ARCHIVE_SHA = "275190a7c8c391d6b0238f220392e86b6dcd7c945c03be1a09f83ad554417be1"
 CM5_PICK_V2_ARCHIVE_SHA = "b1f44dd1c184482846f5355eb91f8beaea741f709066a6d527f68d91f73c6834"
@@ -192,9 +192,11 @@ PICK_V4_S2_INIT_STD_FLOOR = np.array(
 # + inward squeeze (sr,sy) reference + bilateral pose symmetry (fresh zero-init over frozen LP1)
 BOX_V5_WRIST_KP = 20.0
 BOX_V5_WRIST_DAMPING = 0.8
+BOX_V5_HAND_CONDIM = 4
 BOX_V5_HAND_FRICTION_MU = 1.20
-BOX_V5_HAND_SOLREF = "0.025 1.0"
-BOX_V5_HAND_SOLIMP = "0.95 0.99 0.001 0.5 2"
+BOX_V5_HAND_TORSIONAL_MU = 0.08
+BOX_V5_HAND_SOLREF = "0.02 1.0"
+BOX_V5_HAND_SOLIMP = "0.95 0.995 0.001 0.5 2"
 PICK_V5_WRIST_CAP_RAD = 0.35
 PICK_V5_RES_CAP_RAD = np.array(
     [0.10] * 12 + [0.20] * 3 + [0.95, 0.95, 0.95, PICK_V4_S2_ELBOW_CAP_RAD] + [PICK_V5_WRIST_CAP_RAD] * 3
@@ -475,11 +477,13 @@ def pickup_v5_contract():
     """CM5-PICKUP-V5: wrist kp=20/kd=0.8 + low-creep solimp + strict side-flank gate + squeeze (sr,sy) + bilateral symmetry."""
     return dict(
         pickup_v4_contract(),
-        execution_revision="cm5_pickup_v5_stiff_wrist_flank_gate_squeeze_v2",
+        execution_revision="cm5_pickup_v5_stiff_wrist_condim4_flank_v3",
         parent_pickup_v4_s2_sha256=pickup_v4_s2_contract_sha(),
         pickup_v4_s2_archive_sha256=CM5_PICK_V4_S2_ARCHIVE_SHA,
         wrist_pd_kp_damping=[BOX_V5_WRIST_KP, BOX_V5_WRIST_DAMPING],
+        box_hand_condim=BOX_V5_HAND_CONDIM,
         box_hand_friction_mu=BOX_V5_HAND_FRICTION_MU,
+        box_hand_torsional_mu=BOX_V5_HAND_TORSIONAL_MU,
         box_hand_solref=BOX_V5_HAND_SOLREF,
         box_hand_solimp=BOX_V5_HAND_SOLIMP,
         res_cap_rad=[round(float(x), 4) for x in PICK_V5_RES_CAP_RAD],
@@ -786,17 +790,19 @@ def mjx_box_contacts(
     xp, geom, address, dim, dist, margin, efc_force,
     box_gid, table_gid, hand_l_gid, hand_r_gid, floor_gid, lf_gid, rf_gid,
 ):
-    """Exact pyramidal condim=1/3 contact decoder for 6-DOF box <-> left/right hands vs table/unwanted/self/feet."""
+    """Exact pyramidal condim=1/3/4 contact decoder for 6-DOF box <-> left/right hands vs table/unwanted/self/feet."""
     g0 = geom[:, 0]; g1 = geom[:, 1]
     active = (address >= 0) & (dist < margin) & (g0 >= 0) & (g1 >= 0)
     efc_len = efc_force.shape[0]
     idx = xp.maximum(address, 0)
     a0 = xp.minimum(idx, efc_len - 1); a1 = xp.minimum(idx + 1, efc_len - 1)
     a2 = xp.minimum(idx + 2, efc_len - 1); a3 = xp.minimum(idx + 3, efc_len - 1)
+    a4 = xp.minimum(idx + 4, efc_len - 1); a5 = xp.minimum(idx + 5, efc_len - 1)
     f1 = xp.maximum(efc_force[a0], 0.0)
     f3 = xp.maximum(efc_force[a0], 0.0) + xp.maximum(efc_force[a1], 0.0) + xp.maximum(efc_force[a2], 0.0) + xp.maximum(efc_force[a3], 0.0)
-    valid_dim = (dim == 1) | (dim == 3)
-    normal_f = xp.where(active & (dim == 3), f3, xp.where(active & (dim == 1), f1, 0.0))
+    f4 = f3 + xp.maximum(efc_force[a4], 0.0) + xp.maximum(efc_force[a5], 0.0)
+    valid_dim = (dim == 1) | (dim == 3) | (dim == 4)
+    normal_f = xp.where(active & (dim == 4), f4, xp.where(active & (dim == 3), f3, xp.where(active & (dim == 1), f1, 0.0)))
     ok = xp.all(xp.isfinite(efc_force)) & xp.all((~active) | valid_dim)
 
     is_box = (g0 == box_gid) | (g1 == box_gid)
@@ -1336,16 +1342,18 @@ def build_cm5_pickup_xml_blobs(args, plan, *, presence=True, v4=False, v5=False)
             contact = ET.SubElement(rob, "contact")
         h_mu = BOX_V5_HAND_FRICTION_MU if v5 else BOX_HAND_FRICTION_MU
         h_solref = BOX_V5_HAND_SOLREF if v5 else BOX_HAND_SOLREF
-        f_hand = f"{h_mu:.2f} {h_mu:.2f} .005 .0001 .0001"
+        h_condim = str(BOX_V5_HAND_CONDIM) if v5 else "3"
+        h_tors = f"{BOX_V5_HAND_TORSIONAL_MU:.3f}" if v5 else ".005"
+        f_hand = f"{h_mu:.2f} {h_mu:.2f} {h_tors} .0001 .0001"
         f_env = f"{BOX_ENV_FRICTION_MU:.2f} {BOX_ENV_FRICTION_MU:.2f} .005 .0001 .0001"
         pair_extra = dict(solimp=BOX_V5_HAND_SOLIMP) if v5 else {}
         ET.SubElement(contact, "pair", dict(
             name="cm5_pick_pair_L", geom1="cm5_box", geom2="left_hand_collision",
-            condim="3", friction=f_hand, solref=h_solref, margin="0", gap="0", **pair_extra,
+            condim=h_condim, friction=f_hand, solref=h_solref, margin="0", gap="0", **pair_extra,
         ))
         ET.SubElement(contact, "pair", dict(
             name="cm5_pick_pair_R", geom1="cm5_box", geom2="right_hand_collision",
-            condim="3", friction=f_hand, solref=h_solref, margin="0", gap="0", **pair_extra,
+            condim=h_condim, friction=f_hand, solref=h_solref, margin="0", gap="0", **pair_extra,
         ))
         ET.SubElement(contact, "pair", dict(
             name="cm5_pick_pair_box_table", geom1="cm5_box", geom2="cm5_table",
@@ -2388,7 +2396,7 @@ def _make_jax_pickup_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
             )
             return dn, (fl_c, fr_c, unw_c, fin)
         d_out, (fl_a, fr_a, unw_a, fin_a) = jax.lax.scan(_sub, d0_c, None, length=10)
-        return d_out, jp.max(fl_a), jp.max(fr_a), jp.max(unw_a), jp.all(fin_a)
+        return d_out, jp.mean(fl_a), jp.mean(fr_a), jp.max(unw_a), jp.all(fin_a)
 
     return dict(
         base_data=base_data, mjx_single_substep=mjx_single_substep, mjx_ten_substeps=mjx_ten_substeps,
@@ -2563,19 +2571,19 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
                 latched = True
             if k >= 40 and latched:
                 u_l = min(1.0, (k - 40) / 28.0)
-                z_t = (PICK_Z_START + 0.018) + 0.5 * (1.0 - math.cos(math.pi * u_l)) * (0.875 - (PICK_Z_START + 0.018))
+                z_t = (PICK_Z_START + 0.005) + 0.5 * (1.0 - math.cos(math.pi * u_l)) * (0.875 - (PICK_Z_START + 0.005))
                 x_t = bx_lat
             else:
-                z_t = float(bp_p[2] + 0.018)
-                x_t = float(bp_p[0])
+                z_t = float(bp_p[2] + 0.005)
+                x_t = float(bp_p[0] - 0.015)
                 bx_lat = x_t
             if k >= 4:
                 for sgn_s, hm_p, qc, lf_v in ((1.0, hl_p, q_l, lfl), (-1.0, hr_p, q_r, lfr)):
                     ex_s = x_t - float(hm_p[0]); ez_s = z_t - float(hm_p[2])
                     al_s = (abs(ex_s) < 0.038) and (abs(ez_s) < 0.038)
                     if lf_v > 0.5 and ((k >= 16 and al_s) or latched):
-                        dsr_s = float(np.clip(-sgn_s * 0.0030 * (10.5 - lf_v), -0.024, 0.024))
-                        dsy_s = float(np.clip(-sgn_s * 0.0020 * (10.5 - lf_v), -0.016, 0.016))
+                        dsr_s = float(np.clip(-sgn_s * 0.0032 * (12.5 - lf_v), -0.024, 0.024))
+                        dsy_s = float(np.clip(-sgn_s * 0.0022 * (12.5 - lf_v), -0.016, 0.016))
                     else:
                         y_o = 0.140 if ((k >= 16 and al_s) or latched) else 0.205
                         ey_s = float((bp_p[1] + sgn_s * y_o) - hm_p[1])
@@ -2600,8 +2608,8 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
         cpu_d.mocap_quat[cids["table_mocap"]] = np.array([1.0, 0.0, 0.0, 0.0])
         mj.mj_forward(cpu_m, cpu_d)
         ql_c = cpu_d.qpos[[7 + j for j in arm_l_idx]].copy(); qr_c = cpu_d.qpos[[7 + j for j in arm_r_idx]].copy()
-        lfl_c = lfr_c = 0.0; lat_c = False; bxl_c = float(BOX_NOM_POS[0])
-        bi_cpu_lift = 0.0; bi_cpu_unw = 0.0; bi_cpu_rz_min = 10.0
+        lfl_c = lfr_c = 0.0; lat_c = False; bxl_c = float(BOX_NOM_POS[0] - 0.015)
+        bi_cpu_lift = 0.0; bi_cpu_unw = 0.0; bi_cpu_rz_min = 10.0; bi_cpu_hlz_max = 0.0; bi_cpu_pitch_max = 0.0
         base_nom = default.astype(np.float64)
         for k in range(96):
             lat_c, bxl_c = _servo_step(k, cpu_d.geom_xpos[cids["hand_l"]], cpu_d.geom_xpos[cids["hand_r"]], cpu_d.qpos[36:39], ql_c, qr_c, lfl_c, lfr_c, lat_c, bxl_c)
@@ -2609,25 +2617,28 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
             dq_c[arm_l_idx] = np.clip(ql_c - base_nom[arm_l_idx], -cap7, cap7)
             dq_c[arm_r_idx] = np.clip(qr_c - base_nom[arm_r_idx], -cap7, cap7)
             tgt_c = np.clip(base_nom + dq_c, lim[:, 0], lim[:, 1])
-            cfl_k = cfr_k = 0.0
+            cfl_s = 0.0; cfr_s = 0.0
             for _ in range(10):
                 cpu_d.ctrl[:] = tgt_c
                 mj.mj_step(cpu_m, cpu_d)
                 fl_i, fr_i, unw_i, _, _, _, _ = pickup_cpu_contacts(mj, cpu_m, cpu_d, cids["box"], cids["table"], cids["hand_l"], cids["hand_r"], foot_ids, cids["floor"])
-                cfl_k = max(cfl_k, fl_i); cfr_k = max(cfr_k, fr_i)
+                cfl_s += fl_i; cfr_s += fr_i
                 bi_cpu_unw = max(bi_cpu_unw, unw_i)
                 cpu_d.qpos[:22] = qpos_fix22
                 cpu_d.qvel[:21] = 0.0
                 cpu_d.qacc_warmstart[:21] = 0.0
                 bi_cpu_rz_min = min(bi_cpu_rz_min, float(cpu_d.qpos[2]))
-            lfl_c, lfr_c = cfl_k, cfr_k
+            lfl_c, lfr_c = cfl_s / 10.0, cfr_s / 10.0
             bi_cpu_lift = max(bi_cpu_lift, float(cpu_d.qpos[38] - PICK_Z_START))
+            bi_cpu_hlz_max = max(bi_cpu_hlz_max, float(cpu_d.geom_xpos[cids["hand_l"]][2]))
+            bi_cpu_pitch_max = max(bi_cpu_pitch_max, n.tilt_deg(cpu_d.qpos[39:43]))
+        bi_cpu_lift_end = float(cpu_d.qpos[38] - PICK_Z_START)
 
         # 3b) MJX free-running 2x7-DOF arm + 6-DOF box bimanual lift (96 controls = 960 substeps, zero state re-sync!)
         dm = d_mjx
         qp_m0 = np.asarray(dm.qpos, float)
         ql_m = qp_m0[[7 + j for j in arm_l_idx]].copy(); qr_m = qp_m0[[7 + j for j in arm_r_idx]].copy()
-        lfl_m = lfr_m = 0.0; lat_m = False; bxl_m = float(BOX_NOM_POS[0])
+        lfl_m = lfr_m = 0.0; lat_m = False; bxl_m = float(BOX_NOM_POS[0] - 0.015)
         bi_mjx_lift = 0.0; bi_mjx_unw = 0.0; bi_mjx_rz_min = 10.0
         for k in range(96):
             qp_mk = np.asarray(dm.qpos, float)
@@ -2644,6 +2655,7 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
             qp_mp = np.asarray(dm.qpos, float)
             bi_mjx_rz_min = min(bi_mjx_rz_min, float(qp_mp[2]))
             bi_mjx_lift = max(bi_mjx_lift, float(qp_mp[38] - PICK_Z_START))
+        bi_mjx_lift_end = float(np.asarray(dm.qpos, float)[38] - PICK_Z_START)
 
         box_dz_max = max(box_dz_max, bi_cpu_lift)
         bimanual_ok = (
@@ -2653,8 +2665,11 @@ def _run_pickup_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
             and bi_cpu_rz_min >= 0.60 and bi_mjx_rz_min >= 0.60
         )
         diag["bimanual_lift"] = dict(
-            cpu_lift_max_m=round(bi_cpu_lift, 4), mjx_lift_max_m=round(bi_mjx_lift, 4),
+            cpu_lift_max_m=round(bi_cpu_lift, 4), cpu_lift_end_m=round(bi_cpu_lift_end, 4),
+            mjx_lift_max_m=round(bi_mjx_lift, 4), mjx_lift_end_m=round(bi_mjx_lift_end, 4),
             lift_diff_m=round(abs(bi_cpu_lift - bi_mjx_lift), 4),
+            cpu_fl_end_N=round(lfl_c, 2), cpu_hl_z_max_m=round(bi_cpu_hlz_max, 4),
+            cpu_tilt_max_deg=round(bi_cpu_pitch_max, 2),
             cpu_unw_max_N=round(bi_cpu_unw, 3), mjx_unw_max_N=round(bi_mjx_unw, 3),
             cpu_rz_min_m=round(bi_cpu_rz_min, 4), mjx_rz_min_m=round(bi_mjx_rz_min, 4),
             bimanual_pass=bool(bimanual_ok),
