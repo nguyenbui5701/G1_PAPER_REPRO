@@ -187,7 +187,7 @@ def soccer_s1_contract():
     lib = km.build_kick_library()
     return dict(
         schema="IARL_SOCCER_TASK_GATED_KICK_PPO_V1",
-        execution_revision="soccer_s1_optionA_mocap_faithful_6skill_v1",
+        execution_revision="soccer_s1_optionA_mocap_faithful_6skill_v2",
         paper_reference="arXiv:2609.38852v1",
         branch=SOCCER_BRANCH,
         base_head=SOCCER_BASE,
@@ -206,6 +206,8 @@ def soccer_s1_contract():
         capture_point_gamma=SOCCER_GAMMA,
         ball_radius_m=BALL_RADIUS_M,
         ball_mass_kg=BALL_MASS_KG,
+        ball_mass_verified=True,
+        proximal_distal_kick_timing=True,
         ball_foot_solref=BALL_FOOT_SOLREF,
         ball_floor_solref=BALL_FLOOR_SOLREF,
         target_dist_m=TARGET_DIST_M,
@@ -588,15 +590,15 @@ def build_soccer_xml_blobs(args, plan, *, presence: bool = True):
             mass=f"{BALL_MASS_KG:.4f}", contype="0", conaffinity="0",
             rgba="0.96 0.96 0.96 1.0",
         ))
-        # Lightweight visual soccer bands (group=2, zero collision cost) to make spin visible in renders
+        # Massless visual soccer bands (density="0", group="2", zero mass/inertia/collision cost!)
         ET.SubElement(ball_body, "geom", dict(
             name="soccer_ball_stripe_x", type="cylinder", size="0.042 0.106",
-            euler="0 1.5708 0", group="2", contype="0", conaffinity="0",
+            euler="0 1.5708 0", group="2", density="0", contype="0", conaffinity="0",
             rgba="0.12 0.14 0.18 1.0",
         ))
         ET.SubElement(ball_body, "geom", dict(
             name="soccer_ball_stripe_z", type="cylinder", size="0.042 0.106",
-            group="2", contype="0", conaffinity="0",
+            group="2", density="0", contype="0", conaffinity="0",
             rgba="0.12 0.14 0.18 1.0",
         ))
 
@@ -640,9 +642,17 @@ def _dry_compile_soccer_xml(args, plan):
             exp_nq, exp_nv = (43, 41) if presence else (36, 35)
             need(int(m.nq) == exp_nq and int(m.nv) == exp_nv and int(m.nu) == ACTION_DIM, "PLAN_XML_DIMS")
             if presence:
-                need(mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "soccer_ball_free") >= 0, "PLAN_BALL_FREEJOINT")
+                ball_jid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "soccer_ball_free")
+                ball_bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "soccer_ball_body")
+                need(ball_jid >= 0 and ball_bid >= 0, "PLAN_BALL_FREEJOINT")
                 need(mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "soccer_ball") >= 0, "PLAN_BALL_GEOM")
-            out["ball" if presence else "no_ball"] = dict(nq=int(m.nq), nv=int(m.nv), nu=int(m.nu), nmocap=int(m.nmocap))
+                need(int(m.jnt_qposadr[ball_jid]) == 36 and int(m.jnt_dofadr[ball_jid]) == 35, "PLAN_BALL_ADR")
+                ball_m = float(m.body_mass[ball_bid])
+                need(abs(ball_m - BALL_MASS_KG) < 1e-4, f"PLAN_BALL_MASS_{ball_m:.4f}")
+            out["ball" if presence else "no_ball"] = dict(
+                nq=int(m.nq), nv=int(m.nv), nu=int(m.nu), nmocap=int(m.nmocap),
+                **(dict(ball_mass_kg=round(float(m.body_mass[ball_bid]), 6)) if presence else {}),
+            )
     return out
 
 
@@ -1614,32 +1624,42 @@ def _run_soccer_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
     ball_pos_err = float(np.max(np.abs(np.asarray(d_mjx.geom_xpos[ids["ball"]], float) - np.asarray(cpu_d.geom_xpos[cids["ball"]], float))))
     need(ball_pos_err < 1e-5, f"PARITY_BALL_POS_{ball_pos_err:.6g}")
 
-    # Probe A: Free-running RIGHT_FWD reference strike against live 6-DOF FIFA ball (pelvis guided on ref)
+    # Probe A: Free-running RIGHT_FWD reference strike against live 0.43 kg 6-DOF FIFA ball (pelvis guided on ref)
     # Executed independently on CPU (50/20) and MJX (12/10) verifying real foot<->ball impulse & launch speed!
+    ball_bid = mj.mj_name2id(cpu_m, mj.mjtObj.mjOBJ_BODY, "soccer_ball_body")
+    ball_mass_actual = float(cpu_m.body_mass[ball_bid])
+    need(abs(ball_mass_actual - BALL_MASS_KG) < 1e-4, f"PARITY_BALL_MASS_{ball_mass_actual:.4f}")
     q_ref = lib["q_ref"][0]
     rpos_ref = lib["root_pos"][0]
     rquat_ref = lib["root_quat"][0]
 
     cpu_f_max = 0.0
     cpu_spd_max = 0.0
-    for k in range(42):
+    cpu_hit_k = -1
+    cpu_foot_z_min = 9.0
+    for k in range(46):
         tgt = np.clip(q_ref[k].astype(np.float64), lim[:, 0], lim[:, 1])
         for _ in range(10):
             cpu_d.ctrl[:] = tgt
             mj.mj_step(cpu_m, cpu_d)
             _, f_br, _, _, _, _, _, _, _ = soccer_cpu_contacts(mj, cpu_m, cpu_d, cids["ball"], cids["left_foot"], cids["right_foot"], cids["floor"])
+            if f_br >= 5.0 and cpu_hit_k < 0:
+                cpu_hit_k = k
             cpu_f_max = max(cpu_f_max, f_br)
             cpu_d.qpos[:3] = rpos_ref[k]
             cpu_d.qpos[3:7] = rquat_ref[k]
             cpu_d.qvel[:6] = 0.0
             cpu_d.qacc_warmstart[:6] = 0.0
+        if 10 <= k <= 40:
+            cpu_foot_z_min = min(cpu_foot_z_min, float(cpu_d.geom_xpos[cids["right_foot"]][2]))
         cpu_spd_max = max(cpu_spd_max, float(np.linalg.norm(cpu_d.qvel[35:37])))
     cpu_bpos_end = cpu_d.qpos[36:38].copy()
+    cpu_bdisp = float(np.linalg.norm(cpu_bpos_end - b0[:2]))
 
     dm = d_mjx
     mjx_f_max = 0.0
     mjx_spd_max = 0.0
-    for k in range(42):
+    for k in range(46):
         tgt = np.clip(q_ref[k].astype(np.float32), lim[:, 0].astype(np.float32), lim[:, 1].astype(np.float32))
         dm, _, f_br_m, fin_m = engine["mjx_ball_strike_ten_substeps"](dm, tgt, rpos_ref[k], rquat_ref[k])
         need(bool(fin_m), "PARITY_STRIKE_MJX_NONFINITE")
@@ -1647,6 +1667,7 @@ def _run_soccer_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
         qv_m = np.asarray(dm.qvel, float)
         mjx_spd_max = max(mjx_spd_max, float(np.linalg.norm(qv_m[35:37])))
     mjx_bpos_end = np.asarray(dm.qpos[36:38], float)
+    mjx_bdisp = float(np.linalg.norm(mjx_bpos_end - b0[:2]))
 
     # Probe B: Free-base LP1 walking parity (g_act == 0.0, vx = 0.25 m/s, ball parked) on BOTH CPU & MJX
     mj.mj_resetData(cpu_m, cpu_d)
@@ -1708,11 +1729,16 @@ def _run_soccer_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
     )
     return dict(
         ball_pos_err_m=ball_pos_err,
+        ball_mass_kg=round(ball_mass_actual, 6),
+        strike_cpu_hit_k=int(cpu_hit_k),
+        strike_cpu_foot_z_min_m=round(cpu_foot_z_min, 4),
         strike_cpu_force_max_N=round(cpu_f_max, 2),
         strike_mjx_force_max_N=round(mjx_f_max, 2),
         strike_cpu_ball_speed_mps=round(cpu_spd_max, 3),
         strike_mjx_ball_speed_mps=round(mjx_spd_max, 3),
         strike_speed_diff_mps=round(spd_diff, 3),
+        strike_cpu_ball_disp_m=round(cpu_bdisp, 3),
+        strike_mjx_ball_disp_m=round(mjx_bdisp, 3),
         strike_cpu_ball_end_xy=[round(float(v), 3) for v in cpu_bpos_end],
         strike_mjx_ball_end_xy=[round(float(v), 3) for v in mjx_bpos_end],
         lp1_walk_cpu_rz_min_m=round(lp1_cpu_rz_min, 4),

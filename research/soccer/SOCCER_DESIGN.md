@@ -3,7 +3,7 @@
 - **Reference Paper:** *"Locomotion-Grounded Humanoid Soccer: Task-Gated Reinforcement Learning of a Multi-Directional Kicking Library"* (`arXiv:2609.38852v1`, KAIST, 2026)
 - **Git Branch:** `experiment/iarl-v1-soccer-kick` (branched cleanly from frozen `experiment/iarl-v1-cm-ul-native` at `b9d9af962764931cae84b29d29064aa766fd35ab`; zero edits to `research/cmul/*`)
 - **Frozen Locomotion Backbone:** `LP1` (`policy_0058097664.npz`, SHA256 `878ffc141e800ecf4f7591ba3bcaf752ffd605a94c34e8e0b87274e210a45ad6`, `58.1M` steps)
-- **Contract Phase / Token / SHA:** `soccer-s1` / `SOCCER_S1_9M_3584SGD` / `8bbd1a99384d700f9b67ed6cad39df7336e646535af13bf09c4132196b1d802e` (`runtime_authorized = False`)
+- **Contract Phase / Token / SHA:** `soccer-s1` / `SOCCER_S1_9M_3584SGD` / `3955f1fa70037f0bc759281ad8a3ca0f660726bf31983247b5f531b6ebbff18d` (`runtime_authorized = False`)
 
 ---
 
@@ -25,14 +25,14 @@
 
 All 6 clips are verified against `cm2_robot.xml` (`XML_PARITY_ERR = 0.0`, `limit_excess = 0.000000` after mirroring):
 
-| Skill | Foot | Target Bearing | FK Impact Bearing | Impact Speed | `instep_z` | Min Sole / Toe Clearance | Min Feet Dist | CoM XY Err | Toe Pitch | Max `|qd|` |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `RIGHT_FWD` | Right | `0.0°` | `+1.7°` | `4.40 m/s` | `0.099 m` | `+5.2 / +2.9 cm` | `0.202 m` | `0.051 m` | `+0.219` | `9.54 rad/s` |
-| `LEFT_FWD` | Left | `0.0°` | `-1.7°` | `4.40 m/s` | `0.099 m` | `+5.2 / +2.9 cm` | `0.202 m` | `0.051 m` | `+0.219` | `9.54 rad/s` |
-| `RIGHT_DIAG` | Right | `+35.0°` | `+36.4°` | `4.29 m/s` | `0.088 m` | `+5.3 / +3.4 cm` | `0.227 m` | `0.052 m` | `+0.278` | `7.32 rad/s` |
-| `LEFT_DIAG` | Left | `-35.0°` | `-36.4°` | `4.29 m/s` | `0.088 m` | `+5.3 / +3.4 cm` | `0.227 m` | `0.052 m` | `+0.278` | `7.32 rad/s` |
-| `RIGHT_LAT` | Right | `+60.0°` | `+58.8°` | `3.35 m/s` | `0.086 m` | `+5.2 / +3.5 cm` | `0.227 m` | `0.059 m` | `+0.337` | `7.41 rad/s` |
-| `LEFT_LAT` | Left | `-60.0°` | `-58.8°` | `3.35 m/s` | `0.086 m` | `+5.2 / +3.5 cm` | `0.232 m` | `0.059 m` | `+0.337` | `7.41 rad/s` |
+| Skill | Foot | Target Bearing | FK Impact Bearing | Impact Speed | `instep_z` | Min Sole / Toe Clearance | Min Feet Dist | CoM XY Err | Ball Nom XY |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `RIGHT_FWD` | Right | `0.0°` | `+0.7°` | `3.94 m/s` | `0.091 m` | `+6.1 / +4.3 cm` | `0.223 m` | `0.049 m` | `[0.343, -0.039]` |
+| `LEFT_FWD` | Left | `0.0°` | `-0.7°` | `3.94 m/s` | `0.091 m` | `+6.1 / +4.3 cm` | `0.223 m` | `0.049 m` | `[0.343, +0.039]` |
+| `RIGHT_DIAG` | Right | `+35.0°` | `+34.3°` | `3.74 m/s` | `0.082 m` | `+6.2 / +4.3 cm` | `0.230 m` | `0.047 m` | `[0.333, -0.020]` |
+| `LEFT_DIAG` | Left | `-35.0°` | `-34.3°` | `3.74 m/s` | `0.082 m` | `+6.2 / +4.3 cm` | `0.230 m` | `0.047 m` | `[0.333, +0.020]` |
+| `RIGHT_LAT` | Right | `+60.0°` | `+57.8°` | `3.69 m/s` | `0.080 m` | `+6.1 / +4.1 cm` | `0.237 m` | `0.058 m` | `[0.308, -0.023]` |
+| `LEFT_LAT` | Left | `-60.0°` | `-57.8°` | `3.69 m/s` | `0.080 m` | `+6.1 / +4.1 cm` | `0.237 m` | `0.058 m` | `[0.308, +0.023]` |
 
 ---
 

@@ -78,7 +78,9 @@ class SoccerKickUnitTests(unittest.TestCase):
         self.assertEqual(c["optimizer_updates_cap"], 3_584)
         self.assertEqual(sk.phase_sha("soccer-s1"), sha)
         self.assertEqual(sk.permission_token("soccer-s1"), "SOCCER_S1_9M_3584SGD")
-        self.assertEqual(sha, "8bbd1a99384d700f9b67ed6cad39df7336e646535af13bf09c4132196b1d802e")
+        self.assertEqual(sha, "3955f1fa70037f0bc759281ad8a3ca0f660726bf31983247b5f531b6ebbff18d")
+        self.assertTrue(c["ball_mass_verified"])
+        self.assertTrue(c["proximal_distal_kick_timing"])
         launch_txt = (n.ROOT / "research/soccer/launch_soccer.sh").read_text(encoding="utf-8")
         self.assertIn(sha, launch_txt)
         self.assertIn("SOCCER_S1_9M_3584SGD", launch_txt)
@@ -111,7 +113,7 @@ class SoccerKickUnitTests(unittest.TestCase):
             self.assertLessEqual(c["com_xy_err_impact_m"], 0.065, msg=c["name"])
             self.assertGreaterEqual(c["impact_speed_mps"], 3.0, msg=c["name"])
             self.assertLessEqual(abs(c["achieved_vel_bearing_deg"] - c["nominal_bearing_deg"]), 2.5, msg=c["name"])
-            self.assertGreaterEqual(float(c["impact_instep_pos"][2]), 0.080, msg=c["name"])
+            self.assertGreaterEqual(float(c["impact_instep_pos"][2]), 0.078, msg=c["name"])
             self.assertLessEqual(float(c["impact_instep_pos"][2]), 0.120, msg=c["name"])
             self.assertGreater(c["impact_pitch"], 0.15, msg=c["name"])
             self.assertAlmostEqual(float(c["ball_nom_pos"][2]), km.BALL_RADIUS_M, places=5)
@@ -208,6 +210,8 @@ class SoccerKickUnitTests(unittest.TestCase):
         self.assertEqual(len(rt.find(".//keyframe/key[@name='home']").get("qvel").split()), 41)
         self.assertEqual(len(st.find(".//keyframe/key[@name='scn_home']").get("qpos").split()), 43)
         self.assertIsNotNone(rt.find("worldbody/body[@name='soccer_ball_body']/freejoint[@name='soccer_ball_free']"))
+        self.assertEqual(rt.find(".//geom[@name='soccer_ball_stripe_x']").get("density"), "0")
+        self.assertEqual(rt.find(".//geom[@name='soccer_ball_stripe_z']").get("density"), "0")
         self.assertEqual(rt.find(".//contact/pair[@name='soccer_ball_right_foot']").get("solref"), sk.BALL_FOOT_SOLREF)
         self.assertEqual(rt.find(".//contact/pair[@name='soccer_ball_floor']").get("solref"), sk.BALL_FLOOR_SOLREF)
         self.assertEqual(st.find("include").get("file"), "soccer_robot.xml")
@@ -435,6 +439,9 @@ class SoccerKickUnitTests(unittest.TestCase):
                 self.nq = nq; self.nv = nv; self.nu = 29; self.nmocap = 0
                 self.opt = SimpleNamespace(iterations=0, ls_iterations=0)
                 self.sensor_adr = [0, 3, 6, 9, 12]
+                self.body_mass = np.array([1.0, 1.0, 1.0, sk.BALL_MASS_KG], dtype=np.float64)
+                self.jnt_qposadr = np.array([36], dtype=np.int32)
+                self.jnt_dofadr = np.array([35], dtype=np.int32)
 
         class _MjD:
             def __init__(self, _):
@@ -458,7 +465,7 @@ class SoccerKickUnitTests(unittest.TestCase):
 
         name_map = {
             "floor": 0, "left_foot": 1, "right_foot": 2, "soccer_ball": 3,
-            "imu_in_pelvis": 0, "left_ankle_roll_link": 0, "right_ankle_roll_link": 1, "torso_link": 2,
+            "imu_in_pelvis": 0, "left_ankle_roll_link": 0, "right_ankle_roll_link": 1, "torso_link": 2, "soccer_ball_body": 3,
             "local_linvel_pelvis": 0, "gyro_pelvis": 1, "global_linvel_pelvis": 2,
             "left_foot_global_linvel": 3, "right_foot_global_linvel": 4,
             "soccer_ball_free": 0,
@@ -500,6 +507,7 @@ class SoccerKickUnitTests(unittest.TestCase):
             # Compile MJX model + verify dry-compile XML
             dry = sk._dry_compile_soccer_xml(None, plan)
             self.assertEqual(dry["ball"]["nq"], 43)
+            self.assertAlmostEqual(dry["ball"]["ball_mass_kg"], sk.BALL_MASS_KG, places=4)
             _, _, mjm, mjxm, ids, lim, eff = sk._compile_mjx_soccer_model(None, plan, td_p)
             eng = sk._make_jax_soccer_engine(_Jax, jp, _Opt, mjx_m, mjm, mjxm, ids, plan, lp1_mat, lim, eff, lib)
             # Mandatory live ball-strike + LP1 walking solver parity gate

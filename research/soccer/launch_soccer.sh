@@ -11,7 +11,7 @@ module=research.soccer.soccer_kick
 case "$phase" in
   soccer-s1)
        py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
-       sha=8bbd1a99384d700f9b67ed6cad39df7336e646535af13bf09c4132196b1d802e
+       sha=3955f1fa70037f0bc759281ad8a3ca0f660726bf31983247b5f531b6ebbff18d
        permission=SOCCER_S1_9M_3584SGD
        args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}" --lp1-policy "${CMUL_LP1_POLICY:-$store/iarl_lateral_push_train_cd9XRY9Q/run/policy_0058097664.npz}")
        if [[ -n "${SOCCER_MOTION_NPZ_DIR:-}" ]]; then
