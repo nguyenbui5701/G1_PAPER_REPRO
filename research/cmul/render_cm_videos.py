@@ -9,7 +9,11 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import shutil
+import struct
+import subprocess
 import tempfile
+import zlib
 
 import numpy as np
 
@@ -40,17 +44,156 @@ def _add_banner(frame, title, subtitle, accent_rgb=(46, 204, 113)):
     return out
 
 
+def _find_ffmpeg():
+    env_ff = os.environ.get("CMUL_FFMPEG")
+    if env_ff and Path(env_ff).is_file():
+        return env_ff
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    for cand in ("/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
+        if Path(cand).is_file():
+            return cand
+    try:
+        import imageio_ffmpeg
+        ff = imageio_ffmpeg.get_ffmpeg_exe()
+        if ff and Path(ff).is_file():
+            return ff
+    except Exception:
+        pass
+    return None
+
+
+def _write_png_rgb(path, rgb):
+    h, w, _ = rgb.shape
+    raw = b"".join(b"\x00" + rgb[y].tobytes() for y in range(h))
+
+    def _chunk(tag, data):
+        return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack("!IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw, level=6)) + _chunk(b"IEND", b"")
+    Path(path).write_bytes(png)
+
+
 def _write_mp4(path, frames, fps=50):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if not frames:
+        raise ValueError("No frames to write")
+    arrs = [np.ascontiguousarray(fr, dtype=np.uint8) for fr in frames]
+    h, w = arrs[0].shape[:2]
+    errors = []
+
+    # 1. System ffmpeg CLI (zero Python video-package dependency, universal yuv420p MP4)
+    ffmpeg_bin = _find_ffmpeg()
+    if ffmpeg_bin is not None:
+        codecs = (
+            ("libx264", ["-vcodec", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-movflags", "+faststart"]),
+            ("libopenh264", ["-vcodec", "libopenh264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]),
+            ("mpeg4", ["-vcodec", "mpeg4", "-pix_fmt", "yuv420p", "-q:v", "4", "-movflags", "+faststart"]),
+        )
+        for cname, cargs in codecs:
+            if path.exists():
+                path.unlink()
+            cmd = [
+                ffmpeg_bin, "-y", "-loglevel", "error",
+                "-f", "rawvideo", "-vcodec", "rawvideo",
+                "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps),
+                "-i", "-", "-an", *cargs, str(path),
+            ]
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            try:
+                assert proc.stdin is not None
+                for fr in arrs:
+                    proc.stdin.write(fr.tobytes())
+            except OSError:
+                pass
+            finally:
+                if proc.stdin is not None:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
+            err_msg = proc.stderr.read().decode("utf-8", errors="replace").strip() if proc.stderr is not None else ""
+            if proc.stderr is not None:
+                proc.stderr.close()
+            rc = proc.wait()
+            if rc == 0 and path.is_file() and path.stat().st_size > 0:
+                print(f"RENDERED_VIDEO={path} frames={len(arrs)} fps={fps} backend=ffmpeg:{cname}", flush=True)
+                return
+            if path.exists():
+                path.unlink()
+            errors.append(f"ffmpeg:{cname}(rc={rc}): {err_msg[:200]}")
+
+    # 2. imageio (if installed)
     try:
-        import imageio.v2 as imageio
-    except ImportError:
-        import imageio
-    with imageio.get_writer(str(path), fps=fps, codec="libx264", quality=8) as w:
-        for fr in frames:
-            w.append_data(fr)
-    print(f"RENDERED_VIDEO={path} frames={len(frames)} fps={fps}", flush=True)
+        try:
+            import imageio.v2 as imageio
+        except ImportError:
+            import imageio
+        with imageio.get_writer(str(path), fps=fps, codec="libx264", quality=8) as wtr:
+            for fr in arrs:
+                wtr.append_data(fr)
+        print(f"RENDERED_VIDEO={path} frames={len(arrs)} fps={fps} backend=imageio", flush=True)
+        return
+    except Exception as exc:
+        if path.exists():
+            path.unlink()
+        errors.append(f"imageio: {exc}")
+
+    # 3. mediapy (if installed)
+    try:
+        import mediapy
+        mediapy.write_video(str(path), arrs, fps=fps)
+        print(f"RENDERED_VIDEO={path} frames={len(arrs)} fps={fps} backend=mediapy", flush=True)
+        return
+    except Exception as exc:
+        if path.exists():
+            path.unlink()
+        errors.append(f"mediapy: {exc}")
+
+    # 4. OpenCV cv2.VideoWriter (if installed)
+    try:
+        import cv2
+        for fourcc_str in ("avc1", "mp4v"):
+            if path.exists():
+                path.unlink()
+            vw = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*fourcc_str), float(fps), (w, h))
+            if not vw.isOpened():
+                vw.release()
+                continue
+            for fr in arrs:
+                vw.write(np.ascontiguousarray(fr[..., ::-1]))
+            vw.release()
+            if path.is_file() and path.stat().st_size > 0:
+                print(f"RENDERED_VIDEO={path} frames={len(arrs)} fps={fps} backend=cv2:{fourcc_str}", flush=True)
+                return
+            if path.exists():
+                path.unlink()
+        errors.append("cv2: VideoWriter failed to produce non-empty mp4")
+    except Exception as exc:
+        if path.exists():
+            path.unlink()
+        errors.append(f"cv2: {exc}")
+
+    # 5. PIL animated GIF fallback (if Pillow is installed)
+    try:
+        from PIL import Image
+        gif_path = path.with_suffix(".gif")
+        imgs = [Image.fromarray(fr) for fr in arrs]
+        imgs[0].save(str(gif_path), save_all=True, append_images=imgs[1:], duration=max(10, int(round(1000.0 / fps))), loop=0)
+        print(f"RENDERED_VIDEO={gif_path} frames={len(arrs)} fps={fps} backend=pil:gif (install ffmpeg for mp4)", flush=True)
+        return
+    except Exception as exc:
+        errors.append(f"pil: {exc}")
+
+    # 6. Pure-stdlib PNG frame sequence fallback (zero external dependencies)
+    fdir = path.parent / f"{path.stem}_frames"
+    fdir.mkdir(parents=True, exist_ok=True)
+    for idx, fr in enumerate(arrs):
+        _write_png_rgb(fdir / f"frame_{idx:04d}.png", fr)
+    print(f"RENDERED_FRAMES={fdir} frames={len(arrs)} fps={fps} backend=stdlib:png (no mp4 encoder found: {'; '.join(errors)})", flush=True)
 
 
 def render_cm4_episode_frames(args, plan, lp1_mat, pol, mode_spec, *, width=640, height=480, azimuth=132.0):
