@@ -1,0 +1,48 @@
+# Option A (MoCap-Faithful) Reproduction: Locomotion-Grounded Multi-Directional Humanoid Soccer Kicking
+
+- **Reference Paper:** *"Locomotion-Grounded Humanoid Soccer: Task-Gated Reinforcement Learning of a Multi-Directional Kicking Library"* (`arXiv:2609.38852v1`, KAIST, 2026)
+- **Git Branch:** `experiment/iarl-v1-soccer-kick` (branched cleanly from frozen `experiment/iarl-v1-cm-ul-native` at `b9d9af962764931cae84b29d29064aa766fd35ab`; zero edits to `research/cmul/*`)
+- **Frozen Locomotion Backbone:** `LP1` (`policy_0058097664.npz`, SHA256 `878ffc141e800ecf4f7591ba3bcaf752ffd605a94c34e8e0b87274e210a45ad6`, `58.1M` steps)
+- **Contract Phase / Token / SHA:** `soccer-s1` / `SOCCER_S1_9M_3584SGD` / `8bbd1a99384d700f9b67ed6cad39df7336e646535af13bf09c4132196b1d802e` (`runtime_authorized = False`)
+
+---
+
+## 1. Architecture & Paper Mapping
+
+| Paper Component (`arXiv:2609.38852v1`) | Implementation in `research/soccer/` |
+|---|---|
+| **Hard-Zero Task-Mode Gating (Eq. 2)** | `g_act == 0.0` in `LOCO` → `delta_q == 0.000000 rad` (`0.00 MAE` to frozen `LP1`). Smooth 8-step cosine ramp-out at `KICK → LOCO` handoff (6-step on `MID_SWING_ABORT`). Actor PPO gradients & `approx_kl` masked by `(g_act > 1e-3)` while critic trains across all steps. |
+| **Observation Masking (Sec. III-A) & Sensor Realism (Sec. IV-F)** | `182D` actor obs (`103D` normalized `LP1` + `79D` kick block). All kick fields masked to `0.0` during `LOCO`; `mode_onehot` (2D) is never masked. `ball_pos_h` adds `±1.5 cm` Gaussian XY noise during training; asymmetric `196D` critic sees ground-truth ball/root state. |
+| **6-Skill Multi-Directional Library + Azimuth Aim (Eq. 3–4)** | Exact 30-body XML 3D FK (`kick_motions.py`, `XML_PARITY_ERR = 0.0`) generating 6 symmetric 50 Hz clips (`T = 72`, `1.44 s`) at `0°, ±35°, ±60°`. Combined with continuous target aim $\theta \in [-15^\circ, +15^\circ]$ at $D = 5.0\text{ m}$ → continuous `[-75°, +75°]` (`150°`) azimuth coverage with `10°` overlap. Supports drop-in external holosoma `.npz` MoCap files via `--motion-npz-dir`. |
+| **Capture-Point Potential-Based Shaping (Eq. 5)** | Exact `balance_potential.py` formula: $\xi = p_{\text{pelvis},xy} + v_{\text{pelvis},xy}\sqrt{\max(z, 10^{-3})/9.81}$, $\Phi = \exp(-d/r_{\text{sup}})\cdot\mathrm{clip}((z - 0.45)/(0.755 - 0.45), 0, 1)$, $F(s,s') = \gamma \Phi(s') - \Phi(s)$ with $\gamma = 0.99$ matching PPO GAE; $\Phi(s') = 0$ **only** on true falls (never on horizon truncations or mode switches). |
+| **Full-Body MoCap Tracking (`wbt_rewards.py`)** | `MotionStrikeDofPosErrorExp` (`mean_j exp(-e_j^2/0.45^2)`), joint velocity, root pos/height, 3D feet pos/vel (`motion_global_feet_lin_vel`), and linear deadband `StrikeDofDivergencePenalty` (`relu(|q - q_ref| - 0.35)`). Attenuated smoothly to `0.35×` only inside `|clip_t - 27| <= 6` so the foot adapts freely to `±6 cm` ball jitter and `±15°` aim commands. |
+| **Shooting Suite + Authors' Fixes (`shooting.py`)** | Direct physical MJX/MuJoCo `ball ↔ kick_foot` normal-force detection (`>= 1.5 N`); `~has_kicked`-gated `ball_proximity` & `contact_orientation`; `foot_strike_pitch`; dense `ball_contact_hit`; latched peak `max_ball_speed` with `v_ref = 2.5 m/s` over full post-trigger window; `error_ball_to_target`; `has_kicked`-gated `predicted_error_ball_to_target` & `ball_over_line`; one-shot 10-step `goal_success_burst`; `10×` pre-contact `alive` attenuation; weak-foot & self-feet penalties. |
+| **Kick Safety & Recovery (`kick_safety.py`, `unified_reward_cfg.py`)** | Clamped squared `excess_foot_contact_force` (`> 3 BW`), `hard_foot_landing` (`> 2.0 m/s`), `excess_base_lin_vel` (`> 1.0 m/s`), `stance_slip`, `no_fly`, `action_rate`, second-order `KickActionSmoothness`, plus ramped post-strike recovery posture (`height`, `tilt`, `feet_width`, `yaw_rate`). |
+
+---
+
+## 2. Verified 6-Skill 3D FK Reference Library (`kick_motions.py`)
+
+All 6 clips are verified against `cm2_robot.xml` (`XML_PARITY_ERR = 0.0`, `limit_excess = 0.000000` after mirroring):
+
+| Skill | Foot | Target Bearing | FK Impact Bearing | Impact Speed | `instep_z` | Min Sole / Toe Clearance | Min Feet Dist | CoM XY Err | Toe Pitch | Max `|qd|` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `RIGHT_FWD` | Right | `0.0°` | `+1.7°` | `4.40 m/s` | `0.099 m` | `+5.2 / +2.9 cm` | `0.202 m` | `0.051 m` | `+0.219` | `9.54 rad/s` |
+| `LEFT_FWD` | Left | `0.0°` | `-1.7°` | `4.40 m/s` | `0.099 m` | `+5.2 / +2.9 cm` | `0.202 m` | `0.051 m` | `+0.219` | `9.54 rad/s` |
+| `RIGHT_DIAG` | Right | `+35.0°` | `+36.4°` | `4.29 m/s` | `0.088 m` | `+5.3 / +3.4 cm` | `0.227 m` | `0.052 m` | `+0.278` | `7.32 rad/s` |
+| `LEFT_DIAG` | Left | `-35.0°` | `-36.4°` | `4.29 m/s` | `0.088 m` | `+5.3 / +3.4 cm` | `0.227 m` | `0.052 m` | `+0.278` | `7.32 rad/s` |
+| `RIGHT_LAT` | Right | `+60.0°` | `+58.8°` | `3.35 m/s` | `0.086 m` | `+5.2 / +3.5 cm` | `0.227 m` | `0.059 m` | `+0.337` | `7.41 rad/s` |
+| `LEFT_LAT` | Left | `-60.0°` | `-58.8°` | `3.35 m/s` | `0.086 m` | `+5.2 / +3.5 cm` | `0.232 m` | `0.059 m` | `+0.337` | `7.41 rad/s` |
+
+---
+
+## 3. Physics, Parity Gate, Training Budget, & Independent CPU Evaluation
+
+- **Scene Physics:** Untouched `LP1` Unitree G1 (`29 DoF`, identical masses/inertias/PD gains/5 base contact pairs) + free 6-DOF FIFA soccer ball (`radius = 0.11 m`, `mass = 0.43 kg`, `nq = 43, nv = 41, nu = 29`). Explicit `<contact><pair>` for `ball ↔ floor` (`solref="0.018 0.70"`), `ball ↔ {left,right}_foot` (`solref="0.015 0.55"`, `solimp="0.95 0.99 0.001 0.5 2"`), and `ball ↔ shins/thighs/torso`.
+- **Mandatory Live Solver Parity Gate (before Adam step 1):**
+  1. `LP1` JAX vs NumPy max diff `< 1e-5`; zero-init residual `== 0.000000`.
+  2. Probe A: `RIGHT_FWD` strike against live free FIFA ball on BOTH CPU MuJoCo (`iter=50/20`) and MJX (`iter=12/10`) verifying physical foot↔ball contact (`>= 5 N`), launch speed (`>= 1.2 m/s`), and cross-solver parity (`|v_cpu - v_mjx| <= 1.5 m/s`).
+  3. Probe B: 40-control free-base `LP1` walking (`vx = 0.25 m/s`, `g_act = 0.0`) on BOTH CPU and MJX (`rz_min >= 0.60 m`, `tilt_max <= 20°`).
+- **Training Budget (`soccer-s1`):** `N_ENVS = 1024`, `HORIZON = 160` (`3.20 s`), `56` rollouts (`9,175,040` transitions, `<= 3,584` Adam updates, `4` critic warmups + `[0.30, 0.65]` 2-rollout cold-start ramp, adaptive KL `[0.020, 0.036]`, `6,000 s` watchdog). Mode mix: `55% KICK_STANCE`, `20% KICK_FROM_WALK`, `10% KICK_ABORT`, `15% LOCO_PURE`.
+- **11-Episode CPU MuJoCo (`iter=50/20`) Eval:** `LOCO_WALK_FWD`, `LOCO_WALK_TURN`, `KICK_R_FWD_{0,P10,M10}`, `KICK_L_FWD_0`, `KICK_{R,L}_DIAG_0`, `KICK_R_LAT_0`, `HANDOFF_IN_MOTION`, `HANDOFF_MID_SWING_ABORT`.
+- **External MoCap `.npz` Override:** Place real Holosoma/BeyondMimic `.npz` clips named `right_fwd.npz`, `left_fwd.npz`, `right_diag.npz`, `left_diag.npz`, `right_lat.npz`, `left_lat.npz` in a directory and export `SOCCER_MOTION_NPZ_DIR=/path/to/clips` (or pass `--motion-npz-dir`).
