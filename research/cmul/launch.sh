@@ -66,7 +66,7 @@ case "$phase" in
        export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
        unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
        ;;
-  cm5-pickup|cm5-pickup-v2|cm5-pickup-v3|cm5-pickup-v4|cm5-pickup-v4-s2|cm5-pickup-v5|cm5-pickup-v5-s2|cm5-pickup-v5-s3|cm5-pickup-v5-s4|cm5-pickup-v5-s5)
+  cm5-pickup|cm5-pickup-v2|cm5-pickup-v3|cm5-pickup-v4|cm5-pickup-v4-s2|cm5-pickup-v5|cm5-pickup-v5-s2|cm5-pickup-v5-s3|cm5-pickup-v5-s4|cm5-pickup-v5-s5|cm5-pickup-v5-s6)
        py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
        module=research.cmul.cm5_pickup
        args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}" --lp1-policy "${CMUL_LP1_POLICY:-$store/iarl_lateral_push_train_cd9XRY9Q/run/policy_0058097664.npz}")
@@ -101,10 +101,14 @@ case "$phase" in
          sha=48d56b38d437b2055a4db89843b714456d86a33eb2af36b23a015e95b444bcab
          permission=CM5_PICKUP_V5_S4_7M_3584SGD
          args+=(--pickup-init-policy "${CMUL_PICKUP_INIT_POLICY:-$store/iarl_cm5-pickup-v5-s3_native_once_7db61cef19785e42930aa3b75c9a5c54c69df5a91d98b4bc51f96ede0139d38f/checkpoints/policy_CM5_PICKUP_V5_S3_FINAL.npz}")
-       else
+       elif [[ "$phase" == cm5-pickup-v5-s5 ]]; then
          sha=da8a3d771f7eeff3664da7434620c66b11d541f543abad929772392c8243d103
          permission=CM5_PICKUP_V5_S5_9M_4608SGD
          args+=(--pickup-init-policy "${CMUL_PICKUP_INIT_POLICY:-$store/iarl_cm5-pickup-v5-s4_native_once_48d56b38d437b2055a4db89843b714456d86a33eb2af36b23a015e95b444bcab/checkpoints/policy_CM5_PICKUP_V5_S4_BEST.npz}")
+       else
+         sha=4fbb5cc007a2f7548b32f866775bbf0e0d8b987de6b7344318986b692f9b4986
+         permission=CM5_PICKUP_V5_S6_9M_4608SGD
+         args+=(--pickup-init-policy "${CMUL_PICKUP_INIT_POLICY:-$store/iarl_cm5-pickup-v5-s5_native_once_da8a3d771f7eeff3664da7434620c66b11d541f543abad929772392c8243d103/checkpoints/policy_CM5_PICKUP_V5_S5_FINAL.npz}")
        fi
        export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
        unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
@@ -258,7 +262,7 @@ case "$phase" in
        src=${CMUL_UL_SOURCE:-$store/ULTRA_146ddd5}
        args=(--ul-source "$src" --clip "${CMUL_UL_CLIP:-$store/cmul_host_inputs/ul2_motion/sub10_smallbox_011_072_092_078_080_080_080.pt}" --teacher "${CMUL_UL_TEACHER:-$src/ultra/weights/teacher_ultra_inference.pth}")
        ;;
-  *) echo 'Usage: launch.sh {cm2|cm2-r1..cm2-r11|cm3-s1..cm3-s4|cm4-s1..cm4-s3|cm4-probe|cm4-bm|cm4-noaug|cm5-wipe|cm5-wipe-s2|cm5-wipe-v2|cm5-wipe-v2-s2|cm5-wipe-v2-s3|cm5-wipe-v2-s4|cm5-wipe-v2-s5|cm5-wipe-v2-s6|cm5-sit|cm5-sit-v2|cm5-sit-v2-s2|cm5-pickup|cm5-pickup-v2|cm5-pickup-v3|cm5-pickup-v4|cm5-pickup-v4-s2|cm5-pickup-v5|cm5-pickup-v5-s2|cm5-pickup-v5-s3|cm5-pickup-v5-s4|cm5-pickup-v5-s5|ul2|ul2b|ul2b-r1..ul2b-r9} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
+  *) echo 'Usage: launch.sh {cm2|cm2-r1..cm2-r11|cm3-s1..cm3-s4|cm4-s1..cm4-s3|cm4-probe|cm4-bm|cm4-noaug|cm5-wipe|cm5-wipe-s2|cm5-wipe-v2|cm5-wipe-v2-s2|cm5-wipe-v2-s3|cm5-wipe-v2-s4|cm5-wipe-v2-s5|cm5-wipe-v2-s6|cm5-sit|cm5-sit-v2|cm5-sit-v2-s2|cm5-pickup|cm5-pickup-v2|cm5-pickup-v3|cm5-pickup-v4|cm5-pickup-v4-s2|cm5-pickup-v5|cm5-pickup-v5-s2|cm5-pickup-v5-s3|cm5-pickup-v5-s4|cm5-pickup-v5-s5|cm5-pickup-v5-s6|ul2|ul2b|ul2b-r1..ul2b-r9} {status|plan|run|read|bundle|fetch-clip} [exact HEAD] [approval]' >&2; exit 2;;
 esac
 slot="$store/iarl_${phase}_native_once_$sha"
 case "$action" in
