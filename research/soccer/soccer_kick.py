@@ -175,7 +175,11 @@ SOCCER_CPU_EVAL_MODES = (
     ("HANDOFF_MID_SWING_ABORT", SMODE_KICK_ABORT, 0, 0.0, (0.0, 0.0, 0.0), (0.15, 0.0, 0.0), 26),
 )
 
-BALL_BODY_UNW_GEOMS = ("left_shin", "right_shin", "left_thigh", "right_thigh", "lm2_torso_guard")
+BALL_BODY_UNW_GEOMS = ("left_shin_ball", "right_shin_ball", "left_thigh", "right_thigh", "lm2_torso_guard")
+BOOT_INSTEP_POS = "0.050 0 -0.002"
+BOOT_INSTEP_SIZE = "0.090 0.038 0.026"
+SHIN_BALL_FROMTO = "0.00 0 -0.03 0.00 0 -0.19"
+SHIN_BALL_RADIUS = "0.040"
 
 
 def need(ok, label):
@@ -187,7 +191,7 @@ def soccer_s1_contract():
     lib = km.build_kick_library()
     return dict(
         schema="IARL_SOCCER_TASK_GATED_KICK_PPO_V1",
-        execution_revision="soccer_s1_optionA_mocap_faithful_6skill_v2",
+        execution_revision="soccer_s1_optionA_mocap_faithful_6skill_v3",
         paper_reference="arXiv:2609.38852v1",
         branch=SOCCER_BRANCH,
         base_head=SOCCER_BASE,
@@ -208,6 +212,11 @@ def soccer_s1_contract():
         ball_mass_kg=BALL_MASS_KG,
         ball_mass_verified=True,
         proximal_distal_kick_timing=True,
+        boot_instep_collision_geom=True,
+        anatomical_shin_ball_geom=True,
+        auto_reset_on_done_in_collect=True,
+        boot_instep_box_pos_size=[0.050, 0.0, -0.002, 0.090, 0.038, 0.026],
+        shin_ball_capsule_z_r=[-0.03, -0.19, 0.040],
         ball_foot_solref=BALL_FOOT_SOLREF,
         ball_floor_solref=BALL_FLOOR_SOLREF,
         target_dist_m=TARGET_DIST_M,
@@ -457,7 +466,7 @@ def load_soccer_checkpoint_npz(path):
 
 def mjx_soccer_contacts(
     xp, geom, address, dim, dist, margin, efc_force,
-    ball_gid, lf_gid, rf_gid, floor_gid,
+    ball_gid, lf_gid, rf_gid, floor_gid, lfi_gid=-1, rfi_gid=-1,
 ):
     """Exact pyramidal condim=1/3/4 normal force decoder for FIFA ball <-> feet/body & floor <-> feet."""
     g0 = geom[:, 0]
@@ -479,15 +488,17 @@ def mjx_soccer_contacts(
     ok = xp.all(xp.isfinite(efc_force)) & xp.all((~active) | valid_dim)
 
     is_ball = (g0 == ball_gid) | (g1 == ball_gid)
-    is_lf = (g0 == lf_gid) | (g1 == lf_gid)
-    is_rf = (g0 == rf_gid) | (g1 == rf_gid)
+    is_lf_sole = (g0 == lf_gid) | (g1 == lf_gid)
+    is_rf_sole = (g0 == rf_gid) | (g1 == rf_gid)
+    is_lf_kick = is_lf_sole | (g0 == lfi_gid) | (g1 == lfi_gid)
+    is_rf_kick = is_rf_sole | (g0 == rfi_gid) | (g1 == rfi_gid)
     is_floor = (g0 == floor_gid) | (g1 == floor_gid)
 
-    f_ball_l = xp.sum(xp.where(active & is_ball & is_lf, normal_f, 0.0))
-    f_ball_r = xp.sum(xp.where(active & is_ball & is_rf, normal_f, 0.0))
-    f_ball_unw = xp.sum(xp.where(active & is_ball & (~is_lf) & (~is_rf) & (~is_floor), normal_f, 0.0))
-    f_fl = xp.sum(xp.where(active & is_floor & is_lf, normal_f, 0.0))
-    f_fr = xp.sum(xp.where(active & is_floor & is_rf, normal_f, 0.0))
+    f_ball_l = xp.sum(xp.where(active & is_ball & is_lf_kick, normal_f, 0.0))
+    f_ball_r = xp.sum(xp.where(active & is_ball & is_rf_kick, normal_f, 0.0))
+    f_ball_unw = xp.sum(xp.where(active & is_ball & (~is_lf_kick) & (~is_rf_kick) & (~is_floor), normal_f, 0.0))
+    f_fl = xp.sum(xp.where(active & is_floor & is_lf_sole, normal_f, 0.0))
+    f_fr = xp.sum(xp.where(active & is_floor & is_rf_sole, normal_f, 0.0))
     f_self = xp.sum(xp.where(active & (~is_ball) & (~is_floor), normal_f, 0.0))
     sup = (f_fl > 1.0).astype(xp.int32) + (f_fr > 1.0).astype(xp.int32)
     return f_ball_l, f_ball_r, f_ball_unw, f_fl, f_fr, f_self, sup, ok
@@ -602,13 +613,28 @@ def build_soccer_xml_blobs(args, plan, *, presence: bool = True):
             rgba="0.12 0.14 0.18 1.0",
         ))
 
+        # Massless boot-instep & anatomical ball-only shin geoms (density="0", group="3", zero LP1 impact!)
+        # Existing G1 left_foot/right_foot (1.6 cm sole) and left_shin/right_shin (r=8 cm) remain 100% untouched.
+        for side in ("left", "right"):
+            b_ankle = rob.find(f".//body[@name='{side}_ankle_roll_link']")
+            b_knee = rob.find(f".//body[@name='{side}_knee_link']")
+            need(b_ankle is not None and b_knee is not None, f"MISSING_LEG_BODY_{side}")
+            ET.SubElement(b_ankle, "geom", dict(
+                name=f"{side}_foot_instep", type="box", pos=BOOT_INSTEP_POS, size=BOOT_INSTEP_SIZE,
+                group="3", density="0", contype="0", conaffinity="0", rgba="0.2 0.6 0.2 0.3",
+            ))
+            ET.SubElement(b_knee, "geom", dict(
+                name=f"{side}_shin_ball", type="capsule", fromto=SHIN_BALL_FROMTO, size=SHIN_BALL_RADIUS,
+                group="3", density="0", contype="0", conaffinity="0", rgba="0.8 0.3 0.15 0.15",
+            ))
+
         if contact is None:
             contact = ET.SubElement(rob, "contact")
         ET.SubElement(contact, "pair", dict(
             name="soccer_ball_floor", geom1="soccer_ball", geom2="floor",
             condim="3", friction=BALL_FLOOR_FRICTION, solref=BALL_FLOOR_SOLREF, margin="0", gap="0",
         ))
-        for fname in ("left_foot", "right_foot"):
+        for fname in ("left_foot", "right_foot", "left_foot_instep", "right_foot_instep"):
             ET.SubElement(contact, "pair", dict(
                 name=f"soccer_ball_{fname}", geom1="soccer_ball", geom2=fname,
                 condim="3", friction=BALL_FOOT_FRICTION, solref=BALL_FOOT_SOLREF,
@@ -630,6 +656,7 @@ def _dry_compile_soccer_xml(args, plan):
     import mujoco
     need(mujoco.__version__ == "3.2.7", "PLAN_MUJOCO_VERSION")
     out = {}
+    rob_masses = {}
     with tempfile.TemporaryDirectory(prefix="soccer_xml_") as td:
         td_p = Path(td)
         for presence in (True, False):
@@ -645,14 +672,19 @@ def _dry_compile_soccer_xml(args, plan):
                 ball_jid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "soccer_ball_free")
                 ball_bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "soccer_ball_body")
                 need(ball_jid >= 0 and ball_bid >= 0, "PLAN_BALL_FREEJOINT")
-                need(mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "soccer_ball") >= 0, "PLAN_BALL_GEOM")
+                for gnm in ("soccer_ball", "left_foot_instep", "right_foot_instep", "left_shin_ball", "right_shin_ball"):
+                    need(mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, gnm) >= 0, f"PLAN_GEOM_{gnm}")
                 need(int(m.jnt_qposadr[ball_jid]) == 36 and int(m.jnt_dofadr[ball_jid]) == 35, "PLAN_BALL_ADR")
                 ball_m = float(m.body_mass[ball_bid])
                 need(abs(ball_m - BALL_MASS_KG) < 1e-4, f"PLAN_BALL_MASS_{ball_m:.4f}")
+                rob_masses["ball"] = float(np.sum(m.body_mass)) - ball_m
+            else:
+                rob_masses["no_ball"] = float(np.sum(m.body_mass))
             out["ball" if presence else "no_ball"] = dict(
                 nq=int(m.nq), nv=int(m.nv), nu=int(m.nu), nmocap=int(m.nmocap),
                 **(dict(ball_mass_kg=round(float(m.body_mass[ball_bid]), 6)) if presence else {}),
             )
+    need(abs(rob_masses["ball"] - rob_masses["no_ball"]) < 1e-6, "PLAN_ROBOT_MASS_INVARIANCE")
     return out
 
 
@@ -660,7 +692,7 @@ def _dry_compile_soccer_xml(args, plan):
 # Independent Native CPU MuJoCo 3.2.7 (iter=50/20) Evaluation
 # ---------------------------------------------------------------------------
 
-def soccer_cpu_contacts(mj, model, data, ball_gid, lf_gid, rf_gid, floor_gid):
+def soccer_cpu_contacts(mj, model, data, ball_gid, lf_gid, rf_gid, floor_gid, lfi_gid=-1, rfi_gid=-1):
     f_bl = f_br = f_bunw = f_fl = f_fr = f_self = 0.0
     has_bl = has_br = False
     w = np.zeros(6)
@@ -669,9 +701,9 @@ def soccer_cpu_contacts(mj, model, data, ball_gid, lf_gid, rf_gid, floor_gid):
         g1, g2 = int(c.geom1), int(c.geom2)
         if ball_gid >= 0 and (g1 == ball_gid or g2 == ball_gid):
             other = g2 if g1 == ball_gid else g1
-            if other == lf_gid:
+            if other == lf_gid or (lfi_gid >= 0 and other == lfi_gid):
                 has_bl = True
-            elif other == rf_gid:
+            elif other == rf_gid or (rfi_gid >= 0 and other == rfi_gid):
                 has_br = True
         mj.mj_contactForce(model, data, i, w)
         fn = float(max(0.0, w[0]))
@@ -679,9 +711,9 @@ def soccer_cpu_contacts(mj, model, data, ball_gid, lf_gid, rf_gid, floor_gid):
             continue
         if ball_gid >= 0 and (g1 == ball_gid or g2 == ball_gid):
             other = g2 if g1 == ball_gid else g1
-            if other == lf_gid:
+            if other == lf_gid or (lfi_gid >= 0 and other == lfi_gid):
                 f_bl += fn
-            elif other == rf_gid:
+            elif other == rf_gid or (rfi_gid >= 0 and other == rfi_gid):
                 f_br += fn
             elif other != floor_gid:
                 f_bunw += fn
@@ -710,11 +742,15 @@ def compile_soccer_cpu_eval(args, plan, ep, *, presence: bool = True):
         ball=mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "soccer_ball") if presence else -1,
         left_foot=mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "left_foot"),
         right_foot=mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "right_foot"),
+        left_foot_instep=mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "left_foot_instep") if presence else -1,
+        right_foot_instep=mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "right_foot_instep") if presence else -1,
         floor=mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "floor"),
         imu_site=mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "imu_in_pelvis"),
         l_ankle_body=mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "left_ankle_roll_link"),
         r_ankle_body=mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "right_ankle_roll_link"),
     )
+    if presence:
+        need(ids["left_foot_instep"] >= 0 and ids["right_foot_instep"] >= 0, "CPU_EVAL_INSTEP_GIDS")
     return mujoco, model, ids, np.asarray(c["jnt_range"])[1:], np.asarray(c["jnt_actfrcrange"])[1:, 1]
 
 
@@ -821,7 +857,8 @@ def run_soccer_cpu_eval_episode(args, plan, ep, lp1_mat, soccer_policy, mode_spe
             data.ctrl[:] = target
             mj.mj_step(model, data)
             f_bl, f_br, f_bunw, f_fl, f_fr, f_self, sup, _, _ = soccer_cpu_contacts(
-                mj, model, data, ids["ball"], ids["left_foot"], ids["right_foot"], ids["floor"]
+                mj, model, data, ids["ball"], ids["left_foot"], ids["right_foot"], ids["floor"],
+                ids["left_foot_instep"], ids["right_foot_instep"],
             )
             f_kick = f_bl if kick_is_left else f_br
             f_weak = f_br if kick_is_left else f_bl
@@ -929,6 +966,8 @@ def _compile_mjx_soccer_model(args, plan, work_dir):
         ball=mujoco.mj_name2id(mj_model, mujoco.mjtObj.mjOBJ_GEOM, "soccer_ball"),
         left_foot=mujoco.mj_name2id(mj_model, mujoco.mjtObj.mjOBJ_GEOM, "left_foot"),
         right_foot=mujoco.mj_name2id(mj_model, mujoco.mjtObj.mjOBJ_GEOM, "right_foot"),
+        left_foot_instep=mujoco.mj_name2id(mj_model, mujoco.mjtObj.mjOBJ_GEOM, "left_foot_instep"),
+        right_foot_instep=mujoco.mj_name2id(mj_model, mujoco.mjtObj.mjOBJ_GEOM, "right_foot_instep"),
         floor=mujoco.mj_name2id(mj_model, mujoco.mjtObj.mjOBJ_GEOM, "floor"),
         imu_site=mujoco.mj_name2id(mj_model, mujoco.mjtObj.mjOBJ_SITE, "imu_in_pelvis"),
         l_ankle_body=mujoco.mj_name2id(mj_model, mujoco.mjtObj.mjOBJ_BODY, "left_ankle_roll_link"),
@@ -940,6 +979,7 @@ def _compile_mjx_soccer_model(args, plan, work_dir):
         lf_vel_adr=int(mj_model.sensor_adr[s_lf]),
         rf_vel_adr=int(mj_model.sensor_adr[s_rf]),
     )
+    need(ids["left_foot_instep"] >= 0 and ids["right_foot_instep"] >= 0, "MJX_INSTEP_GIDS")
     return mujoco, mjx, mj_model, mjx_model, ids, np.asarray(c["jnt_range"])[1:], np.asarray(c["jnt_actfrcrange"])[1:, 1]
 
 
@@ -1133,6 +1173,7 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         _, _, _, f_fl, f_fr, _, _, _ = mjx_soccer_contacts(
             jp, d.contact.geom, d.contact.efc_address, d.contact.dim, d.contact.dist, d.contact.includemargin, d.efc_force,
             ids["ball"], ids["left_foot"], ids["right_foot"], ids["floor"],
+            ids["left_foot_instep"], ids["right_foot_instep"],
         )
         phi0 = _compute_phi(d, f_fl, f_fr)
         ph = jp.array([0.0, math.pi], dtype=jp.float32)
@@ -1180,6 +1221,7 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
                 jp, d_nxt.contact.geom, d_nxt.contact.efc_address, d_nxt.contact.dim,
                 d_nxt.contact.dist, d_nxt.contact.includemargin, d_nxt.efc_force,
                 ids["ball"], ids["left_foot"], ids["right_foot"], ids["floor"],
+                ids["left_foot_instep"], ids["right_foot_instep"],
             )
             qx, qy = d_nxt.qpos[4], d_nxt.qpos[5]
             tilt = jp.degrees(jp.arccos(jp.clip(1.0 - 2.0 * (qx * qx + qy * qy), -1.0, 1.0)))
@@ -1331,11 +1373,12 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         d_feet = jp.sqrt(jp.sum(jp.square(l_pos - r_pos)) + 1e-12)
         p_self_feet = jp.where(d_feet < 0.18, 10.0 * (1.0 - jp.exp(-jp.square(d_feet - 0.18) / (0.05 ** 2))), jp.float32(0.0))
 
+        kick_f = kick_on.astype(jp.float32)
         r_shoot = not_abort_f * (
             4.0 * r_ball_prox + 2.5 * r_contact_ori + 1.2 * r_foot_pitch
             + 3.0 * r_ball_hit + 14.0 * r_ball_vel + 6.0 * r_err_tgt + 10.0 * r_pred_tgt
             + 25.0 * r_goal_burst + 1.0 * r_ball_line + 1.0 * r_com_ball
-            - 1.0 * p_weak - 0.25 * p_self_feet
+            - 1.0 * kick_f * p_weak - 0.25 * kick_f * p_self_feet
         )
 
         # ------------------------------------------------------------------
@@ -1395,7 +1438,6 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         #     so ball flight to the 5.0 m target credits the kick cleanly!
         #   - Pure LOCO envs receive exact 0.0 kick reward (0.00 MAE to frozen LP1).
         not_loco_pure = (env_st["mode_id"] != SMODE_LOCO_PURE).astype(jp.float32)
-        kick_f = kick_on.astype(jp.float32)
         raw_reward = (
             kick_f * (r_track + 12.0 * r_cp + r_safe)
             + not_loco_pure * r_shoot
@@ -1485,7 +1527,12 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
                 z = mu + std * jax.random.normal(k_act, mu.shape, dtype=jp.float32)
                 lp = -0.5 * jp.sum(jp.square((z - mu) / std) + 2.0 * ls + math.log(2.0 * math.pi), axis=-1)
                 n_keys = jax.random.split(k_ns, mu.shape[0])
-                nxt, met = step_batch(st, z, n_keys)
+                nxt_raw, met = step_batch(st, z, n_keys)
+                done = (met["terminated"] > 0.5) | (met["truncated"] > 0.5)
+                nxt = jax.tree_util.tree_map(
+                    lambda a, b: jp.where(done.reshape((-1,) + (1,) * (a.ndim - 1)), a, b),
+                    init_st, nxt_raw,
+                )
                 item = dict(
                     actor_obs=st["actor_obs"], critic_obs=st["critic_obs"],
                     z=z, old_lp=lp, value=val, **met,
@@ -1567,10 +1614,11 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
 
         def _sub(dc, _):
             dn = mjx.step(mjx_model, dc)
-            f_bl, f_br, _, _, _, _, _, ok = mjx_soccer_contacts(
+            f_bl, f_br, f_bunw, _, _, _, _, ok = mjx_soccer_contacts(
                 jp, dn.contact.geom, dn.contact.efc_address, dn.contact.dim,
                 dn.contact.dist, dn.contact.includemargin, dn.efc_force,
                 ids["ball"], ids["left_foot"], ids["right_foot"], ids["floor"],
+                ids["left_foot_instep"], ids["right_foot_instep"],
             )
             fin = ok & jp.all(jp.isfinite(dn.qpos)) & jp.all(jp.isfinite(dn.qvel))
             dn = dn.replace(
@@ -1578,10 +1626,10 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
                 qvel=dn.qvel.at[:6].set(0.0),
                 qacc_warmstart=dn.qacc_warmstart.at[:6].set(0.0),
             )
-            return dn, (f_bl, f_br, fin)
+            return dn, (f_bl, f_br, f_bunw, fin)
 
-        d_out, (fbl_a, fbr_a, fin_a) = jax.lax.scan(_sub, d0_c, None, length=10)
-        return d_out, jp.max(fbl_a), jp.max(fbr_a), jp.all(fin_a)
+        d_out, (fbl_a, fbr_a, fbunw_a, fin_a) = jax.lax.scan(_sub, d0_c, None, length=10)
+        return d_out, jp.max(fbl_a), jp.max(fbr_a), jp.max(fbunw_a), jp.all(fin_a)
 
     @jax.jit
     def mjx_lp1_ten_substeps(d_in, target_ctrl):
@@ -1634,6 +1682,7 @@ def _run_soccer_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
     rquat_ref = lib["root_quat"][0]
 
     cpu_f_max = 0.0
+    cpu_unw_f_max = 0.0
     cpu_spd_max = 0.0
     cpu_hit_k = -1
     cpu_foot_z_min = 9.0
@@ -1642,10 +1691,14 @@ def _run_soccer_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
         for _ in range(10):
             cpu_d.ctrl[:] = tgt
             mj.mj_step(cpu_m, cpu_d)
-            _, f_br, _, _, _, _, _, _, _ = soccer_cpu_contacts(mj, cpu_m, cpu_d, cids["ball"], cids["left_foot"], cids["right_foot"], cids["floor"])
+            _, f_br, f_bunw, _, _, _, _, _, _ = soccer_cpu_contacts(
+                mj, cpu_m, cpu_d, cids["ball"], cids["left_foot"], cids["right_foot"], cids["floor"],
+                cids["left_foot_instep"], cids["right_foot_instep"],
+            )
             if f_br >= 5.0 and cpu_hit_k < 0:
                 cpu_hit_k = k
             cpu_f_max = max(cpu_f_max, f_br)
+            cpu_unw_f_max = max(cpu_unw_f_max, f_bunw)
             cpu_d.qpos[:3] = rpos_ref[k]
             cpu_d.qpos[3:7] = rquat_ref[k]
             cpu_d.qvel[:6] = 0.0
@@ -1658,12 +1711,14 @@ def _run_soccer_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
 
     dm = d_mjx
     mjx_f_max = 0.0
+    mjx_unw_f_max = 0.0
     mjx_spd_max = 0.0
     for k in range(46):
         tgt = np.clip(q_ref[k].astype(np.float32), lim[:, 0].astype(np.float32), lim[:, 1].astype(np.float32))
-        dm, _, f_br_m, fin_m = engine["mjx_ball_strike_ten_substeps"](dm, tgt, rpos_ref[k], rquat_ref[k])
+        dm, _, f_br_m, f_unw_m, fin_m = engine["mjx_ball_strike_ten_substeps"](dm, tgt, rpos_ref[k], rquat_ref[k])
         need(bool(fin_m), "PARITY_STRIKE_MJX_NONFINITE")
         mjx_f_max = max(mjx_f_max, float(f_br_m))
+        mjx_unw_f_max = max(mjx_unw_f_max, float(f_unw_m))
         qv_m = np.asarray(dm.qvel, float)
         mjx_spd_max = max(mjx_spd_max, float(np.linalg.norm(qv_m[35:37])))
     mjx_bpos_end = np.asarray(dm.qpos[36:38], float)
@@ -1734,6 +1789,8 @@ def _run_soccer_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
         strike_cpu_foot_z_min_m=round(cpu_foot_z_min, 4),
         strike_cpu_force_max_N=round(cpu_f_max, 2),
         strike_mjx_force_max_N=round(mjx_f_max, 2),
+        strike_cpu_unw_force_max_N=round(cpu_unw_f_max, 2),
+        strike_mjx_unw_force_max_N=round(mjx_unw_f_max, 2),
         strike_cpu_ball_speed_mps=round(cpu_spd_max, 3),
         strike_mjx_ball_speed_mps=round(mjx_spd_max, 3),
         strike_speed_diff_mps=round(spd_diff, 3),

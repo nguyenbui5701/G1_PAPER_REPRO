@@ -3,7 +3,7 @@
 - **Reference Paper:** *"Locomotion-Grounded Humanoid Soccer: Task-Gated Reinforcement Learning of a Multi-Directional Kicking Library"* (`arXiv:2609.38852v1`, KAIST, 2026)
 - **Git Branch:** `experiment/iarl-v1-soccer-kick` (branched cleanly from frozen `experiment/iarl-v1-cm-ul-native` at `b9d9af962764931cae84b29d29064aa766fd35ab`; zero edits to `research/cmul/*`)
 - **Frozen Locomotion Backbone:** `LP1` (`policy_0058097664.npz`, SHA256 `878ffc141e800ecf4f7591ba3bcaf752ffd605a94c34e8e0b87274e210a45ad6`, `58.1M` steps)
-- **Contract Phase / Token / SHA:** `soccer-s1` / `SOCCER_S1_9M_3584SGD` / `3955f1fa70037f0bc759281ad8a3ca0f660726bf31983247b5f531b6ebbff18d` (`runtime_authorized = False`)
+- **Contract Phase / Token / SHA:** `soccer-s1` / `SOCCER_S1_9M_3584SGD` / `f3f4a1d8a7d10ac35eab8d5ee1f98d72f9f81ab838439cc44c2d0bc0bfbc8b7d` (`runtime_authorized = False`)
 
 ---
 
@@ -38,7 +38,7 @@ All 6 clips are verified against `cm2_robot.xml` (`XML_PARITY_ERR = 0.0`, `limit
 
 ## 3. Physics, Parity Gate, Training Budget, & Independent CPU Evaluation
 
-- **Scene Physics:** Untouched `LP1` Unitree G1 (`29 DoF`, identical masses/inertias/PD gains/5 base contact pairs) + free 6-DOF FIFA soccer ball (`radius = 0.11 m`, `mass = 0.43 kg`, `nq = 43, nv = 41, nu = 29`). Explicit `<contact><pair>` for `ball ↔ floor` (`solref="0.018 0.70"`), `ball ↔ {left,right}_foot` (`solref="0.015 0.55"`, `solimp="0.95 0.99 0.001 0.5 2"`), and `ball ↔ shins/thighs/torso`.
+- **Scene Physics:** Untouched `LP1` Unitree G1 (`29 DoF`, identical masses/inertias/PD gains/5 base contact pairs) + free 6-DOF FIFA soccer ball (`radius = 0.11 m`, `mass = 0.43 kg`, `nq = 43, nv = 41, nu = 29`). Adds massless (`density="0"`, `group="3"`, `contype="0" conaffinity="0"`) boot-instep boxes (`left/right_foot_instep` on `*_ankle_roll_link`) and anatomical shin capsules (`left/right_shin_ball`, `r = 4.0 cm` on `*_knee_link`) paired exclusively with `soccer_ball` — zero change to `LP1` floor/self physics or body masses (`< 1e-6 kg` invariance verified at `plan`). Explicit `<contact><pair>` for `ball ↔ floor` (`solref="0.018 0.70"`), `ball ↔ {left,right}_foot{,_instep}` (`solref="0.015 0.55"`, `solimp="0.95 0.99 0.001 0.5 2"`), and `ball ↔ {left,right}_shin_ball/thighs/torso`.
 - **Mandatory Live Solver Parity Gate (before Adam step 1):**
   1. `LP1` JAX vs NumPy max diff `< 1e-5`; zero-init residual `== 0.000000`.
   2. Probe A: `RIGHT_FWD` strike against live free FIFA ball on BOTH CPU MuJoCo (`iter=50/20`) and MJX (`iter=12/10`) verifying physical foot↔ball contact (`>= 5 N`), launch speed (`>= 1.2 m/s`), and cross-solver parity (`|v_cpu - v_mjx| <= 1.5 m/s`).
