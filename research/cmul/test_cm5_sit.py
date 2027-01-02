@@ -77,8 +77,8 @@ class CM5SitUnitTests(unittest.TestCase):
         self.assertEqual(c3["guard"]["squat_z_drop_min_m"], 0.13)
         self.assertEqual(c3["squat_qref_dq_rad"], [-0.74, 1.05, -0.48, -0.74, 1.05, -0.48])
         self.assertEqual(cm5s.phase_sha("cm5-sit-v3"), sha3)
-        self.assertEqual(cm5s.permission_token("cm5-sit-v3"), "CM5_SIT_V3_R2_8M_4096SGD")
-        self.assertEqual(sha3, "fb1e5ff30417b68bd1f7e98b72453a8fbc86b7b4c0b576a99770b693dffe20b6")
+        self.assertEqual(cm5s.permission_token("cm5-sit-v3"), "CM5_SIT_V3_R3_8M_4096SGD")
+        self.assertEqual(sha3, "81eb844a5fe84a85613cde88652549a1eafa1d48f31eb0d738222771063a2d4a")
         launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
         self.assertIn(sha, launch_txt)
         self.assertIn("CM5_SIT_R1_6M_3328SGD", launch_txt)
@@ -87,7 +87,7 @@ class CM5SitUnitTests(unittest.TestCase):
         self.assertIn(sha2s2, launch_txt)
         self.assertIn("CM5_SIT_V2_S2_5M_2816SGD", launch_txt)
         self.assertIn(sha3, launch_txt)
-        self.assertIn("CM5_SIT_V3_R2_8M_4096SGD", launch_txt)
+        self.assertIn("CM5_SIT_V3_R3_8M_4096SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
             for ph, exp_sha in (("cm5-sit", sha), ("cm5-sit-v2", sha2), ("cm5-sit-v2-s2", sha2s2), ("cm5-sit-v3", sha3)):

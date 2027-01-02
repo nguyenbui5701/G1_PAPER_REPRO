@@ -66,8 +66,8 @@ case "$phase" in
          permission=CM5_SIT_V2_S2_5M_2816SGD
          args+=(--sit-init-policy "${CMUL_SIT_INIT_POLICY:-$store/iarl_cm5-sit-v2_native_once_390e246c009062fa32a44c24d2adbd4631c08e0324871fd879dfd37c9fb4009b/checkpoints/policy_CM5_SIT_V2_FINAL.npz}")
        else
-         sha=fb1e5ff30417b68bd1f7e98b72453a8fbc86b7b4c0b576a99770b693dffe20b6
-         permission=CM5_SIT_V3_R2_8M_4096SGD
+         sha=81eb844a5fe84a85613cde88652549a1eafa1d48f31eb0d738222771063a2d4a
+         permission=CM5_SIT_V3_R3_8M_4096SGD
        fi
        export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
        unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
