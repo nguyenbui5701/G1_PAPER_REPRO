@@ -171,9 +171,28 @@ class CM5WipeUnitTests(unittest.TestCase):
         self.assertEqual(shav3, "9333fa9f30b7494c526be7f760af0f57948d8fbd04ff30701aebb9b5e5a2da21")
         self.assertIn(shav3, launch_txt)
         self.assertIn("CM5_WIPE_V3_R2_8M_4096SGD", launch_txt)
+        # CM5-WIPE-V3-S2 warm-started SO(3) flat-palm & contact closure contract & launcher
+        cv3s2 = cm5w.wipe_v3_s2_contract()
+        shav3s2 = cm5w.wipe_v3_s2_contract_sha()
+        self.assertFalse(cv3s2["runtime_authorized"])
+        self.assertEqual(cv3s2["parent_wipe_v3_sha256"], shav3)
+        self.assertEqual(cv3s2["wipe_v3_archive_sha256"], "aae1351dd202554a8803a40fbd451eef3928d5ff47ae536636650541a40aea6a")
+        self.assertEqual(cv3s2["init_policy_pin"]["sha256"], "b5acbbd5e2b0635342edbb56aacc2ef512942e576ff2eba1d7c117fab0ddf6c9")
+        self.assertEqual(cv3s2["qref_r_arm_rad"], [-0.02, -0.32, -0.03, -0.62, -1.11, 0.07, -0.99])
+        self.assertEqual(cv3s2["wrist_flat_palm_band_rad"], [-0.8, 0.4, -0.45])
+        self.assertTrue(cv3s2["smooth_log_tail_yz_reward"])
+        self.assertTrue(cv3s2["palm_align_gated_approach_and_contact"])
+        self.assertEqual(cv3s2["adaptive_kl_band"], [0.02, 0.038])
+        self.assertEqual(cv3s2["training_transitions_cap"], 8_388_608)
+        self.assertEqual(cv3s2["optimizer_updates_cap"], 4_096)
+        self.assertEqual(cm5w.phase_sha("cm5-wipe-v3-s2"), shav3s2)
+        self.assertEqual(cm5w.permission_token("cm5-wipe-v3-s2"), "CM5_WIPE_V3_S2_8M_4096SGD")
+        self.assertEqual(shav3s2, "ff0773b00b723e2f27598f2e56364ef3b7ba89390331508f00ca9cd67eb6be3e")
+        self.assertIn(shav3s2, launch_txt)
+        self.assertIn("CM5_WIPE_V3_S2_8M_4096SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
-            for ph, exp_sha in (("cm5-wipe", sha), ("cm5-wipe-s2", sha2), ("cm5-wipe-v2", shav2), ("cm5-wipe-v2-s2", shav2s2), ("cm5-wipe-v2-s3", shav2s3), ("cm5-wipe-v2-s4", shav2s4), ("cm5-wipe-v2-s5", shav2s5), ("cm5-wipe-v2-s6", shav2s6), ("cm5-wipe-v3", shav3)):
+            for ph, exp_sha in (("cm5-wipe", sha), ("cm5-wipe-s2", sha2), ("cm5-wipe-v2", shav2), ("cm5-wipe-v2-s2", shav2s2), ("cm5-wipe-v2-s3", shav2s3), ("cm5-wipe-v2-s4", shav2s4), ("cm5-wipe-v2-s5", shav2s5), ("cm5-wipe-v2-s6", shav2s6), ("cm5-wipe-v3", shav3), ("cm5-wipe-v3-s2", shav3s2)):
                 r = subprocess.run(
                     ["bash", str(n.ROOT / "research/cmul/launch.sh"), ph, "status"],
                     capture_output=True, text=True, env=env, check=True,
@@ -407,8 +426,48 @@ class CM5WipeUnitTests(unittest.TestCase):
         # V3 disposition pass + palm_align & OFF hover-gap falsifiers!
         good7_v3 = [dict(r, hold_dwell=32 if m[2] else 0, contact_wipe_dist_m=0.38 if m[2] else 0.0, air_sweep_dist_m=0.36 if m[3] else 0.0, palm_align_mean=0.92, wipe_gap_x_mean_m=0.001 if m[2] else 0.072) for r, m in zip(good7, cm5w.WIPE_CPU_EVAL_MODES)]
         self.assertEqual(cm5w.wipe_cpu_eval_disposition(good7_v3, phase="cm5-wipe-v3"), "CM5_WIPE_V3_PASS_REVIEW")
+        self.assertEqual(cm5w.wipe_cpu_eval_disposition(good7_v3, phase="cm5-wipe-v3-s2"), "CM5_WIPE_V3_S2_PASS_REVIEW")
         self.assertEqual(cm5w.wipe_cpu_eval_disposition([dict(r, palm_align_mean=0.55) if r["mode"] == "WIPE_NOM_ON" else r for r in good7_v3], phase="cm5-wipe-v3"), "HOLD_CM5_WIPE")
+        self.assertEqual(cm5w.wipe_cpu_eval_disposition([dict(r, palm_align_mean=0.55) if r["mode"] == "WIPE_NOM_ON" else r for r in good7_v3], phase="cm5-wipe-v3-s2"), "HOLD_CM5_WIPE")
         self.assertEqual(cm5w.wipe_cpu_eval_disposition([dict(r, wipe_gap_x_mean_m=0.025) if r["mode"] == "WIPE_NOM_OFF" else r for r in good7_v3], phase="cm5-wipe-v3"), "HOLD_CM5_WIPE")
+        self.assertEqual(cm5w.wipe_cpu_eval_disposition([dict(r, wipe_gap_x_mean_m=0.025) if r["mode"] == "WIPE_NOM_OFF" else r for r in good7_v3], phase="cm5-wipe-v3-s2"), "HOLD_CM5_WIPE")
+        # V3-S2 reward tests: SO(3) wrist-band breaks R64 trap, zero-conflict inside valid band,
+        # palm_align-gated gap_x pull & contact anti-hack, smooth log-tail r_yz, & palm-gated approach!
+        bv3s2 = dict(b2, s2=False, v3=True, v3_s2=True)
+        q_flat = np.array([-0.02, -0.32, -0.03, -0.62, -1.11, 0.07, -0.99], dtype=np.float32)
+        q_flat_edge = np.array([-0.02, -0.32, -0.03, -0.62, -0.84, -0.35, -0.50], dtype=np.float32)
+        q_r64 = np.array([0.018, -0.216, 0.302, -0.334, 0.177, -0.649, 0.281], dtype=np.float32)
+        # 1. Zero-conflict inside valid wrist band vs huge penalty on wrong-wrist R64
+        r_s2_flat_hov = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.057, yz_err=0.06, step_slide_m=0.008, f_mean=0.0, f_max=0.0, f_min=0.0, n_ge1=0, dwell_cur=0, palm_align=0.95, finger_up=0.95, arm_q_rms=0.10, q_r_arm=q_flat, **bv3s2)
+        r_s2_edge_hov = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.057, yz_err=0.06, step_slide_m=0.008, f_mean=0.0, f_max=0.0, f_min=0.0, n_ge1=0, dwell_cur=0, palm_align=0.95, finger_up=0.95, arm_q_rms=0.10, q_r_arm=q_flat_edge, **bv3s2)
+        r_s2_r64_hov = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.057, yz_err=0.06, step_slide_m=0.008, f_mean=0.0, f_max=0.0, f_min=0.0, n_ge1=0, dwell_cur=0, palm_align=0.144, finger_up=0.71, arm_q_rms=0.82, q_r_arm=q_r64, **bv3s2)
+        self.assertAlmostEqual(r_s2_flat_hov, r_s2_edge_hov, places=6)
+        self.assertGreater(r_s2_flat_hov, r_s2_r64_hov + 25.0)
+        # 2. Flat-palm contact crushes tilted edge-contact hack (palm_align=0.55)
+        r_s2_flat_con = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.0, yz_err=0.02, step_slide_m=0.008, f_mean=6.5, f_max=10.5, f_min=2.5, n_ge1=10, dwell_cur=30, palm_align=0.95, finger_up=0.95, arm_q_rms=0.10, q_r_arm=q_flat, **bv3s2)
+        r_s2_tilt_con = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.0, yz_err=0.02, step_slide_m=0.008, f_mean=6.5, f_max=10.5, f_min=2.5, n_ge1=10, dwell_cur=30, palm_align=0.55, finger_up=0.80, arm_q_rms=0.45, q_r_arm=np.array([0,0,0,0,-0.50,-0.50,-0.25]), **bv3s2)
+        self.assertGreater(r_s2_flat_con, r_s2_tilt_con + 30.0)
+        # 3. Non-saturating gap_x pull at 5.7cm when flat (2.5cm beats 5.7cm by >1.5/step), suppressed when sideways
+        r_s2_flat_close = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.025, yz_err=0.06, step_slide_m=0.008, f_mean=0.0, f_max=0.0, f_min=0.0, n_ge1=0, dwell_cur=0, palm_align=0.95, finger_up=0.95, arm_q_rms=0.10, q_r_arm=q_flat, **bv3s2)
+        self.assertGreater(r_s2_flat_close, r_s2_flat_hov + 1.5)
+        # 4. Smooth log-tail r_yz stays monotonic at 35cm (30cm > 35cm) without -24/step cliff!
+        r_s2_yz30 = cm5w.wipe_step_reward_np(contact_intent=False, gap_x=0.075, yz_err=0.30, step_slide_m=0.0, f_mean=0.0, f_max=0.0, n_ge1=0, dwell_cur=0, palm_align=0.95, finger_up=0.95, arm_q_rms=0.10, q_r_arm=q_flat, **bv3s2)
+        r_s2_yz35 = cm5w.wipe_step_reward_np(contact_intent=False, gap_x=0.075, yz_err=0.35, step_slide_m=0.0, f_mean=0.0, f_max=0.0, n_ge1=0, dwell_cur=0, palm_align=0.95, finger_up=0.95, arm_q_rms=0.10, q_r_arm=q_flat, **bv3s2)
+        self.assertGreater(r_s2_yz30, r_s2_yz35 + 0.25)
+        self.assertGreater(r_s2_yz35, 8.0)  # no -24 cliff drowning r_orient!
+        # 5. Approach g_ref stays at hover 7.5cm when palm is sideways (al=0.14), approaches 0.8cm when flat (al=0.95)
+        b_app = dict(bv3s2, step_t=38)
+        r_app_side_75 = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.075, yz_err=0.04, step_slide_m=0.0, f_mean=0.0, f_max=0.0, n_ge1=0, dwell_cur=0, palm_align=0.14, finger_up=0.71, arm_q_rms=0.82, q_r_arm=q_r64, **b_app)
+        r_app_side_10 = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.010, yz_err=0.04, step_slide_m=0.0, f_mean=0.0, f_max=0.0, n_ge1=0, dwell_cur=0, palm_align=0.14, finger_up=0.71, arm_q_rms=0.82, q_r_arm=q_r64, **b_app)
+        self.assertGreater(r_app_side_75, r_app_side_10 + 2.5)
+        r_app_flat_10 = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.010, yz_err=0.04, step_slide_m=0.0, f_mean=0.0, f_max=0.0, n_ge1=0, dwell_cur=0, palm_align=0.95, finger_up=0.95, arm_q_rms=0.10, q_r_arm=q_flat, **b_app)
+        r_app_flat_75 = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.075, yz_err=0.04, step_slide_m=0.0, f_mean=0.0, f_max=0.0, n_ge1=0, dwell_cur=0, palm_align=0.95, finger_up=0.95, arm_q_rms=0.10, q_r_arm=q_flat, **b_app)
+        self.assertGreater(r_app_flat_10, r_app_flat_75 + 2.5)
+        with tempfile.TemporaryDirectory() as td:
+            bad_v3 = Path(td) / "bad_v3.npz"
+            bad_v3.write_bytes(b"tampered_v3")
+            with self.assertRaises(RuntimeError):
+                cm5w.load_wipe_init_policy(SimpleNamespace(wipe_init_policy=bad_v3), pin=cm5w.CM5_WIPE_V3_FINAL_PIN)
 
     def test_ast_attributes_and_wipe_compile_engine_parity_mock_e2e(self):
         # Static AST guard: every n.*, cm3.*, cm4.*, cm4exp.* attribute in cm5_wipe.py must exist
@@ -616,6 +675,14 @@ class CM5WipeUnitTests(unittest.TestCase):
                 self.assertTrue(row3["survived"])
                 self.assertIn("palm_align_mean", row3)
                 self.assertEqual(pdata3["obs_124"].shape, (cm5w.HORIZON, 124))
+                # Also exercise CM5-WIPE-V3-S2 warm-started SO(3) flat-palm engine end-to-end!
+                eng3s2 = cm5w._make_jax_wipe_engine(_Jax, jp, _Opt, mjx_v3, mjm3, mjxm3, ids3, plan, lp1_mat, lim3, eff3, v3=True, v3_s2=True)
+                st3s2 = eng3s2["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(7), 12), jp.asarray(mw), jp.asarray(cw), jp.asarray(ww), jp.asarray(ow))
+                _, traj3s2, boot3s2 = eng3s2["make_collector"](2)(dict(policy=pol3, value=val3), st3s2, _Jax.random.PRNGKey(8))
+                self.assertTrue(bool(np.all(np.asarray(traj3s2["all_fin"]) > 0.5)))
+                ret3s2, adv3s2 = eng3s2["compute_gae"](traj3s2["reward"], traj3s2["value"], boot3s2, traj3s2["terminated"], traj3s2["truncated"])
+                ag3, vg3, _, _, fin3 = eng3s2["grad_step"](pol3, val3, dict(actor_obs=fl(traj3s2["actor_obs"]), critic_obs=fl(traj3s2["critic_obs"]), z=fl(traj3s2["z"]), old_lp=fl(traj3s2["old_lp"]), ret=fl(ret3s2), adv=fl(adv3s2)))
+                self.assertTrue(bool(fin3))
 
 
 if __name__ == "__main__":

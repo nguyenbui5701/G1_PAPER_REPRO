@@ -583,10 +583,10 @@ def run_interactive_viewer(args, plan, lp1_mat):
         default_mode = 4  # CM4_BOTH_PUSH
         cam_cfg = ((0.14, 0.0, 0.72), 1.85, 108.0, -15.0)
         extra = {}
-    elif args.suite in ("cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-wipe-v3"):
+    elif args.suite in ("cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-wipe-v3", "cm5-wipe-v3-s2"):
         kind = "wipe"
         pol, meta = cm5w.load_wipe_checkpoint_npz(args.policy)
-        v3 = (args.suite == "cm5-wipe-v3") or (meta.get("phase") == cm5w.CM5_WIPE_V3_PHASE)
+        v3 = (args.suite in ("cm5-wipe-v3", "cm5-wipe-v3-s2")) or (meta.get("phase") in (cm5w.CM5_WIPE_V3_PHASE, cm5w.CM5_WIPE_V3_S2_PHASE))
         v2 = (not v3) and ((args.suite != "cm5-wipe") or (meta.get("phase") in (cm5w.CM5_WIPE_V2_PHASE, cm5w.CM5_WIPE_V2_S2_PHASE, cm5w.CM5_WIPE_V2_S3_PHASE, cm5w.CM5_WIPE_V2_S4_PHASE, cm5w.CM5_WIPE_V2_S5_PHASE, cm5w.CM5_WIPE_V2_S6_PHASE)))
         modes = cm5w.WIPE_CPU_EVAL_MODES
         horizon = cm5w.HORIZON
@@ -864,7 +864,7 @@ def run_interactive_viewer(args, plan, lp1_mat):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("suite", choices=("cm4", "cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-wipe-v3", "cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-sit-v3", "cm5-pickup", "cm5-pickup-v2", "cm5-pickup-v3", "cm5-pickup-v4", "cm5-pickup-v4-s2", "cm5-pickup-v5", "cm5-pickup-v5-s2", "cm5-pickup-v5-s3", "cm5-pickup-v5-s4", "cm5-pickup-v5-s5", "cm5-pickup-v5-s6", "cm5-pickup-v5-s7"))
+    ap.add_argument("suite", choices=("cm4", "cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-wipe-v3", "cm5-wipe-v3-s2", "cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-sit-v3", "cm5-pickup", "cm5-pickup-v2", "cm5-pickup-v3", "cm5-pickup-v4", "cm5-pickup-v4-s2", "cm5-pickup-v5", "cm5-pickup-v5-s2", "cm5-pickup-v5-s3", "cm5-pickup-v5-s4", "cm5-pickup-v5-s5", "cm5-pickup-v5-s6", "cm5-pickup-v5-s7"))
     ap.add_argument("--d1", type=Path, required=True)
     ap.add_argument("--playground", type=Path, required=True)
     ap.add_argument("--lp1-policy", type=Path, required=True)
@@ -896,9 +896,9 @@ def main():
         grid = [np.concatenate([np.concatenate([a, b], axis=1), np.concatenate([c, d], axis=1)], axis=0) for a, b, c, d in zip(f_off, f_l, f_r, f_b)]
         _write_mp4(args.out_dir / "cm4_off_vs_both_push.mp4", side)
         _write_mp4(args.out_dir / "cm4_4mode_bimanual_grid.mp4", grid)
-    elif args.suite in ("cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-wipe-v3"):
+    elif args.suite in ("cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-wipe-v3", "cm5-wipe-v3-s2"):
         pol, meta = cm5w.load_wipe_checkpoint_npz(args.policy)
-        v3 = (args.suite == "cm5-wipe-v3") or (meta.get("phase") == cm5w.CM5_WIPE_V3_PHASE)
+        v3 = (args.suite in ("cm5-wipe-v3", "cm5-wipe-v3-s2")) or (meta.get("phase") in (cm5w.CM5_WIPE_V3_PHASE, cm5w.CM5_WIPE_V3_S2_PHASE))
         v2 = (not v3) and ((args.suite in ("cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6")) or (meta.get("phase") in (cm5w.CM5_WIPE_V2_PHASE, cm5w.CM5_WIPE_V2_S2_PHASE, cm5w.CM5_WIPE_V2_S3_PHASE, cm5w.CM5_WIPE_V2_S4_PHASE, cm5w.CM5_WIPE_V2_S5_PHASE, cm5w.CM5_WIPE_V2_S6_PHASE)))
         f_on = render_wipe_episode_frames(args, plan, lp1_mat, pol, cm5w.WIPE_CPU_EVAL_MODES[1], v2=v2, v3=v3)
         f_off = render_wipe_episode_frames(args, plan, lp1_mat, pol, cm5w.WIPE_CPU_EVAL_MODES[2], v2=v2, v3=v3)
