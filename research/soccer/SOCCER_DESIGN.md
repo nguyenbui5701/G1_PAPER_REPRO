@@ -3,7 +3,8 @@
 - **Reference Paper:** *"Locomotion-Grounded Humanoid Soccer: Task-Gated Reinforcement Learning of a Multi-Directional Kicking Library"* (`arXiv:2609.38852v1`, KAIST, 2026)
 - **Git Branch:** `experiment/iarl-v1-soccer-kick` (branched cleanly from frozen `experiment/iarl-v1-cm-ul-native` at `b9d9af962764931cae84b29d29064aa766fd35ab`; zero edits to `research/cmul/*`)
 - **Frozen Locomotion Backbone:** `LP1` (`policy_0058097664.npz`, SHA256 `878ffc141e800ecf4f7591ba3bcaf752ffd605a94c34e8e0b87274e210a45ad6`, `58.1M` steps)
-- **Contract Phase / Token / SHA:** `soccer-s1` / `SOCCER_S1_9M_3584SGD` / `f3f4a1d8a7d10ac35eab8d5ee1f98d72f9f81ab838439cc44c2d0bc0bfbc8b7d` (`runtime_authorized = False`)
+- **Contract Phase / Token / SHA (`soccer-s1`):** `soccer-s1` / `SOCCER_S1_9M_3584SGD` / `f3f4a1d8a7d10ac35eab8d5ee1f98d72f9f81ab838439cc44c2d0bc0bfbc8b7d` (`COMPLETE_EVALUATION`, `HOLD_SOCCER_S1`, `KICK_L_FWD_0 = 4.64 m/s, 372 N, 0.69 m`)
+- **Contract Phase / Token / SHA (`soccer-s2`):** `soccer-s2` / `SOCCER_S2_10M_4096SGD` / `90eca12f1a1d3cb61c8f9d4283ba076d56db5b3b5bf407acc4064f0e32d9258a` (warm-start from `policy_SOCCER_S1_FINAL.npz` `0258b4a6...`; `runtime_authorized = False`)
 
 ---
 
@@ -44,5 +45,6 @@ All 6 clips are verified against `cm2_robot.xml` (`XML_PARITY_ERR = 0.0`, `limit
   2. Probe A: `RIGHT_FWD` strike against live free FIFA ball on BOTH CPU MuJoCo (`iter=50/20`) and MJX (`iter=12/10`) verifying physical foot↔ball contact (`>= 5 N`), launch speed (`>= 1.2 m/s`), and cross-solver parity (`|v_cpu - v_mjx| <= 1.5 m/s`).
   3. Probe B: 40-control free-base `LP1` walking (`vx = 0.25 m/s`, `g_act = 0.0`) on BOTH CPU and MJX (`rz_min >= 0.60 m`, `tilt_max <= 20°`).
 - **Training Budget (`soccer-s1`):** `N_ENVS = 1024`, `HORIZON = 160` (`3.20 s`), `56` rollouts (`9,175,040` transitions, `<= 3,584` Adam updates, `4` critic warmups + `[0.30, 0.65]` 2-rollout cold-start ramp, adaptive KL `[0.020, 0.036]`, `6,000 s` watchdog). Mode mix: `55% KICK_STANCE`, `20% KICK_FROM_WALK`, `10% KICK_ABORT`, `15% LOCO_PURE`.
-- **11-Episode CPU MuJoCo (`iter=50/20`) Eval:** `LOCO_WALK_FWD`, `LOCO_WALK_TURN`, `KICK_R_FWD_{0,P10,M10}`, `KICK_L_FWD_0`, `KICK_{R,L}_DIAG_0`, `KICK_R_LAT_0`, `HANDOFF_IN_MOTION`, `HANDOFF_MID_SWING_ABORT`.
+- **Training Budget (`soccer-s2`):** Warm-start from `policy_SOCCER_S1_FINAL.npz` (`0258b4a6...`), `N_ENVS = 1024`, `HORIZON = 160`, `64` rollouts (`10,485,760` transitions, `<= 4,096` Adam updates): R1–R2 one-way `LEFT (frozen teacher) → RIGHT` mirror distillation + critic warmup (`lr_clone = [1.5e-3, 8e-4]`, followed by `log_std` symmetrization & fresh actor Adam state), R3–R6 critic warmup on bilateral kicking, R7–R64 full PPO with gentle soft symmetry regularizer (`w_sym = 0.08`), randomized initial `LP1` gait phase, directional target-projected speed (`0.20 raw + 0.80 projected`), multi-scale target/ray kernels (`1.8 m` exp + `0.75 m` Gaussian), `4.0×` Capture-Point shaping, `0.55×` impact tracking mod, and `0.35 * pre_vx` braking lead on `KICK_FROM_WALK`.
+- **12-Episode Symmetric CPU MuJoCo (`iter=50/20`) Eval (`soccer-s2`):** `LOCO_WALK_FWD`, `LOCO_WALK_TURN`, `KICK_R_FWD_{0,P10,M10}`, `KICK_L_FWD_0`, `KICK_{R,L}_DIAG_0`, `KICK_{R,L}_LAT_0`, `HANDOFF_IN_MOTION`, `HANDOFF_MID_SWING_ABORT`.
 - **External MoCap `.npz` Override:** Place real Holosoma/BeyondMimic `.npz` clips named `right_fwd.npz`, `left_fwd.npz`, `right_diag.npz`, `left_diag.npz`, `right_lat.npz`, `left_lat.npz` in a directory and export `SOCCER_MOTION_NPZ_DIR=/path/to/clips` (or pass `--motion-npz-dir`).

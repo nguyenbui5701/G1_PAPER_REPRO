@@ -84,9 +84,28 @@ class SoccerKickUnitTests(unittest.TestCase):
         self.assertTrue(c["boot_instep_collision_geom"])
         self.assertTrue(c["anatomical_shin_ball_geom"])
         self.assertTrue(c["auto_reset_on_done_in_collect"])
+
+        # soccer-s2 bilateral symmetry + directional reward contract
+        c2 = sk.soccer_s2_contract()
+        sha2 = sk.soccer_s2_contract_sha()
+        self.assertFalse(c2["runtime_authorized"])
+        self.assertEqual(c2["parent_s1_slot_sha256"], sha)
+        self.assertEqual(c2["parent_s1_final_sha256"], sk.SOCCER_S1_FINAL_SHA)
+        self.assertEqual(c2["training_transitions_cap"], 10_485_760)
+        self.assertEqual(c2["optimizer_updates_cap"], 4_096)
+        self.assertEqual(len(c2["cpu_eval_modes"]), 12)
+        self.assertIn("KICK_L_LAT_0", c2["cpu_eval_modes"])
+        self.assertTrue(c2["random_init_lp1_phase"])
+        self.assertEqual(sk.phase_sha("soccer-s2"), sha2)
+        self.assertEqual(sk.permission_token("soccer-s2"), "SOCCER_S2_10M_4096SGD")
+        self.assertEqual(sha2, "90eca12f1a1d3cb61c8f9d4283ba076d56db5b3b5bf407acc4064f0e32d9258a")
+
         launch_txt = (n.ROOT / "research/soccer/launch_soccer.sh").read_text(encoding="utf-8")
         self.assertIn(sha, launch_txt)
+        self.assertIn(sha2, launch_txt)
         self.assertIn("SOCCER_S1_9M_3584SGD", launch_txt)
+        self.assertIn("SOCCER_S2_10M_4096SGD", launch_txt)
+        self.assertIn("--init-policy", launch_txt)
         self.assertNotIn("\r\n", launch_txt)
 
     def test_6skill_fk_library_safety_symmetry_and_npz_loader(self):
@@ -188,6 +207,27 @@ class SoccerKickUnitTests(unittest.TestCase):
         self.assertGreater(float(np.max(np.abs(obs_kick[103:180]))), 0.1)
         np.testing.assert_array_equal(obs_kick[180:182], np.array([0.0, 1.0], np.float32))
 
+        # Exact mirror-symmetry involution M(M(x)) == x even with asymmetric LP1 mean/std
+        rng = np.random.default_rng(7)
+        x_rand = rng.normal(size=(8, 182)).astype(np.float32)
+        m_asym = rng.normal(scale=0.1, size=(103,)).astype(np.float32)
+        s_asym = rng.uniform(0.5, 2.0, size=(103,)).astype(np.float32)
+        self.assertLess(float(np.max(np.abs(sk.mirror_actor_obs_np(sk.mirror_actor_obs_np(x_rand, m_asym, s_asym), m_asym, s_asym) - x_rand))), 1e-5)
+        z_rand = rng.normal(size=(8, 29)).astype(np.float32)
+        np.testing.assert_array_equal(sk.mirror_action_np(sk.mirror_action_np(z_rand)), z_rand)
+        # Bilateral FWD clip obs must mirror identically (0.000000 error!)
+        obs_r0 = sk.build_soccer_actor_obs_np(
+            np.zeros(103, np.float32), np.zeros(103, np.float32), np.ones(103, np.float32),
+            True, 27, 0, 0.12, True, False, default, np.array([0, 0, 0.755]), 0.0,
+            lib["ball_nom_pos"][0], np.array([3.0, 0.4, 0.1]), lib,
+        )
+        obs_l0 = sk.build_soccer_actor_obs_np(
+            np.zeros(103, np.float32), np.zeros(103, np.float32), np.ones(103, np.float32),
+            True, 27, 1, -0.12, True, False, default, np.array([0, 0, 0.755]), 0.0,
+            lib["ball_nom_pos"][1], np.array([3.0, -0.4, 0.1]), lib,
+        )
+        self.assertLess(float(np.max(np.abs(sk.mirror_actor_obs_np(obs_r0, np.zeros(103, np.float32), np.ones(103, np.float32)) - obs_l0))), 1e-5)
+
         # Eq. 5 Capture-Point Potential properties: bounded, single-support tighter than double-support, 0 on fall
         phi_ds = sk.compute_capture_point_phi_np([0.0, 0.0, 0.755], [0.0, 0.0, 0.0], [0.0, 0.12], [0.0, -0.12], 160.0, 160.0)
         phi_ss_center = sk.compute_capture_point_phi_np([0.0, 0.12, 0.755], [0.0, 0.0, 0.0], [0.0, 0.12], [0.0, -0.12], 320.0, 0.0)
@@ -273,6 +313,10 @@ class SoccerKickUnitTests(unittest.TestCase):
         # Falsifier 4: bilateral left-foot miss
         bad_left = [dict(r, has_kicked=False) if r["mode"] == "KICK_L_FWD_0" else r for r in good11]
         self.assertEqual(sk.soccer_cpu_eval_disposition(bad_left), "HOLD_SOCCER_S1")
+        # soccer-s2 12-mode disposition (requires KICK_L_LAT_0!)
+        self.assertEqual(sk.soccer_cpu_eval_disposition(good11, phase="soccer-s2"), "HOLD_SOCCER_S2")
+        good12 = good11 + [dict(mode="KICK_L_LAT_0", survived=True, has_kicked=True, ball_peak_speed_mps=3.4, min_target_dist_m=0.60, residual_max_abs_rad=0.80)]
+        self.assertEqual(sk.soccer_cpu_eval_disposition(good12, phase="soccer-s2"), "SOCCER_S2_PASS_REVIEW")
 
     def test_ast_attributes_and_mock_e2e_jax_mjx_ppo_cpu_eval(self):
         # 1. Static AST attribute check across all research/soccer/*.py
@@ -587,6 +631,29 @@ class SoccerKickUnitTests(unittest.TestCase):
                 self.assertTrue(row["survived"], msg=row)
                 if sk.SOCCER_CPU_EVAL_MODES[idx_e][1] == sk.SMODE_LOCO_PURE:
                     self.assertEqual(row["residual_max_abs_rad"], 0.0)
+
+            # Verify soccer-s2 engine (randomized LP1 phase, directional rewards, mirror_clone_step, sym_reg_w, 12-mode eval)
+            eng2 = sk._make_jax_soccer_engine(_Jax, jp, _Opt, mjx_m, mjm, mjxm, ids, plan, lp1_mat, lim, eff, lib, is_s2=True)
+            st2 = eng2["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(11), 12), jp.asarray(modes_np), jp.asarray(skills_np))
+            _, traj2, boot2 = eng2["make_collector"](22)(dict(policy=pol, value=val), st2, _Jax.random.PRNGKey(12))
+            self.assertTrue(bool(np.all(np.asarray(traj2["all_fin"]) > 0.5)))
+            ret2, adv2 = eng2["compute_gae"](traj2["reward"], traj2["value"], boot2, traj2["terminated"], traj2["truncated"])
+            mb2 = dict(
+                actor_obs=fl(traj2["actor_obs"]), critic_obs=fl(traj2["critic_obs"]),
+                z=fl(traj2["z"]), old_lp=fl(traj2["old_lp"]),
+                ret=fl(ret2), adv=fl(adv2), act_mask=fl(traj2["act_mask"]),
+            )
+            ag_c, vg_c, cm_c, vl_c, fin_c = eng2["mirror_clone_step"](pol, pol, val, mb2)
+            self.assertTrue(bool(fin_c))
+            self.assertIn("clone_mse", cm_c)
+            ag2, vg2, am2, vl2, fin2 = eng2["grad_step"](pol, val, mb2)
+            self.assertTrue(bool(fin2))
+            self.assertIn("sym_mse", am2)
+            for idx_e in (9, 10):
+                ep_d2 = td_p / f"cpu_s2_ep_{idx_e}"
+                ep_d2.mkdir()
+                row2 = sk.run_soccer_cpu_eval_episode(None, plan, ep_d2, lp1_mat, pol_ld, sk.SOCCER_S2_CPU_EVAL_MODES[idx_e], lib=lib, is_s2=True)
+                self.assertTrue(row2["survived"], msg=row2)
 
 
 if __name__ == "__main__":

@@ -25,7 +25,7 @@ from research.soccer import soccer_kick as sk
 
 
 def render_soccer_episode_frames(
-    args, plan, lp1_mat, pol, mode_spec, *, lib=None, width=640, height=480, azimuth=145.0, distance=2.6,
+    args, plan, lp1_mat, pol, mode_spec, *, lib=None, is_s2: bool = False, width=640, height=480, azimuth=145.0, distance=2.6,
 ):
     """Roll out one deterministic CPU MuJoCo 3.2.7 soccer episode and capture 50 Hz RGB frames."""
     if lib is None:
@@ -71,7 +71,12 @@ def render_soccer_episode_frames(
 
         for k in range(sk.HORIZON):
             if mode_id == sk.SMODE_KICK_FROM_WALK and k == k_start:
-                ball_spawn = _spawn_ball(data.qpos[:2], n.cm_yaw(data.qpos[3:7]))
+                axy = data.qpos[:2].copy()
+                ayaw = n.cm_yaw(data.qpos[3:7])
+                if is_s2:
+                    x_lead = sk.WALK_BALL_LEAD_S * max(0.0, float(pre_cmd[0]))
+                    axy = axy + np.array([math.cos(ayaw) * x_lead, math.sin(ayaw) * x_lead], dtype=np.float64)
+                ball_spawn = _spawn_ball(axy, ayaw)
                 data.qpos[36:39] = ball_spawn
                 data.qpos[39:43] = np.array([1.0, 0.0, 0.0, 0.0])
                 data.qvel[35:41] = 0.0
@@ -135,13 +140,14 @@ def main():
 
     plan = n.frozen_plan()
     lp1_mat = cm3._load_lp1_raw(args)
-    pol, _ = sk.load_soccer_checkpoint_npz(args.soccer_ckpt)
+    pol, ckpt_meta = sk.load_soccer_checkpoint_npz(args.soccer_ckpt)
+    is_s2 = (ckpt_meta.get("phase") == sk.SOCCER_S2_PHASE)
     lib = km.build_kick_library(args.motion_npz_dir)
-    by_mode = {m[0]: m for m in sk.SOCCER_CPU_EVAL_MODES}
+    by_mode = {m[0]: m for m in (sk.SOCCER_S2_CPU_EVAL_MODES if is_s2 else sk.SOCCER_CPU_EVAL_MODES)}
 
     # 1. 2x2 Multi-Directional Kicking Grid
     grid_keys = ("KICK_R_FWD_0", "KICK_L_FWD_0", "KICK_R_DIAG_0", "KICK_R_LAT_0")
-    g_frames = [render_soccer_episode_frames(args, plan, lp1_mat, pol, by_mode[k], lib=lib, width=480, height=360) for k in grid_keys]
+    g_frames = [render_soccer_episode_frames(args, plan, lp1_mat, pol, by_mode[k], lib=lib, is_s2=is_s2, width=480, height=360) for k in grid_keys]
     n_f = min(len(fr) for fr in g_frames)
     grid_out = [
         np.concatenate([
@@ -154,14 +160,14 @@ def main():
 
     # 2. 1x3 Azimuth Aim Conditioning (-10 deg vs 0 deg vs +10 deg)
     aim_keys = ("KICK_R_FWD_M10", "KICK_R_FWD_0", "KICK_R_FWD_P10")
-    a_frames = [render_soccer_episode_frames(args, plan, lp1_mat, pol, by_mode[k], lib=lib, width=420, height=360, azimuth=180.0, distance=3.0) for k in aim_keys]
+    a_frames = [render_soccer_episode_frames(args, plan, lp1_mat, pol, by_mode[k], lib=lib, is_s2=is_s2, width=420, height=360, azimuth=180.0, distance=3.0) for k in aim_keys]
     n_a = min(len(fr) for fr in a_frames)
     aim_out = [np.concatenate([a_frames[0][i], a_frames[1][i], a_frames[2][i]], axis=1) for i in range(n_a)]
     rcm._write_mp4(args.output_dir / "soccer_aim_comparison.mp4", aim_out, fps=50)
 
     # 3. Side-by-Side Loco <-> Kick Handoff & Mid-Swing Abort Survival
-    h_in = render_soccer_episode_frames(args, plan, lp1_mat, pol, by_mode["HANDOFF_IN_MOTION"], lib=lib, width=540, height=400)
-    h_ab = render_soccer_episode_frames(args, plan, lp1_mat, pol, by_mode["HANDOFF_MID_SWING_ABORT"], lib=lib, width=540, height=400)
+    h_in = render_soccer_episode_frames(args, plan, lp1_mat, pol, by_mode["HANDOFF_IN_MOTION"], lib=lib, is_s2=is_s2, width=540, height=400)
+    h_ab = render_soccer_episode_frames(args, plan, lp1_mat, pol, by_mode["HANDOFF_MID_SWING_ABORT"], lib=lib, is_s2=is_s2, width=540, height=400)
     n_h = min(len(h_in), len(h_ab))
     handoff_out = [np.concatenate([h_in[i], h_ab[i]], axis=1) for i in range(n_h)]
     rcm._write_mp4(args.output_dir / "soccer_loco_kick_handoff.mp4", handoff_out, fps=50)

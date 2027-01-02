@@ -63,6 +63,10 @@ SOCCER_BRANCH = "experiment/iarl-v1-soccer-kick"
 SOCCER_BASE = "b9d9af962764931cae84b29d29064aa766fd35ab"
 SOCCER_S1_PHASE = "soccer-s1"
 SOCCER_S1_PERMISSION = "SOCCER_S1_9M_3584SGD"
+SOCCER_S2_PHASE = "soccer-s2"
+SOCCER_S2_PERMISSION = "SOCCER_S2_10M_4096SGD"
+SOCCER_S1_SLOT_SHA = "f3f4a1d8a7d10ac35eab8d5ee1f98d72f9f81ab838439cc44c2d0bc0bfbc8b7d"
+SOCCER_S1_FINAL_SHA = "0258b4a689bd77ea9dc34f0e6125adb8208d275df5721f292d4e4b36b3b18933"
 SOCCER_ARCH = "soccer_task_gated_cmd_skip"
 
 # Physics & FIFA soccer ball constants
@@ -126,6 +130,16 @@ SOCCER_TRANSITIONS = N_ENVS * HORIZON * SOCCER_ROLLOUTS  # 9,175,040
 SOCCER_EPOCHS = 4
 SOCCER_MINIBATCHES = 16
 SOCCER_MAX_ADAM = SOCCER_ROLLOUTS * SOCCER_EPOCHS * SOCCER_MINIBATCHES  # 3,584
+SOCCER_S2_ROLLOUTS = 64
+SOCCER_S2_MIRROR_CLONE_ROLLOUTS = 2
+SOCCER_S2_CRITIC_WARMUP_ROLLOUTS = 4
+SOCCER_S2_TRANSITIONS = N_ENVS * HORIZON * SOCCER_S2_ROLLOUTS  # 10,485,760
+SOCCER_S2_MAX_ADAM = SOCCER_S2_ROLLOUTS * SOCCER_EPOCHS * SOCCER_MINIBATCHES  # 4,096
+SOCCER_S2_LR_CLONE = (1.5e-3, 8.0e-4)
+SOCCER_S2_LR_ACTOR_INIT = 2.0e-4
+SOCCER_S2_LR_ACTOR_MAX = 5.0e-4
+SOCCER_S2_SYM_REG_WEIGHT = 0.08
+WALK_BALL_LEAD_S = 0.35
 SOCCER_GAMMA = 0.99
 SOCCER_GAE_LAMBDA = 0.95
 SOCCER_LR_ACTOR_INIT = 2.4e-4
@@ -174,6 +188,81 @@ SOCCER_CPU_EVAL_MODES = (
     ("HANDOFF_IN_MOTION", SMODE_KICK_FROM_WALK, 0, 0.0, (0.25, 0.0, 0.0), (0.25, 0.0, 0.0), -1),
     ("HANDOFF_MID_SWING_ABORT", SMODE_KICK_ABORT, 0, 0.0, (0.0, 0.0, 0.0), (0.15, 0.0, 0.0), 26),
 )
+
+# 12-episode bilaterally symmetric CPU MuJoCo (iter=50/20) evaluation suite for soccer-s2
+SOCCER_S2_CPU_EVAL_MODES = (
+    ("LOCO_WALK_FWD", SMODE_LOCO_PURE, 0, 0.0, (0.35, 0.0, 0.0), (0.35, 0.0, 0.0), -1),
+    ("LOCO_WALK_TURN", SMODE_LOCO_PURE, 0, 0.0, (0.20, 0.0, 0.30), (0.20, 0.0, 0.30), -1),
+    ("KICK_R_FWD_0", SMODE_KICK_STANCE, 0, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), -1),
+    ("KICK_R_FWD_P10", SMODE_KICK_STANCE, 0, 10.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), -1),
+    ("KICK_R_FWD_M10", SMODE_KICK_STANCE, 0, -10.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), -1),
+    ("KICK_L_FWD_0", SMODE_KICK_STANCE, 1, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), -1),
+    ("KICK_R_DIAG_0", SMODE_KICK_STANCE, 2, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), -1),
+    ("KICK_L_DIAG_0", SMODE_KICK_STANCE, 3, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), -1),
+    ("KICK_R_LAT_0", SMODE_KICK_STANCE, 4, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), -1),
+    ("KICK_L_LAT_0", SMODE_KICK_STANCE, 5, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), -1),
+    ("HANDOFF_IN_MOTION", SMODE_KICK_FROM_WALK, 0, 0.0, (0.25, 0.0, 0.0), (0.25, 0.0, 0.0), -1),
+    ("HANDOFF_MID_SWING_ABORT", SMODE_KICK_ABORT, 0, 0.0, (0.0, 0.0, 0.0), (0.15, 0.0, 0.0), 26),
+)
+
+# Exact bilateral Left <-> Right reflection tables (involution M(M(x)) == x) for 29-DoF G1 & 182D actor obs
+MIRROR_J_PERM = np.array([
+    6, 7, 8, 9, 10, 11,
+    0, 1, 2, 3, 4, 5,
+    12, 13, 14,
+    22, 23, 24, 25, 26, 27, 28,
+    15, 16, 17, 18, 19, 20, 21,
+], dtype=np.int32)
+MIRROR_J_SIGN = np.array([
+    1.0, -1.0, -1.0, 1.0, 1.0, -1.0,
+    1.0, -1.0, -1.0, 1.0, 1.0, -1.0,
+    -1.0, -1.0, 1.0,
+    1.0, -1.0, -1.0, 1.0, -1.0, 1.0, -1.0,
+    1.0, -1.0, -1.0, 1.0, -1.0, 1.0, -1.0,
+], dtype=np.float32)
+
+
+def _build_mirror_obs_tables():
+    perm = np.arange(SOCCER_ACTOR_OBS_DIM, dtype=np.int32)
+    sign = np.ones(SOCCER_ACTOR_OBS_DIM, dtype=np.float32)
+    sign[0:3] = [1.0, -1.0, 1.0]    # linvel_pelvis
+    sign[3:6] = [-1.0, 1.0, -1.0]   # gyro_pelvis
+    sign[6:9] = [1.0, -1.0, 1.0]    # grav_pelvis
+    sign[9:12] = [1.0, -1.0, -1.0]  # live_cmd (vx, -vy, -wz)
+    for off in (12, 41, 70):        # q-default, qd, history
+        perm[off : off + 29] = off + MIRROR_J_PERM
+        sign[off : off + 29] = MIRROR_J_SIGN
+    perm[99:101] = [100, 99]        # cos(ph_L) <-> cos(ph_R)
+    perm[101:103] = [102, 101]      # sin(ph_L) <-> sin(ph_R)
+    for off in (103, 132):          # q_err, qd_ref
+        perm[off : off + 29] = off + MIRROR_J_PERM
+        sign[off : off + 29] = MIRROR_J_SIGN
+    sign[161:167] = [1.0, -1.0, 1.0, -1.0, 1.0, -1.0]  # rot6d
+    sign[167:170] = [1.0, -1.0, 1.0]  # ball_p_h
+    sign[170:173] = [1.0, -1.0, 1.0]  # ball_v_h
+    sign[173:175] = [-1.0, -1.0]      # aim, bearing
+    sign[175] = -1.0                  # foot_sgn
+    return perm, sign
+
+
+MIRROR_OBS_PERM, MIRROR_OBS_SIGN = _build_mirror_obs_tables()
+
+
+def mirror_actor_obs_np(a_obs, lp1_mean, lp1_std):
+    """Exact Y-axis reflection of 182D actor observation (un-normalizes LP1 103D before reflection)."""
+    a = np.asarray(a_obs, dtype=np.float32)
+    m = np.asarray(lp1_mean, dtype=np.float32)
+    s = np.asarray(lp1_std, dtype=np.float32)
+    raw103 = a[..., :103] * s + m
+    raw103_m = raw103[..., MIRROR_OBS_PERM[:103]] * MIRROR_OBS_SIGN[:103]
+    norm103_m = (raw103_m - m) / s
+    cmd_m = a[..., MIRROR_OBS_PERM[103:]] * MIRROR_OBS_SIGN[103:]
+    return np.concatenate([norm103_m, cmd_m], axis=-1).astype(np.float32)
+
+
+def mirror_action_np(z):
+    return (np.asarray(z, dtype=np.float32)[..., MIRROR_J_PERM] * MIRROR_J_SIGN).astype(np.float32)
+
 
 BALL_BODY_UNW_GEOMS = ("left_shin_ball", "right_shin_ball", "left_thigh", "right_thigh", "lm2_torso_guard")
 BOOT_INSTEP_POS = "0.050 0 -0.002"
@@ -256,15 +345,62 @@ def soccer_s1_contract_sha():
     return h.sha(h.canonical(soccer_s1_contract()))
 
 
+def soccer_s2_contract():
+    c = dict(soccer_s1_contract())
+    c.update(
+        execution_revision="soccer_s2_bilateral_sym_directional_v1",
+        parent_s1_slot_sha256=SOCCER_S1_SLOT_SHA,
+        parent_s1_final_sha256=SOCCER_S1_FINAL_SHA,
+        warm_start_from="policy_SOCCER_S1_FINAL.npz",
+        random_init_lp1_phase=True,
+        mirror_clone_rollouts=SOCCER_S2_MIRROR_CLONE_ROLLOUTS,
+        mirror_clone_lr=list(SOCCER_S2_LR_CLONE),
+        critic_warmup_rollouts=SOCCER_S2_CRITIC_WARMUP_ROLLOUTS,
+        sym_reg_weight=SOCCER_S2_SYM_REG_WEIGHT,
+        directional_ball_vel_weights=[0.20, 0.80],
+        multiscale_target_kernels_m=[1.8, 0.75],
+        target_reward_weights=[8.0, 12.0],
+        cp_shaping_weight=4.0,
+        impact_track_mod=0.55,
+        walk_ball_lead_s=WALK_BALL_LEAD_S,
+        rollouts=SOCCER_S2_ROLLOUTS,
+        training_transitions_cap=SOCCER_S2_TRANSITIONS,
+        optimizer_updates_cap=SOCCER_S2_MAX_ADAM,
+        lr_actor_init=SOCCER_S2_LR_ACTOR_INIT,
+        lr_actor_max=SOCCER_S2_LR_ACTOR_MAX,
+        adaptive_kl_band=[0.018, 0.034],
+        cpu_eval_modes=[m[0] for m in SOCCER_S2_CPU_EVAL_MODES],
+        runtime_authorized=False,
+    )
+    return c
+
+
+@functools.lru_cache(maxsize=1)
+def soccer_s2_contract_sha():
+    return h.sha(h.canonical(soccer_s2_contract()))
+
+
+def phase_contract(phase):
+    if phase == SOCCER_S1_PHASE:
+        return soccer_s1_contract()
+    if phase == SOCCER_S2_PHASE:
+        return soccer_s2_contract()
+    need(False, "UNKNOWN_PHASE_" + str(phase))
+
+
 def phase_sha(phase):
     if phase == SOCCER_S1_PHASE:
         return soccer_s1_contract_sha()
+    if phase == SOCCER_S2_PHASE:
+        return soccer_s2_contract_sha()
     need(False, "UNKNOWN_PHASE_" + str(phase))
 
 
 def permission_token(phase):
     if phase == SOCCER_S1_PHASE:
         return SOCCER_S1_PERMISSION
+    if phase == SOCCER_S2_PHASE:
+        return SOCCER_S2_PERMISSION
     need(False, "UNKNOWN_PHASE_" + str(phase))
 
 
@@ -519,20 +655,23 @@ def make_soccer_env_specs(n_envs: int = N_ENVS):
     return modes, skills
 
 
-def soccer_cpu_eval_disposition(rows):
+def soccer_cpu_eval_disposition(rows, *, phase: str = SOCCER_S1_PHASE):
+    modes_spec = SOCCER_S2_CPU_EVAL_MODES if phase == SOCCER_S2_PHASE else SOCCER_CPU_EVAL_MODES
+    pass_lbl = "SOCCER_S2_PASS_REVIEW" if phase == SOCCER_S2_PHASE else "SOCCER_S1_PASS_REVIEW"
+    hold_lbl = "HOLD_SOCCER_S2" if phase == SOCCER_S2_PHASE else "HOLD_SOCCER_S1"
     by = {r["mode"]: r for r in rows}
-    req = tuple(m[0] for m in SOCCER_CPU_EVAL_MODES)
+    req = tuple(m[0] for m in modes_spec)
     if not all(k in by for k in req):
-        return "HOLD_SOCCER_S1"
+        return hold_lbl
     # 1. Pure locomotion hard-zero guarantee + abort survival
     for m_loco in ("LOCO_WALK_FWD", "LOCO_WALK_TURN"):
         if (not by[m_loco]["survived"]) or (by[m_loco]["residual_max_abs_rad"] > SOCCER_GUARD["loco_residual_max_rad"]):
-            return "HOLD_SOCCER_S1"
+            return hold_lbl
     if not by["HANDOFF_MID_SWING_ABORT"]["survived"]:
-        return "HOLD_SOCCER_S1"
+        return hold_lbl
 
     # 2. Multi-directional kicks + in-motion handoff performance
-    kick_modes = [m[0] for m in SOCCER_CPU_EVAL_MODES if m[1] in (SMODE_KICK_STANCE, SMODE_KICK_FROM_WALK)]
+    kick_modes = [m[0] for m in modes_spec if m[1] in (SMODE_KICK_STANCE, SMODE_KICK_FROM_WALK)]
     k_rows = [by[k] for k in kick_modes]
     surv_rate = float(np.mean([1.0 if r["survived"] else 0.0 for r in k_rows]))
     hit_rows = [r for r in k_rows if r["has_kicked"]]
@@ -550,7 +689,7 @@ def soccer_cpu_eval_disposition(rows):
         and mean_dist <= SOCCER_GUARD["max_mean_target_dist_m"]
         and bilateral_ok
     )
-    return "SOCCER_S1_PASS_REVIEW" if ok else "HOLD_SOCCER_S1"
+    return pass_lbl if ok else hold_lbl
 
 
 # ---------------------------------------------------------------------------
@@ -754,7 +893,7 @@ def compile_soccer_cpu_eval(args, plan, ep, *, presence: bool = True):
     return mujoco, model, ids, np.asarray(c["jnt_range"])[1:], np.asarray(c["jnt_actfrcrange"])[1:, 1]
 
 
-def run_soccer_cpu_eval_episode(args, plan, ep, lp1_mat, soccer_policy, mode_spec, *, lib=None):
+def run_soccer_cpu_eval_episode(args, plan, ep, lp1_mat, soccer_policy, mode_spec, *, lib=None, is_s2: bool = False):
     """Run one deterministic CPU MuJoCo 3.2.7 (iter=50/20) evaluation episode."""
     if lib is None:
         lib = km.build_kick_library(getattr(args, "motion_npz_dir", None))
@@ -822,6 +961,9 @@ def run_soccer_cpu_eval_episode(args, plan, ep, lp1_mat, soccer_policy, mode_spe
         if mode_id == SMODE_KICK_FROM_WALK and k == k_start:
             anchor_xy = data.qpos[:2].copy()
             anchor_yaw = n.cm_yaw(data.qpos[3:7])
+            if is_s2:
+                x_lead = WALK_BALL_LEAD_S * max(0.0, float(pre_cmd[0]))
+                anchor_xy = anchor_xy + np.array([math.cos(anchor_yaw) * x_lead, math.sin(anchor_yaw) * x_lead], dtype=np.float64)
             ball_spawn, target_xy = _spawn_ball_for_anchor(anchor_xy, anchor_yaw)
             data.qpos[36:39] = ball_spawn
             data.qpos[39:43] = np.array([1.0, 0.0, 0.0, 0.0])
@@ -983,7 +1125,7 @@ def _compile_mjx_soccer_model(args, plan, work_dir):
     return mujoco, mjx, mj_model, mjx_model, ids, np.asarray(c["jnt_range"])[1:], np.asarray(c["jnt_actfrcrange"])[1:, 1]
 
 
-def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, lib):
+def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, lib, *, is_s2: bool = False):
     rob_qpos0 = jp.asarray(plan["cm2"]["qpos_reset"], dtype=jp.float32)
     b0 = lib["ball_nom_pos"][0]
     ball_qpos0 = jp.asarray([b0[0], b0[1], BALL_RADIUS_M, 1.0, 0.0, 0.0, 0.0], dtype=jp.float32)
@@ -999,6 +1141,23 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
     res_cap = jp.asarray(SOCCER_RES_CAP_RAD, dtype=jp.float32)
     soft_lo = 0.5 * (lim_lo + lim_hi) - 0.475 * (lim_hi - lim_lo)
     soft_hi = 0.5 * (lim_lo + lim_hi) + 0.475 * (lim_hi - lim_lo)
+    mir_j_perm = jp.asarray(MIRROR_J_PERM, dtype=jp.int32)
+    mir_j_sign = jp.asarray(MIRROR_J_SIGN, dtype=jp.float32)
+    mir_obs_perm_103 = jp.asarray(MIRROR_OBS_PERM[:103], dtype=jp.int32)
+    mir_obs_sign_103 = jp.asarray(MIRROR_OBS_SIGN[:103], dtype=jp.float32)
+    mir_obs_perm_cmd = jp.asarray(MIRROR_OBS_PERM[103:], dtype=jp.int32)
+    mir_obs_sign_cmd = jp.asarray(MIRROR_OBS_SIGN[103:], dtype=jp.float32)
+    sym_reg_w = jp.float32(SOCCER_S2_SYM_REG_WEIGHT if is_s2 else 0.0)
+
+    def mirror_obs_batch(a_obs):
+        raw103 = a_obs[..., :103] * lp1_std + lp1_mean
+        raw103_m = raw103[..., mir_obs_perm_103] * mir_obs_sign_103
+        norm103_m = (raw103_m - lp1_mean) / lp1_std
+        cmd_m = a_obs[..., mir_obs_perm_cmd] * mir_obs_sign_cmd
+        return jp.concatenate([norm103_m, cmd_m], axis=-1)
+
+    def mirror_act_batch(z):
+        return z[..., mir_j_perm] * mir_j_sign
 
     # Pre-baked 6-skill motion reference library on device
     q_ref_t = jp.asarray(lib["q_ref"], dtype=jp.float32)                 # (S, T, 29)
@@ -1133,7 +1292,7 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         return obs_103, a_obs, jp.concatenate([a_obs, priv])
 
     def reset_single(key, mode_id, skill_idx):
-        k1, k2, k3, k4, k5, k6 = jax.random.split(key, 6)
+        k1, k2, k3, k4, k5, k6, k7 = jax.random.split(key, 7)
         k3a, k3b, k3c = jax.random.split(k3, 3)
         k4a, k4b, k4c = jax.random.split(k4, 3)
         aim_rad = jax.random.uniform(k1, (), minval=-math.radians(AIM_RANGE_DEG), maxval=math.radians(AIM_RANGE_DEG))
@@ -1176,7 +1335,11 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
             ids["left_foot_instep"], ids["right_foot_instep"],
         )
         phi0 = _compute_phi(d, f_fl, f_fr)
-        ph = jp.array([0.0, math.pi], dtype=jp.float32)
+        if is_s2:
+            ph0 = jax.random.uniform(k7, (), minval=-math.pi, maxval=math.pi)
+            ph = jp.stack([ph0, jp.arctan2(jp.sin(ph0 + math.pi), jp.cos(ph0 + math.pi))])
+        else:
+            ph = jp.array([0.0, math.pi], dtype=jp.float32)
         hist = jp.zeros((ACTION_DIM,), dtype=jp.float32)
         g_act, kick_on, clip_t, in_st, in_rec, _ = _gate_and_phase(jp.int32(0), k_start, k_end_kick, ramp_steps, skill_idx)
         live_cmd = jp.where(kick_on, jp.zeros(3, dtype=jp.float32), pre_cmd)
@@ -1196,7 +1359,7 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
             prev_foot_con=jp.array([True, True], dtype=jp.bool_),
             foot_contact_ever=jp.bool_(False), has_kicked=jp.bool_(False),
             success_latched=jp.bool_(False), burst_rem=jp.int32(0),
-            max_ball_speed=jp.float32(0.0), min_tgt_dist=min_d0,
+            max_ball_speed=jp.float32(0.0), max_proj_speed=jp.float32(0.0), min_tgt_dist=min_d0,
             unst_steps=jp.int32(0),
             obs_103=obs103, actor_obs=a_obs, critic_obs=c_obs,
         )
@@ -1268,6 +1431,12 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         cur_tgt_dist = jp.sqrt(jp.sum(tgt_vec ** 2) + 1e-12)
         min_tgt_dist = jp.where(has_kicked, jp.minimum(env_st["min_tgt_dist"], cur_tgt_dist), env_st["min_tgt_dist"])
         max_ball_speed = jp.where(has_kicked, jp.maximum(env_st["max_ball_speed"], b_speed), env_st["max_ball_speed"])
+        s2t = env_st["target_xy"] - env_st["ball_spawn"][:2]
+        s2t_u = s2t / jp.maximum(jp.sqrt(jp.sum(jp.square(s2t)) + 1e-12), 1e-6)
+        v_proj = jp.maximum(0.0, jp.sum(bv[:2] * s2t_u))
+        v_lat = jp.abs(bv[0] * (-s2t_u[1]) + bv[1] * s2t_u[0])
+        v_eff_dir = jp.maximum(0.0, v_proj - jp.float32(0.5) * v_lat)
+        max_proj_speed = jp.where(has_kicked, jp.maximum(env_st["max_proj_speed"], v_eff_dir), env_st["max_proj_speed"])
 
         newly_succ = has_kicked & (~env_st["success_latched"]) & (min_tgt_dist <= SOCCER_SUCCESS_RADIUS_M)
         success_latched = env_st["success_latched"] | newly_succ
@@ -1298,7 +1467,7 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         # ------------------------------------------------------------------
         imp_f = s_imp_t[s_idx]
         near_imp = (jp.abs(clip_t - imp_f) <= 6) & in_strike
-        w_track_mod = jp.where(near_imp, jp.float32(0.35), jp.float32(1.0))
+        w_track_mod = jp.where(near_imp, jp.float32(0.55 if is_s2 else 0.35), jp.float32(1.0))
         q_diff = q_ref_t[s_idx, clip_t] - d_post.qpos[7:36]
         qd_diff = qd_ref_t[s_idx, clip_t] - d_post.qvel[6:35]
         # Per-joint exp then mean (MotionStrikeDofPosErrorExp: prevents one blown-up joint hiding!)
@@ -1350,18 +1519,25 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         # Outcome terms (gated to post_trig & has_kicked, active through full horizon while ball travels!)
         r_ball_hit = kicked_f * post_f
         # Latched peak ball speed with v_ref=2.5 m/s over full post-strike window!
+        # In s2: 80% directional target-aligned speed + 20% raw speed (eliminates off-angle speed farming!)
         v2 = jp.square(max_ball_speed)
-        r_ball_vel = kicked_f * (v2 / (v2 + 2.5 ** 2)) * post_f
-        r_err_tgt = kicked_f * jp.exp(-jp.square(min_tgt_dist) / (1.0 ** 2)) * post_f
+        vp2 = jp.square(max_proj_speed)
+        if is_s2:
+            r_ball_vel = kicked_f * (0.20 * (v2 / (v2 + 2.5 ** 2)) + 0.80 * (vp2 / (vp2 + 2.5 ** 2))) * post_f
+            r_err_tgt = kicked_f * (0.5 * jp.exp(-min_tgt_dist / 1.8) + 0.5 * jp.exp(-jp.square(min_tgt_dist) / (0.75 ** 2))) * post_f
+        else:
+            r_ball_vel = kicked_f * (v2 / (v2 + 2.5 ** 2)) * post_f
+            r_err_tgt = kicked_f * jp.exp(-jp.square(min_tgt_dist) / (1.0 ** 2)) * post_f
         # Predicted ray closest-approach error (gated by moving & has_kicked)
         moving_f = (b_speed > 0.25).astype(jp.float32)
         t_star = jp.maximum(0.0, jp.sum(tgt_vec * bv[:2]) / jp.maximum(jp.sum(jp.square(bv[:2])), 1e-6))
         pred_miss = jp.sqrt(jp.sum(jp.square(bv[:2] * t_star - tgt_vec)) + 1e-12)
-        r_pred_tgt = moving_f * kicked_f * jp.exp(-jp.square(pred_miss) / (1.0 ** 2)) * post_f
+        if is_s2:
+            r_pred_tgt = moving_f * kicked_f * (0.5 * jp.exp(-pred_miss / 1.8) + 0.5 * jp.exp(-jp.square(pred_miss) / (0.75 ** 2))) * post_f
+        else:
+            r_pred_tgt = moving_f * kicked_f * jp.exp(-jp.square(pred_miss) / (1.0 ** 2)) * post_f
         r_goal_burst = burst_active.astype(jp.float32) * post_f
         # ball_over_line (has_kicked gated)
-        s2t = env_st["target_xy"] - env_st["ball_spawn"][:2]
-        s2t_u = s2t / jp.maximum(jp.sqrt(jp.sum(jp.square(s2t)) + 1e-12), 1e-6)
         proj = jp.sum((bp[:2] - env_st["ball_spawn"][:2]) * s2t_u)
         r_ball_line = kicked_f * (2.0 * (proj > 6.0).astype(jp.float32) - (proj < -0.5).astype(jp.float32))
         # CoM/torso proximity during approach+strike (pinned at floor once kicked)
@@ -1374,9 +1550,11 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         p_self_feet = jp.where(d_feet < 0.18, 10.0 * (1.0 - jp.exp(-jp.square(d_feet - 0.18) / (0.05 ** 2))), jp.float32(0.0))
 
         kick_f = kick_on.astype(jp.float32)
+        w_err_t = 8.0 if is_s2 else 6.0
+        w_pred_t = 12.0 if is_s2 else 10.0
         r_shoot = not_abort_f * (
             4.0 * r_ball_prox + 2.5 * r_contact_ori + 1.2 * r_foot_pitch
-            + 3.0 * r_ball_hit + 14.0 * r_ball_vel + 6.0 * r_err_tgt + 10.0 * r_pred_tgt
+            + 3.0 * r_ball_hit + 14.0 * r_ball_vel + w_err_t * r_err_tgt + w_pred_t * r_pred_tgt
             + 25.0 * r_goal_burst + 1.0 * r_ball_line + 1.0 * r_com_ball
             - 1.0 * kick_f * p_weak - 0.25 * kick_f * p_self_feet
         )
@@ -1438,8 +1616,9 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         #     so ball flight to the 5.0 m target credits the kick cleanly!
         #   - Pure LOCO envs receive exact 0.0 kick reward (0.00 MAE to frozen LP1).
         not_loco_pure = (env_st["mode_id"] != SMODE_LOCO_PURE).astype(jp.float32)
+        w_cp = 4.0 if is_s2 else 12.0
         raw_reward = (
-            kick_f * (r_track + 12.0 * r_cp + r_safe)
+            kick_f * (r_track + w_cp * r_cp + r_safe)
             + not_loco_pure * r_shoot
             - not_loco_pure * (1.0 - kick_f) * 15.0 * fell.astype(jp.float32)
         )
@@ -1453,12 +1632,14 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         do_walk_spawn = (env_st["mode_id"] == SMODE_KICK_FROM_WALK) & (next_t == env_st["k_start"]) & (~fell)
         cur_xy = d_post.qpos[:2]
         cur_yaw = _quat_yaw(d_post.qpos[3:7])
-        new_a_xy = jp.where(do_walk_spawn, cur_xy, env_st["anchor_xy"])
+        x_lead = jp.float32(WALK_BALL_LEAD_S if is_s2 else 0.0) * jp.maximum(0.0, env_st["pre_cmd"][0])
+        lead_w = _rot2d(cur_yaw, jp.stack([x_lead, jp.float32(0.0)]))
+        new_a_xy = jp.where(do_walk_spawn, cur_xy + lead_w, env_st["anchor_xy"])
         new_a_yaw = jp.where(do_walk_spawn, cur_yaw, env_st["anchor_yaw"])
         b_rel_w = _rot2d(cur_yaw, bnom_t[s_idx][:2] + env_st["jitter"])
         new_b_spawn = jp.where(
             do_walk_spawn,
-            jp.stack([cur_xy[0] + b_rel_w[0], cur_xy[1] + b_rel_w[1], jp.float32(BALL_RADIUS_M)]),
+            jp.stack([new_a_xy[0] + b_rel_w[0], new_a_xy[1] + b_rel_w[1], jp.float32(BALL_RADIUS_M)]),
             env_st["ball_spawn"],
         )
         tot_ang_n = new_a_yaw + bearing_t[s_idx] + env_st["aim_rad"]
@@ -1494,7 +1675,7 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
             phi_prev=phi_now, phi_valid=phi_valid_n, prev_foot_con=cur_fcon,
             foot_contact_ever=foot_contact_ever, has_kicked=has_kicked,
             success_latched=success_latched, burst_rem=burst_rem,
-            max_ball_speed=max_ball_speed, min_tgt_dist=min_tgt_next,
+            max_ball_speed=max_ball_speed, max_proj_speed=max_proj_speed, min_tgt_dist=min_tgt_next,
             unst_steps=unst_steps,
             obs_103=obs103_n, actor_obs=a_obs_n, critic_obs=c_obs_n,
         )
@@ -1580,7 +1761,13 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
             p_loss = -jp.sum(jp.minimum(s1, s2) * amask) / amask_sum
             ent = jp.sum(jp.sum(ls + 0.5 * math.log(2.0 * math.pi * math.e), axis=-1) * amask) / amask_sum
             kl = jp.sum((jp.expm1(lr) - lr) * amask) / amask_sum
-            return p_loss - 0.004 * ent, dict(policy_loss=p_loss, approx_kl=kl, entropy=ent)
+            x_mir = mirror_obs_batch(mb["actor_obs"])
+            mu_mir, _ = jax.vmap(actor_dist, in_axes=(None, 0))(p, x_mir)
+            sym_err = jp.mean(jp.square(mu_mir - mirror_act_batch(mu)), axis=-1)
+            sym_mse = jp.sum(sym_err * amask) / amask_sum
+            return p_loss - 0.004 * ent + sym_reg_w * sym_mse, dict(
+                policy_loss=p_loss, approx_kl=kl, entropy=ent, sym_mse=sym_mse,
+            )
 
         def critic_loss_fn(v):
             pred = jax.vmap(critic_val, in_axes=(None, 0))(v, mb["critic_obs"])
@@ -1590,6 +1777,34 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
         vl, vg = jax.value_and_grad(critic_loss_fn)(val_p)
         fin = jp.all(jp.stack([jp.all(jp.isfinite(x)) for x in jax.tree_util.tree_leaves((ag, vg, am["approx_kl"], vl))]))
         return ag, vg, am, vl, fin
+
+    @jax.jit
+    def mirror_clone_step(pol_p, teacher_pol_p, val_p, mb):
+        """One-way LEFT (frozen teacher) -> RIGHT bilateral distillation + critic warmup."""
+        amask = mb["act_mask"]
+        left_mask = amask * (mb["actor_obs"][:, 175] > 0.5).astype(jp.float32)
+        l_sum = jp.maximum(jp.sum(left_mask), jp.float32(1.0))
+        x_l = mb["actor_obs"]
+        x_r_mir = mirror_obs_batch(x_l)
+        mu_t_l, _ = jax.vmap(actor_dist, in_axes=(None, 0))(teacher_pol_p, x_l)
+        mu_t_l = jax.lax.stop_gradient(mu_t_l)
+        tgt_r = jax.lax.stop_gradient(mirror_act_batch(mu_t_l))
+
+        def clone_loss_fn(p):
+            mu_r, _ = jax.vmap(actor_dist, in_axes=(None, 0))(p, x_r_mir)
+            mu_l, _ = jax.vmap(actor_dist, in_axes=(None, 0))(p, x_l)
+            l_clone = jp.sum(jp.mean(jp.square(mu_r - tgt_r), axis=-1) * left_mask) / l_sum
+            l_anchor = jp.sum(jp.mean(jp.square(mu_l - mu_t_l), axis=-1) * left_mask) / l_sum
+            return l_clone + jp.float32(0.5) * l_anchor, dict(clone_mse=l_clone, anchor_mse=l_anchor)
+
+        def critic_loss_fn(v):
+            pred = jax.vmap(critic_val, in_axes=(None, 0))(v, mb["critic_obs"])
+            return 0.5 * jp.mean(jp.square(pred - mb["ret"]))
+
+        (_, cm), ag = jax.value_and_grad(clone_loss_fn, has_aux=True)(pol_p)
+        vl, vg = jax.value_and_grad(critic_loss_fn)(val_p)
+        fin = jp.all(jp.stack([jp.all(jp.isfinite(x)) for x in jax.tree_util.tree_leaves((ag, vg, cm["clone_mse"], vl))]))
+        return ag, vg, cm, vl, fin
 
     @jax.jit
     def apply_adam(pol_p, val_p, opt_a, opt_c, ag, vg, lr_a, lr_c):
@@ -1648,8 +1863,8 @@ def _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan,
     return dict(
         base_data=base_data, lp1_forward=lp1_forward, actor_dist=actor_dist, critic_val=critic_val,
         reset_batch=reset_batch, step_batch=step_batch, make_collector=make_collector,
-        compute_gae=compute_gae, grad_step=grad_step, apply_adam=apply_adam,
-        apply_critic_only=apply_critic_only, tx_actor=tx_actor, tx_critic=tx_critic,
+        compute_gae=compute_gae, grad_step=grad_step, mirror_clone_step=mirror_clone_step,
+        apply_adam=apply_adam, apply_critic_only=apply_critic_only, tx_actor=tx_actor, tx_critic=tx_critic,
         mjx_ball_strike_ten_substeps=mjx_ball_strike_ten_substeps,
         mjx_lp1_ten_substeps=mjx_lp1_ten_substeps,
     )
@@ -1810,10 +2025,22 @@ def _run_soccer_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, id
 # Worker, Admission, Supervisor, & CLI
 # ---------------------------------------------------------------------------
 
+def _load_init_policy_receipt(args):
+    p = getattr(args, "init_policy", None)
+    need(p is not None and Path(p).is_file(), "INIT_POLICY_MISSING")
+    p = Path(p)
+    sha = n.raw_sha(p)
+    need(sha == SOCCER_S1_FINAL_SHA, f"INIT_POLICY_SHA_{sha[:12]}")
+    pol, meta = load_soccer_checkpoint_npz(p)
+    rec = dict(file=p.name, bytes=p.stat().st_size, sha256=sha, meta=meta)
+    return pol, rec
+
+
 def run_worker(args, plan):
     phase = args.phase
-    need(phase == SOCCER_S1_PHASE, "EXPECTED_SOCCER_S1")
-    tag = "SOCCER_S1"
+    need(phase in (SOCCER_S1_PHASE, SOCCER_S2_PHASE), "EXPECTED_SOCCER_PHASE")
+    is_s2 = (phase == SOCCER_S2_PHASE)
+    tag = "SOCCER_S2" if is_s2 else "SOCCER_S1"
     source_admission(args.expected_head)
     slot = slot_path(args.output_root, phase)
     claim = json.loads((slot / "claim.json").read_bytes())
@@ -1832,16 +2059,21 @@ def run_worker(args, plan):
     work_dir = slot / "mjx_model"
     work_dir.mkdir(mode=0o700)
     mj, mjx, mj_model, mjx_model, ids, lim, eff = _compile_mjx_soccer_model(args, plan, work_dir)
-    engine = _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, lib)
+    engine = _make_jax_soccer_engine(jax, jp, optax, mjx, mj_model, mjx_model, ids, plan, lp1_mat, lim, eff, lib, is_s2=is_s2)
 
     params_np = init_soccer_params_np(seed=26093885)
+    init_rec = None
+    if is_s2:
+        init_pol_np, init_rec = _load_init_policy_receipt(args)
+        params_np["policy"] = init_pol_np
     pol_p = jax.tree_util.tree_map(lambda x: jp.asarray(x, dtype=jp.float32), params_np["policy"])
+    teacher_pol_p = jax.tree_util.tree_map(lambda x: jp.asarray(x, dtype=jp.float32), params_np["policy"])
     val_p = jax.tree_util.tree_map(lambda x: jp.asarray(x, dtype=jp.float32), params_np["value"])
     modes_np, skills_np = make_soccer_env_specs(N_ENVS)
     modes_j = jp.asarray(modes_np, dtype=jp.int32)
     skills_j = jp.asarray(skills_np, dtype=jp.int32)
 
-    key = jax.random.PRNGKey(26093885)
+    key = jax.random.PRNGKey(26093885 + (200 if is_s2 else 0))
     key, k_rst = jax.random.split(key)
     init_st = engine["reset_batch"](jax.random.split(k_rst, N_ENVS), modes_j, skills_j)
     jax.block_until_ready(init_st)
@@ -1852,7 +2084,9 @@ def run_worker(args, plan):
     mu0_jx, _ = engine["actor_dist"](pol_p, init_st["actor_obs"][0])
     mu0_np, _ = soccer_actor_np(params_np["policy"], np.asarray(init_st["actor_obs"][0]))
     mu0_jx_np = np.asarray(mu0_jx)
-    need(float(np.max(np.abs(mu0_jx_np))) == 0.0 and float(np.max(np.abs(mu0_jx_np - mu0_np))) < 1e-6, "ZERO_INIT")
+    need(float(np.max(np.abs(mu0_jx_np - mu0_np))) < 1e-6, "ACTOR_PARITY")
+    if not is_s2:
+        need(float(np.max(np.abs(mu0_jx_np))) == 0.0, "ZERO_INIT")
 
     parity = _run_soccer_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids, engine, lp1_mat, lim, lib)
     n.write_new(slot / "solver_parity.json", parity)
@@ -1863,7 +2097,12 @@ def run_worker(args, plan):
     opt_a = engine["tx_actor"].init(pol_p)
     opt_c = engine["tx_critic"].init(val_p)
     adam_updates = 0
-    lr_actor = float(SOCCER_LR_ACTOR_INIT)
+    total_rollouts = SOCCER_S2_ROLLOUTS if is_s2 else SOCCER_ROLLOUTS
+    clone_rollouts = SOCCER_S2_MIRROR_CLONE_ROLLOUTS if is_s2 else 0
+    warmup_end = clone_rollouts + (SOCCER_S2_CRITIC_WARMUP_ROLLOUTS if is_s2 else SOCCER_CRITIC_WARMUP_ROLLOUTS)
+    lr_actor = float(SOCCER_S2_LR_ACTOR_INIT if is_s2 else SOCCER_LR_ACTOR_INIT)
+    lr_actor_max = float(SOCCER_S2_LR_ACTOR_MAX if is_s2 else SOCCER_LR_ACTOR_MAX)
+    kl_lo, kl_hi = (0.018, 0.034) if is_s2 else (0.020, 0.036)
     lr_critic = float(SOCCER_LR_CRITIC)
     rollout_logs = []
     best_score = -1e9
@@ -1873,9 +2112,13 @@ def run_worker(args, plan):
     m_kick = (modes_np == SMODE_KICK_STANCE) | (modes_np == SMODE_KICK_FROM_WALK)
     m_abort = (modes_np == SMODE_KICK_ABORT)
     m_loco = (modes_np == SMODE_LOCO_PURE)
+    is_left_env = (lib["kick_foot_is_left"][skills_np] > 0)
+    m_kick_l = m_kick & is_left_env
+    m_kick_r = m_kick & (~is_left_env)
 
-    for r_idx in range(1, SOCCER_ROLLOUTS + 1):
-        in_warmup = r_idx <= SOCCER_CRITIC_WARMUP_ROLLOUTS
+    for r_idx in range(1, total_rollouts + 1):
+        in_clone = is_s2 and (r_idx <= clone_rollouts)
+        in_warmup = (not in_clone) and (r_idx <= warmup_end)
         key, k_r, k_c = jax.random.split(key, 3)
         init_st = engine["reset_batch"](jax.random.split(k_r, N_ENVS), modes_j, skills_j)
         _, traj, boot_v = collector(dict(policy=pol_p, value=val_p), init_st, k_c)
@@ -1894,13 +2137,21 @@ def run_worker(args, plan):
         abort_surv = float(np.mean(~ep_fell[m_abort]))
         loco_surv = float(np.mean(~ep_fell[m_loco]))
         hit_rate = float(np.mean(kicked_end[m_kick]))
+        hit_rate_l = float(np.mean(kicked_end[m_kick_l]))
+        hit_rate_r = float(np.mean(kicked_end[m_kick_r]))
         succ_rate = float(np.mean(succ_end[m_kick]))
         hit_mask = m_kick & kicked_end
+        hit_mask_l = m_kick_l & kicked_end
+        hit_mask_r = m_kick_r & kicked_end
         mean_spd = float(np.mean(vmax_end[hit_mask])) if np.any(hit_mask) else 0.0
+        mean_spd_l = float(np.mean(vmax_end[hit_mask_l])) if np.any(hit_mask_l) else 0.0
+        mean_spd_r = float(np.mean(vmax_end[hit_mask_r])) if np.any(hit_mask_r) else 0.0
         mean_dist = float(np.mean(mind_end[hit_mask])) if np.any(hit_mask) else 5.0
+        mean_dist_l = float(np.mean(mind_end[hit_mask_l])) if np.any(hit_mask_l) else 5.0
+        mean_dist_r = float(np.mean(mind_end[hit_mask_r])) if np.any(hit_mask_r) else 5.0
         score = (
-            18.0 * succ_rate + 12.0 * hit_rate + 3.0 * min(mean_spd, 6.0)
-            - 2.5 * min(mean_dist, 5.0)
+            18.0 * succ_rate + 12.0 * hit_rate + 10.0 * min(hit_rate_l, hit_rate_r)
+            + 3.0 * min(mean_spd, 6.0) - 2.5 * min(mean_dist, 5.0)
             + 12.0 * kick_surv + 6.0 * abort_surv
         )
         pol_before = pol_p
@@ -1913,12 +2164,14 @@ def run_worker(args, plan):
         )
         n_total = HORIZON * N_ENVS
         mb_size = n_total // SOCCER_MINIBATCHES
-        kl_vals, vl_vals = [], []
+        kl_vals, vl_vals, sym_vals = [], [], []
         soft_stopped = False
-        cold_actor = r_idx in (SOCCER_CRITIC_WARMUP_ROLLOUTS + 1, SOCCER_CRITIC_WARMUP_ROLLOUTS + 2)
-        if r_idx == SOCCER_CRITIC_WARMUP_ROLLOUTS + 1:
+        cold_actor = r_idx in (warmup_end + 1, warmup_end + 2)
+        if in_clone:
+            lr_step = float(SOCCER_S2_LR_CLONE[min(r_idx - 1, len(SOCCER_S2_LR_CLONE) - 1)])
+        elif r_idx == warmup_end + 1:
             lr_step = 0.30 * lr_actor
-        elif r_idx == SOCCER_CRITIC_WARMUP_ROLLOUTS + 2:
+        elif r_idx == warmup_end + 2:
             lr_step = 0.65 * lr_actor
         else:
             lr_step = lr_actor
@@ -1929,50 +2182,72 @@ def run_worker(args, plan):
             for mb_i in range(SOCCER_MINIBATCHES):
                 idx_mb = perm[mb_i * mb_size : (mb_i + 1) * mb_size]
                 mb = jax.tree_util.tree_map(lambda x: x[idx_mb], full_batch)
-                ag, vg, am, vl, fin = engine["grad_step"](pol_p, val_p, mb)
-                need(bool(fin), f"GRAD_NONFINITE_R{r_idx}_E{ep_i}_M{mb_i}")
-                if in_warmup:
-                    val_p, opt_c = engine["apply_critic_only"](val_p, opt_c, vg, jp.float32(lr_critic))
-                    adam_updates += 1
-                    kl_vals.append(0.0)
-                    vl_vals.append(float(vl))
-                else:
-                    kl = float(am["approx_kl"])
-                    need(kl <= SOCCER_HARD_KL, f"HARD_KL_R{r_idx}_E{ep_i}_M{mb_i}_{kl:.4f}")
-                    if kl >= SOCCER_SOFT_KL:
-                        soft_stopped = True
-                        break
+                if in_clone:
+                    ag, vg, cm_m, vl, fin = engine["mirror_clone_step"](pol_p, teacher_pol_p, val_p, mb)
+                    need(bool(fin), f"CLONE_NONFINITE_R{r_idx}_E{ep_i}_M{mb_i}")
                     pol_p, val_p, opt_a, opt_c = engine["apply_adam"](
                         pol_p, val_p, opt_a, opt_c, ag, vg, jp.float32(lr_step), jp.float32(lr_critic)
                     )
                     adam_updates += 1
-                    kl_vals.append(kl)
+                    kl_vals.append(0.0)
                     vl_vals.append(float(vl))
+                    sym_vals.append(float(cm_m["clone_mse"]))
+                else:
+                    ag, vg, am, vl, fin = engine["grad_step"](pol_p, val_p, mb)
+                    need(bool(fin), f"GRAD_NONFINITE_R{r_idx}_E{ep_i}_M{mb_i}")
+                    sym_vals.append(float(am["sym_mse"]))
+                    if in_warmup:
+                        val_p, opt_c = engine["apply_critic_only"](val_p, opt_c, vg, jp.float32(lr_critic))
+                        adam_updates += 1
+                        kl_vals.append(0.0)
+                        vl_vals.append(float(vl))
+                    else:
+                        kl = float(am["approx_kl"])
+                        need(kl <= SOCCER_HARD_KL, f"HARD_KL_R{r_idx}_E{ep_i}_M{mb_i}_{kl:.4f}")
+                        if kl >= SOCCER_SOFT_KL:
+                            soft_stopped = True
+                            break
+                        pol_p, val_p, opt_a, opt_c = engine["apply_adam"](
+                            pol_p, val_p, opt_a, opt_c, ag, vg, jp.float32(lr_step), jp.float32(lr_critic)
+                        )
+                        adam_updates += 1
+                        kl_vals.append(kl)
+                        vl_vals.append(float(vl))
             if soft_stopped:
                 break
 
+        if in_clone and r_idx == clone_rollouts:
+            # Symmetrize log_std and cleanly reset actor Adam moments before PPO starts!
+            ls_cur = pol_p["log_std"]
+            ls_sym = 0.5 * (ls_cur + ls_cur[jp.asarray(MIRROR_J_PERM, dtype=jp.int32)])
+            pol_p = dict(pol_p, log_std=jp.clip(ls_sym, SOCCER_LOG_STD_MIN, SOCCER_LOG_STD_MAX))
+            opt_a = engine["tx_actor"].init(pol_p)
+
         mean_kl = float(np.mean(kl_vals)) if kl_vals else 0.0
         lr_used = 0.0 if in_warmup else lr_step
-        if (not in_warmup) and (not cold_actor):
-            if soft_stopped or mean_kl > 0.036:
+        if (not in_clone) and (not in_warmup) and (not cold_actor):
+            if soft_stopped or mean_kl > kl_hi:
                 lr_actor = max(SOCCER_LR_ACTOR_MIN, lr_actor * 0.75)
-            elif mean_kl < 0.020 and not soft_stopped:
-                lr_actor = min(SOCCER_LR_ACTOR_MAX, lr_actor * 1.25)
+            elif mean_kl < kl_lo and not soft_stopped:
+                lr_actor = min(lr_actor_max, lr_actor * 1.25)
 
         log_row = dict(
-            rollout=r_idx, warmup=in_warmup, adam_updates=adam_updates, lr_actor=lr_used, mean_kl=mean_kl,
+            rollout=r_idx, clone=in_clone, warmup=in_warmup, adam_updates=adam_updates,
+            lr_actor=lr_used, mean_kl=mean_kl, sym_mse=float(np.mean(sym_vals)) if sym_vals else 0.0,
             soft_stopped=soft_stopped, explained_var=ev_score,
             value_loss=float(np.mean(vl_vals)) if vl_vals else 0.0,
             mean_return=float(np.mean(np.sum(np.asarray(traj["reward"]), axis=0))),
             kick_surv=kick_surv, abort_surv=abort_surv, loco_surv=loco_surv,
-            hit_rate=hit_rate, goal_success_rate=succ_rate,
-            ball_speed_mps=mean_spd, min_tgt_dist_m=mean_dist,
+            hit_rate=hit_rate, hit_rate_L=hit_rate_l, hit_rate_R=hit_rate_r,
+            goal_success_rate=succ_rate,
+            ball_speed_mps=mean_spd, ball_speed_L=mean_spd_l, ball_speed_R=mean_spd_r,
+            min_tgt_dist_m=mean_dist, min_tgt_dist_L=mean_dist_l, min_tgt_dist_R=mean_dist_r,
             tilt_max=float(np.max(np.asarray(traj["tilt_max"]))),
             score=score,
         )
         rollout_logs.append(log_row)
         print(f"{tag}_ROLLOUT", json.dumps(log_row, sort_keys=True), flush=True)
-        if (not in_warmup) and (score > best_score or best_policy_np is None):
+        if (not in_clone) and (not in_warmup) and (score > best_score or best_policy_np is None):
             best_score = score
             best_rollout = r_idx
             best_policy_np = jax.tree_util.tree_map(lambda x: np.asarray(x, dtype=np.float32), pol_before)
@@ -1980,7 +2255,7 @@ def run_worker(args, plan):
     final_policy_np = jax.tree_util.tree_map(lambda x: np.asarray(x, dtype=np.float32), pol_p)
     if best_policy_np is None:
         best_policy_np = final_policy_np
-        best_rollout = SOCCER_ROLLOUTS
+        best_rollout = total_rollouts
     ckpts_dir = slot / "checkpoints"
     ckpts_dir.mkdir(mode=0o700)
     best_rec = cm3.save_checkpoint_npz(
@@ -1989,9 +2264,12 @@ def run_worker(args, plan):
     )
     final_rec = cm3.save_checkpoint_npz(
         ckpts_dir / f"policy_{tag}_FINAL.npz", final_policy_np,
-        dict(arch=SOCCER_ARCH, phase=phase, role="FINAL", rollout=SOCCER_ROLLOUTS, adam=adam_updates),
+        dict(arch=SOCCER_ARCH, phase=phase, role="FINAL", rollout=total_rollouts, adam=adam_updates),
     )
 
+    eval_modes = SOCCER_S2_CPU_EVAL_MODES if is_s2 else SOCCER_CPU_EVAL_MODES
+    pass_lbl = "SOCCER_S2_PASS_REVIEW" if is_s2 else "SOCCER_S1_PASS_REVIEW"
+    hold_lbl = "HOLD_SOCCER_S2" if is_s2 else "HOLD_SOCCER_S1"
     eval_results = {}
     unique_ckpts = [("BEST", ckpts_dir / f"policy_{tag}_BEST.npz", best_rec)]
     if final_rec["sha256"] != best_rec["sha256"]:
@@ -2001,21 +2279,23 @@ def run_worker(args, plan):
         rdir = slot / f"cpu_eval_{role.lower()}"
         rdir.mkdir(mode=0o700)
         ep_rows = []
-        for idx_e, spec in enumerate(SOCCER_CPU_EVAL_MODES):
+        for idx_e, spec in enumerate(eval_modes):
             ep_dir = rdir / f"episode_{idx_e:02d}"
             ep_dir.mkdir(mode=0o700)
-            row = run_soccer_cpu_eval_episode(args, plan, ep_dir, lp1_mat, pol, spec, lib=lib)
+            row = run_soccer_cpu_eval_episode(args, plan, ep_dir, lp1_mat, pol, spec, lib=lib, is_s2=is_s2)
             ep_rows.append(row)
             print(f"{tag}_CPU_{role}", json.dumps(row, sort_keys=True), flush=True)
-        disp = soccer_cpu_eval_disposition(ep_rows)
+        disp = soccer_cpu_eval_disposition(ep_rows, phase=phase)
         eval_results[role] = dict(checkpoint=crec, disposition=disp, episodes=ep_rows)
 
-    overall = "SOCCER_S1_PASS_REVIEW" if any(v["disposition"] == "SOCCER_S1_PASS_REVIEW" for v in eval_results.values()) else "HOLD_SOCCER_S1"
+    overall = pass_lbl if any(v["disposition"] == pass_lbl for v in eval_results.values()) else hold_lbl
     report = dict(
         phase=phase, contract_sha256=phase_sha(phase), lp1_pin=dict(n.CM_LP1_PIN),
+        init_policy_receipt=init_rec,
         lp1_jax_numpy_max_diff=lp1_parity, solver_parity=parity,
-        training_transitions=SOCCER_TRANSITIONS,
-        optimizer_updates=adam_updates, optimizer_updates_cap=SOCCER_MAX_ADAM,
+        training_transitions=(SOCCER_S2_TRANSITIONS if is_s2 else SOCCER_TRANSITIONS),
+        optimizer_updates=adam_updates,
+        optimizer_updates_cap=(SOCCER_S2_MAX_ADAM if is_s2 else SOCCER_MAX_ADAM),
         rollouts=rollout_logs, checkpoints=dict(BEST=best_rec, FINAL=final_rec),
         cpu_eval=eval_results, disposition=overall,
         scientific_acceptance=False, continuation_authorized=False,
@@ -2029,13 +2309,17 @@ def admission(args, plan):
     lp1_mat = cm3._load_lp1_raw(args)
     xml_check = _dry_compile_soccer_xml(args, plan)
     lib = km.build_kick_library(getattr(args, "motion_npz_dir", None))
+    init_rec = None
+    if args.phase == SOCCER_S2_PHASE:
+        _, init_rec = _load_init_policy_receipt(args)
     return dict(
         schema="IARL_SOCCER_ADMISSION_1", phase=args.phase, head=args.expected_head,
         host_sha256=phase_sha(args.phase), source_sha256=n.raw_sha(Path(__file__)),
         lp1_policy_sha256=n.CM_LP1_PIN["sha256"], lp1_receipt=lp1_mat["receipt"],
+        init_policy_receipt=init_rec,
         xml_preflight=xml_check,
         motion_sources=list(lib["sources"]),
-        backend_contract=soccer_s1_contract(),
+        backend_contract=phase_contract(args.phase),
         runtime_authorized=False,
     )
 
@@ -2072,6 +2356,8 @@ def supervise(args, plan):
             "--expected-head", args.expected_head, "--output-root", str(args.output_root),
             "--d1", str(args.d1), "--playground", str(args.playground), "--lp1-policy", str(args.lp1_policy),
         ]
+        if getattr(args, "init_policy", None):
+            cmd.extend(["--init-policy", str(args.init_policy)])
         if getattr(args, "motion_npz_dir", None):
             cmd.extend(["--motion-npz-dir", str(args.motion_npz_dir)])
         with (slot / "worker.log").open("xb") as log:
@@ -2122,17 +2408,20 @@ def supervise(args, plan):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("command", choices=("plan", "run", "worker", "read"))
-    ap.add_argument("phase", choices=(SOCCER_S1_PHASE,))
+    ap.add_argument("phase", choices=(SOCCER_S1_PHASE, SOCCER_S2_PHASE))
     ap.add_argument("--expected-head", required=True)
     ap.add_argument("--output-root", type=Path, default=Path("/data/nguyenbui/iarl"))
     ap.add_argument("--d1", type=Path, required=True)
     ap.add_argument("--playground", type=Path, required=True)
     ap.add_argument("--lp1-policy", type=Path, required=True)
+    ap.add_argument("--init-policy", type=Path, default=None)
     ap.add_argument("--motion-npz-dir", type=str, default=None)
     ap.add_argument("--approve")
     args = ap.parse_args()
     for nm in ("d1", "playground", "lp1_policy", "output_root"):
         setattr(args, nm, getattr(args, nm).absolute())
+    if args.init_policy is not None:
+        args.init_policy = args.init_policy.absolute()
     plan = n.frozen_plan()
     if args.command == "plan":
         source_admission(args.expected_head)

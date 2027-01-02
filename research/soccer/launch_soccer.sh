@@ -20,7 +20,18 @@ case "$phase" in
        export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
        unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
        ;;
-  *) echo 'Usage: launch_soccer.sh {soccer-s1} {status|plan|run|read|bundle} [exact HEAD] [approval]' >&2; exit 2;;
+  soccer-s2)
+       py=${CMUL_PY_CM:-$lab/.venv_m37_jax0435_mjx327/bin/python}
+       sha=90eca12f1a1d3cb61c8f9d4283ba076d56db5b3b5bf407acc4064f0e32d9258a
+       permission=SOCCER_S2_10M_4096SGD
+       args=(--d1 "${CMUL_D1:-$store/iarl_lm2-a_v42_d1_once_d7ba7d6bec0f1a57f219acb45028fed31e7c6cd9a4d445dcea34d4e3d5a10731}" --playground "${CMUL_PLAYGROUND:-$lab/source/mujoco_playground_2025}" --lp1-policy "${CMUL_LP1_POLICY:-$store/iarl_lateral_push_train_cd9XRY9Q/run/policy_0058097664.npz}" --init-policy "${SOCCER_INIT_POLICY:-$store/iarl_soccer-s1_native_once_f3f4a1d8a7d10ac35eab8d5ee1f98d72f9f81ab838439cc44c2d0bc0bfbc8b7d/checkpoints/policy_SOCCER_S1_FINAL.npz}")
+       if [[ -n "${SOCCER_MOTION_NPZ_DIR:-}" ]]; then
+         args+=(--motion-npz-dir "$SOCCER_MOTION_NPZ_DIR")
+       fi
+       export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
+       unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
+       ;;
+  *) echo 'Usage: launch_soccer.sh {soccer-s1|soccer-s2} {status|plan|run|read|bundle} [exact HEAD] [approval]' >&2; exit 2;;
 esac
 slot="$store/iarl_${phase}_native_once_$sha"
 case "$action" in
