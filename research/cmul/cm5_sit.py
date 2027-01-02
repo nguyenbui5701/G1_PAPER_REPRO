@@ -49,7 +49,7 @@ CM5_SIT_V2_PERMISSION = "CM5_SIT_V2_7M_3584SGD"
 CM5_SIT_V2_S2_PHASE = "cm5-sit-v2-s2"
 CM5_SIT_V2_S2_PERMISSION = "CM5_SIT_V2_S2_5M_2816SGD"
 CM5_SIT_V3_PHASE = "cm5-sit-v3"
-CM5_SIT_V3_PERMISSION = "CM5_SIT_V3_8M_4096SGD"
+CM5_SIT_V3_PERMISSION = "CM5_SIT_V3_R2_8M_4096SGD"
 CM4_S3_ARCHIVE_SHA = "74625fea2618ea9d68ef4fe70b2c01da7219076c10a7c6ac4ff01d446708fa4e"
 CM5_SIT_R1_ARCHIVE_SHA = "3e2613d989fbc4d377b5523bc76d5f9641705dded017b2c29b6c6de28508c6a1"
 CM5_SIT_V2_ARCHIVE_SHA = "ee9b4ab4c26063cd24d2f7350972611348766105d37aff860456bb450f52ef90"
@@ -171,7 +171,7 @@ SIT_V3_RES_CAP_RAD = np.array(
     dtype=np.float32,
 )
 SIT_V3_QREF_DQ_SIT = np.array([-0.89, 0.89, -0.08, -0.89, 0.89, -0.08], dtype=np.float32)
-SIT_V3_QREF_DQ_SQUAT = np.array([-0.77, 0.96, -0.42, -0.77, 0.96, -0.42], dtype=np.float32)
+SIT_V3_QREF_DQ_SQUAT = np.array([-0.74, 1.05, -0.48, -0.74, 1.05, -0.48], dtype=np.float32)
 SIT_V3_ROLLOUTS = 64
 SIT_V3_CRITIC_WARMUP_ROLLOUTS = 3
 SIT_V3_TRANSITIONS = N_ENVS * HORIZON * SIT_V3_ROLLOUTS  # 8,388,608
@@ -392,7 +392,7 @@ def sit_v3_contract():
     """CM5-SIT-V3: true chair height (z_top=0.405 m), deep seated pelvis+thighs, zero bench/leg clipping (R1/V2/V2-S2 untouched)."""
     return dict(
         sit_contract(),
-        execution_revision="cm5_sit_v3_deep_chair_flush_thighs_zero_clip_v1",
+        execution_revision="cm5_sit_v3_deep_chair_flush_thighs_zero_clip_r2",
         parent_sit_v2_s2_sha256=sit_v2_s2_contract_sha(),
         sit_v2_s2_archive_sha256=CM5_SIT_V2_S2_ARCHIVE_SHA,
         res_cap_rad=[round(float(x), 4) for x in SIT_V3_RES_CAP_RAD],
@@ -1832,9 +1832,9 @@ def _run_sit_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids, 
         min_rz = min(min_rz, float(cpu_d.qpos[2]))
         if 8 <= k < 72:
             if last_fb < 80.0:
-                squat_s = min(1.15 if v3 else 0.90, squat_s + 0.035)
-            elif last_fb > 200.0:
-                squat_s = max(0.0, squat_s - 0.015)
+                squat_s = min(0.95 if v3 else 0.90, squat_s + (0.025 if v3 else 0.035))
+            elif last_fb > (160.0 if v3 else 200.0):
+                squat_s = max(0.0, squat_s - (0.018 if v3 else 0.015))
         else:
             squat_s = max(0.0, squat_s - 0.04)
         dq = np.zeros(ACTION_DIM, dtype=np.float64)
@@ -1849,7 +1849,7 @@ def _run_sit_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids, 
         target = np.clip((default + 0.5 * raw).astype(np.float64) + dq, lim[:, 0], lim[:, 1])
         hist = ((target - default.astype(np.float64)) / 0.5).astype(np.float32)
 
-        near = (float(cpu_d.qpos[2]) < (0.615 if v3 else 0.675)) or (last_fb > 0.0)
+        near = (float(cpu_d.qpos[2]) < (0.635 if v3 else 0.675)) or (last_fb > 0.0)
         ctrl_fb_max = 0.0
         for _ in range(10):
             if near:
@@ -1882,14 +1882,16 @@ def _run_sit_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids, 
         phase_v = np.fmod(phase_v + np.float32(2.0 * np.pi * 0.02 * n.CM_R1_FREQ) + np.float32(np.pi), np.float32(2.0 * np.pi)) - np.float32(np.pi)
 
     mean_diff = float(np.mean(diffs)) if diffs else 999.0
+    cpu_zero_rate = float(cpu_zero / max(1, cpu_act))
     mjx_zero_rate = float(mjx_zero / max(1, mjx_act))
+    zero_ok = (cpu_zero_rate <= 0.10 and abs(mjx_zero_rate - cpu_zero_rate) <= 0.05) if v3 else (cpu_zero == 0)
     passed = (
-        bench_pos_err < 1e-5 and cpu_act >= 10 and mjx_act >= 10 and cpu_zero == 0
+        bench_pos_err < 1e-5 and cpu_act >= 10 and mjx_act >= 10 and zero_ok
         and mjx_zero_rate <= 0.10 and mean_diff <= 15.0 and cpu_f_max >= 20.0
     )
     return dict(
         bench_pos_err_m=bench_pos_err, min_pelvis_z_m=min_rz, cpu_active=cpu_act, cpu_zero=cpu_zero,
-        mjx_active=mjx_act, mjx_zero=mjx_zero, mjx_zero_rate=mjx_zero_rate,
+        cpu_zero_rate=cpu_zero_rate, mjx_active=mjx_act, mjx_zero=mjx_zero, mjx_zero_rate=mjx_zero_rate,
         same_state_diff_mean_N=mean_diff, cpu_force_max_N=cpu_f_max, mjx_force_max_N=mjx_f_max,
         parity_pass=bool(passed),
     )

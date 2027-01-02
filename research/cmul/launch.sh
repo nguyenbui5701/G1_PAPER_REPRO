@@ -45,8 +45,8 @@ case "$phase" in
          permission=CM5_WIPE_V2_S6_4M_2304SGD
          args+=(--wipe-init-policy "${CMUL_WIPE_INIT_POLICY:-$store/iarl_cm5-wipe-v2-s5_native_once_5e0bce12ee31c8cd77304704621f67b1d2e15265c8db6f6a629af57c1e95c360/checkpoints/policy_CM5_WIPE_V2_S5_FINAL.npz}")
        else
-         sha=8a63e07141ece5e9fbc34ca58f1e66cdf6c43bec8a0db134185dba9cc64d8475
-         permission=CM5_WIPE_V3_8M_4096SGD
+         sha=9333fa9f30b7494c526be7f760af0f57948d8fbd04ff30701aebb9b5e5a2da21
+         permission=CM5_WIPE_V3_R2_8M_4096SGD
        fi
        export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
        unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH
@@ -66,8 +66,8 @@ case "$phase" in
          permission=CM5_SIT_V2_S2_5M_2816SGD
          args+=(--sit-init-policy "${CMUL_SIT_INIT_POLICY:-$store/iarl_cm5-sit-v2_native_once_390e246c009062fa32a44c24d2adbd4631c08e0324871fd879dfd37c9fb4009b/checkpoints/policy_CM5_SIT_V2_FINAL.npz}")
        else
-         sha=4f21ce6b3ddd1e3d687c5d736077233d423e392abf340a94960e84a17b2e87c8
-         permission=CM5_SIT_V3_8M_4096SGD
+         sha=fb1e5ff30417b68bd1f7e98b72453a8fbc86b7b4c0b576a99770b693dffe20b6
+         permission=CM5_SIT_V3_R2_8M_4096SGD
        fi
        export XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 JAX_DEFAULT_MATMUL_PRECISION=highest
        unset JAX_PLATFORMS JAX_PLATFORM_NAME XLA_FLAGS LD_LIBRARY_PATH

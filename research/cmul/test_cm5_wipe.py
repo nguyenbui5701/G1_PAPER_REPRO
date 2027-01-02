@@ -163,11 +163,14 @@ class CM5WipeUnitTests(unittest.TestCase):
         self.assertEqual(cv3["guard"]["wipe_off_gap_x_min_m"], 0.05)
         self.assertEqual(cv3["training_transitions_cap"], 8_388_608)
         self.assertEqual(cv3["optimizer_updates_cap"], 4_096)
+        self.assertEqual(cv3["qref_r_arm_rad"], [-0.09, -0.11, -0.15, -0.56, -1.4, -0.04, -0.98])
+        self.assertEqual(cv3["res_cap_rad"][25], 1.45)
+        self.assertEqual(cv3["res_cap_rad"][26], 1.92)
         self.assertEqual(cm5w.phase_sha("cm5-wipe-v3"), shav3)
-        self.assertEqual(cm5w.permission_token("cm5-wipe-v3"), "CM5_WIPE_V3_8M_4096SGD")
-        self.assertEqual(shav3, "8a63e07141ece5e9fbc34ca58f1e66cdf6c43bec8a0db134185dba9cc64d8475")
+        self.assertEqual(cm5w.permission_token("cm5-wipe-v3"), "CM5_WIPE_V3_R2_8M_4096SGD")
+        self.assertEqual(shav3, "9333fa9f30b7494c526be7f760af0f57948d8fbd04ff30701aebb9b5e5a2da21")
         self.assertIn(shav3, launch_txt)
-        self.assertIn("CM5_WIPE_V3_8M_4096SGD", launch_txt)
+        self.assertIn("CM5_WIPE_V3_R2_8M_4096SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
             for ph, exp_sha in (("cm5-wipe", sha), ("cm5-wipe-s2", sha2), ("cm5-wipe-v2", shav2), ("cm5-wipe-v2-s2", shav2s2), ("cm5-wipe-v2-s3", shav2s3), ("cm5-wipe-v2-s4", shav2s4), ("cm5-wipe-v2-s5", shav2s5), ("cm5-wipe-v2-s6", shav2s6), ("cm5-wipe-v3", shav3)):

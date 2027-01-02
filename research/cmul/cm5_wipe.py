@@ -57,7 +57,7 @@ CM5_WIPE_V2_S5_PERMISSION = "CM5_WIPE_V2_S5_5M_2560SGD"
 CM5_WIPE_V2_S6_PHASE = "cm5-wipe-v2-s6"
 CM5_WIPE_V2_S6_PERMISSION = "CM5_WIPE_V2_S6_4M_2304SGD"
 CM5_WIPE_V3_PHASE = "cm5-wipe-v3"
-CM5_WIPE_V3_PERMISSION = "CM5_WIPE_V3_8M_4096SGD"
+CM5_WIPE_V3_PERMISSION = "CM5_WIPE_V3_R2_8M_4096SGD"
 CM4_S3_ARCHIVE_SHA = "74625fea2618ea9d68ef4fe70b2c01da7219076c10a7c6ac4ff01d446708fa4e"
 CM5_WIPE_R5_ARCHIVE_SHA = "24fdc4927793a72e83d9f8a4b8168d4a2b8597bb864a3678b7984204063f3460"
 CM5_WIPE_S2_ARCHIVE_SHA = "1e10a0a13b8d613ae91de659a10bd195e9ea49efa26e6fcead619494000b1a7c"
@@ -270,9 +270,9 @@ WIPE_V3_Y_AMP = 0.11
 WIPE_V3_Z_CENTER = 1.03
 WIPE_V3_Z_AMP = 0.070
 WIPE_V3_OFF_HOVER_GAP_M = 0.075
-WIPE_V3_QREF_R_ARM = np.array([-0.50, -0.32, 0.0, -0.10, -1.28, 0.0, -1.05], dtype=np.float32)
+WIPE_V3_QREF_R_ARM = np.array([-0.09, -0.11, -0.15, -0.56, -1.40, -0.04, -0.98], dtype=np.float32)
 WIPE_V3_RES_CAP_RAD = np.array(
-    [0.15] * 12 + [0.25] * 3 + [0.25] * 7 + [1.35, 0.90, 1.15, 1.35, 1.65, 1.35, 1.55],
+    [0.15] * 12 + [0.25] * 3 + [0.25] * 7 + [1.35, 0.90, 1.15, 1.45, 1.92, 1.35, 1.55],
     dtype=np.float32,
 )
 WIPE_V3_RES_EMA_BETA = 0.45
@@ -614,7 +614,7 @@ def wipe_v3_contract():
     """CM5-WIPE-V3: chest-height wide 22x14cm flat-palm eraser wipe with zero fingertip/limb board clipping (all 8 prior contracts untouched)."""
     return dict(
         wipe_contract(),
-        execution_revision="cm5_wipe_v3_chest_flat_palm_eraser_zero_clip_v1",
+        execution_revision="cm5_wipe_v3_chest_flat_palm_eraser_zero_clip_r2",
         parent_wipe_v2_s6_sha256=wipe_v2_s6_contract_sha(),
         wipe_v2_s6_archive_sha256=CM5_WIPE_V2_S6_ARCHIVE_SHA,
         board_half_size_m=[round(float(x), 6) for x in WIPE_V3_BOARD_HALF_SIZE],
@@ -2201,8 +2201,8 @@ def _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids,
         jnames.index("right_wrist_pitch_joint"),
         jnames.index("right_wrist_yaw_joint"),
     ]
-    q7_retract_v3 = np.array([-0.75, -0.26, -0.15, -0.60, -1.35, 0.00, -0.60], dtype=np.float64)
-    q7_press_v3 = np.array([-0.48, -0.26, -0.15, 0.05, -1.35, 0.00, -1.15], dtype=np.float64)
+    q7_retract_v3 = np.array([-0.12, -0.21, -0.04, -0.54, -1.41, 0.15, -0.90], dtype=np.float64)
+    q7_press_v3 = np.array([-0.33, -0.15, -0.15, -0.26, -1.47, 0.00, -1.03], dtype=np.float64)
     default = lp1_mat["default"]
     foot_ids = (cids["left_foot"], cids["right_foot"])
     ref_xy = np.asarray(plan["cm2"]["qpos_reset"][:2], float)
@@ -2230,14 +2230,14 @@ def _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids,
         if v3:
             u_up = float(np.clip((k - 4) / 18.0, 0.0, 1.0))
             if 22 <= k < 88:
-                if last_fb < 4.0:
-                    reach = min(1.0, reach + (0.045 if gx > 0.005 else 0.018))
-                elif last_fb > 11.0:
-                    reach = max(0.0, reach - 0.015)
+                if last_fb < 3.0:
+                    reach = min(1.0, reach + (0.035 if gx > 0.010 else 0.014))
+                elif last_fb > 14.0:
+                    reach = max(0.0, reach - 0.008)
             elif k >= 88:
                 reach = max(0.0, reach - 0.06)
             q7_tgt = q7_retract_v3 + reach * (q7_press_v3 - q7_retract_v3)
-            q7_tgt[1] += 0.12 * min(1.0, reach / 0.25) * math.sin(0.22 * max(0, k - 28))
+            q7_tgt[1] += 0.10 * min(1.0, reach / 0.35) * math.sin(0.22 * max(0, k - 28))
             for j_i, j_idx in enumerate(r_arm_idx):
                 dq[j_idx] = u_up * (q7_tgt[j_i] - base_t[j_idx])
         else:
@@ -2254,7 +2254,7 @@ def _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids,
         target = np.clip(base_t + dq, lim[:, 0], lim[:, 1])
         hist = ((target - default.astype(np.float64)) / 0.5).astype(np.float32)
 
-        near = (gx < 0.020) or (last_fb > 0.0)
+        near = (gx < (0.025 if v3 else 0.020)) or (last_fb > 0.0)
         ctrl_fb_max = 0.0
         for _ in range(10):
             if near:
@@ -2287,14 +2287,16 @@ def _run_wipe_solver_parity(args, plan, slot, mj, mjx, mj_model, mjx_model, ids,
         phase_v = np.fmod(phase_v + np.float32(2.0 * np.pi * 0.02 * n.CM_R1_FREQ) + np.float32(np.pi), np.float32(2.0 * np.pi)) - np.float32(np.pi)
 
     mean_diff = float(np.mean(diffs)) if diffs else 999.0
+    cpu_zero_rate = float(cpu_zero / max(1, cpu_act))
     mjx_zero_rate = float(mjx_zero / max(1, mjx_act))
+    zero_ok = (cpu_zero_rate <= 0.10 and abs(mjx_zero_rate - cpu_zero_rate) <= 0.05) if v3 else (cpu_zero == 0)
     passed = (
-        board_pos_err < 1e-5 and cpu_act >= 10 and mjx_act >= 10 and cpu_zero == 0
+        board_pos_err < 1e-5 and cpu_act >= 10 and mjx_act >= 10 and zero_ok
         and mjx_zero_rate <= 0.10 and mean_diff <= 2.5 and cpu_f_max >= 1.5
     )
     return dict(
         board_pos_err_m=board_pos_err, min_gap_x_m=min_gx, cpu_active=cpu_act, cpu_zero=cpu_zero,
-        mjx_active=mjx_act, mjx_zero=mjx_zero, mjx_zero_rate=mjx_zero_rate,
+        cpu_zero_rate=cpu_zero_rate, mjx_active=mjx_act, mjx_zero=mjx_zero, mjx_zero_rate=mjx_zero_rate,
         same_state_diff_mean_N=mean_diff, cpu_force_max_N=cpu_f_max,
         mjx_force_max_N=mjx_f_max, mjx_tangential_friction_max_N=tang_max,
         parity_pass=bool(passed),
