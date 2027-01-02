@@ -25,6 +25,7 @@ from research.cmul import cm5_pickup as cm5p
 from research.cmul import cm5_sit as cm5s
 from research.cmul import cm5_sit_direct as cm5s4
 from research.cmul import cm5_wipe as cm5w
+from research.cmul import cm5_wipe_direct as cm5w4
 from research.cmul import native_eval as n
 
 
@@ -428,6 +429,57 @@ def render_wipe_episode_frames(args, plan, lp1_mat, pol, mode_spec, *, width=640
     return frames
 
 
+def render_wipe_v4_episode_frames(args, plan, q_default, pol, mode_spec, *, width=640, height=480, azimuth=70.0):
+    mode_name, presence, ci, wa, board_dx = mode_spec
+    with tempfile.TemporaryDirectory(prefix="render_wipe_v4_") as td:
+        mj, model, ids, lim, _ = cm5w4.compile_wipe_v4_cpu_eval(args, plan, Path(td), presence=presence)
+        _style_visual_model(mj, model, hide_guards=True, whiteboard_look=True)
+        data = mj.MjData(model)
+        data.qpos[:] = plan["cm2"]["qpos_reset"]; data.qvel[:] = 0.0
+        if presence:
+            data.mocap_pos[ids["board_mocap"]] = cm5w4.BOARD_V4_NOM_CENTER + np.array([board_dx, 0.0, 0.0])
+            data.mocap_quat[ids["board_mocap"]] = np.array([1.0, 0.0, 0.0, 0.0])
+        mj.mj_forward(model, data)
+
+        renderer = mj.Renderer(model, height=height, width=width)
+        cam = _make_camera(mj, lookat=(0.20, -0.18, 0.98), distance=1.72, azimuth=azimuth, elevation=-12.0)
+        ref_tab = cm5w4.build_wipe_v4_reference_tables(plan["cm2"]["qpos_reset"], q_default)
+        x_surf = cm5w4.BOARD_V4_X_SURF_NOM + float(board_dx)
+        foot_ids = (ids["left_foot"], ids["right_foot"])
+        ref_xy = np.asarray(plan["cm2"]["qpos_reset"][:2], float)
+        ref_yaw = n.cm_yaw(plan["cm2"]["qpos_reset"][3:7])
+        prev_eff = np.zeros(cm5w4.ACTION_DIM, dtype=np.float32)
+        prev_dq = np.zeros(cm5w4.ACTION_DIM, dtype=np.float32)
+        frames = []
+
+        for k in range(cm5w4.HORIZON):
+            sens = n.cm_sensors(mj, model, data)
+            actor_obs = cm5w4.build_wipe_v4_actor_obs_np(
+                sens["linvel"], sens["gyro"], sens["imu_matrix"], data.qpos[7:36], data.qvel[6:35],
+                prev_eff, q_default, ref_tab, ci, wa, presence, k,
+                data.site_xpos[ids["imu_site"]], data.geom_xpos[ids["hand_r"]], data.geom_xmat[ids["hand_r"]], x_surf,
+                data.qpos[:2], n.cm_yaw(data.qpos[3:7]), ref_xy, ref_yaw,
+            )
+            mu, _, _, _ = cm5w4.wipe_v4_actor_with_hidden_np(pol, actor_obs)
+            q_ref_k = ref_tab["q_ref"][k] if wa else q_default
+            target, effective, delta_q = cm5w4.wipe_v4_apply_action_np(q_ref_k, mu, q_default, lim, prev_dq=prev_dq)
+            prev_dq = delta_q.copy()
+            fb_sum = 0.0
+            for _ in range(10):
+                data.ctrl[:] = target
+                mj.mj_step(model, data)
+                if presence:
+                    fb_s, _, _, _, _ = cm5w.wipe_cpu_contacts(mj, model, data, ids["board"], ids["hand_r"], foot_ids, ids["floor"])
+                    fb_sum += float(fb_s)
+            renderer.update_scene(data, camera=cam)
+            in_wipe = (cm5w4.WIPE_V4_START <= k < cm5w4.WIPE_V4_END) and ci
+            color = (46, 204, 113) if in_wipe else ((231, 76, 60) if not ci else (52, 152, 219))
+            frames.append(_add_banner(renderer.render(), mode_name, f"K={k:03d} F={fb_sum / 10.0:4.1f}N", accent_rgb=color))
+            prev_eff = effective.copy()
+        renderer.close()
+    return frames
+
+
 def render_sit_episode_frames(args, plan, lp1_mat, pol, mode_spec, *, width=640, height=480, azimuth=118.0, v3=False):
     cfg = cm5s._sit_cfg(v3)
     mode_name, presence, ci, ca, bench_dx = mode_spec
@@ -636,6 +688,15 @@ def run_interactive_viewer(args, plan, lp1_mat):
         default_mode = 4  # CM4_BOTH_PUSH
         cam_cfg = ((0.14, 0.0, 0.72), 1.85, 108.0, -15.0)
         extra = {}
+    elif args.suite == "cm5-wipe-v4":
+        kind = "wipe_v4"
+        pol, _ = cm5w4.load_wipe_v4_checkpoint_npz(args.policy)
+        modes = cm5w.WIPE_CPU_EVAL_MODES
+        horizon = cm5w4.HORIZON
+        act_dim = cm5w4.ACTION_DIM
+        default_mode = 1  # WIPE_NOM_ON
+        cam_cfg = ((0.20, -0.18, 0.98), 1.72, 70.0, -12.0)
+        extra = dict(ref_tab=cm5w4.build_wipe_v4_reference_tables(plan["cm2"]["qpos_reset"], default))
     elif args.suite in ("cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-wipe-v3", "cm5-wipe-v3-s2"):
         kind = "wipe"
         pol, meta = cm5w.load_wipe_checkpoint_npz(args.policy)
@@ -687,6 +748,9 @@ def run_interactive_viewer(args, plan, lp1_mat):
         if kind == "cm4":
             mj, model, ids, lim, _ = cm4.cm4_compile_cpu_eval(args, plan, Path(td), presence=presence)
             saved_guards = _style_visual_model(mj, model, hide_guards=True)
+        elif kind == "wipe_v4":
+            mj, model, ids, lim, _ = cm5w4.compile_wipe_v4_cpu_eval(args, plan, Path(td), presence=presence)
+            saved_guards = _style_visual_model(mj, model, hide_guards=True, whiteboard_look=True)
         elif kind == "wipe":
             mj, model, ids, lim, _ = cm5w.compile_wipe_cpu_eval(args, plan, Path(td), presence=presence, v2=extra["v2"], v3=extra["v3"])
             saved_guards = _style_visual_model(mj, model, hide_guards=True, whiteboard_look=True)
@@ -714,6 +778,9 @@ def run_interactive_viewer(args, plan, lp1_mat):
             data.qvel[:] = 0.0
             if kind == "cm4" and presence:
                 data.qpos[36] = float(spec[5])
+            elif kind == "wipe_v4" and presence:
+                data.mocap_pos[ids["board_mocap"]] = cm5w4.BOARD_V4_NOM_CENTER + np.array([spec[4], 0.0, 0.0])
+                data.mocap_quat[ids["board_mocap"]] = np.array([1.0, 0.0, 0.0, 0.0])
             elif kind == "wipe" and presence:
                 data.mocap_pos[ids["board_mocap"]] = extra["cfg"]["board_center"] + np.array([spec[4], 0.0, 0.0])
                 data.mocap_quat[ids["board_mocap"]] = np.array([1.0, 0.0, 0.0, 0.0])
@@ -860,6 +927,18 @@ def run_interactive_viewer(args, plan, lp1_mat):
                         target, effective, delta_q = cm3.cm3_apply_action_np(
                             base_raw, mu, default, lim, res_cap=cm4.CM4_RES_CAP_RAD, prev_dq=prev_dq, ema_beta=cm4.CM4_RES_EMA_BETA
                         )
+                    elif kind == "wipe_v4":
+                        _, _, ci, wa, board_dx = spec
+                        x_surf = cm5w4.BOARD_V4_X_SURF_NOM + float(board_dx)
+                        actor_obs = cm5w4.build_wipe_v4_actor_obs_np(
+                            sens["linvel"], sens["gyro"], sens["imu_matrix"], data.qpos[7:36], data.qvel[6:35],
+                            history, default, extra["ref_tab"], ci, wa, presence, k,
+                            data.site_xpos[ids["imu_site"]], data.geom_xpos[ids["hand_r"]], data.geom_xmat[ids["hand_r"]], x_surf,
+                            data.qpos[:2], n.cm_yaw(data.qpos[3:7]), ref_xy, ref_yaw,
+                        )
+                        mu, _, _, _ = cm5w4.wipe_v4_actor_with_hidden_np(pol, actor_obs)
+                        q_ref_k = extra["ref_tab"]["q_ref"][k] if wa else default
+                        target, effective, delta_q = cm5w4.wipe_v4_apply_action_np(q_ref_k, mu, default, lim, prev_dq=prev_dq)
                     elif kind == "wipe":
                         _, _, ci, wa, board_dx = spec
                         x_surf = extra["cfg"]["x_surf_nom"] + float(board_dx)
@@ -916,7 +995,7 @@ def run_interactive_viewer(args, plan, lp1_mat):
                     for _ in range(10):
                         data.ctrl[:] = target
                         mj.mj_step(model, data)
-                        if presence and kind == "wipe":
+                        if presence and kind in ("wipe", "wipe_v4"):
                             fb_s, _, _, _, _ = cm5w.wipe_cpu_contacts(mj, model, data, ids["board"], ids["hand_r"], foot_ids, ids["floor"])
                             f_acc += float(fb_s)
                         elif presence and kind in ("sit", "sit_v4"):
@@ -945,7 +1024,7 @@ def run_interactive_viewer(args, plan, lp1_mat):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("suite", choices=("cm4", "cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-wipe-v3", "cm5-wipe-v3-s2", "cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-sit-v3", "cm5-sit-v3-s2", "cm5-sit-v4", "cm5-pickup", "cm5-pickup-v2", "cm5-pickup-v3", "cm5-pickup-v4", "cm5-pickup-v4-s2", "cm5-pickup-v5", "cm5-pickup-v5-s2", "cm5-pickup-v5-s3", "cm5-pickup-v5-s4", "cm5-pickup-v5-s5", "cm5-pickup-v5-s6", "cm5-pickup-v5-s7"))
+    ap.add_argument("suite", choices=("cm4", "cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-wipe-v3", "cm5-wipe-v3-s2", "cm5-wipe-v4", "cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-sit-v3", "cm5-sit-v3-s2", "cm5-sit-v4", "cm5-pickup", "cm5-pickup-v2", "cm5-pickup-v3", "cm5-pickup-v4", "cm5-pickup-v4-s2", "cm5-pickup-v5", "cm5-pickup-v5-s2", "cm5-pickup-v5-s3", "cm5-pickup-v5-s4", "cm5-pickup-v5-s5", "cm5-pickup-v5-s6", "cm5-pickup-v5-s7"))
     ap.add_argument("--d1", type=Path, required=True)
     ap.add_argument("--playground", type=Path, required=True)
     ap.add_argument("--lp1-policy", type=Path, required=True)
@@ -977,6 +1056,12 @@ def main():
         grid = [np.concatenate([np.concatenate([a, b], axis=1), np.concatenate([c, d], axis=1)], axis=0) for a, b, c, d in zip(f_off, f_l, f_r, f_b)]
         _write_mp4(args.out_dir / "cm4_off_vs_both_push.mp4", side)
         _write_mp4(args.out_dir / "cm4_4mode_bimanual_grid.mp4", grid)
+    elif args.suite == "cm5-wipe-v4":
+        pol, _ = cm5w4.load_wipe_v4_checkpoint_npz(args.policy)
+        f_on = render_wipe_v4_episode_frames(args, plan, lp1_mat["default"], pol, cm5w.WIPE_CPU_EVAL_MODES[1])
+        f_off = render_wipe_v4_episode_frames(args, plan, lp1_mat["default"], pol, cm5w.WIPE_CPU_EVAL_MODES[2])
+        side = [np.concatenate([a, b], axis=1) for a, b in zip(f_off, f_on)]
+        _write_mp4(args.out_dir / "cm5_wipe_v4_off_vs_on.mp4", side)
     elif args.suite in ("cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-wipe-v3", "cm5-wipe-v3-s2"):
         pol, meta = cm5w.load_wipe_checkpoint_npz(args.policy)
         v3 = (args.suite in ("cm5-wipe-v3", "cm5-wipe-v3-s2")) or (meta.get("phase") in (cm5w.CM5_WIPE_V3_PHASE, cm5w.CM5_WIPE_V3_S2_PHASE))
