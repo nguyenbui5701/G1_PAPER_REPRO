@@ -59,6 +59,25 @@ class CM5SitUnitTests(unittest.TestCase):
         self.assertEqual(c2s2["optimizer_updates_cap"], 2_816)
         self.assertEqual(cm5s.phase_sha("cm5-sit-v2-s2"), sha2s2)
         self.assertEqual(cm5s.permission_token("cm5-sit-v2-s2"), "CM5_SIT_V2_S2_5M_2816SGD")
+        # CM5-SIT-V3 deep real-height chair + flush thighs + zero bench-leg clipping contract & launcher
+        c3 = cm5s.sit_v3_contract()
+        sha3 = cm5s.sit_v3_contract_sha()
+        self.assertFalse(c3["runtime_authorized"])
+        self.assertEqual(c3["parent_sit_v2_s2_sha256"], sha2s2)
+        self.assertEqual(c3["sit_v2_s2_archive_sha256"], "2667dff1e200e0ad87801089bbeafad25d57b1c631ac850ba2945486226b955a")
+        self.assertEqual(c3["bench_z_top_m"], 0.405)
+        self.assertEqual(c3["bench_x_front_nom_m"], -0.105)
+        self.assertEqual(c3["sit_z_stand_low_m"], [0.755, 0.565])
+        self.assertEqual(c3["deep_seated_x_gate_m"], 0.045)
+        self.assertIn("left_shin", c3["bench_leg_unwanted_pairs"])
+        self.assertIn("right_shin", c3["bench_leg_unwanted_pairs"])
+        self.assertEqual(c3["training_transitions_cap"], 8_388_608)
+        self.assertEqual(c3["optimizer_updates_cap"], 4_096)
+        self.assertEqual(c3["guard"]["sit_pelvis_x_behind_edge_min_m"], 0.045)
+        self.assertEqual(c3["guard"]["squat_z_drop_min_m"], 0.13)
+        self.assertEqual(cm5s.phase_sha("cm5-sit-v3"), sha3)
+        self.assertEqual(cm5s.permission_token("cm5-sit-v3"), "CM5_SIT_V3_8M_4096SGD")
+        self.assertEqual(sha3, "4f21ce6b3ddd1e3d687c5d736077233d423e392abf340a94960e84a17b2e87c8")
         launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
         self.assertIn(sha, launch_txt)
         self.assertIn("CM5_SIT_R1_6M_3328SGD", launch_txt)
@@ -66,9 +85,11 @@ class CM5SitUnitTests(unittest.TestCase):
         self.assertIn("CM5_SIT_V2_7M_3584SGD", launch_txt)
         self.assertIn(sha2s2, launch_txt)
         self.assertIn("CM5_SIT_V2_S2_5M_2816SGD", launch_txt)
+        self.assertIn(sha3, launch_txt)
+        self.assertIn("CM5_SIT_V3_8M_4096SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
-            for ph, exp_sha in (("cm5-sit", sha), ("cm5-sit-v2", sha2), ("cm5-sit-v2-s2", sha2s2)):
+            for ph, exp_sha in (("cm5-sit", sha), ("cm5-sit-v2", sha2), ("cm5-sit-v2-s2", sha2s2), ("cm5-sit-v3", sha3)):
                 r = subprocess.run(
                     ["bash", str(n.ROOT / "research/cmul/launch.sh"), ph, "status"],
                     capture_output=True, text=True, env=env, check=True,
@@ -120,6 +141,20 @@ class CM5SitUnitTests(unittest.TestCase):
         self.assertAlmostEqual(float(fb), 120.0, places=4)
         self.assertAlmostEqual(float(unw), 8.0, places=4)
         self.assertEqual(int(sup), 2)
+        # V3 bench-leg anti-clipping decoder: bench_leg_L (8) <-> shin (7) MUST count as f_unw (not f_bench/f_self)!
+        geom_leg = np.array([[6, 3], [8, 7], [0, 1], [0, 2]], dtype=np.int32)
+        adr_leg = np.array([0, 4, 8, 12], dtype=np.int32)
+        dim_leg = np.full(4, 3, dtype=np.int32)
+        efc_leg = np.array([30.0]*4 + [3.5]*4 + [30.0]*4 + [30.0]*4, dtype=np.float32)
+        fb_l, unw_l, sf_l, _, _, sup_l, ok_l = cm5s.mjx_bench_contacts(
+            np, geom_leg, adr_leg, dim_leg, np.full(4, -0.002, np.float32), np.zeros(4, np.float32), efc_leg,
+            6, 3, 4, 5, 0, 1, 2, leg_l_gid=8, leg_r_gid=9,
+        )
+        self.assertTrue(bool(ok_l))
+        self.assertAlmostEqual(float(fb_l), 120.0, places=4)
+        self.assertAlmostEqual(float(unw_l), 14.0, places=4)
+        self.assertAlmostEqual(float(sf_l), 0.0, places=4)
+        self.assertEqual(int(sup_l), 2)
 
         # Reward ordering
         dq0 = np.zeros(29, dtype=np.float32)
@@ -147,6 +182,16 @@ class CM5SitUnitTests(unittest.TestCase):
         r_sit_s2 = cm5s.sit_step_reward_np(contact_intent=True, pelvis_x=-0.045, pelvis_z=0.622, f_mean=125.0, f_max=140.0, n_ge50=10, dwell_cur=25, leg_tau_rms=11.0, v2=True, v2_s2=True, leg_q_rms=0.14, **base)
         r_graze_s2 = cm5s.sit_step_reward_np(contact_intent=True, pelvis_x=-0.020, pelvis_z=0.637, f_mean=25.0, f_max=35.0, n_ge50=0, dwell_cur=0, leg_tau_rms=16.0, v2=True, v2_s2=True, leg_q_rms=0.06, **base)
         self.assertGreater(r_sit_s2, r_graze_s2 + 15.0)
+        # V3 deep real-chair reward: deep-seated pelvis (-0.165) >> edge-perch (-0.080), & deep SQUAT_OFF >> stand/touch
+        base_v3 = dict(base, bench_x_front=cm5s.BENCH_V3_X_FRONT_NOM, root_z_min=0.560, v3=True)
+        r_v3_deep = cm5s.sit_step_reward_np(contact_intent=True, pelvis_x=-0.165, pelvis_z=0.565, f_mean=165.0, f_max=180.0, n_ge50=10, dwell_cur=25, leg_tau_rms=9.0, leg_q_rms=0.06, **base_v3)
+        r_v3_edge = cm5s.sit_step_reward_np(contact_intent=True, pelvis_x=-0.080, pelvis_z=0.565, f_mean=165.0, f_max=180.0, n_ge50=10, dwell_cur=0, leg_tau_rms=9.0, leg_q_rms=0.06, **base_v3)
+        r_v3_sq_deep = cm5s.sit_step_reward_np(contact_intent=False, pelvis_x=0.005, pelvis_z=0.565, f_mean=0.0, f_max=0.0, n_ge50=0, dwell_cur=0, leg_tau_rms=30.0, leg_q_rms=0.06, **base_v3)
+        r_v3_sq_stand = cm5s.sit_step_reward_np(contact_intent=False, pelvis_x=0.005, pelvis_z=0.750, f_mean=0.0, f_max=0.0, n_ge50=0, dwell_cur=0, leg_tau_rms=10.0, leg_q_rms=0.75, **base_v3)
+        r_v3_sq_fp = cm5s.sit_step_reward_np(contact_intent=False, pelvis_x=-0.165, pelvis_z=0.565, f_mean=120.0, f_max=140.0, n_ge50=10, dwell_cur=0, leg_tau_rms=15.0, leg_q_rms=0.06, **base_v3)
+        self.assertGreater(r_v3_deep, r_v3_edge + 15.0)
+        self.assertGreater(r_v3_sq_deep, r_v3_sq_stand + 15.0)
+        self.assertGreater(r_v3_sq_deep, r_v3_sq_fp + 18.0)
         with tempfile.TemporaryDirectory() as td:
             bad_ck = Path(td) / "bad_sit.npz"
             bad_ck.write_bytes(b"tampered")
@@ -163,18 +208,38 @@ class CM5SitUnitTests(unittest.TestCase):
         fake_compiled = dict(jnt_range=[[0.0, 0.0]] + [[-3.0, 3.0]] * 29, jnt_actfrcrange=[[0.0, 0.0]] + [[-80.0, 80.0]] * 29)
         with mock.patch.object(n, "cm_inputs", return_value=(None, fake_compiled, {"pelvis.STL": Path("/abs/pelvis.STL")}, fake_vars)):
             rob_b, scn_b, _ = cm5s.build_cm5_sit_xml_blobs(None, None, presence=True)
+            rob_v3_b, _, _ = cm5s.build_cm5_sit_xml_blobs(None, None, presence=True, v3=True)
         rt = ET.fromstring(rob_b)
         seat_g = rt.find("worldbody/body[@name='pelvis']/geom[@name='pelvis_seat_collision']")
         self.assertIsNotNone(seat_g); self.assertEqual(seat_g.get("mass"), "0")
         self.assertEqual(rt.find("worldbody/body[@name='cm5_bench_body']").get("mocap"), "true")
         self.assertEqual(rt.find(".//contact/pair[@name='cm5_sit_pair_0']").get("solref"), "0.04 1.0")
         self.assertEqual(ET.fromstring(scn_b).find("include").get("file"), "cm5_sit_robot.xml")
+        # V3 XML: invisible group='3' compact pelvis seat geom + physical bench legs paired as unwanted against shins/feet/hands
+        rt3 = ET.fromstring(rob_v3_b)
+        seat_v3 = rt3.find("worldbody/body[@name='pelvis']/geom[@name='pelvis_seat_collision']")
+        self.assertIsNotNone(seat_v3)
+        self.assertEqual(seat_v3.get("mass"), "0")
+        self.assertEqual(seat_v3.get("group"), "3")
+        self.assertEqual(seat_v3.get("rgba"), "0.25 0.52 0.85 0.0")
+        self.assertIsNotNone(rt3.find("worldbody/body[@name='cm5_bench_body']/geom[@name='cm5_bench_leg_L']"))
+        self.assertIsNotNone(rt3.find("worldbody/body[@name='cm5_bench_body']/geom[@name='cm5_bench_leg_R']"))
+        leg_pairs = {(p.get("geom1"), p.get("geom2")) for p in rt3.findall(".//contact/pair")}
+        self.assertIn(("cm5_bench_leg_L", "left_shin"), leg_pairs)
+        self.assertIn(("cm5_bench_leg_R", "right_shin"), leg_pairs)
+        self.assertIn(("cm5_bench_leg_L", "left_foot"), leg_pairs)
+        self.assertIn(("cm5_bench_leg_R", "right_foot"), leg_pairs)
 
-        # Disposition anti-cheat falsifier: SQUAT_OFF MUST drop pelvis >= 8 cm!
+        # Disposition anti-cheat falsifier: SQUAT_OFF MUST drop pelvis >= 8 cm (and V3 >= 13 cm + deep pelvis_x <= edge-4.5 cm)!
         good7 = [dict(mode=m[0], survived=True, hold_dwell=30 if m[2] else 0, bench_force_hold_mean_N=120.0 if m[2] else 0.0, bench_force_peak_N=150.0 if m[2] else 0.0, pelvis_z_rmse_m=0.02 if m[3] else 0.0, pelvis_z_drop_m=0.12 if m[3] else 0.0, fp_controls=0) for m in cm5s.SIT_CPU_EVAL_MODES]
         self.assertEqual(cm5s.sit_cpu_eval_disposition(good7), "CM5_SIT_PASS_REVIEW")
         self.assertEqual(cm5s.sit_cpu_eval_disposition(good7, phase="cm5-sit-v2"), "CM5_SIT_V2_PASS_REVIEW")
         self.assertEqual(cm5s.sit_cpu_eval_disposition(good7, phase="cm5-sit-v2-s2"), "CM5_SIT_V2_S2_PASS_REVIEW")
+        good7_v3 = [dict(r, pelvis_z_drop_m=0.18 if m[3] else 0.0, bench_force_hold_mean_N=155.0 if m[2] else 0.0, pelvis_x_hold_mean_m=(-0.165 if m[2] else 0.005)) for r, m in zip(good7, cm5s.SIT_CPU_EVAL_MODES)]
+        self.assertEqual(cm5s.sit_cpu_eval_disposition(good7_v3, phase="cm5-sit-v3"), "CM5_SIT_V3_PASS_REVIEW")
+        # V3 edge-perching falsifier & shallow-squat falsifier MUST HOLD!
+        self.assertEqual(cm5s.sit_cpu_eval_disposition([dict(r, pelvis_x_hold_mean_m=-0.110) if r["mode"] == "SIT_NOM_ON" else r for r in good7_v3], phase="cm5-sit-v3"), "HOLD_CM5_SIT")
+        self.assertEqual(cm5s.sit_cpu_eval_disposition([dict(r, pelvis_z_drop_m=0.10) if r["mode"] == "SQUAT_NOM_OFF" else r for r in good7_v3], phase="cm5-sit-v3"), "HOLD_CM5_SIT")
         cheat_stand = [dict(r, pelvis_z_drop_m=0.02) if r["mode"] == "SQUAT_NOM_OFF" else r for r in good7]
         self.assertEqual(cm5s.sit_cpu_eval_disposition(cheat_stand), "HOLD_CM5_SIT")
         self.assertEqual(cm5s.sit_cpu_eval_disposition(cheat_stand, phase="cm5-sit-v2"), "HOLD_CM5_SIT")
@@ -303,7 +368,7 @@ class CM5SitUnitTests(unittest.TestCase):
             mjtObj = SimpleNamespace(mjOBJ_GEOM=0, mjOBJ_BODY=1, mjOBJ_SITE=2, mjOBJ_SENSOR=3)
             MjModel = SimpleNamespace(from_xml_path=staticmethod(lambda p: _MjM()))
             MjData = _MjD
-            mj_name2id = staticmethod(lambda m, k, nm: {"floor": 0, "left_foot": 1, "right_foot": 2, "pelvis_seat_collision": 3, "left_thigh": 4, "right_thigh": 5, "cm5_bench": 6, "cm5_bench_body": 0, "imu_in_pelvis": 0, "local_linvel_pelvis": 0, "gyro_pelvis": 1, "left_foot_global_linvel": 2, "right_foot_global_linvel": 3}[nm])
+            mj_name2id = staticmethod(lambda m, k, nm: {"floor": 0, "left_foot": 1, "right_foot": 2, "pelvis_seat_collision": 3, "left_thigh": 4, "right_thigh": 5, "cm5_bench": 6, "cm5_bench_leg_L": 8, "cm5_bench_leg_R": 9, "cm5_bench_body": 0, "imu_in_pelvis": 0, "local_linvel_pelvis": 0, "gyro_pelvis": 1, "left_foot_global_linvel": 2, "right_foot_global_linvel": 3}[nm])
             mj_forward = staticmethod(lambda m, d: None); mj_step = staticmethod(lambda m, d: None)
             mj_contactForce = staticmethod(lambda m, d, i, out: out.__setitem__(slice(None), [120.0 if i == 0 else 150.0, 0, 0, 0, 0, 0]))
             mj_objectVelocity = staticmethod(lambda m, d, t, i, out, fl: out.__setitem__(slice(None), 0.0))
@@ -351,6 +416,37 @@ class CM5SitUnitTests(unittest.TestCase):
             st2 = eng2["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(3), 12), jp.asarray(ms), jp.asarray(cs), jp.asarray(cas), jp.asarray(os_))
             _, traj2, boot2 = eng2["make_collector"](2)(dict(policy=pol2, value=val2), st2, _Jax.random.PRNGKey(4))
             self.assertTrue(bool(np.all(np.asarray(traj2["all_fin"]) > 0.5)))
+            # Also exercise CM5-SIT-V3 deep real-chair engine + leg-unwanted parity + CPU eval end-to-end!
+            def _mk_d_v3(_):
+                d = _mk_d(_)
+                gx = np.asarray(d.geom_xpos).copy(); gx[6] = cm5s.BENCH_V3_NOM_CENTER
+                return d.replace(geom_xpos=_Arr(gx))
+            mjx_v3 = SimpleNamespace(make_data=_mk_d_v3, forward=lambda m, d: d, step=lambda m, d: d, put_model=lambda m: m)
+            class _MjDV3(_MjD):
+                def __init__(self, m):
+                    super().__init__(m)
+                    self.qpos[2] = 0.565
+                    self.geom_xpos[6] = cm5s.BENCH_V3_NOM_CENTER
+            class _MjV3(_Mj):
+                MjData = _MjDV3
+                mjx = mjx_v3
+            with mock.patch.dict(sys.modules, {"mujoco": _MjV3, "mujoco.mjx": mjx_v3}):
+                td3 = td_p / "mjx_v3"; td3.mkdir()
+                _, _, mjm3, mjxm3, ids3, lim3, eff3 = cm5s._compile_mjx_sit_model(None, plan, td3, v3=True)
+                eng3 = cm5s._make_jax_sit_engine(_Jax, jp, _Opt, mjx_v3, mjm3, mjxm3, ids3, plan, lp1_mat, lim3, eff3, v3=True)
+                par3 = cm5s._run_sit_solver_parity(None, plan, td3, _MjV3, mjx_v3, mjm3, mjxm3, ids3, eng3, lp1_mat, lim3, v3=True)
+                self.assertTrue(par3["parity_pass"])
+                p3 = cm5s.init_sit_params_np(seed=11, v3=True)
+                pol3 = tmap(lambda x: jp.asarray(x, np.float32), p3["policy"]); val3 = tmap(lambda x: jp.asarray(x, np.float32), p3["value"])
+                st3 = eng3["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(5), 12), jp.asarray(ms), jp.asarray(cs), jp.asarray(cas), jp.asarray(os_))
+                _, traj3, _ = eng3["make_collector"](2)(dict(policy=pol3, value=val3), st3, _Jax.random.PRNGKey(6))
+                self.assertTrue(bool(np.all(np.asarray(traj3["all_fin"]) > 0.5)))
+                self.assertIn("pel_x_hold_mean", traj3)
+                ep_dir3 = td_p / "cpu_ep3"; ep_dir3.mkdir()
+                row3, pdata3 = cm5s.run_sit_cpu_eval_episode(None, plan, ep_dir3, lp1_mat, p3["policy"], cm5s.SIT_CPU_EVAL_MODES[1], collect_probe=True, v3=True)
+                self.assertTrue(row3["survived"])
+                self.assertIn("pelvis_x_hold_mean_m", row3)
+                self.assertEqual(pdata3["obs_123"].shape, (cm5s.HORIZON, 123))
 
 
 if __name__ == "__main__":

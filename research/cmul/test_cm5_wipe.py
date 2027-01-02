@@ -146,9 +146,31 @@ class CM5WipeUnitTests(unittest.TestCase):
         self.assertEqual(cm5w.permission_token("cm5-wipe-v2-s6"), "CM5_WIPE_V2_S6_4M_2304SGD")
         self.assertIn(shav2s6, launch_txt)
         self.assertIn("CM5_WIPE_V2_S6_4M_2304SGD", launch_txt)
+        # CM5-WIPE-V3 chest-height wide flat-palm foam eraser + zero hand/limb clipping contract & launcher
+        cv3 = cm5w.wipe_v3_contract()
+        shav3 = cm5w.wipe_v3_contract_sha()
+        self.assertFalse(cv3["runtime_authorized"])
+        self.assertEqual(cv3["parent_wipe_v2_s6_sha256"], shav2s6)
+        self.assertEqual(cv3["wipe_v2_s6_archive_sha256"], "2977b02c5ac50831be4a47a9499a3dcadfce559a37dded2461f0b8317537be2f")
+        self.assertEqual(cv3["board_x_surf_nom_m"], 0.31)
+        self.assertEqual(cv3["board_nom_center_m"], [0.325, -0.18, 1.03])
+        self.assertEqual(cv3["wipe_oval_yz"], [-0.18, 0.11, 1.03, 0.07])
+        self.assertEqual(cv3["off_hover_gap_m"], 0.075)
+        self.assertEqual(cv3["wrist_pd_kp_damping"], [16.0, 1.0])
+        self.assertTrue(cv3["right_hand_collision_classified_unwanted"])
+        self.assertTrue(cv3["flat_palm_orientation_reward"])
+        self.assertEqual(cv3["guard"]["wipe_on_palm_align_min"], 0.8)
+        self.assertEqual(cv3["guard"]["wipe_off_gap_x_min_m"], 0.05)
+        self.assertEqual(cv3["training_transitions_cap"], 8_388_608)
+        self.assertEqual(cv3["optimizer_updates_cap"], 4_096)
+        self.assertEqual(cm5w.phase_sha("cm5-wipe-v3"), shav3)
+        self.assertEqual(cm5w.permission_token("cm5-wipe-v3"), "CM5_WIPE_V3_8M_4096SGD")
+        self.assertEqual(shav3, "8a63e07141ece5e9fbc34ca58f1e66cdf6c43bec8a0db134185dba9cc64d8475")
+        self.assertIn(shav3, launch_txt)
+        self.assertIn("CM5_WIPE_V3_8M_4096SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
-            for ph, exp_sha in (("cm5-wipe", sha), ("cm5-wipe-s2", sha2), ("cm5-wipe-v2", shav2), ("cm5-wipe-v2-s2", shav2s2), ("cm5-wipe-v2-s3", shav2s3), ("cm5-wipe-v2-s4", shav2s4), ("cm5-wipe-v2-s5", shav2s5), ("cm5-wipe-v2-s6", shav2s6)):
+            for ph, exp_sha in (("cm5-wipe", sha), ("cm5-wipe-s2", sha2), ("cm5-wipe-v2", shav2), ("cm5-wipe-v2-s2", shav2s2), ("cm5-wipe-v2-s3", shav2s3), ("cm5-wipe-v2-s4", shav2s4), ("cm5-wipe-v2-s5", shav2s5), ("cm5-wipe-v2-s6", shav2s6), ("cm5-wipe-v3", shav3)):
                 r = subprocess.run(
                     ["bash", str(n.ROOT / "research/cmul/launch.sh"), ph, "status"],
                     capture_output=True, text=True, env=env, check=True,
@@ -235,8 +257,9 @@ class CM5WipeUnitTests(unittest.TestCase):
 
     def test_xml_builder_and_pass_disposition_falsifiers(self):
         fake_robot = (
-            "<mujoco><asset><mesh file='../../mujoco_menagerie/unitree_g1/assets/pelvis.STL'/></asset>"
-            "<worldbody><body name='pelvis' pos='0 0 0.793'/>"
+            "<mujoco><default><default class='wrist'><position kp='2'/><joint damping='.2'/></default></default>"
+            "<asset><mesh file='../../mujoco_menagerie/unitree_g1/assets/pelvis.STL'/></asset>"
+            "<worldbody><body name='pelvis' pos='0 0 0.793'><body name='right_wrist_yaw_link'/></body>"
             "<geom name='cm2_part_A' type='sphere' size='0.025' pos='0.25 0.21 0.68'/>"
             "<geom name='cm2_part_B' type='sphere' size='0.025' pos='0.25 0.36 0.68'/></worldbody>"
             "<contact><pair name='cm2_pair_0' geom1='cm2_part_A' geom2='left_hand_collision' condim='3'/></contact>"
@@ -347,6 +370,42 @@ class CM5WipeUnitTests(unittest.TestCase):
         pts_v2 = [cm5w.wipe_target_yz_np(k, v2=True)[:2] for k in range(cm5w.WIPE_V2_START, cm5w.WIPE_V2_END + 1)]
         arc_v2 = sum(math.hypot(pts_v2[i + 1][0] - pts_v2[i][0], pts_v2[i + 1][1] - pts_v2[i][1]) for i in range(len(pts_v2) - 1))
         self.assertGreater(arc_v2, 0.38); self.assertLess(arc_v2, 0.42)
+        # V3 XML (wrist kp=16/kd=1, foam eraser on right_wrist_yaw_link, right_hand_collision classified UNWANTED!), oriented-box gap, wide 57 cm oval, flat-palm reward & falsifiers
+        with mock.patch.object(n, "cm_inputs", return_value=(None, fake_compiled, {"pelvis.STL": Path("/abs/pelvis.STL")}, fake_variants)):
+            rob_v3, _, _ = cm5w.build_cm5_wipe_xml_blobs(None, None, presence=True, v3=True)
+        rv3 = ET.fromstring(rob_v3)
+        self.assertAlmostEqual(float(rv3.find(".//default[@class='wrist']/position").get("kp")), 16.0)
+        self.assertAlmostEqual(float(rv3.find(".//default[@class='wrist']/joint").get("damping")), 1.0)
+        er_g = rv3.find(".//body[@name='right_wrist_yaw_link']/geom[@name='cm5_eraser']")
+        self.assertIsNotNone(er_g); self.assertEqual(er_g.get("mass"), "0")
+        self.assertIsNotNone(rv3.find(".//body[@name='right_wrist_yaw_link']/geom[@name='cm5_eraser_felt']"))
+        self.assertEqual(rv3.find(".//contact/pair[@name='cm5_wipe_pair_0']").get("geom2"), "cm5_eraser")
+        self.assertEqual(rv3.find(".//contact/pair[@name='cm5_wipe_pair_0']").get("solref"), "0.05 1.0")
+        unw_g2 = {p.get("geom2") for p in rv3.findall(".//contact/pair") if p.get("name") != "cm5_wipe_pair_0"}
+        self.assertIn("right_hand_collision", unw_g2)  # ONLY cm5_eraser may touch the board!
+        self.assertIn("lm2_right_forearm_guard", unw_g2)
+        # Oriented-box gap_x for eraser: identity R -> extent_x = half[0] = 0.048 m; rotated 90 deg around Z -> extent_x = half[1] = 0.022 m
+        gx_id = cm5w.hand_board_gap_np(np.array([[0.25, -0.18, 1.03]]), np.eye(3).reshape(1, 9), 0, 0.310, v3=True)
+        self.assertAlmostEqual(gx_id, 0.310 - (0.25 + cm5w.WIPE_V3_ERASER_HALF[0]), places=6)
+        r90 = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], float).reshape(1, 9)
+        gx_r90 = cm5w.hand_board_gap_np(np.array([[0.25, -0.18, 1.03]]), r90, 0, 0.310, v3=True)
+        self.assertAlmostEqual(gx_r90, 0.310 - (0.25 + cm5w.WIPE_V3_ERASER_HALF[1]), places=6)
+        # V3 wide chest-height oval arc ~57 cm
+        pts_v3 = [cm5w.wipe_target_yz_np(k, v3=True)[:2] for k in range(cm5w.WIPE_V3_START, cm5w.WIPE_V3_END + 1)]
+        arc_v3 = sum(math.hypot(pts_v3[i + 1][0] - pts_v3[i][0], pts_v3[i + 1][1] - pts_v3[i][1]) for i in range(len(pts_v3) - 1))
+        self.assertGreater(arc_v3, 0.54); self.assertLess(arc_v3, 0.62)
+        # V3 flat-palm reward strongly beats sideways palm & 22 N spike; OFF hover 7.5 cm beats close hover/touch
+        bv3 = dict(b2, s2=False, v3=True)
+        r_v3_flat = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.0, yz_err=0.02, step_slide_m=0.008, f_mean=6.5, f_max=11.0, f_min=2.5, n_ge1=10, dwell_cur=30, palm_align=0.98, finger_up=0.95, arm_q_rms=0.10, **bv3)
+        r_v3_side = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=0.0, yz_err=0.02, step_slide_m=0.008, f_mean=6.5, f_max=11.0, f_min=2.5, n_ge1=10, dwell_cur=30, palm_align=0.10, finger_up=0.10, arm_q_rms=0.80, **bv3)
+        r_v3_sp = cm5w.wipe_step_reward_np(contact_intent=True, gap_x=-0.003, yz_err=0.02, step_slide_m=0.008, f_mean=10.0, f_max=22.0, f_min=2.5, n_ge1=10, dwell_cur=30, palm_align=0.98, finger_up=0.95, arm_q_rms=0.10, **bv3)
+        self.assertGreater(r_v3_flat, r_v3_side + 6.0)
+        self.assertGreater(r_v3_flat, r_v3_sp + 20.0)
+        # V3 disposition pass + palm_align & OFF hover-gap falsifiers!
+        good7_v3 = [dict(r, hold_dwell=32 if m[2] else 0, contact_wipe_dist_m=0.38 if m[2] else 0.0, air_sweep_dist_m=0.36 if m[3] else 0.0, palm_align_mean=0.92, wipe_gap_x_mean_m=0.001 if m[2] else 0.072) for r, m in zip(good7, cm5w.WIPE_CPU_EVAL_MODES)]
+        self.assertEqual(cm5w.wipe_cpu_eval_disposition(good7_v3, phase="cm5-wipe-v3"), "CM5_WIPE_V3_PASS_REVIEW")
+        self.assertEqual(cm5w.wipe_cpu_eval_disposition([dict(r, palm_align_mean=0.55) if r["mode"] == "WIPE_NOM_ON" else r for r in good7_v3], phase="cm5-wipe-v3"), "HOLD_CM5_WIPE")
+        self.assertEqual(cm5w.wipe_cpu_eval_disposition([dict(r, wipe_gap_x_mean_m=0.025) if r["mode"] == "WIPE_NOM_OFF" else r for r in good7_v3], phase="cm5-wipe-v3"), "HOLD_CM5_WIPE")
 
     def test_ast_attributes_and_wipe_compile_engine_parity_mock_e2e(self):
         # Static AST guard: every n.*, cm3.*, cm4.*, cm4exp.* attribute in cm5_wipe.py must exist
@@ -473,12 +532,12 @@ class CM5WipeUnitTests(unittest.TestCase):
             mjtObj = SimpleNamespace(mjOBJ_GEOM=0, mjOBJ_BODY=1, mjOBJ_SITE=2, mjOBJ_SENSOR=3)
             MjModel = SimpleNamespace(from_xml_path=staticmethod(lambda p: _MjM()))
             MjData = _MjD
-            mj_name2id = staticmethod(lambda m, k, nm: {"floor": 0, "left_foot": 1, "right_foot": 2, "right_hand_collision": 3, "cm5_board": 4, "cm5_board_body": 0, "imu_in_pelvis": 0, "local_linvel_pelvis": 0, "gyro_pelvis": 1, "left_foot_global_linvel": 2, "right_foot_global_linvel": 3}[nm])
+            mj_name2id = staticmethod(lambda m, k, nm: {"floor": 0, "left_foot": 1, "right_foot": 2, "right_hand_collision": 3, "cm5_eraser": 3, "cm5_board": 4, "cm5_board_body": 0, "imu_in_pelvis": 0, "local_linvel_pelvis": 0, "gyro_pelvis": 1, "left_foot_global_linvel": 2, "right_foot_global_linvel": 3}[nm])
             mj_forward = staticmethod(lambda m, d: None); mj_step = staticmethod(lambda m, d: None)
             mj_contactForce = staticmethod(lambda m, d, i, out: out.__setitem__(slice(None), [6.0 if i == 0 else 150.0, 0, 0, 0, 0, 0]))
             mjx = mjx_m
         fake_compiled = dict(jnt_range=[[0.0, 0.0]] + [[-3.0, 3.0]] * 29, jnt_actfrcrange=[[0.0, 0.0]] + [[-80.0, 80.0]] * 29)
-        fake_robot = b"<mujoco><asset><mesh file='../../a/pelvis.STL'/></asset><worldbody/><contact/></mujoco>"
+        fake_robot = b"<mujoco><default><default class='wrist'><position kp='2'/><joint damping='.2'/></default></default><asset><mesh file='../../a/pelvis.STL'/></asset><worldbody><body name='pelvis'><body name='right_wrist_yaw_link'/></body></worldbody><contact/></mujoco>"
         fake_scene = b"<mujoco><include file='cm2_robot.xml'/></mujoco>"
         fake_vars = dict(object={"cm2_robot.xml": fake_robot, "cm2_scene.xml": fake_scene}, no_object={"cm2_robot.xml": fake_robot, "cm2_scene.xml": fake_scene})
         lp1_mat = dict(
@@ -520,6 +579,40 @@ class CM5WipeUnitTests(unittest.TestCase):
             st2 = eng2["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(3), 12), jp.asarray(mw), jp.asarray(cw), jp.asarray(ww), jp.asarray(ow))
             _, traj2, boot2 = eng2["make_collector"](2)(dict(policy=pol2, value=val2), st2, _Jax.random.PRNGKey(4))
             self.assertTrue(bool(np.all(np.asarray(traj2["all_fin"]) > 0.5)))
+            # Also exercise CM5-WIPE-V3 chest-height flat-palm eraser engine + parity + CPU eval end-to-end!
+            b_ctr_v3 = cm5w._wipe_cfg(v3=True)["board_center"]
+            def _mk_d_v3(_):
+                d = _mk_d(_)
+                gx = np.asarray(d.geom_xpos).copy(); gx[3] = [0.260, -0.18, 1.03]; gx[4] = b_ctr_v3
+                return d.replace(geom_xpos=_Arr(gx))
+            mjx_v3 = SimpleNamespace(make_data=_mk_d_v3, forward=lambda m, d: d, step=lambda m, d: d, put_model=lambda m: m)
+            class _MjDV3(_MjD):
+                def __init__(self, m):
+                    super().__init__(m)
+                    self.qfrc_actuator = np.zeros(35)
+                    self.site_xpos = np.array([[0.0, 0.0, 0.755]])
+                    self.geom_xpos[3] = [0.260, -0.18, 1.03]; self.geom_xpos[4] = b_ctr_v3
+            class _MjV3(_Mj):
+                MjData = _MjDV3
+                mj_objectVelocity = staticmethod(lambda m, d, t, i, out, fl: out.__setitem__(slice(None), 0.0))
+                mjx = mjx_v3
+            with mock.patch.dict(sys.modules, {"mujoco": _MjV3, "mujoco.mjx": mjx_v3}):
+                td_v3 = td_p / "v3"; td_v3.mkdir()
+                _, _, mjm3, mjxm3, ids3, lim3, eff3 = cm5w._compile_mjx_wipe_model(None, plan, td_v3, v3=True)
+                eng3 = cm5w._make_jax_wipe_engine(_Jax, jp, _Opt, mjx_v3, mjm3, mjxm3, ids3, plan, lp1_mat, lim3, eff3, v3=True)
+                par3 = cm5w._run_wipe_solver_parity(None, plan, td_v3, _MjV3, mjx_v3, mjm3, mjxm3, ids3, eng3, lp1_mat, lim3, v3=True)
+                self.assertTrue(par3["parity_pass"])
+                p3 = cm5w.init_wipe_params_np(seed=11, v3=True)
+                pol3 = tmap(lambda x: jp.asarray(x, np.float32), p3["policy"]); val3 = tmap(lambda x: jp.asarray(x, np.float32), p3["value"])
+                st3 = eng3["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(5), 12), jp.asarray(mw), jp.asarray(cw), jp.asarray(ww), jp.asarray(ow))
+                _, traj3, _ = eng3["make_collector"](2)(dict(policy=pol3, value=val3), st3, _Jax.random.PRNGKey(6))
+                self.assertTrue(bool(np.all(np.asarray(traj3["all_fin"]) > 0.5)))
+                self.assertIn("palm_align_mean", traj3)
+                ep_dir3 = td_p / "cpu_ep3"; ep_dir3.mkdir()
+                row3, pdata3 = cm5w.run_wipe_cpu_eval_episode(None, plan, ep_dir3, lp1_mat, p3["policy"], cm5w.WIPE_CPU_EVAL_MODES[1], collect_probe=True, v3=True)
+                self.assertTrue(row3["survived"])
+                self.assertIn("palm_align_mean", row3)
+                self.assertEqual(pdata3["obs_124"].shape, (cm5w.HORIZON, 124))
 
 
 if __name__ == "__main__":
