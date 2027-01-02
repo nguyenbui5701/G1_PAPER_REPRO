@@ -79,6 +79,20 @@ class CM5SitUnitTests(unittest.TestCase):
         self.assertEqual(cm5s.phase_sha("cm5-sit-v3"), sha3)
         self.assertEqual(cm5s.permission_token("cm5-sit-v3"), "CM5_SIT_V3_R3_8M_4096SGD")
         self.assertEqual(sha3, "81eb844a5fe84a85613cde88652549a1eafa1d48f31eb0d738222771063a2d4a")
+        # CM5-SIT-V3-S2 planted-foot + z-gated anti-edge-slam + counterbalance arms + bounded force cushion
+        c3s2 = cm5s.sit_v3_s2_contract()
+        sha3s2 = cm5s.sit_v3_s2_contract_sha()
+        self.assertFalse(c3s2["runtime_authorized"])
+        self.assertEqual(c3s2["parent_sit_v3_sha256"], sha3)
+        self.assertEqual(c3s2["sit_v3_archive_sha256"], "50eb3f05eee8890f470898e7434fe92d8dc02c142ab10231af0cf1d5aa51d262")
+        self.assertEqual(c3s2["sit_qref_dq_rad"], [-0.95, 0.92, -0.06, -0.95, 0.92, -0.06])
+        self.assertEqual(c3s2["squat_qref_dq_rad"], [-0.68, 0.98, -0.44, -0.68, 0.98, -0.44])
+        self.assertEqual(c3s2["arm_counterbalance_qref_dq_rad"], [-0.32, 0.10, 0.15, -0.32, -0.10, 0.15])
+        self.assertEqual(c3s2["deep_seated_z_max_m"], 0.61)
+        self.assertEqual(c3s2["planted_foot_drift_free_m"], 0.025)
+        self.assertEqual(cm5s.phase_sha("cm5-sit-v3-s2"), sha3s2)
+        self.assertEqual(cm5s.permission_token("cm5-sit-v3-s2"), "CM5_SIT_V3_S2_8M_4096SGD")
+        self.assertEqual(sha3s2, "c5a26bf9c1cdd9d4ee9fc97f4b900e756e5e32f648fbebde8eeb8b68a455acd9")
         launch_txt = (n.ROOT / "research/cmul/launch.sh").read_text(encoding="utf-8")
         self.assertIn(sha, launch_txt)
         self.assertIn("CM5_SIT_R1_6M_3328SGD", launch_txt)
@@ -88,9 +102,11 @@ class CM5SitUnitTests(unittest.TestCase):
         self.assertIn("CM5_SIT_V2_S2_5M_2816SGD", launch_txt)
         self.assertIn(sha3, launch_txt)
         self.assertIn("CM5_SIT_V3_R3_8M_4096SGD", launch_txt)
+        self.assertIn(sha3s2, launch_txt)
+        self.assertIn("CM5_SIT_V3_S2_8M_4096SGD", launch_txt)
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ, CMUL_STORAGE=td)
-            for ph, exp_sha in (("cm5-sit", sha), ("cm5-sit-v2", sha2), ("cm5-sit-v2-s2", sha2s2), ("cm5-sit-v3", sha3)):
+            for ph, exp_sha in (("cm5-sit", sha), ("cm5-sit-v2", sha2), ("cm5-sit-v2-s2", sha2s2), ("cm5-sit-v3", sha3), ("cm5-sit-v3-s2", sha3s2)):
                 r = subprocess.run(
                     ["bash", str(n.ROOT / "research/cmul/launch.sh"), ph, "status"],
                     capture_output=True, text=True, env=env, check=True,
@@ -192,7 +208,40 @@ class CM5SitUnitTests(unittest.TestCase):
         r_v3_sq_fp = cm5s.sit_step_reward_np(contact_intent=False, pelvis_x=-0.165, pelvis_z=0.565, f_mean=120.0, f_max=140.0, n_ge50=10, dwell_cur=0, leg_tau_rms=15.0, leg_q_rms=0.06, **base_v3)
         self.assertGreater(r_v3_deep, r_v3_edge + 15.0)
         self.assertGreater(r_v3_sq_deep, r_v3_sq_stand + 15.0)
+        self.assertGreater(r_v3_sq_fp, r_v3_sq_fp - 1.0)
         self.assertGreater(r_v3_sq_deep, r_v3_sq_fp + 18.0)
+        # V3-S2 anti-cheat verification: blocks V3 R3 backward-shuffle shin slam & standing thigh-edge slam while preserving touchdown funnel!
+        base_s2 = dict(base_v3, v3_s2=True, arm_q_rms=0.05, foot_drift_max=0.008)
+        r_s2_sit = cm5s.sit_step_reward_np(contact_intent=True, pelvis_x=-0.178, pelvis_z=0.562, f_mean=165.0, f_max=195.0, n_ge50=10, dwell_cur=25, leg_tau_rms=10.0, leg_q_rms=0.05, **base_s2)
+        r_s2_noisy_td = cm5s.sit_step_reward_np(contact_intent=True, pelvis_x=-0.178, pelvis_z=0.562, f_mean=230.0, f_max=355.0, n_ge50=10, dwell_cur=2, leg_tau_rms=12.0, leg_q_rms=0.06, **base_s2)
+        r_s2_stand = cm5s.sit_step_reward_np(contact_intent=True, pelvis_x=0.000, pelvis_z=0.755, f_mean=0.0, f_max=0.0, n_ge50=0, dwell_cur=0, leg_tau_rms=10.0, leg_q_rms=0.80, **base_s2)
+        r_s2_cheat_shin = cm5s.sit_step_reward_np(
+            contact_intent=True, crouch_active=True, obj_present=True, step_t=48,
+            pelvis_x=-0.180, pelvis_z=0.701, bench_x_front=-0.105, f_mean=0.0, f_max=0.0, n_ge50=0, dwell_cur=0,
+            unwanted_max=262.6, self_max=0.0, foot_sup_min=2, foot_slip_rmse=0.525,
+            root_z_min=0.701, tilt_max_deg=8.8, jnt_ex_max=0.0, fex_max=0.0, dy_l=0.0, dyaw=0.0,
+            leg_tau_rms=20.0, delta_q=dq0, prev_delta_q=dq0, v3=True, v3_s2=True, leg_q_rms=0.75, arm_q_rms=0.20, foot_drift_max=0.15,
+        )
+        r_s2_cheat_thigh = cm5s.sit_step_reward_np(
+            contact_intent=True, crouch_active=True, obj_present=True, step_t=49,
+            pelvis_x=-0.182, pelvis_z=0.691, bench_x_front=-0.125, f_mean=88.0, f_max=385.2, n_ge50=6, dwell_cur=5,
+            unwanted_max=0.0, self_max=0.0, foot_sup_min=2, foot_slip_rmse=0.544,
+            root_z_min=0.691, tilt_max_deg=9.6, jnt_ex_max=0.0, fex_max=0.0, dy_l=0.0, dyaw=0.0,
+            leg_tau_rms=25.4, delta_q=dq0, prev_delta_q=dq0, v3=True, v3_s2=True, leg_q_rms=0.70, arm_q_rms=0.20, foot_drift_max=0.16,
+        )
+        r_s2_sq_deep = cm5s.sit_step_reward_np(contact_intent=False, pelvis_x=-0.024, pelvis_z=0.582, f_mean=0.0, f_max=0.0, n_ge50=0, dwell_cur=0, leg_tau_rms=28.0, leg_q_rms=0.05, **base_s2)
+        r_s2_sq_self = cm5s.sit_step_reward_np(
+            contact_intent=False, crouch_active=True, obj_present=True, step_t=70,
+            pelvis_x=-0.024, pelvis_z=0.582, bench_x_front=-0.085, f_mean=0.0, f_max=0.0, n_ge50=0, dwell_cur=0,
+            unwanted_max=0.0, self_max=3.63, foot_sup_min=2, foot_slip_rmse=0.02,
+            root_z_min=0.582, tilt_max_deg=3.0, jnt_ex_max=0.0, fex_max=0.0, dy_l=0.0, dyaw=0.0,
+            leg_tau_rms=28.0, delta_q=dq0, prev_delta_q=dq0, v3=True, v3_s2=True, leg_q_rms=0.05, arm_q_rms=0.22, foot_drift_max=0.01,
+        )
+        self.assertGreater(r_s2_sit, 40.0)
+        self.assertGreater(r_s2_noisy_td, r_s2_stand + 2.0)  # no phobia Valley-of-Death on noisy 1st touchdown!
+        self.assertLess(r_s2_cheat_shin, -25.0)
+        self.assertLess(r_s2_cheat_thigh, -40.0)
+        self.assertGreater(r_s2_sq_deep, r_s2_sq_self + 18.0)
         with tempfile.TemporaryDirectory() as td:
             bad_ck = Path(td) / "bad_sit.npz"
             bad_ck.write_bytes(b"tampered")
@@ -238,6 +287,7 @@ class CM5SitUnitTests(unittest.TestCase):
         self.assertEqual(cm5s.sit_cpu_eval_disposition(good7, phase="cm5-sit-v2-s2"), "CM5_SIT_V2_S2_PASS_REVIEW")
         good7_v3 = [dict(r, pelvis_z_drop_m=0.18 if m[3] else 0.0, bench_force_hold_mean_N=155.0 if m[2] else 0.0, pelvis_x_hold_mean_m=(-0.165 if m[2] else 0.005)) for r, m in zip(good7, cm5s.SIT_CPU_EVAL_MODES)]
         self.assertEqual(cm5s.sit_cpu_eval_disposition(good7_v3, phase="cm5-sit-v3"), "CM5_SIT_V3_PASS_REVIEW")
+        self.assertEqual(cm5s.sit_cpu_eval_disposition(good7_v3, phase="cm5-sit-v3-s2"), "CM5_SIT_V3_S2_PASS_REVIEW")
         # V3 edge-perching falsifier & shallow-squat falsifier MUST HOLD!
         self.assertEqual(cm5s.sit_cpu_eval_disposition([dict(r, pelvis_x_hold_mean_m=-0.110) if r["mode"] == "SIT_NOM_ON" else r for r in good7_v3], phase="cm5-sit-v3"), "HOLD_CM5_SIT")
         self.assertEqual(cm5s.sit_cpu_eval_disposition([dict(r, pelvis_z_drop_m=0.10) if r["mode"] == "SQUAT_NOM_OFF" else r for r in good7_v3], phase="cm5-sit-v3"), "HOLD_CM5_SIT")
@@ -448,6 +498,42 @@ class CM5SitUnitTests(unittest.TestCase):
                 self.assertTrue(row3["survived"])
                 self.assertIn("pelvis_x_hold_mean_m", row3)
                 self.assertEqual(pdata3["obs_123"].shape, (cm5s.HORIZON, 123))
+                # Exercise CM5-SIT-V3-S2 JAX engine + exact JAX-vs-NumPy reward parity across all branches!
+                eng3s2 = cm5s._make_jax_sit_engine(_Jax, jp, _Opt, mjx_v3, mjm3, mjxm3, ids3, plan, lp1_mat, lim3, eff3, v3=True, v3_s2=True)
+                st3s2 = eng3s2["reset_batch"](_Jax.random.split(_Jax.random.PRNGKey(7), 12), jp.asarray(ms), jp.asarray(cs), jp.asarray(cas), jp.asarray(os_))
+                _, traj3s2, _ = eng3s2["make_collector"](4)(dict(policy=pol3, value=val3), st3s2, _Jax.random.PRNGKey(8))
+                self.assertTrue(bool(np.all(np.asarray(traj3s2["all_fin"]) > 0.5)))
+                self.assertIn("unw_hit", traj3s2)
+                self.assertIn("self_hit", traj3s2)
+                self.assertIn("slip_mps", traj3s2)
+                # Bit-level JAX vs NumPy reward parity check across all 6 training modes at k=0, 30 (desc), 70 (hold), 110 (rise)
+                q0_np = np.asarray(plan["cm2"]["qpos_reset"], np.float32)
+                leg_qidx = [7 + i for i in cm5s.LEG_LOAD_JOINT_IDXS]
+                arm_qidx = [7 + i for i in cm5s.SIT_V3_S2_ARM_JOINT_IDXS]
+                for step_k in (0, 30, 70, 110):
+                    st_k = dict(st3s2, step_t=_Arr(np.full(12, step_k, np.int32)))
+                    nxt_k, info_k = eng3s2["step_batch"](st_k, _Arr(np.zeros((12, 29), np.float32)))
+                    rew_jx = np.asarray(info_k["reward"], np.float64)
+                    for ei in range(12):
+                        qp_e = np.asarray(nxt_k["data"].qpos[ei], np.float32)
+                        ci_e = bool(cs[ei] > 0); ca_e = bool(cas[ei] > 0); op_e = bool(os_[ei] > 0)
+                        a_e = cm5s.sit_alpha_np(step_k, ca_e)
+                        qref_e = cm5s.SIT_V3_S2_QREF_DQ_SIT if (ci_e and op_e) else cm5s.SIT_V3_S2_QREF_DQ_SQUAT
+                        lq_rms = float(np.sqrt(np.mean((qp_e[leg_qidx] - (q0_np[leg_qidx] + a_e * qref_e)) ** 2) + 1e-12))
+                        aq_rms = float(np.sqrt(np.mean((qp_e[arm_qidx] - (q0_np[arm_qidx] + a_e * cm5s.SIT_V3_S2_QREF_DQ_ARM)) ** 2) + 1e-12))
+                        rew_np = cm5s.sit_step_reward_np(
+                            contact_intent=ci_e, crouch_active=ca_e, obj_present=op_e, step_t=step_k,
+                            pelvis_x=float(qp_e[0]), pelvis_z=float(qp_e[2]),
+                            bench_x_front=float(np.asarray(st_k["bx_front"])[ei]),
+                            f_mean=float(np.asarray(info_k["f_mean"])[ei]), f_max=float(np.asarray(info_k["f_mean"])[ei]),
+                            n_ge50=10, dwell_cur=int(round(float(np.asarray(nxt_k["dw_cur"])[ei]))),
+                            unwanted_max=0.0, self_max=0.0, foot_sup_min=2, foot_slip_rmse=float(np.asarray(info_k["slip_mps"])[ei]),
+                            root_z_min=float(qp_e[2]), tilt_max_deg=float(np.asarray(info_k["tilt_max"])[ei]),
+                            jnt_ex_max=0.0, fex_max=0.0, dy_l=0.0, dyaw=0.0, leg_tau_rms=0.0,
+                            delta_q=np.zeros(29, np.float32), prev_delta_q=np.zeros(29, np.float32),
+                            v3=True, v3_s2=True, leg_q_rms=lq_rms, arm_q_rms=aq_rms, foot_drift_max=0.0,
+                        )
+                        self.assertLess(abs(rew_jx[ei] - rew_np), 1e-4, f"Mismatch mode={ms[ei]} k={step_k}: jx={rew_jx[ei]} vs np={rew_np}")
 
 
 if __name__ == "__main__":

@@ -594,10 +594,10 @@ def run_interactive_viewer(args, plan, lp1_mat):
         default_mode = 1  # WIPE_NOM_ON
         cam_cfg = ((0.18, -0.16, 0.96), 1.68, 70.0, -12.0) if v3 else ((0.18, -0.14, 0.76), 1.70, 70.0, -14.0)
         extra = dict(v2=v2, v3=v3, cfg=cm5w._wipe_cfg(v2=v2, v3=v3))
-    elif args.suite in ("cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-sit-v3"):
+    elif args.suite in ("cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-sit-v3", "cm5-sit-v3-s2"):
         kind = "sit"
         pol, meta = cm5s.load_sit_checkpoint_npz(args.policy)
-        v3 = (args.suite == "cm5-sit-v3") or (meta.get("phase") == cm5s.CM5_SIT_V3_PHASE)
+        v3 = (args.suite in ("cm5-sit-v3", "cm5-sit-v3-s2")) or (meta.get("phase") in (cm5s.CM5_SIT_V3_PHASE, cm5s.CM5_SIT_V3_S2_PHASE))
         modes = cm5s.SIT_CPU_EVAL_MODES
         horizon = cm5s.HORIZON
         act_dim = cm5s.ACTION_DIM
@@ -864,7 +864,7 @@ def run_interactive_viewer(args, plan, lp1_mat):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("suite", choices=("cm4", "cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-wipe-v3", "cm5-wipe-v3-s2", "cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-sit-v3", "cm5-pickup", "cm5-pickup-v2", "cm5-pickup-v3", "cm5-pickup-v4", "cm5-pickup-v4-s2", "cm5-pickup-v5", "cm5-pickup-v5-s2", "cm5-pickup-v5-s3", "cm5-pickup-v5-s4", "cm5-pickup-v5-s5", "cm5-pickup-v5-s6", "cm5-pickup-v5-s7"))
+    ap.add_argument("suite", choices=("cm4", "cm5-wipe", "cm5-wipe-v2", "cm5-wipe-v2-s2", "cm5-wipe-v2-s3", "cm5-wipe-v2-s4", "cm5-wipe-v2-s5", "cm5-wipe-v2-s6", "cm5-wipe-v3", "cm5-wipe-v3-s2", "cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-sit-v3", "cm5-sit-v3-s2", "cm5-pickup", "cm5-pickup-v2", "cm5-pickup-v3", "cm5-pickup-v4", "cm5-pickup-v4-s2", "cm5-pickup-v5", "cm5-pickup-v5-s2", "cm5-pickup-v5-s3", "cm5-pickup-v5-s4", "cm5-pickup-v5-s5", "cm5-pickup-v5-s6", "cm5-pickup-v5-s7"))
     ap.add_argument("--d1", type=Path, required=True)
     ap.add_argument("--playground", type=Path, required=True)
     ap.add_argument("--lp1-policy", type=Path, required=True)
@@ -905,9 +905,9 @@ def main():
         side = [np.concatenate([a, b], axis=1) for a, b in zip(f_off, f_on)]
         fname = "cm5_wipe_v3_off_vs_on.mp4" if v3 else ("cm5_wipe_v2_off_vs_on.mp4" if v2 else "cm5_wipe_off_vs_on.mp4")
         _write_mp4(args.out_dir / fname, side)
-    elif args.suite in ("cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-sit-v3"):
+    elif args.suite in ("cm5-sit", "cm5-sit-v2", "cm5-sit-v2-s2", "cm5-sit-v3", "cm5-sit-v3-s2"):
         pol, meta = cm5s.load_sit_checkpoint_npz(args.policy)
-        v3 = (args.suite == "cm5-sit-v3") or (meta.get("phase") == cm5s.CM5_SIT_V3_PHASE)
+        v3 = (args.suite in ("cm5-sit-v3", "cm5-sit-v3-s2")) or (meta.get("phase") in (cm5s.CM5_SIT_V3_PHASE, cm5s.CM5_SIT_V3_S2_PHASE))
         f_on = render_sit_episode_frames(args, plan, lp1_mat, pol, cm5s.SIT_CPU_EVAL_MODES[1], v3=v3)
         f_off = render_sit_episode_frames(args, plan, lp1_mat, pol, cm5s.SIT_CPU_EVAL_MODES[2], v3=v3)
         side = [np.concatenate([a, b], axis=1) for a, b in zip(f_off, f_on)]
